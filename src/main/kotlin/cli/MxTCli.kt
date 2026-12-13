@@ -464,6 +464,7 @@ private fun cmdOptimize(json: Boolean) {
     }
 
     result.kfldrlRefusal?.let { println(it) }
+    result.kfldimxNote?.let { println(it) }
 
     // Suggested KFLDRL
     val kfldrlDelta = result.suggestedMaps.kfldrl
@@ -1706,6 +1707,8 @@ private fun jsonOptimize(result: OptimizerCalculator.OptimizerResult): String {
 
     // Suggested maps
     result.kfldrlRefusal?.let { sb.append(",\"kfldrl_refusal\":${jsonStr(it)}") }
+    sb.append(",\"boost_control_mode\":${jsonStr(result.boostControlMode.name)}")
+    result.kfldimxNote?.let { sb.append(",\"kfldimx_note\":${jsonStr(it)}") }
     sb.append(",\"suggested_kfldrl\":${jsonSuggestedMap(result.suggestedMaps.kfldrl, result.suggestedKfldrl)}")
     sb.append(",\"suggested_kfldimx\":${jsonSuggestedMap(result.suggestedMaps.kfldimx, result.suggestedKfldimx)}")
     sb.append(",\"suggested_kfpbrk\":${jsonSuggestedMap(result.suggestedMaps.kfpbrk, result.kfpbrkMultipliers)}")

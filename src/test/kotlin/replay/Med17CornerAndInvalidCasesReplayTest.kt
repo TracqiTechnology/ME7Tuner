@@ -340,7 +340,7 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
             waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-bin-value") && text("krkte-bin-value") == "In BIN: 0.238396 ms/%" }
             val krkWriteBtn = hasText("Write KRKATE to R1") and hasClickAction()
 
-            InjectionW7.run { fieldHolding("220.0") }.performScrollTo().performTextReplacement("0")
+            InjectionW7.run { fieldHolding("145.0") }.performScrollTo().performTextReplacement("0")
             waitForIdle()
             assertFalse("∞" in text("krkte-result") || "NaN" in text("krkte-result"), "MED17 KRKATE must not show ∞/NaN")
             onNode(krkWriteBtn).assertIsNotEnabled()
@@ -417,31 +417,31 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
 
             // A. Port Injector zero/negative flow -> calculation refused, Write disabled
             InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("0")
-            onNodeWithText("Calculate Port KRKTE Scale Factor").performScrollTo().performClick()
+            onNodeWithText("Calculate Port KRKATE Scale Factor").performScrollTo().performClick()
             waitForIdle()
-            onNodeWithText("Write KRKTE_PFI to R1").assertIsNotEnabled()
+            onNodeWithText("Write KRKATE_PFI to R1").assertIsNotEnabled()
 
-            // B. Port Injector 16-bit overflow scaling: 220 -> 50 cc/min (4.4x * 0.238396 = 1.04894 ms/% > 65535/96000 = 0.682656 ms/%)
-            InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("50")
-            onNodeWithText("Calculate Port KRKTE Scale Factor").performScrollTo().performClick()
+            // B. Port Injector 16-bit overflow scaling: 145 -> 30 cc/min (4.83x * 0.238396 = 1.152 ms/% > 65535/96000 = 0.682656 ms/%)
+            InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("30")
+            onNodeWithText("Calculate Port KRKATE Scale Factor").performScrollTo().performClick()
             waitForIdle()
-            onNodeWithText("Write KRKTE_PFI to R1").performScrollTo().performClick()
+            onNodeWithText("Write KRKATE_PFI to R1").performScrollTo().performClick()
             waitForIdle()
             onNodeWithText("Yes").performClick()
             waitForIdle()
             val overflowStatus = tagText("dual-injection-write-status")
             assertTrue(
                 "Write failed" in overflowStatus && "16-bit unsigned range" in overflowStatus,
-                "16-bit KRKTE_PFI overflow must be refused by BinWriter: '$overflowStatus'"
+                "16-bit KRKATE_PFI overflow must be refused by BinWriter: '$overflowStatus'"
             )
             assertContentEquals(stockBytes, r1.readBytes(), "Overflow refusal must leave R1.bin byte-identical")
 
             // C. Direct Injector negative flow -> calculation refused, Write disabled
             openTab("Direct Injector")
             InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("-100")
-            onNodeWithText("Calculate DI KRKTE Scale Factor").performScrollTo().performClick()
+            onNodeWithText("Calculate DI KRKATE Scale Factor").performScrollTo().performClick()
             waitForIdle()
-            onNodeWithText("Write KRKTE_GDI to R1").assertIsNotEnabled()
+            onNodeWithText("Write KRKATE_GDI to R1").assertIsNotEnabled()
 
             // D. Split Calculator invalid inputs:
             openTab("Split Calculator")
@@ -480,7 +480,7 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
             onNodeWithTag("pfi-krkte-port").performScrollTo().performTextReplacement("0")
             onNodeWithTag("pfi-calculate").performScrollTo().performClick()
             waitForIdle()
-            assertTrue(allTexts().any { "KRKTE_PFI must be positive" in it }, "Zero KRKTE_PFI must be refused")
+            assertTrue(allTexts().any { "KRKATE_PFI must be positive" in it }, "Zero KRKATE_PFI must be refused")
 
             assertContentEquals(stockBytes, r1.readBytes(), "Split Calculator corner cases never touch BIN")
         }

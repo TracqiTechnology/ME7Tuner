@@ -166,6 +166,13 @@ private fun KfzwMultiSwitchScreen(
     val switchMaps = remember(mapList, switchVersion) {
         KfzwSwitchMapPreferences.getAllSelectedMaps()
     }
+    val discoveredDs1Maps = remember(mapList) {
+        if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+            KfzwSwitchMapPreferences.enumerateDs1MainSwitchMaps(mapList)
+        } else emptyList()
+    }
+    val kfmiopSyncXAxis by SharedAxisPreferences.kfmiopEditedXAxis.collectAsState(initial = null)
+    val kfmiopSyncYAxis by SharedAxisPreferences.kfmiopEditedYAxis.collectAsState(initial = null)
 
     var activeSwitchIndex by remember { mutableStateOf(0) }
     var showSwitchMapPicker by remember { mutableStateOf(false) }
@@ -187,6 +194,20 @@ private fun KfzwMultiSwitchScreen(
     var targetMaxLoad by remember(kfmiopScalarValue) {
         mutableStateOf(kfmiopScalarValue.toString())
     }
+    val firstSwitchMap = switchMaps.firstOrNull { it.second != null }?.second?.second
+    var editedSwitchXAxis by remember(firstSwitchMap) {
+        mutableStateOf(
+            if (firstSwitchMap != null && firstSwitchMap.xAxis.isNotEmpty()) arrayOf(firstSwitchMap.xAxis.copyOf())
+            else arrayOf(emptyArray<Double>())
+        )
+    }
+    var editedSwitchYAxis by remember(firstSwitchMap) {
+        mutableStateOf(
+            if (firstSwitchMap != null && firstSwitchMap.yAxis.isNotEmpty()) arrayOf(firstSwitchMap.yAxis.copyOf())
+            else arrayOf(emptyArray<Double>())
+        )
+    }
+    var useCustomSwitchAxes by remember(firstSwitchMap) { mutableStateOf(false) }
 
     // Per-map edited inputs keyed by switch index, with the BIN they were copied from (#199): the copies belong to
     // that file, so they are dropped when the maps shown come from another one, whether or not a frame saw the list
@@ -218,11 +239,26 @@ private fun KfzwMultiSwitchScreen(
         editedInputDefs = updatedDefs
     }
 
-    // Compute outputs for all switch maps
-    val computedOutputs = remember(editedInputMaps, targetMaxLoad) {
+    // Compute outputs for all switch maps (supports both Target Max Load and custom edited X/Y axes)
+    val computedOutputs = remember(editedInputMaps, targetMaxLoad, editedSwitchXAxis, editedSwitchYAxis, useCustomSwitchAxes) {
         val newMax = targetMaxLoad.parseDecimalOrNull()
         editedInputMaps.mapValues { (_, input) ->
-            if (newMax != null) computeRescaledOutput(input, newMax) else null
+            if (useCustomSwitchAxes && editedSwitchXAxis.isNotEmpty() && editedSwitchXAxis[0].size == input.xAxis.size) {
+                val xRescaled = Kfzw.generateKfzw(input.xAxis, input.zAxis, editedSwitchXAxis[0])
+                val withX = Map3d(editedSwitchXAxis[0].copyOf(), input.yAxis.copyOf(), xRescaled)
+                if (editedSwitchYAxis.isNotEmpty() && editedSwitchYAxis[0].size == input.yAxis.size &&
+                    !editedSwitchYAxis[0].contentEquals(input.yAxis)
+                ) {
+                    runCatching { AxisRescaler.rescaleMap(withX, newYAxis = editedSwitchYAxis[0]).rescaledMap }.getOrElse { withX }
+                } else withX
+            } else if (newMax != null) {
+                val base = computeRescaledOutput(input, newMax)
+                if (base != null && editedSwitchYAxis.isNotEmpty() && editedSwitchYAxis[0].size == base.yAxis.size &&
+                    !editedSwitchYAxis[0].contentEquals(base.yAxis)
+                ) {
+                    runCatching { AxisRescaler.rescaleMap(base, newYAxis = editedSwitchYAxis[0]).rescaledMap }.getOrElse { base }
+                } else base
+            } else null
         }
     }
 
@@ -394,6 +430,10 @@ private fun KfzwMultiSwitchScreen(
                 // Configuration card with switch map management
                 SwitchMapConfigCard(
                     switchMaps = switchMaps,
+                    discoveredDs1Maps = discoveredDs1Maps,
+                    onDiscoverAllDs1 = {
+                        KfzwSwitchMapPreferences.replaceAll(discoveredDs1Maps)
+                    },
                     activeSwitchIndex = activeSwitchIndex,
                     dropdownExpanded = dropdownExpanded,
                     onDropdownExpandedChange = { dropdownExpanded = it },
@@ -421,7 +461,37 @@ private fun KfzwMultiSwitchScreen(
                     },
                     kfmiopScalarValue = kfmiopScalarValue,
                     targetMaxLoad = targetMaxLoad,
-                    onTargetMaxLoadChange = { targetMaxLoad = it },
+                    onTargetMaxLoadChange = {
+                        useCustomSwitchAxes = false
+                        targetMaxLoad = it
+                        val newMax = it.parseDecimalOrNull()
+                        if (newMax != null && firstSwitchMap != null && firstSwitchMap.xAxis.size >= 2 && newMax > firstSwitchMap.xAxis.first()) {
+                            editedSwitchXAxis = arrayOf(RescaleAxis.rescaleAxis(firstSwitchMap.xAxis, newMax))
+                        }
+                    },
+                    editedXAxis = editedSwitchXAxis,
+                    onXAxisChanged = { newX ->
+                        editedSwitchXAxis = newX
+                        useCustomSwitchAxes = true
+                        newX.firstOrNull()?.lastOrNull()?.let { targetMaxLoad = it.toString() }
+                    },
+                    editedYAxis = editedSwitchYAxis,
+                    onYAxisChanged = { newY ->
+                        editedSwitchYAxis = newY
+                    },
+                    syncXAxis = kfmiopSyncXAxis,
+                    syncYAxis = kfmiopSyncYAxis,
+                    onApplySyncXAxis = { syncAxis ->
+                        val native = firstSwitchMap?.xAxis
+                        if (native != null && syncAxis.size == native.size) {
+                            editedSwitchXAxis = arrayOf(syncAxis.copyOf())
+                            useCustomSwitchAxes = true
+                            targetMaxLoad = syncAxis.last().toString()
+                        }
+                    },
+                    onApplySyncYAxis = { syncAxis ->
+                        editedSwitchYAxis = arrayOf(syncAxis.copyOf())
+                    },
                     upwardExtrapolationWarning = activeUpwardExtrapolationWarning,
                     onApplyToAll = {
                         // Re-initialize all edited maps from originals to force recompute
@@ -444,6 +514,24 @@ private fun KfzwMultiSwitchScreen(
                     editedInputMap = activeEdited,
                     onInputMapChanged = { newMap ->
                         editedInputMaps = editedInputMaps.toMutableMap().also { it[activeSwitchIndex] = newMap }
+                    },
+                    onMapPasted = { pasted ->
+                        val base = activeOriginal
+                        when {
+                            base == null -> "No active KFZW switch map is loaded"
+                            pasted.yAxis.size != base.yAxis.size || pasted.xAxis.size != base.xAxis.size ->
+                                "Pasted map is ${pasted.yAxis.size}×${pasted.xAxis.size} (rows × columns) but the active KFZW map is " +
+                                    "${base.yAxis.size}×${base.xAxis.size}; rescale it to the same number of breakpoints first"
+                            else -> {
+                                val snapped = pasted.snappedTo(base)
+                                editedInputMaps = editedInputMaps.toMutableMap().also { it[activeSwitchIndex] = snapped }
+                                editedSwitchXAxis = arrayOf(snapped.xAxis.copyOf())
+                                editedSwitchYAxis = arrayOf(snapped.yAxis.copyOf())
+                                useCustomSwitchAxes = true
+                                targetMaxLoad = snapped.xAxis.last().toString()
+                                null
+                            }
+                        }
                     },
                     originalKfzw = activeOriginal,
                     outputKfzw = activeOutput,
@@ -481,6 +569,8 @@ private fun KfzwMultiSwitchScreen(
 @Composable
 private fun SwitchMapConfigCard(
     switchMaps: List<Pair<Int, Pair<TableDefinition, Map3d>?>>,
+    discoveredDs1Maps: List<TableDefinition> = emptyList(),
+    onDiscoverAllDs1: () -> Unit = {},
     activeSwitchIndex: Int,
     dropdownExpanded: Boolean,
     onDropdownExpandedChange: (Boolean) -> Unit,
@@ -490,6 +580,14 @@ private fun SwitchMapConfigCard(
     kfmiopScalarValue: Double,
     targetMaxLoad: String,
     onTargetMaxLoadChange: (String) -> Unit,
+    editedXAxis: Array<Array<Double>> = arrayOf(emptyArray()),
+    onXAxisChanged: (Array<Array<Double>>) -> Unit = {},
+    editedYAxis: Array<Array<Double>> = arrayOf(emptyArray()),
+    onYAxisChanged: (Array<Array<Double>>) -> Unit = {},
+    syncXAxis: Array<Double>? = null,
+    syncYAxis: Array<Double>? = null,
+    onApplySyncXAxis: (Array<Double>) -> Unit = {},
+    onApplySyncYAxis: (Array<Double>) -> Unit = {},
     upwardExtrapolationWarning: String? = null,
     onApplyToAll: () -> Unit
 ) {
@@ -581,12 +679,32 @@ private fun SwitchMapConfigCard(
                 }
             }
 
-            // Add button
-            OutlinedButton(
-                onClick = onAddMap,
+            // Add & Auto-Discover buttons
+            val resolvedCount = switchMaps.count { it.second != null }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(top = 4.dp)
             ) {
-                Text("+ Add Switch Map")
+                OutlinedButton(onClick = onAddMap) {
+                    Text("+ Add Switch Map")
+                }
+                if (discoveredDs1Maps.isNotEmpty() && discoveredDs1Maps.size > resolvedCount) {
+                    OutlinedButton(
+                        onClick = onDiscoverAllDs1,
+                        modifier = Modifier.testTag("kfzw-switch-discover-all")
+                    ) {
+                        Text("Load All DS1 Switch Maps (${discoveredDs1Maps.size})")
+                    }
+                }
+                if (discoveredDs1Maps.isNotEmpty()) {
+                    Text(
+                        text = "$resolvedCount of ${discoveredDs1Maps.size} DS1 switch maps active",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("kfzw-switch-coverage-note")
+                    )
+                }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
@@ -621,6 +739,54 @@ private fun SwitchMapConfigCard(
                 OutlinedButton(onClick = onApplyToAll) {
                     Text("Apply to All")
                 }
+            }
+
+            if (editedXAxis.isNotEmpty() && editedXAxis[0].isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "KFZW Load Axis (Editable)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                MapAxis(
+                    data = editedXAxis,
+                    editable = true,
+                    onDataChanged = onXAxisChanged,
+                    testTagPrefix = "kfzw-switch-x"
+                )
+                AxisSyncBanner(
+                    label = "KFMIOP load axis was recalculated.",
+                    mapLabel = "KFZW",
+                    syncAxis = syncXAxis,
+                    editedAxis = editedXAxis,
+                    onApply = onApplySyncXAxis,
+                    testTagPrefix = "kfzw-switch-sync-x",
+                    stretchWhenSizesDiffer = EcuPlatformPreference.platform != EcuPlatform.MED17
+                )
+            }
+            if (editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "KFZW RPM Axis (Editable)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                MapAxis(
+                    data = editedYAxis,
+                    editable = true,
+                    onDataChanged = onYAxisChanged,
+                    testTagPrefix = "kfzw-switch-y"
+                )
+                AxisSyncBanner(
+                    label = "KFMIOP RPM axis was edited.",
+                    mapLabel = "KFZW",
+                    syncAxis = syncYAxis,
+                    editedAxis = editedYAxis,
+                    onApply = onApplySyncYAxis,
+                    testTagPrefix = "kfzw-switch-sync-y"
+                )
             }
             if (upwardExtrapolationWarning != null) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -971,6 +1137,12 @@ private fun KfzwSingleMapScreen(
                 otherAxisReaders(mapList.map { it.first }, tableDef, outputKfzw, kfzwPair?.second)
             } else emptyList()
         }
+        val otherDs1SwitchMapsCount = remember(isMed17, mapList, tableDef, sharedAxisImpacts) {
+            if (isMed17 && tableDef != null && sharedAxisImpacts.isEmpty()) {
+                KfzwSwitchMapPreferences.enumerateDs1MainSwitchMaps(mapList)
+                    .count { it.zAxis.address != tableDef.zAxis.address }
+            } else 0
+        }
         AlertDialog(
             onDismissRequest = { showWriteConfirmation = false },
             title = { Text(writeTarget.writeQuestion("KFZW")) },
@@ -981,6 +1153,16 @@ private fun KfzwSingleMapScreen(
                         impacts = sharedAxisImpacts,
                         listedMapsResampled = listedMapsResampled
                     )
+                    if (otherDs1SwitchMapsCount > 0) {
+                        Text(
+                            text = "DS1 Note: Z-only timing changes apply only to this map; " +
+                                "$otherDs1SwitchMapsCount other DS1 map-switch ignition tables will remain unchanged. " +
+                                "Use Multi-Switch mode to edit multiple slots together.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp).testTag("kfzw-zonly-switch-warning")
+                        )
+                    }
                     if (otherReaders.isNotEmpty()) {
                         Text(
                             text = otherAxisWarning(otherReaders),
@@ -1074,6 +1256,7 @@ private fun KfzwSingleMapScreen(
                     ConfigurationCard(
                         kfzwMapName = kfzwPair?.first?.tableName,
                         kfmiopMapName = kfmiopPair?.first?.tableName,
+                        isMed17 = isMed17,
                         onSelectKfzw = { onShowKfzwPicker(true) },
                         onSelectKfmiop = { onShowKfmiopPicker(true) },
                         editedXAxis = editedXAxis,
@@ -1310,6 +1493,7 @@ private fun ScalarRescaleConfigCard(
 private fun ConfigurationCard(
     kfzwMapName: String?,
     kfmiopMapName: String?,
+    isMed17: Boolean = false,
     onSelectKfzw: () -> Unit,
     onSelectKfmiop: () -> Unit,
     editedXAxis: Array<Array<Double>>,
@@ -1363,7 +1547,7 @@ private fun ConfigurationCard(
                     modifier = Modifier.padding(bottom = 4.dp)
                 ) {
                     Text(
-                        text = "KFMIOP Load Axis (Editable)",
+                        text = if (isMed17) "KFZW Load Axis (Editable)" else "KFMIOP Load Axis (Editable)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -1657,11 +1841,20 @@ private fun ComparisonArea(
                 calculatedKfzw = outputKfzw,
                 modifier = Modifier.fillMaxWidth().weight(1f)
             )
-            2 -> TimingCharts(
-                originalMap = originalKfzw,
-                calculatedMap = outputKfzw,
-                modifier = Modifier.fillMaxWidth().weight(1f)
-            )
+            2 -> Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                Text(
+                    "Chart Guide: Contours map ignition advance (°BTDC) across RPM × Load — look for smooth downward slope as load rises (no sudden ridges or timing jumps in extrapolated high-load columns). " +
+                        "The delta plot highlights exactly where axis rescaling shifted timing relative to the original map.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp).testTag("kfzw-chart-guide")
+                )
+                TimingCharts(
+                    originalMap = originalKfzw,
+                    calculatedMap = outputKfzw,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            }
             3 -> KnockOverlaySection(
                 toolLogs = toolLogs,
                 knockOverlay = knockOverlay,

@@ -129,8 +129,14 @@ class ProfileResolutionGuardTest {
                     // table named like the part before "(MAIN)", another map; the
                     // reference now stays unresolved and the tuner picks.
                     val isUnnamedGdiMain = profile.ecuPlatform == "MED17" &&
-                        (key == "KFZW" || key in (0..5).map { "KFZW_SWITCH[$it]" }) &&
-                        (xdfRel.endsWith("404H_normal.xdf") || xdfRel.endsWith("404L_normal.xdf")) &&
+                        (key == "KFZW" || key.startsWith("KFZW_SWITCH[")) &&
+                        (
+                            (!profile.name.contains("DNWA") &&
+                                (xdfRel.endsWith("404H_normal.xdf") || xdfRel.endsWith("404L_normal.xdf"))) ||
+                            (profile.name.contains("DNWA") &&
+                                (xdfRel.endsWith("404A_normal.xdf") || xdfRel.endsWith("404E_normal.xdf") ||
+                                    xdfRel.endsWith("404G_normal.xdf") || xdfRel.endsWith("404J_normal.xdf")))
+                        ) &&
                         new == null
                     val isIntendedChange = isMBoxKfzw || isUnnamedGdiMain ||
                         // Intended difference (Admiral ruling): a reference whose triple

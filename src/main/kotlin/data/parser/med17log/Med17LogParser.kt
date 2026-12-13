@@ -212,6 +212,10 @@ class Med17LogParser {
                             if (H.FUEL_PRESSURE_PORT_HEADER !in columnIndices && signalName == "pbkist_w") {
                                 columnIndices[H.FUEL_PRESSURE_PORT_HEADER] = i
                             }
+                            // Real DS1/MED17 VE factor alias (fupsrl_w alongside fupsrls_w)
+                            if (H.FUPSRLS_HEADER !in columnIndices && signalName == "fupsrl_w") {
+                                columnIndices[H.FUPSRLS_HEADER] = i
+                            }
 
                             // Special case: Time column is just "Time(s)" → signal = "s" but we want the column
                             if (raw.startsWith("Time(") || raw == "Time") {
@@ -369,6 +373,22 @@ class Med17LogParser {
         if (H.FUPSRLS_HEADER in columnIndices) {
             map[H.FUPSRLS_HEADER]!!.add(getDouble(record, H.FUPSRLS_HEADER) ?: Double.NaN)
         }
+        // Optional MED17 fueling / PFI / flex-fuel health channels (strictly NaN-aligned, never drops rows)
+        val diTime = getDouble(record, H.FUEL_INJECTOR_ON_TIME_HEADER)
+            ?: getDouble(record, H.FUEL_INJECTOR_ON_TIME_DIRECT_HEADER)
+            ?: getDouble(record, H.FUEL_INJECTOR_FIRST_PULSE_HEADER)
+        map[H.FUEL_INJECTOR_ON_TIME_HEADER]!!.add(diTime ?: Double.NaN)
+        val pfiSplit = getDouble(record, H.PFI_SPLIT_FACTOR_HEADER)
+            ?: getDouble(record, H.PFI_SPLIT_FACTOR_UNLIM_HEADER)
+        map[H.PFI_SPLIT_FACTOR_HEADER]!!.add(pfiSplit ?: Double.NaN)
+        val stft = getDouble(record, H.STFT_MIXED_COLUMN_HEADER)
+            ?: getDouble(record, H.STFT_COLUMN_HEADER)
+        map[H.STFT_MIXED_COLUMN_HEADER]!!.add(stft ?: Double.NaN)
+        map[H.REQUESTED_LAMBDA_HEADER]!!.add(getDouble(record, H.REQUESTED_LAMBDA_HEADER) ?: Double.NaN)
+        map[H.ETHANOL_CONTENT_HEADER]!!.add(getDouble(record, H.ETHANOL_CONTENT_HEADER) ?: Double.NaN)
+        map[H.MAP_SWITCH_HEADER]!!.add(getDouble(record, H.MAP_SWITCH_HEADER) ?: Double.NaN)
+        map[H.FUEL_PRESSURE_DIRECT_HEADER]!!.add(getDouble(record, H.FUEL_PRESSURE_DIRECT_HEADER) ?: Double.NaN)
+        map[H.FUEL_PRESSURE_PORT_HEADER]!!.add(getDouble(record, H.FUEL_PRESSURE_PORT_HEADER) ?: Double.NaN)
     }
 
     private fun parseFuelTrimRow(
@@ -473,6 +493,7 @@ class Med17LogParser {
         // the cell or the whole column is missing, so a log without it cannot shift another log's values.
         map[H.PBRINTS_HEADER]?.add(getDouble(record, H.PBRINTS_HEADER) ?: Double.NaN)
         map[H.INTAKE_TEMPERATURE_HEADER]?.add(getDouble(record, H.INTAKE_TEMPERATURE_HEADER) ?: Double.NaN)
+        map[H.RPM_COLUMN_HEADER]?.add(getDouble(record, H.RPM_COLUMN_HEADER) ?: Double.NaN)
     }
 
     private fun parsePfiSplitRow(
@@ -515,6 +536,49 @@ class Med17LogParser {
         if (H.BAROMETRIC_PRESSURE_HEADER in columnIndices) {
             map[H.BAROMETRIC_PRESSURE_HEADER]?.add(
                 getDouble(record, H.BAROMETRIC_PRESSURE_HEADER) ?: Double.NaN
+            )
+        }
+        if (H.THROTTLE_PLATE_ANGLE_HEADER in columnIndices) {
+            map[H.THROTTLE_PLATE_ANGLE_HEADER]?.add(
+                getDouble(record, H.THROTTLE_PLATE_ANGLE_HEADER) ?: Double.NaN
+            )
+        }
+        if (H.FUEL_CUT_HEADER in columnIndices) {
+            map[H.FUEL_CUT_HEADER]?.add(
+                getDouble(record, H.FUEL_CUT_HEADER) ?: Double.NaN
+            )
+        }
+        val hasDiTime = H.FUEL_INJECTOR_ON_TIME_HEADER in columnIndices ||
+            H.FUEL_INJECTOR_ON_TIME_DIRECT_HEADER in columnIndices ||
+            H.FUEL_INJECTOR_FIRST_PULSE_HEADER in columnIndices
+        if (hasDiTime) {
+            val diTime = getDouble(record, H.FUEL_INJECTOR_ON_TIME_HEADER)
+                ?: getDouble(record, H.FUEL_INJECTOR_ON_TIME_DIRECT_HEADER)
+                ?: getDouble(record, H.FUEL_INJECTOR_FIRST_PULSE_HEADER)
+                ?: Double.NaN
+            map[H.FUEL_INJECTOR_ON_TIME_HEADER]?.add(diTime)
+        }
+        val hasPfiTime = H.PFI_INJECTION_TIME_HEADER in columnIndices ||
+            H.FUEL_INJECTOR_ON_TIME_PORT_HEADER in columnIndices
+        if (hasPfiTime) {
+            val pfiTime = getDouble(record, H.PFI_INJECTION_TIME_HEADER)
+                ?: getDouble(record, H.FUEL_INJECTOR_ON_TIME_PORT_HEADER)
+                ?: Double.NaN
+            map[H.PFI_INJECTION_TIME_HEADER]?.add(pfiTime)
+        }
+        if (H.ETHANOL_CONTENT_HEADER in columnIndices) {
+            map[H.ETHANOL_CONTENT_HEADER]?.add(
+                getDouble(record, H.ETHANOL_CONTENT_HEADER) ?: Double.NaN
+            )
+        }
+        if (H.MAP_SWITCH_HEADER in columnIndices) {
+            map[H.MAP_SWITCH_HEADER]?.add(
+                getDouble(record, H.MAP_SWITCH_HEADER) ?: Double.NaN
+            )
+        }
+        if (H.REQUESTED_LAMBDA_HEADER in columnIndices) {
+            map[H.REQUESTED_LAMBDA_HEADER]?.add(
+                getDouble(record, H.REQUESTED_LAMBDA_HEADER) ?: Double.NaN
             )
         }
     }
@@ -695,6 +759,14 @@ class Med17LogParser {
                 map[H.REQUESTED_LOAD_HEADER] = mutableListOf()
                 map[H.ENGINE_LOAD_HEADER] = mutableListOf()
                 map[H.FUPSRLS_HEADER] = mutableListOf()
+                map[H.FUEL_INJECTOR_ON_TIME_HEADER] = mutableListOf()
+                map[H.PFI_SPLIT_FACTOR_HEADER] = mutableListOf()
+                map[H.STFT_MIXED_COLUMN_HEADER] = mutableListOf()
+                map[H.REQUESTED_LAMBDA_HEADER] = mutableListOf()
+                map[H.ETHANOL_CONTENT_HEADER] = mutableListOf()
+                map[H.MAP_SWITCH_HEADER] = mutableListOf()
+                map[H.FUEL_PRESSURE_DIRECT_HEADER] = mutableListOf()
+                map[H.FUEL_PRESSURE_PORT_HEADER] = mutableListOf()
             }
             LogType.FUEL_TRIM -> {
                 map[H.TIME_STAMP_COLUMN_HEADER] = mutableListOf()
@@ -723,6 +795,13 @@ class Med17LogParser {
                 map[H.FUEL_PRESSURE_PORT_HEADER] = mutableListOf()
                 map[H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] = mutableListOf()
                 map[H.BAROMETRIC_PRESSURE_HEADER] = mutableListOf()
+                map[H.THROTTLE_PLATE_ANGLE_HEADER] = mutableListOf()
+                map[H.FUEL_CUT_HEADER] = mutableListOf()
+                map[H.FUEL_INJECTOR_ON_TIME_HEADER] = mutableListOf()
+                map[H.PFI_INJECTION_TIME_HEADER] = mutableListOf()
+                map[H.ETHANOL_CONTENT_HEADER] = mutableListOf()
+                map[H.MAP_SWITCH_HEADER] = mutableListOf()
+                map[H.REQUESTED_LAMBDA_HEADER] = mutableListOf()
             }
             LogType.PLSOL -> {
                 map[H.TIME_STAMP_COLUMN_HEADER] = mutableListOf()
@@ -733,6 +812,7 @@ class Med17LogParser {
                 map[H.FUPSRLS_HEADER] = mutableListOf()
                 map[H.PBRINTS_HEADER] = mutableListOf()
                 map[H.INTAKE_TEMPERATURE_HEADER] = mutableListOf()
+                map[H.RPM_COLUMN_HEADER] = mutableListOf()
             }
         }
 

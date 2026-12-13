@@ -194,6 +194,7 @@ private fun InjectorScalingTab() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        val krkteLabel = if (isMed17 || isMed9) "KRKATE" else "KRKTE"
         // --- Header ---
         Surface(
             shape = MaterialTheme.shapes.medium,
@@ -204,7 +205,7 @@ private fun InjectorScalingTab() {
                 Text("Injector Scaling Calculator", style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "Compute KRKTE scale factor and TVUB dead time table when swapping " +
+                    "Compute $krkteLabel scale factor and TVUB dead time table when swapping " +
                         "injectors. " + when {
                             isMed17 -> "In MED17, injection time for port injectors is computed as:"
                             isMed9 -> "In MED9, injection time for direct injectors is computed as:"
@@ -216,7 +217,7 @@ private fun InjectorScalingTab() {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     when {
-                        isMed17 -> "te_pfi = rk_w × KRKTE_PFI × portShare + TVUB_PFI(ubat)"
+                        isMed17 -> "te_pfi = rk_w × KRKATE_PFI × portShare + TVUB_PFI(ubat)"
                         isMed9 -> "te = rk_w × KRKATE + TVUB(ubat)"
                         else -> "te = rk_w × KRKTE + TVUB(ubat)"
                     },
@@ -225,12 +226,12 @@ private fun InjectorScalingTab() {
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "KRKTE is a scalar constant [ms/%]. When changing injectors:",
+                    "$krkteLabel is a scalar constant [ms/%]. When changing injectors:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "Q_eff = Q_rated × √(P_operating / P_rated)   ⇒   KRKTE_new = KRKTE_old × (Q_eff_old / Q_eff_new)",
+                    "Q_eff = Q_rated × √(P_operating / P_rated)   ⇒   ${krkteLabel}_new = ${krkteLabel}_old × (Q_eff_old / Q_eff_new)",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace
                 )
@@ -270,7 +271,7 @@ private fun InjectorScalingTab() {
                     ParameterField(
                         value = oldOperatingPressure,
                         onValueChange = { oldOperatingPressure = it },
-                        label = "Operating Rail (bar)",
+                        label = "Operating Rail (bar, gauge)",
                         tooltip = "Actual operating fuel rail pressure (bar gauge) for the stock setup. Leave blank if running at the rated pressure (e.g. 4.0 bar FPR with 3.0 bar rated injectors).",
                         placeholder = { Text(oldPressure.ifBlank { "3.0" }) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -306,7 +307,7 @@ private fun InjectorScalingTab() {
                         value = newFlowRate,
                         onValueChange = { newFlowRate = it },
                         label = "Flow Rate (cc/min)",
-                        tooltip = "Static flow rate of the new/upgraded injectors at their rated pressure. Used to compute the KRKTE scaling ratio.",
+                        tooltip = "Static flow rate of the new/upgraded injectors at their rated pressure. Used to compute the $krkteLabel scaling ratio.",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)
                     )
@@ -321,7 +322,7 @@ private fun InjectorScalingTab() {
                     ParameterField(
                         value = newOperatingPressure,
                         onValueChange = { newOperatingPressure = it },
-                        label = "Operating Rail (bar)",
+                        label = "Operating Rail (bar, gauge)",
                         tooltip = "Actual operating fuel rail pressure (bar gauge) for the new setup (e.g. 4.0 bar FPR on ME7 2.7T). Leave blank if equal to rated pressure.",
                         placeholder = { Text(newPressure.ifBlank { "3.0" }) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -438,7 +439,7 @@ private fun InjectorScalingTab() {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("KRKTE Scaling Result", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("$krkteLabel Scaling Result", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
                     Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                         StatColumn("Scale Factor", "%.4f".format(java.util.Locale.ROOT, result.scaleFactor), large = true)
@@ -448,14 +449,14 @@ private fun InjectorScalingTab() {
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                    Text("Apply to KRKTE:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("Apply to $krkteLabel:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        "KRKTE_new = KRKTE_old × %.4f".format(java.util.Locale.ROOT, result.scaleFactor),
+                        "${krkteLabel}_new = ${krkteLabel}_old × %.4f".format(java.util.Locale.ROOT, result.scaleFactor),
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
-                        "Or use the KRKTE tab to compute the absolute value from first principles.",
+                        "Or use the $krkteLabel tab to compute the absolute value from first principles.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -713,8 +714,8 @@ private fun InjectorScalingTab() {
                     "1. Enter stock injector flow rate (cc/min at rated pressure)\n" +
                         "2. Enter new injector flow rate, fuel pressure, and dead time\n" +
                         "3. Optionally provide TVUB voltage table from the injector data sheet\n" +
-                        "4. Click Calculate to get the KRKTE scale factor and TVUB table\n" +
-                        "5. Update KRKTE in your BIN (or use the KRKTE tab for absolute calculation)\n" +
+                        "4. Click Calculate to get the $krkteLabel scale factor and TVUB table\n" +
+                        "5. Update $krkteLabel in your BIN (or use the $krkteLabel tab for absolute calculation)\n" +
                         "6. Update TVUB values in your BIN\n" +
                         if (isMed17) {
                             "7. Reset ECU fuel trims/adaptations after flashing, then verify STFT/LTFT and wideband lambda"
@@ -731,7 +732,7 @@ private fun InjectorScalingTab() {
                     when {
                         isMed17 ->
                             "• Changing injectors affects fueling, not air measurement\n" +
-                                "• MED17 has separate KRKTE_PFI and KRKTE_GDI scalars — use the Dual Injection tab for separate bank scaling\n" +
+                                "• MED17 has separate KRKATE_PFI and KRKATE_GDI scalars — use the Dual Injection tab for separate bank scaling\n" +
                                 "• TVUB_PFI is the port injector dead time table\n" +
                                 "• Always reset ECU adaptations after an injector change"
                         isMed9 ->
@@ -767,10 +768,10 @@ private fun InjectorScalingTab() {
                     when {
                         isMed17 ->
                             "MED17 (dual fuel) computes injection time per injector bank:\n" +
-                                "• te_pfi = rk_w × KRKTE_PFI × portShare + TVUB_PFI(ubat)\n" +
-                                "• te_gdi = rk_w × KRKTE_GDI × (1 − portShare)\n" +
-                                "• KRKTE_PFI — port injector constant [ms/%] (XDF: 'Conversion relative Fuel mass rk → te for PFI')\n" +
-                                "• KRKTE_GDI — direct injector constant [ms/%] (XDF: 'Conversion relative Fuel mass rk → te')"
+                                "• te_pfi = rk_w × KRKATE_PFI × portShare + TVUB_PFI(ubat)\n" +
+                                "• te_gdi = rk_w × KRKATE_GDI × (1 − portShare)\n" +
+                                "• KRKATE_PFI — port injector constant [ms/%] (XDF: 'Conversion relative Fuel mass rk → te for PFI')\n" +
+                                "• KRKATE_GDI — direct injector constant [ms/%] (XDF: 'Conversion relative Fuel mass rk → te')"
                         isMed9 ->
                             "MED9 (direct injection only) computes injection time as: te = rk_w × KRKATE + TVUB(ubat)\n" +
                                 "• KRKATE — scalar injector constant [ms/%] (Umrechnung relative Kraftstoffmasse rk in effektive Einspritzzeit te)\n" +
@@ -1034,7 +1035,11 @@ private fun parseFuelingOptionalNonNegativeDouble(raw: String, label: String): D
 private fun parsePairData(input: String): Map<Double, Double> {
     if (input.isBlank()) return emptyMap()
     val result = linkedMapOf<Double, Double>()
-    val entries = if (';' in input || '\n' in input) input.split(';', '\n') else input.split(",")
+    val entries = when {
+        ';' in input || '\n' in input -> input.split(';', '\n')
+        input.count { it == ':' } <= 1 -> listOf(input)
+        else -> input.split(Regex(""",(?=\s*\d+(?:[.,]\d+)?\s*:)"""))
+    }
     for (rawPair in entries) {
         val pair = rawPair.trim()
         if (pair.isEmpty()) continue

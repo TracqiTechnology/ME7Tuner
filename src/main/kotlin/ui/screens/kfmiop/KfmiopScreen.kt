@@ -14,21 +14,29 @@ import androidx.compose.ui.platform.testTag
 import data.parser.xdf.SharedAxisQuery
 import androidx.compose.ui.unit.dp
 import data.parser.bin.BinParser
+import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
 import data.preferences.MapPreference
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kfmiop.KfmiopPreferences
+import data.preferences.plsol.PlsolPreferences
 import data.preferences.SharedAxisPreferences
 import data.profile.ProfileManager
 import data.writer.BinWriter
 import domain.math.AxisRescaler
 import domain.math.map.Map3d
 import domain.model.kfmiop.Kfmiop
+import domain.model.plsol.Plsol
 import domain.model.rlsol.Rlsol
 import data.model.EcuPlatform
 import data.preferences.platform.EcuPlatformPreference
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+import ui.screens.logs.LogTool
+import ui.screens.logs.rememberToolLogs
 import ui.components.rememberTableDefinitions
 import ui.components.ChartSeries
 import ui.components.LineChart
@@ -150,7 +158,7 @@ fun KfmiopScreen() {
         } else null
     }
 
-    // --- 2D mode state (ME7 / non-DS1) ---
+    // --- 2D mode state (ME7 / MED17 2D) ---
     val profileVersion by ProfileManager.profileVersion.collectAsState()
     var desiredMaxMapPressure by remember(profileVersion) {
         mutableStateOf(KfmiopPreferences.maxMapPressure.toString())
@@ -158,16 +166,94 @@ fun KfmiopScreen() {
     var desiredMaxBoostPressure by remember(profileVersion) {
         mutableStateOf(KfmiopPreferences.maxBoostPressure.toString())
     }
+    // MED17 opt-in native PLSOL (fupsrls_w / pbrints_w) pressure model + logged WOT envelope overlay
+    var useMed17PlsolModel by remember(profileVersion) { mutableStateOf(false) }
+    var med17Fupsrls by remember(profileVersion) {
+        mutableStateOf(PlsolPreferences.kfurl.takeIf { it.isFinite() && it > 0.0 } ?: 0.1037)
+    }
+    var med17Pbrints by remember(profileVersion) {
+        mutableStateOf(PlsolPreferences.pbrints.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0)
+    }
+    var showChartGuide by remember { mutableStateOf(false) }
+    val med17ToolLogs = if (platform == EcuPlatform.MED17) rememberToolLogs(LogTool.PLSOL) else null
+    var loggedEnvelope by remember { mutableStateOf<Kfmiop.LoggedEnvelopeSummary?>(null) }
+    LaunchedEffect(platform, med17ToolLogs?.signature, normalizedKfmiop) {
+        if (platform != EcuPlatform.MED17) {
+            loggedEnvelope = null
+            return@LaunchedEffect
+        }
+        val files = med17ToolLogs?.files.orEmpty()
+        if (files.isEmpty()) {
+            loggedEnvelope = null
+            return@LaunchedEffect
+        }
+        loggedEnvelope = withContext(Dispatchers.IO) {
+            runCatching {
+                val parser = Med17LogParser()
+                val parsed = parser.parseLogFiles(Med17LogParser.LogType.PLSOL, files) { _, _ -> }
+                Kfmiop.summarizeMed17LogEnvelope(parsed, normalizedKfmiop)
+            }.getOrNull()
+        }
+    }
+    val pressureToLoadFn: (Double) -> Double = remember(platform, useMed17PlsolModel, med17Fupsrls, med17Pbrints) {
+        if (platform == EcuPlatform.MED17 && useMed17PlsolModel) {
+            { p -> (p - med17Pbrints) * med17Fupsrls }
+        } else {
+            { p -> Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, p, 0.0, 96.0, 0.106, p) }
+        }
+    }
+    val loadToPressureFn: (Double) -> Double = remember(platform, useMed17PlsolModel, med17Fupsrls, med17Pbrints) {
+        if (platform == EcuPlatform.MED17 && useMed17PlsolModel) {
+            { load -> Plsol.psrs(load, med17Fupsrls, med17Pbrints) }
+        } else {
+            Kfmiop::loadToPressure
+        }
+    }
 
-    val targetPressuresRefusal: String? = remember(desiredMaxMapPressure, desiredMaxBoostPressure, normalizedKfmiop, isScalar) {
+    // MED17 MDNORM torque normalization scalar (Nm) — raising MDNORM scales KFMIOP Z down cleanly
+    // so high-boost targets (e.g. 5200 mbar on 3500 MAP) stay below the 16-bit 99.998% ceiling.
+    val mdnormPair = remember(mapList, platform, isScalar) {
+        if (platform == EcuPlatform.MED17 && !isScalar) Kfmiop.findMdnormMap(mapList) else null
+    }
+    val currentMdnormNm = mdnormPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
+    val mdnormEncodableRange = remember(mdnormPair) {
+        mdnormPair?.first?.zAxis?.let { z -> runCatching { BinWriter.encodableRange(z) }.getOrNull() }
+    }
+    var targetMdnormText by remember(currentMdnormNm) {
+        mutableStateOf(
+            currentMdnormNm?.let {
+                if (it % 1.0 == 0.0) it.toLong().toString() else "%.1f".format(java.util.Locale.ROOT, it)
+            } ?: ""
+        )
+    }
+    val mdnormTargetRefusal: String? = remember(mdnormPair, currentMdnormNm, targetMdnormText, mdnormEncodableRange) {
+        if (mdnormPair == null || currentMdnormNm == null || targetMdnormText.isBlank()) return@remember null
+        val v = targetMdnormText.parseDecimalOrNull()
+        val maxNm = mdnormEncodableRange?.endInclusive ?: 2550.0
+        when {
+            v == null || !v.isFinite() || v <= 0.0 -> "Target MDNORM must be a finite positive torque (Nm)."
+            v > maxNm + 1e-6 -> "Target MDNORM (${"%.0f".format(java.util.Locale.ROOT, v)} Nm) exceeds maximum encodable ${"%.0f".format(java.util.Locale.ROOT, maxNm)} Nm."
+            else -> null
+        }
+    }
+    val targetMdnormNm: Double? = remember(mdnormPair, currentMdnormNm, targetMdnormText, mdnormTargetRefusal) {
+        if (mdnormPair == null || currentMdnormNm == null || mdnormTargetRefusal != null) null
+        else targetMdnormText.parseDecimalOrNull() ?: currentMdnormNm
+    }
+    val mdnormChanged = currentMdnormNm != null && targetMdnormNm != null && kotlin.math.abs(targetMdnormNm - currentMdnormNm) > 0.5
+    val mdnormScale = if (mdnormChanged && targetMdnormNm > 0.0) {
+        currentMdnormNm / targetMdnormNm
+    } else 1.0
+
+    val targetPressuresRefusal: String? = remember(desiredMaxMapPressure, desiredMaxBoostPressure, normalizedKfmiop, isScalar, pressureToLoadFn) {
         if (isScalar) return@remember null
         val mapVal = desiredMaxMapPressure.parseDecimalOrNull()
         val boostVal = desiredMaxBoostPressure.parseDecimalOrNull()
         val mapLoad = if (mapVal != null && mapVal.isFinite() && mapVal > 0.0) {
-            Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, mapVal, 0.0, 96.0, 0.106, mapVal)
+            pressureToLoadFn(mapVal)
         } else Double.NaN
         val boostLoad = if (boostVal != null && boostVal.isFinite() && boostVal > 0.0) {
-            Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, boostVal, 0.0, 96.0, 0.106, boostVal)
+            pressureToLoadFn(boostVal)
         } else Double.NaN
         val axisStart = normalizedKfmiop?.xAxis?.takeIf { it.size >= 2 && it.last() > it.first() }?.firstOrNull()
         when {
@@ -185,16 +271,30 @@ fun KfmiopScreen() {
         }
     }
 
-    val kfmiopResult = remember(normalizedKfmiop, desiredMaxMapPressure, desiredMaxBoostPressure, targetPressuresRefusal, isScalar) {
+    val kfmiopResult = remember(
+        normalizedKfmiop, desiredMaxMapPressure, desiredMaxBoostPressure, targetPressuresRefusal,
+        isScalar, mdnormScale, pressureToLoadFn, loadToPressureFn
+    ) {
         if (!isScalar && normalizedKfmiop != null && targetPressuresRefusal == null) {
             val maxMapPressureVal = desiredMaxMapPressure.parseDecimalOrNull()!!
             val maxBoostPressureVal = desiredMaxBoostPressure.parseDecimalOrNull()!!
 
-            // Must stay the inverse of Kfmiop.loadToPressure (same pu and ps conditions)
-            val maxMapSensorLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, maxMapPressureVal, 0.0, 96.0, 0.106, maxMapPressureVal)
-            val maxBoostPressureLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, maxBoostPressureVal, 0.0, 96.0, 0.106, maxBoostPressureVal)
-            Kfmiop.calculateKfmiop(normalizedKfmiop, maxMapSensorLoad, maxBoostPressureLoad)
+            val maxMapSensorLoad = pressureToLoadFn(maxMapPressureVal)
+            val maxBoostPressureLoad = pressureToLoadFn(maxBoostPressureVal)
+            Kfmiop.calculateKfmiop(
+                baseKfmiop = normalizedKfmiop,
+                maxMapSensorLoad = maxMapSensorLoad,
+                maxBoostPressureLoad = maxBoostPressureLoad,
+                mdnormScale = mdnormScale,
+                loadToPressureFn = loadToPressureFn
+            )
         } else null
+    }
+    // Unscaled peak torque (at mdnormScale = 1.0) so we can suggest a recommended MDNORM whenever cells overflow
+    val rawPeakTorquePct = remember(kfmiopResult, mdnormScale) {
+        val z = kfmiopResult?.outputKfmiop?.zAxis ?: return@remember 0.0
+        val scaledPeak = z.maxOfOrNull { row -> row.filter { it.isFinite() }.maxOrNull() ?: 0.0 } ?: 0.0
+        if (mdnormScale > 0.0) scaledPeak / mdnormScale else scaledPeak
     }
 
     // Editable Y-axis (RPM breakpoints) for output KFMIOP
@@ -220,6 +320,20 @@ fun KfmiopScreen() {
     }
 
     val finalOutputKfmiop = yAxisRescaleResult?.rescaledMap ?: kfmiopResult?.outputKfmiop
+
+    // Rescale outputBoost onto editedYAxis too so the Boost table and Boost Comparison chart
+    // reflect edited RPM breakpoints (e.g. 7000 -> 9000 RPM) just like the Torque table.
+    val finalOutputBoost = remember(kfmiopResult, editedYAxis, isScalar) {
+        if (isScalar) return@remember null
+        val boost = kfmiopResult?.outputBoost ?: return@remember null
+        val hasYAxisEdit = editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()
+        if (!hasYAxisEdit) return@remember boost
+        try {
+            AxisRescaler.rescaleMap(boost, newYAxis = editedYAxis[0]).rescaledMap
+        } catch (_: IllegalArgumentException) {
+            boost
+        }
+    }
 
     // Torque is stored as an integer, 99.998 % at most on 404E. A calculated
     // cell more than one 16-bit count above that means the target does not fit
@@ -311,11 +425,11 @@ fun KfmiopScreen() {
     // Collect Y-axis edits from KFMIRL for sync
     val kfmirlSyncYAxis by SharedAxisPreferences.kfmirlEditedYAxis.collectAsState(initial = null)
 
-    // Boost comparison chart data — peak boost per RPM
-    val boostChartData = remember(kfmiopResult) {
+    // Boost comparison chart data — peak boost per RPM (uses finalOutputBoost so edited RPMs appear)
+    val boostChartData = remember(kfmiopResult, finalOutputBoost) {
         val result = kfmiopResult ?: return@remember Pair(emptyList<Pair<Double, Double>>(), emptyList<Pair<Double, Double>>())
         val inputBoost = result.inputBoost
-        val outputBoost = result.outputBoost
+        val outputBoost = finalOutputBoost ?: result.outputBoost
 
         val currentPeaks = inputBoost.yAxis.mapIndexedNotNull { i, rpm ->
             if (i < inputBoost.zAxis.size) {
@@ -334,7 +448,7 @@ fun KfmiopScreen() {
 
     // Write prerequisites — scalar mode uses scalarOutputMap, 2D uses kfmiopResult
     val kfmiopMapConfigured = kfmiopPair != null
-    val writeRefusal = scalarTargetRefusal ?: targetPressuresRefusal ?: torqueRefusal
+    val writeRefusal = scalarTargetRefusal ?: targetPressuresRefusal ?: mdnormTargetRefusal ?: torqueRefusal
     val canWrite = binLoaded && kfmiopMapConfigured && writeRefusal == null && (
         if (isScalar) scalarOutputMap != null
         else finalOutputKfmiop != null
@@ -366,11 +480,20 @@ fun KfmiopScreen() {
     }
 
     if (showWriteConfirmation) {
-        val writeDialogTitle = writeTarget.writeQuestion(if (isScalar) "Max Load Ceiling" else mapLabel)
-        val writeDialogText = if (isScalar) {
-            "Are you sure you want to write the max load ceiling to the binary?"
-        } else {
-            "Are you sure you want to write $mapLabel to the binary?"
+        val writeDialogTitle = writeTarget.writeQuestion(
+            when {
+                isScalar -> "Max Load Ceiling"
+                mdnormChanged -> "$mapLabel + MDNORM"
+                else -> mapLabel
+            }
+        )
+        val writeDialogText = when {
+            isScalar -> "Are you sure you want to write the max load ceiling to the binary?"
+            mdnormChanged ->
+                "Are you sure you want to write $mapLabel and update MDNORM from " +
+                    "${"%.0f".format(java.util.Locale.ROOT, currentMdnormNm)} Nm to " +
+                    "${"%.0f".format(java.util.Locale.ROOT, targetMdnormNm)} Nm atomically to the binary?"
+            else -> "Are you sure you want to write $mapLabel to the binary?"
         }
         val outputMap = if (isScalar) scalarOutputMap else writableKfmiop
         val tableDef = kfmiopPair?.first
@@ -388,8 +511,11 @@ fun KfmiopScreen() {
         val confirmBatch: (() -> List<Pair<TableDefinition, Map3d>>)? =
             if (writeMap != null && tableDef != null) {
                 {
-                    val batch = SharedAxisBatch.build(tableDef to writeMap, sharedAxisSiblingPairs(sharedAxisImpacts))
-                    refuseUnreliableKpResample(batch, listOf(tableDef))
+                    val baseBatch = SharedAxisBatch.build(tableDef to writeMap, sharedAxisSiblingPairs(sharedAxisImpacts))
+                    val checked = refuseUnreliableKpResample(baseBatch, listOf(tableDef))
+                    if (mdnormChanged) {
+                        checked + (mdnormPair!!.first to Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(targetMdnormNm))))
+                    } else checked
                 }
             } else null
         val listedMapsResampled = remember(sharedAxisImpacts, writeMap, tableDef) {
@@ -513,11 +639,9 @@ fun KfmiopScreen() {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "DS1 Note: DS1 reduces $mapLabel/KFLMIRL to scalar values and bypasses " +
-                                    "the native torque model. Load values are maxed out; only boost pressure " +
-                                    "acts as the torque regulator. Use this as a simple inverse calculator " +
-                                    "if adjusting the maximum load ceiling.",
-                                modifier = Modifier.padding(12.dp),
+                                "DS1 Note (2D Torque Structure): $mapLabel Z values are normalised to MDNORM (Nm). " +
+                                    "Raise MDNORM below when extending load past 400%+ to avoid exceeding 99.998%.",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
@@ -556,6 +680,168 @@ fun KfmiopScreen() {
                             },
                             hack5120 = hack5120
                         )
+                        if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                tonalElevation = 1.dp,
+                                modifier = Modifier.fillMaxWidth().testTag("kfmiop-mdnorm-card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (mdnormPair != null && currentMdnormNm != null) {
+                                        val maxMdnormNm = mdnormEncodableRange?.endInclusive ?: 2550.0
+                                        val recommendedNm = Kfmiop.recommendMdnorm(
+                                            currentMdnormNm = currentMdnormNm,
+                                            rawPeakTorquePct = rawPeakTorquePct,
+                                            maxEncodableNm = maxMdnormNm
+                                        )
+                                        val needsHigherMdnorm = zEncoding != null && rawPeakTorquePct > zEncoding.max + TORQUE_COUNT_PERCENT
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    "MDNORM Torque Normalization (${mdnormPair.first.tableName})",
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                                Text(
+                                                    "Current BIN: ${"%.0f".format(java.util.Locale.ROOT, currentMdnormNm)} Nm" +
+                                                        if (mdnormChanged) {
+                                                            " → Target: ${"%.0f".format(java.util.Locale.ROOT, targetMdnormNm)} Nm " +
+                                                                "(KFMIOP Z × ${"%.3f".format(java.util.Locale.ROOT, mdnormScale)}, written atomically)"
+                                                        } else {
+                                                            " · Unchanged (scale 1.000)"
+                                                        },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.testTag("kfmiop-mdnorm-status")
+                                                )
+                                            }
+                                            OutlinedTextField(
+                                                value = targetMdnormText,
+                                                onValueChange = {
+                                                    writtenCalculatedMap = null
+                                                    targetMdnormText = it
+                                                },
+                                                label = { Text("Target MDNORM (Nm)") },
+                                                singleLine = true,
+                                                modifier = Modifier.width(175.dp).testTag("kfmiop-target-mdnorm")
+                                            )
+                                            if (needsHigherMdnorm && recommendedNm > currentMdnormNm + 0.5) {
+                                                Button(
+                                                    onClick = {
+                                                        writtenCalculatedMap = null
+                                                        targetMdnormText = recommendedNm.toLong().toString()
+                                                    },
+                                                    modifier = Modifier.testTag("kfmiop-mdnorm-autofit")
+                                                ) {
+                                                    Text("Auto-fit (${recommendedNm.toLong()} Nm)")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "Pressure model:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        FilterChip(
+                                            selected = !useMed17PlsolModel,
+                                            onClick = { writtenCalculatedMap = null; useMed17PlsolModel = false },
+                                            label = { Text("Standard (KFURL 0.106)") },
+                                            modifier = Modifier.testTag("kfmiop-model-standard")
+                                        )
+                                        FilterChip(
+                                            selected = useMed17PlsolModel,
+                                            onClick = { writtenCalculatedMap = null; useMed17PlsolModel = true },
+                                            label = {
+                                                Text(
+                                                    "MED17 PLSOL (fupsrls=%.4f, pbrints=%.0f)".format(
+                                                        java.util.Locale.ROOT, med17Fupsrls, med17Pbrints
+                                                    )
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("kfmiop-med17-plsol-toggle")
+                                        )
+                                        FilterChip(
+                                            selected = showChartGuide,
+                                            onClick = { showChartGuide = !showChartGuide },
+                                            label = { Text(if (showChartGuide) "Hide Chart Guide" else "Chart Guide") },
+                                            modifier = Modifier.testTag("kfmiop-chart-guide-toggle")
+                                        )
+                                    }
+                                    loggedEnvelope?.let { env ->
+                                        val ceilingNote = buildString {
+                                            if (env.exceedsCurrentLoadCeiling) append(" · EXCEEDS BIN LOAD CEILING")
+                                            if (env.exceedsCurrentRpmCeiling) append(" · EXCEEDS BIN RPM CEILING")
+                                        }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                String.format(
+                                                    java.util.Locale.ROOT,
+                                                    "Logged WOT (%d pts): peak %.1f%% load · %.0f mbar abs · %.0f RPM%s",
+                                                    env.wotSampleCount, env.peakLoadPercent, env.peakBoostMbarAbs, env.peakRpm, ceilingNote
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (env.exceedsCurrentLoadCeiling || env.exceedsCurrentRpmCeiling) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.weight(1f).testTag("kfmiop-log-envelope-summary")
+                                            )
+                                            if (env.meanFupsrls != null) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        writtenCalculatedMap = null
+                                                        med17Fupsrls = env.meanFupsrls
+                                                        PlsolPreferences.kfurl = env.meanFupsrls
+                                                        env.meanPbrintsMbar?.let {
+                                                            med17Pbrints = it
+                                                            PlsolPreferences.pbrints = it
+                                                        }
+                                                        useMed17PlsolModel = true
+                                                    },
+                                                    modifier = Modifier.testTag("kfmiop-apply-log-plsol")
+                                                ) {
+                                                    Text("Use Log fupsrls (%.4f)".format(java.util.Locale.ROOT, env.meanFupsrls))
+                                                }
+                                            }
+                                            if (env.exceedsCurrentLoadCeiling && env.peakBoostMbarAbs > 1500.0) {
+                                                val suggestedBoostMbar = (ceil((env.peakBoostMbarAbs * 1.05) / 100.0) * 100.0).toInt()
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        writtenCalculatedMap = null
+                                                        desiredMaxBoostPressure = suggestedBoostMbar.toString()
+                                                        KfmiopPreferences.maxBoostPressure = suggestedBoostMbar.toDouble()
+                                                    },
+                                                    modifier = Modifier.testTag("kfmiop-fit-log-boost")
+                                                ) {
+                                                    Text("Fit Boost ($suggestedBoostMbar mbar)")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    AnimatedVisibility(visible = showChartGuide) {
+                                        Text(
+                                            "How to read these tabs: Torque shows % of MDNORM vs Load% × RPM — keep peak cells ≤99.99% (raise MDNORM if higher targets clip at 16-bit max). " +
+                                                "Boost & Boost Comparison convert each torque cell to equivalent boost pressure (switch PSI / mbar abs) so you can verify your target boost envelope matches your MAP sensor and logs before syncing to KFLMIRL.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.testTag("kfmiop-chart-guide-body")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (kfmizufilAudit != null && kfmizufilPair != null && (kfmizufilAudit.exceededCellCount > 0 || kfmizufilWriteStatus != BinWriteStatus.Idle)) {
                             Surface(
                                 color = if (kfmizufilAudit.exceededCellCount > 0)
@@ -612,6 +898,7 @@ fun KfmiopScreen() {
                         inputKfmiop = normalizedKfmiop,
                         kfmiopResult = kfmiopResult,
                         finalOutputKfmiop = finalOutputKfmiop,
+                        finalOutputBoost = finalOutputBoost,
                         currentPeakBoost = boostChartData.first,
                         targetPeakBoost = boostChartData.second
                     )
@@ -1095,6 +1382,7 @@ private fun ComparisonArea(
     inputKfmiop: Map3d?,
     kfmiopResult: Kfmiop?,
     finalOutputKfmiop: Map3d?,
+    finalOutputBoost: Map3d?,
     currentPeakBoost: List<Pair<Double, Double>>,
     targetPeakBoost: List<Pair<Double, Double>>
 ) {
@@ -1138,7 +1426,7 @@ private fun ComparisonArea(
                     inputLabel = "Boost (Current) — ${boostUnit.label}",
                     inputMap = kfmiopResult?.inputBoost?.let { boostUnit.convertMap(it) },
                     outputLabel = "Boost (Rescaled) — ${boostUnit.label}",
-                    outputMap = kfmiopResult?.outputBoost?.let { boostUnit.convertMap(it) },
+                    outputMap = (finalOutputBoost ?: kfmiopResult?.outputBoost)?.let { boostUnit.convertMap(it) },
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 )
             }

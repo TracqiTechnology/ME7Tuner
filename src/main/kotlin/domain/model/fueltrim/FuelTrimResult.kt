@@ -151,8 +151,8 @@ data class FuelTrimSettings(
             "Trim threshold must be finite and non-negative"
         }
         require(minimumSamples >= 1) { "Minimum samples must be at least 1" }
-        require(outlierTolerancePercent.isFinite() && outlierTolerancePercent >= 0.0) {
-            "Outlier tolerance must be finite and non-negative"
+        require(outlierTolerancePercent.isFinite() && outlierTolerancePercent > 0.0) {
+            "Outlier tolerance must be finite and greater than 0"
         }
         require(maximumRpmChangePerSecond.isFinite() && maximumRpmChangePerSecond >= 0.0) {
             "Maximum RPM change per second must be finite and non-negative"
@@ -174,7 +174,7 @@ data class FuelTrimSettings(
  * @param totalSamplesProcessed Total log rows examined (before filtering)
  * @param samplesFilteredOut Rows rejected by closed-loop / lambda filters
  * @param binsWithData Bins that received at least one post-filter sample
- * @param binsRejected Bins rejected (high std_dev or insufficient samples)
+ * @param binsRejected Bins rejected (insufficient effective samples)
  * @param warnings Diagnostic messages
  */
 data class FuelTrimDiagnosticResult(

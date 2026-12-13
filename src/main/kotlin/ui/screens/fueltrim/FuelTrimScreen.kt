@@ -739,6 +739,43 @@ fun FuelTrimScreen() {
                         Text(if (showFilterSettings) "Hide Settings" else "Analysis Settings")
                     }
                 }
+                val wotExcludedCount = diagnosticResult?.filterStats
+                    ?.filter { it.label.contains("full-load", ignoreCase = true) || it.label.contains("lambda", ignoreCase = true) }
+                    ?.sumOf { it.samplesRemoved } ?: 0
+                if (!fuelTrimSettings.includeWotWideband && wotExcludedCount > 0 && loadedLogData != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().testTag("fuel-trim-wot-excluded-banner")
+                    ) {
+                        Text(
+                            "$wotExcludedCount enriched / WOT sample(s) excluded (stoich closed-loop mode).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            modifier = Modifier.testTag("fuel-trim-enable-wot-quick"),
+                            onClick = {
+                                val updated = fuelTrimSettings.copy(includeWotWideband = true)
+                                fuelTrimSettings = updated
+                                FuelTrimPreferences.save(updated)
+                                loadedLogData?.let { data ->
+                                    val diagResult = analyzeLoadedData(data, updated)
+                                    diagnosticResult = diagResult
+                                    trimResult = diagResult.toFuelTrimResult()
+                                    keptCells = emptySet()
+                                    selectedCell = null
+                                    analysisVersion++
+                                    logStatus = analysisStatus("Reanalyzed (WOT wideband enabled)", diagResult, updated)
+                                }
+                            }
+                        ) {
+                            Text("Include WOT Wideband")
+                        }
+                    }
+                }
                 AnimatedVisibility(showFilterSettings) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1164,24 +1201,36 @@ fun FuelTrimScreen() {
                                 )
                             }
 
+                            val allTables = FuelTrimBulkApply.selectAll(availableRkwTables)
+                            val gasTables = FuelTrimBulkApply.selectByFuelType(availableRkwTables, RkwTableMetadata.FuelType.GASOLINE)
+                            val ethTables = FuelTrimBulkApply.selectByFuelType(availableRkwTables, RkwTableMetadata.FuelType.ETHANOL)
+                            val switchTables = FuelTrimBulkApply.selectByMapSwitch(availableRkwTables, isMapSwitch = true)
+                            val nativeTables = FuelTrimBulkApply.selectByMapSwitch(availableRkwTables, isMapSwitch = false)
+
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                QuickSelectButton("Select All", FuelTrimBulkApply.selectAll(availableRkwTables))
-                                QuickSelectButton("All Gasoline",
-                                    FuelTrimBulkApply.selectByFuelType(availableRkwTables, RkwTableMetadata.FuelType.GASOLINE))
-                                QuickSelectButton("All Ethanol",
-                                    FuelTrimBulkApply.selectByFuelType(availableRkwTables, RkwTableMetadata.FuelType.ETHANOL))
+                                QuickSelectButton("Select All", allTables)
+                                if (gasTables.isNotEmpty()) {
+                                    QuickSelectButton("All Gasoline", gasTables)
+                                }
+                                if (ethTables.isNotEmpty()) {
+                                    QuickSelectButton("All Ethanol", ethTables)
+                                }
                             }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                QuickSelectButton("All MAP Switch",
-                                    FuelTrimBulkApply.selectByMapSwitch(availableRkwTables, isMapSwitch = true))
-                                QuickSelectButton("All Native",
-                                    FuelTrimBulkApply.selectByMapSwitch(availableRkwTables, isMapSwitch = false))
+                            if (switchTables.isNotEmpty() || nativeTables.isNotEmpty()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (switchTables.isNotEmpty()) {
+                                        QuickSelectButton("All MAP Switch", switchTables)
+                                    }
+                                    if (nativeTables.isNotEmpty()) {
+                                        QuickSelectButton("All Native", nativeTables)
+                                    }
+                                }
                             }
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),

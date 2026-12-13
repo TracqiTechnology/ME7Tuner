@@ -343,8 +343,9 @@ class TunerSession404eTest {
         waitForIdle()
 
         val after = s.bytes()
-        // Only the filling values may change: both axes and every other byte stay.
-        assertImage("$pair after the KFLMIRL write", TunerSession404e.withRegions(pre, after, variant.irl.z), after)
+        // KFLMIRL filling values AND its RPM axis (synced from KFLMIOP's edited 9000 RPM) change; X axis and every other byte stay.
+        assertEquals(36000, variant.irl.y.raw(after, 15), "$pair: KFLMIRL rpm[15] synced to KFLMIOP's 9000 RPM")
+        assertImage("$pair after the KFLMIRL write", TunerSession404e.withRegions(pre, after, variant.irl.y, variant.irl.z), after)
         assertTrue(!pre.contentEquals(after), "$pair: the KFLMIRL write changed nothing")
         TunerSession404e.inverseViolation(variant, after)?.let { fail("$pair: $it") }
         assertUnreachableKflmirlCells(pair, variant, pre, after)

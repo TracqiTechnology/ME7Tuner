@@ -19,9 +19,9 @@ object InjectorPresets {
     val DAZA_GDI = InjectorPreset("DAZA GDI (Stock RS3 FL non-OPF 400PS)", 1077.0, 240.0, "EA855 2.5T", InjectorType.GDI)
     val DNWA_GDI = InjectorPreset("DNWA GDI (Stock RS3 FL OPF 400PS)", 1333.0, 240.0, "EA855 2.5T", InjectorType.GDI)
     // DAZA and DNWA share the same PFI part number — identical injectors.
-    // Flow rated at 3 bar gauge (4 bar absolute).
-    val DAZA_PFI = InjectorPreset("DAZA PFI (Stock RS3 FL non-OPF)", 145.0, 4.0, "EA855 2.5T", InjectorType.PFI)
-    val DNWA_PFI = InjectorPreset("DNWA PFI (Stock RS3 FL OPF)", 145.0, 4.0, "EA855 2.5T", InjectorType.PFI)
+    // Flow rated at 3 bar gauge (4 bar absolute) per Bosch/ID 3-bar rating standard.
+    val DAZA_PFI = InjectorPreset("DAZA PFI (Stock RS3 FL non-OPF)", 145.0, 3.0, "EA855 2.5T", InjectorType.PFI)
+    val DNWA_PFI = InjectorPreset("DNWA PFI (Stock RS3 FL OPF)", 145.0, 3.0, "EA855 2.5T", InjectorType.PFI)
 
     // EA825 4.0T — TODO: need real specs
     // 5.2 V10 FSI — TODO: need real specs

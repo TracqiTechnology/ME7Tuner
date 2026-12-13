@@ -95,9 +95,11 @@ object InjectionW7 {
      * the FR value, and the literal words below: the writer stores the whole part of value x 96000 for a value
      * between two steps (15127 = `17 3b`, 7563 = `8b 1d`; rounding would give 15128 and 7564).
      */
+    const val FR_KRKATE_145 = 0.2391107
     const val FR_KRKATE_220 = 0.1575957
     const val FR_KRKATE_440 = 0.0787979
     const val FR_TOLERANCE = 0.0002
+    val PFI_145 = listOf(0xa8, 0x59)
     val PFI_220 = listOf(0x17, 0x3b)
     val PFI_440 = listOf(0x8b, 0x1d)
 

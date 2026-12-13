@@ -789,6 +789,12 @@ internal object MxTAgentCalibrators {
         val kfldrq2Pair = engine.findMap("KFLDRQ2")
         val kfmiopMaxEncodable = kfmiopPair?.first?.let { BinWriter.encodableRange(it.zAxis)?.endInclusive }
 
+        val modeStr = args.str("boost_control_mode")?.uppercase(Locale.ROOT)
+        val boostMode = when (modeStr) {
+            "FEED_FORWARD", "FEED_FORWARD_PRECONTROL", "KFLDRL" -> OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL
+            "BOSCH", "BOSCH_LINEARIZED_PID", "KFLDIMX" -> OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID
+            else -> OptimizerCalculator.BoostControlMode.AUTO
+        }
         val result = OptimizerCalculator.analyze(
             values = logMap,
             kfldrlMap = kfldrlPair?.second,
@@ -805,6 +811,7 @@ internal object MxTAgentCalibrators {
             kfldrq1Map = kfldrq1Pair?.second,
             kfldrq2Map = kfldrq2Pair?.second,
             kfmiopMaxEncodable = kfmiopMaxEncodable,
+            boostControlMode = boostMode,
         )
 
         engine.latestDeltas.clear()
@@ -835,6 +842,9 @@ internal object MxTAgentCalibrators {
         val chain = result.chainDiagnosis
         return okObj {
             put("platform", engine.platform.name)
+            put("boost_control_mode", result.boostControlMode.name)
+            put("detected_boost_control_mode", result.detectedBoostControlMode.name)
+            result.kfldimxNote?.let { put("kfldimx_note", it) }
             put("wot_samples", result.wotEntries.size)
             put("pulls_detected", result.pulls.size)
             put("mean_abs_boost_error_mbar", num(meanAbsBoostErr, 1))

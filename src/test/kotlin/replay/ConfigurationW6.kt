@@ -112,9 +112,9 @@ internal object ConfigurationW6 {
     private fun noKfzwTable(table: String) =
         "The profile names \"$table\". This definition file has no such table: select the KFZW map yourself."
 
-    /** KFZW_SWITCH of the bundled MED17 profile (its JSON); neither the 404H nor the 404L XDF has any of them. */
+    /** KFZW_SWITCH of the bundled MED17 profile (its JSON: Gasoline/Ethanol 0..9); neither 404H nor 404L has them. */
     private val MED17_SWITCH_MAPS =
-        listOf("Gasoline 0", "Ethanol 0", "Gasoline 1", "Ethanol 1", "Gasoline 2", "Ethanol 2")
+        (0..9).flatMap { slot -> listOf("Gasoline $slot", "Ethanol $slot") }
             .map { "Ignition GDI ex cam control/std valve lift (MAIN) $it" }
 
     private fun med17(z00: String, cell: Cell) = Kfzw("10.01", null, "600", z00, cell)

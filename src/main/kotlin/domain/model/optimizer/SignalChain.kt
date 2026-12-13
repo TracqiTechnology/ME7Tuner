@@ -370,7 +370,7 @@ object SignalChain {
                 else -> "$off of $total WOT rows have $actualName more than $tol mbar below $requestedName."
             }
         }
-        val refusal = result.kfldrlRefusal
+        val refusal = result.kfldrlRefusal ?: result.kfldimxNote
         return Link(
             id = LinkId.BOOST, title = "Boost",
             maps = listOf(label(MapKey.KFLDRL), label(MapKey.KFLDIMX)),

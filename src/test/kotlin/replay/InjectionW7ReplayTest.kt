@@ -231,14 +231,14 @@ class InjectionW7ReplayTest {
             assertText("krkte-bin-value", "In BIN: 0.238396 ms/%")
             // 2.48 dm3 over 5 cylinders.
             assertText("krkte-cylinder-displacement", "0.496")
-            assertKrkate("220 cc/min", "0.1576", InjectionW7.FR_KRKATE_220)
+            assertKrkate("145 cc/min", "0.2391", InjectionW7.FR_KRKATE_145)
 
-            val first = writeKrkate(s, stock, InjectionW7.PFI_220)
-            awaitText("krkte-bin-value", "In BIN: 0.157573 ms/%")
+            val first = writeKrkate(s, stock, InjectionW7.PFI_145)
+            awaitText("krkte-bin-value", "In BIN: 0.239083 ms/%")
 
             mainClock.advanceTimeBy(3500)
             waitForIdle()
-            fieldHolding("220.0").performScrollTo().performTextReplacement("440")
+            fieldHolding("145.0").performScrollTo().performTextReplacement("440")
             waitForIdle()
             assertKrkate("440 cc/min", "0.0788", InjectionW7.FR_KRKATE_440)
             written = writeKrkate(s, first, InjectionW7.PFI_440)
@@ -246,17 +246,17 @@ class InjectionW7ReplayTest {
 
             // Hand off by navigation: the port injector tab works from the value just written.
             openTab("Dual Injection")
-            awaitText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.078781 ms/%")
+            awaitText("dual-injection-pfi-current", "KRKATE_PFI in BIN: 0.078781 ms/%")
         }
         reopen(pair, s) { fresh ->
             assertContentEquals(written, fresh.bytes(), "the reopened BIN is the written one")
-            assertEquals(InjectionW7.PFI_440, bytes(fresh.bytes(), PFI, 2), "KRKTE_PFI after reopening")
+            assertEquals(InjectionW7.PFI_440, bytes(fresh.bytes(), PFI, 2), "KRKATE_PFI after reopening")
             app {
                 openRail("Calibration")
                 openTab("Fueling")
                 awaitText("krkte-bin-value", "In BIN: 0.078781 ms/%")
                 openTab("Dual Injection")
-                awaitText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.078781 ms/%")
+                awaitText("dual-injection-pfi-current", "KRKATE_PFI in BIN: 0.078781 ms/%")
             }
         }
     }
@@ -289,32 +289,32 @@ class InjectionW7ReplayTest {
         app {
             openRail("Calibration")
             openTab("Dual Injection")
-            assertText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.238396 ms/%")
-            // The profile's port injector: 220 cc/min.
-            field(FLOW, 0).assertTextContains("220.0")
+            assertText("dual-injection-pfi-current", "KRKATE_PFI in BIN: 0.238396 ms/%")
+            // The profile's stock DAZA port injector: 145 cc/min.
+            field(FLOW, 0).assertTextContains("145.0")
 
-            // ── 1. 440 cc/min ports at the same pressure ──
+            // ── 1. 290 cc/min ports at the same pressure (2x flow -> 0.5x KRKATE) ──
             val first = scaleAndWrite(
-                s, stock, "PFI", PFI, old = null, new = "440", factor = "0.500000",
+                s, stock, "PFI", PFI, old = null, new = "290", factor = "0.500000",
                 current = "0.238396", next = "0.119198", word = InjectionW7.PFI_HALVED
             )
-            // ── 2. Back to 220, from what is in the BIN now ──
+            // ── 2. Back to 145, from what is in the BIN now ──
             val second = scaleAndWrite(
-                s, first, "PFI", PFI, old = "440", new = "220", factor = "2.000000",
+                s, first, "PFI", PFI, old = "290", new = "145", factor = "2.000000",
                 current = "0.119198", next = "0.238396", word = InjectionW7.PFI_STOCK
             )
-            // ── 3. And to 440 again ──
+            // ── 3. And to 290 again ──
             val third = scaleAndWrite(
-                s, second, "PFI", PFI, old = "220", new = "440", factor = "0.500000",
+                s, second, "PFI", PFI, old = "145", new = "290", factor = "0.500000",
                 current = "0.238396", next = "0.119198", word = InjectionW7.PFI_HALVED
             )
 
-            // ── 4. Direct injectors 380 -> 570 cc/min ──
+            // ── 4. Direct injectors 1077 -> 1615.5 cc/min (1.5x flow -> 2/3 KRKATE) ──
             openTab("Direct Injector")
-            assertText("dual-injection-gdi-current", "KRKTE_GDI in BIN: 0.032156 ms/%")
-            field(FLOW, 0).assertTextContains("380.0")
+            assertText("dual-injection-gdi-current", "KRKATE_GDI in BIN: 0.032156 ms/%")
+            field(FLOW, 0).assertTextContains("1077.0")
             written = scaleAndWrite(
-                s, third, "GDI", GDI, old = null, new = "570", factor = "0.666667",
+                s, third, "GDI", GDI, old = null, new = "1615.5", factor = "0.666667",
                 current = "0.032156", next = "0.021437", word = InjectionW7.GDI_TWO_THIRDS
             )
             assertEquals(
@@ -327,9 +327,9 @@ class InjectionW7ReplayTest {
             app {
                 openRail("Calibration")
                 openTab("Dual Injection")
-                awaitText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.119198 ms/%")
+                awaitText("dual-injection-pfi-current", "KRKATE_PFI in BIN: 0.119198 ms/%")
                 openTab("Direct Injector")
-                awaitText("dual-injection-gdi-current", "KRKTE_GDI in BIN: 0.021437 ms/%")
+                awaitText("dual-injection-gdi-current", "KRKATE_GDI in BIN: 0.021437 ms/%")
             }
             assertContentEquals(written, fresh.bytes(), "looking changes nothing")
         }
@@ -340,27 +340,27 @@ class InjectionW7ReplayTest {
         s: ReplaySession, before: ByteArray, kind: String, at: Int, old: String?, new: String,
         factor: String, current: String, next: String, word: List<Int>
     ): ByteArray {
-        val what = "KRKTE_$kind ${old ?: "profile"} -> $new cc/min"
+        val what = "KRKATE_$kind ${old ?: "profile"} -> $new cc/min"
         mainClock.advanceTimeBy(3500)
         waitForIdle()
         assertTrue(!exists("dual-injection-write-status"), "$what: no status from an earlier write")
         if (old != null) field(FLOW, 0).performScrollTo().performTextReplacement(old)
         field(FLOW, 1).performScrollTo().performTextReplacement(new)
-        val calculate = if (kind == "PFI") "Calculate Port KRKTE Scale Factor" else "Calculate DI KRKTE Scale Factor"
+        val calculate = if (kind == "PFI") "Calculate Port KRKATE Scale Factor" else "Calculate DI KRKATE Scale Factor"
         onNodeWithText(calculate).performScrollTo().performClick()
         waitForIdle()
-        assertShown(what, "KRKTE_$kind scale factor: $factor")
-        assertShown(what, "Current KRKTE_$kind: $current  →  New: $next")
-        onNodeWithText("Write KRKTE_$kind to R1").performScrollTo().performClick()
+        assertShown(what, "KRKATE_$kind scale factor: $factor")
+        assertShown(what, "Current KRKATE_$kind: $current  →  New: $next")
+        onNodeWithText("Write KRKATE_$kind to R1").performScrollTo().performClick()
         waitForIdle()
-        assertShown(what, "Write $next to KRKTE_$kind? (was $current)")
+        assertShown(what, "Write $next to KRKATE_$kind? (was $current)")
         onNodeWithText("Yes").performClick()
         waitForIdle()
         assertStatus("dual-injection-write-status")
         val after = s.bytes()
         assertScalarWrite(what, before, after, at, word)
         s.awaitShownMatchesDisk()
-        awaitText("dual-injection-${kind.lowercase()}-current", "KRKTE_$kind in BIN: $next ms/%")
+        awaitText("dual-injection-${kind.lowercase()}-current", "KRKATE_$kind in BIN: $next ms/%")
         return after
     }
 

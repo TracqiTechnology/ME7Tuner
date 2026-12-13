@@ -303,7 +303,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 // ── R1 Step 1a: Fueling KRKATE (980cc E85 + Offset Slider + Dual Fuel Mode) ─
                 InjectionW7.run { fieldHolding("0.755") }.performScrollTo().performTextReplacement("0.785")
                 InjectionW7.run { fieldHolding("14.7") }.performScrollTo().performTextReplacement("9.8")
-                InjectionW7.run { fieldHolding("220.0") }.performScrollTo().performTextReplacement("980")
+                InjectionW7.run { fieldHolding("145.0") }.performScrollTo().performTextReplacement("980")
                 waitForIdle()
                 val fr980E85 = frKrkate(injCc = 980.0, afr = 9.8, fuelDensity = 0.785)
                 assertEquals(fr980E85, text("krkte-result").toDouble(), 0.0003, "R1 980cc E85 KRKATE vs FR")
@@ -339,7 +339,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                     .performTextReplacement("6.0:3.0, 8.0:2.0, 10.0:1.4, 12.0:1.05, 14.0:0.90, 16.0:0.75")
                 safeClickText("Calculate")
                 waitUntil(timeoutMillis = WAIT_MS) {
-                    runCatching { onNodeWithText("KRKTE Scaling Result").assertExists() }.isSuccess
+                    runCatching { onNodeWithText("KRKATE Scaling Result").assertExists() }.isSuccess
                 }
                 openTab("KRKATE")
 
@@ -458,9 +458,9 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 InjectionW7.run { field("Fuel Pressure (bar, gauge)", 0) }.performScrollTo().performTextReplacement("4.0")
                 InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("2000")
                 InjectionW7.run { field("Fuel Pressure (bar, gauge)", 1) }.performScrollTo().performTextReplacement("5.0")
-                safeClickText("Calculate Port KRKTE Scale Factor")
+                safeClickText("Calculate Port KRKATE Scale Factor")
                 expectedPfi900Hp = pfiAfterStep5 * (1700.0 / 2000.0) * sqrt(5.0 / 4.0)
-                safeClickText("Write KRKTE_PFI to R2")
+                safeClickText("Write KRKATE_PFI to R2")
                 safeClickText("Yes")
                 assertEquals("Written successfully", tagText("dual-injection-write-status"), "R2 Port 2000cc@5bar status")
                 val diskPfi900 = findDiskMap(parseFromDisk(r2, defs), KrktePfiPreferences, "KRKTE_PFI 900HP").zAxis[0][0]
@@ -474,9 +474,9 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 InjectionW7.run { field("Fuel Pressure (bar, absolute)", 0) }.performScrollTo().performTextReplacement("200.0")
                 InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("650")
                 InjectionW7.run { field("Fuel Pressure (bar, absolute)", 1) }.performScrollTo().performTextReplacement("250.0")
-                safeClickText("Calculate DI KRKTE Scale Factor")
+                safeClickText("Calculate DI KRKATE Scale Factor")
                 expectedGdi900Hp = gdiBeforeStep6b * (380.0 / 650.0) * sqrt(250.0 / 200.0)
-                safeClickText("Write KRKTE_GDI to R2")
+                safeClickText("Write KRKATE_GDI to R2")
                 safeClickText("Yes")
                 assertEquals("Written successfully", tagText("dual-injection-write-status"), "R2 Direct 650cc@250bar status")
                 val diskGdi900 = findDiskMap(parseFromDisk(r2, defs), KrkteGdiPreferences, "KRKTE_GDI 900HP").zAxis[0][0]
@@ -617,17 +617,18 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 val irlCols = irlMapShape.xAxis.size
                 val iopCols = r2KflmiopWritten.xAxis.size
                 val iopRows = r2KflmiopWritten.yAxis.size
+                // Post-write KFLMIOP -> KFLMIRL handoff now syncs KFLMIOP's 8800 RPM axis immediately
+                assertEquals("8800.00", textUnder("kfmirl-output-y_cell_0_${irlRows - 1}"), "KFLMIRL RPM top synced from KFLMIOP")
                 openTab("KFLMIRL (Comparison)")
                 val irlPeakBefore = grid("kfmirl-calculated", irlRows, irlCols)[irlRows - 1][irlCols - 1].toDouble()
                 openTab("KFLMIOP (Input)")
                 editCell("kfmirl-input-x_cell_0_${iopCols - 1}", "540.0")
-                editCell("kfmirl-output-y_cell_0_${irlRows - 1}", "8800")
-                editCell("kfmirl-input-cell-${iopRows - 1}-${iopCols - 1}", "98.0")
+                editCell("kfmirl-input-cell-${iopRows - 1}-${iopCols - 2}", "88.0")
                 openTab("KFLMIRL (Comparison)")
                 val irlPeakAfter = grid("kfmirl-calculated", irlRows, irlCols)[irlRows - 1][irlCols - 1].toDouble()
                 assertTrue(
                     irlPeakAfter > irlPeakBefore + 5.0 && irlPeakAfter > 500.0,
-                    "KFLMIRL load stretch (540%) + cell edit (98%) must strictly increase peak load past 500% (was $irlPeakBefore, now $irlPeakAfter)"
+                    "KFLMIRL load stretch (540%) + cell edit must strictly increase peak load past 500% (was $irlPeakBefore, now $irlPeakAfter)"
                 )
                 clickWrite("kfmirl-write-button")
                 confirm("Yes")

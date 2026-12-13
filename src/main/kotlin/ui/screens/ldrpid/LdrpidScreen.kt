@@ -27,6 +27,9 @@ import data.preferences.MapPreferenceManager
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kfldimx.KfldimxPreferences
 import data.preferences.kfldrl.KfldrlPreferences
+import data.preferences.kfldrq0.Kfldrq0Preferences
+import data.preferences.kfldrq1.Kfldrq1Preferences
+import data.preferences.kfldrq2.Kfldrq2Preferences
 import data.preferences.ldrpid.LdrpidPreferences
 import data.preferences.platform.EcuPlatformPreference
 import data.model.EcuPlatform
@@ -36,6 +39,9 @@ import domain.model.ldrpid.LdrpidCalculator
 import domain.model.ldrpid.LdrpidOptimizerBridge
 import domain.model.ldrpid.kfldimxAxisConflicts
 import domain.model.ldrpid.scaledKfldimx
+import domain.model.optimizer.OptimizerCalculator
+import domain.model.optimizer.PidGainOptimizer
+import domain.model.optimizer.PullSegmenter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -48,6 +54,7 @@ import ui.screens.logs.ToolLogsBar
 import ui.screens.logs.rememberToolLogs
 import ui.components.MapAxis
 import ui.components.MapTable
+import ui.components.PidGainOptimizationCard
 import ui.components.SettingsAndComparison
 import ui.components.WriteTargetNote
 import ui.components.binWriteStatusOf
@@ -105,6 +112,9 @@ fun LdrpidScreen() {
 
     val kfldrlPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldrlPreferences) }
     val kfldimxPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldimxPreferences) }
+    val kfldrq0Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq0Preferences) }
+    val kfldrq1Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq1Preferences) }
+    val kfldrq2Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq2Preferences) }
     // #173: another definition of KFLDIMX's load axis storage that reads it at another scale, and which reading
     // the tuner chose: 0 is KFLDIMX's own axis, i + 1 the i-th other definition's.
     val kfldimxConflicts = remember(mapList, kfldimxPair) {
@@ -128,6 +138,7 @@ fun LdrpidScreen() {
     var logDiagnostics by remember {
         mutableStateOf<List<LdrpidCalculator.LogDiagnosticRow>>(emptyList())
     }
+    var pidOptimization by remember { mutableStateOf<PidGainOptimizer.PidOptimizationResult?>(null) }
     var rowOutcomes by remember { mutableStateOf<List<LdrpidCalculator.RowOutcome>>(emptyList()) }
     // ME7: which column each log's boost setpoint came from (the PID analysis' error columns need it)
     var setpointLine by remember { mutableStateOf<String?>(null) }
@@ -281,6 +292,7 @@ fun LdrpidScreen() {
         kfldrlSampleCounts = null
         kfldimxSampleCounts = null
         logDiagnostics = emptyList()
+        pidOptimization = null
         rowOutcomes = emptyList()
         consistencyWarning = null
         setpointLine = null
@@ -304,6 +316,7 @@ fun LdrpidScreen() {
         kfldrlSampleCounts = null
         kfldimxSampleCounts = null
         logDiagnostics = emptyList()
+        pidOptimization = null
         rowOutcomes = emptyList()
         setpointLine = null
         scope.launch {
@@ -426,6 +439,59 @@ fun LdrpidScreen() {
                         allowExpandPastNative = allowExpandKfldimxAxis,
                         maxEncodableX = maxEncX
                     )
+                    // Also compute closed-loop PID gain suggestions (KFLDRQ0/Q1/Q2) directly from LDRPID's
+                    // pressure/duty/RPM columns (without requiring load columns, and never blocking LDRPID).
+                    val activePlat = data.project.CurrentProject.ecuFamily.value
+                        ?: EcuPlatformPreference.platform
+                    val q0Map = Kfldrq0Preferences.getSelectedMap()?.second
+                    val q1Map = Kfldrq1Preferences.getSelectedMap()?.second
+                    val q2Map = Kfldrq2Preferences.getSelectedMap()?.second
+                    val computedPidOpt = if (q0Map != null || q1Map != null || q2Map != null) {
+                        runCatching {
+                            val rpms = normalizedValues[data.contract.Me7LogFileContract.Header.RPM_COLUMN_HEADER].orEmpty()
+                            val wdk = normalizedValues[data.contract.Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER].orEmpty()
+                            val act = normalizedValues[data.contract.Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER].orEmpty()
+                            val req = normalizedValues[data.contract.Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER].orEmpty()
+                            val baro = normalizedValues[data.contract.Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER].orEmpty()
+                            val wgdc = normalizedValues[data.contract.Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER].orEmpty()
+                            val times = normalizedValues[data.contract.Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].orEmpty()
+                            val count = listOf(rpms.size, wdk.size, act.size, req.size, baro.size, wgdc.size).minOrNull() ?: 0
+                            val wot = buildList {
+                                for (i in 0 until count) {
+                                    val r = rpms[i]; val t = wdk[i]; val a = act[i]; val q = req[i]; val b = baro[i]; val w = wgdc[i]
+                                    if (!r.isFinite() || !t.isFinite() || !a.isFinite() || !q.isFinite() || !b.isFinite() || !w.isFinite()) continue
+                                    if (t < 80.0 || r < 1000.0 || q <= 0.0 || a <= 0.0) continue
+                                    add(
+                                        OptimizerCalculator.WotLogEntry(
+                                            rpm = r,
+                                            requestedLoad = 100.0,
+                                            actualLoad = 100.0,
+                                            requestedMap = q,
+                                            actualMap = a,
+                                            barometricPressure = b,
+                                            wgdc = w,
+                                            throttleAngle = t,
+                                            timestampSec = times.getOrNull(i)?.takeIf { it.isFinite() }
+                                        )
+                                    )
+                                }
+                            }
+                            val pulls = PullSegmenter.segmentPulls(wot)
+                            val pullLists = pulls.mapNotNull { p ->
+                                if (p.sampleCount >= 5) wot.subList(p.startIdx, (p.endIdx + 1).coerceAtMost(wot.size))
+                                else null
+                            }.ifEmpty { if (wot.size >= 5) listOf(wot) else emptyList() }
+                            PidGainOptimizer.optimize(
+                                pulls = pullLists,
+                                kfldrq0 = q0Map,
+                                kfldrq1 = q1Map,
+                                kfldrq2 = q2Map,
+                                kfldrl = kfldrlDef.second,
+                                kfldimx = kfldimxDef.second,
+                                platform = activePlat
+                            )
+                        }.getOrNull()
+                    } else null
                     withContext(Dispatchers.Main) {
                         if (runId != loadRun[0]) return@withContext
                         if (skippedNote != null) logDirName = skippedNote!!
@@ -438,6 +504,7 @@ fun LdrpidScreen() {
                         kfldrlSampleCounts = result.kfldrlSampleCounts
                         kfldimxSampleCounts = result.kfldimxSampleCounts
                         logDiagnostics = result.logDiagnostics
+                        pidOptimization = computedPidOpt
                         rowOutcomes = result.rowOutcomes
                         showProgress = false
                         // The scale may have been chosen while the logs were read: the tables follow the choice
@@ -569,6 +636,11 @@ fun LdrpidScreen() {
                     kfldimxSampleCounts = kfldimxSampleCounts,
                     logDiagnostics = logDiagnostics,
                     setpointLine = setpointLine,
+                    pidOptimization = pidOptimization,
+                    kfldrq0Pair = kfldrq0Pair,
+                    kfldrq1Pair = kfldrq1Pair,
+                    kfldrq2Pair = kfldrq2Pair,
+                    writeTarget = writeTarget,
                     onExportToOptimizer = {
                         if (kfldrlMap != null) LdrpidOptimizerBridge.exportKfldrl(kfldrlMap!!)
                         if (kfldimxMap != null) LdrpidOptimizerBridge.exportKfldimx(kfldimxMap!!)
@@ -796,6 +868,11 @@ private fun LdrpidComparisonArea(
     kfldimxSampleCounts: Array<IntArray>? = null,
     logDiagnostics: List<LdrpidCalculator.LogDiagnosticRow> = emptyList(),
     setpointLine: String? = null,
+    pidOptimization: PidGainOptimizer.PidOptimizationResult? = null,
+    kfldrq0Pair: Pair<TableDefinition, Map3d>? = null,
+    kfldrq1Pair: Pair<TableDefinition, Map3d>? = null,
+    kfldrq2Pair: Pair<TableDefinition, Map3d>? = null,
+    writeTarget: WriteTarget = WriteTarget.Refused("No draft"),
     onExportToOptimizer: () -> Unit = {}
 ) {
     Column(modifier = modifier) {
@@ -817,7 +894,16 @@ private fun LdrpidComparisonArea(
                 kfldimxMap, kfldimxXAxis, Modifier.fillMaxWidth().weight(1f), kfldimxSampleCounts,
                 kfldimxAxisNotices, kfldimxAxisOptions, kfldimxAxisChoice, onKfldimxAxisChoice
             )
-            3 -> PidAnalysisTab(logDiagnostics, setpointLine, Modifier.fillMaxWidth().weight(1f))
+            3 -> PidAnalysisTab(
+                diagnostics = logDiagnostics,
+                setpointLine = setpointLine,
+                pidOptimization = pidOptimization,
+                kfldrq0Pair = kfldrq0Pair,
+                kfldrq1Pair = kfldrq1Pair,
+                kfldrq2Pair = kfldrq2Pair,
+                writeTarget = writeTarget,
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            )
         }
     }
 }
@@ -1021,6 +1107,11 @@ private fun KfldimxTab(
 private fun PidAnalysisTab(
     diagnostics: List<LdrpidCalculator.LogDiagnosticRow>,
     setpointLine: String?,
+    pidOptimization: PidGainOptimizer.PidOptimizationResult? = null,
+    kfldrq0Pair: Pair<TableDefinition, Map3d>? = null,
+    kfldrq1Pair: Pair<TableDefinition, Map3d>? = null,
+    kfldrq2Pair: Pair<TableDefinition, Map3d>? = null,
+    writeTarget: WriteTarget = WriteTarget.Refused("No draft"),
     modifier: Modifier = Modifier
 ) {
     val tq = TqTheme.colors
@@ -1118,6 +1209,17 @@ private fun PidAnalysisTab(
                 )
             }
         }
+
+        // Closed-loop PID gain optimization (KFLDRQ0 P / KFLDRQ1 I / KFLDRQ2 D)
+        Spacer(Modifier.height(12.dp))
+        PidGainOptimizationCard(
+            pidOpt = pidOptimization,
+            kfldrq0Pair = kfldrq0Pair,
+            kfldrq1Pair = kfldrq1Pair,
+            kfldrq2Pair = kfldrq2Pair,
+            writeTarget = writeTarget,
+            testTagPrefix = "ldrpid-pid-opt"
+        )
     }
 }
 

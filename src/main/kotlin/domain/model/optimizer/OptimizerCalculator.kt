@@ -1,6 +1,7 @@
 package domain.model.optimizer
 
 import data.contract.Me7LogFileContract
+import data.contract.Med17LogFileContract
 import data.model.EcuPlatform
 import domain.math.Index
 import domain.math.MonotoneCubicInterpolator
@@ -29,6 +30,38 @@ object OptimizerCalculator {
 
     /** Conversion factor: 1 mbar = 0.0145038 PSI */
     private const val MBAR_TO_PSI = 0.0145038
+
+    /** Proportional WGDC step (% per mbar of boost error) for off-target cells in feed-forward KFLDRL optimization. */
+    private const val FEED_FORWARD_ERROR_GAIN_PCT_PER_MBAR = 0.04
+
+    /** Maximum single-iteration WGDC adjustment (%) for off-target cells in feed-forward KFLDRL optimization. */
+    private const val FEED_FORWARD_MAX_STEP_PCT = 25.0
+
+    /**
+     * Strategy used by the Optimizer to tune ME7/MED17 boost control maps (KFLDRL & KFLDIMX).
+     */
+    enum class BoostControlMode {
+        /**
+         * Auto-detect from KFLDIMX structure:
+         * - Uniform rows across RPM (NefMoto topic 12352 / repurposed pre-control) → [FEED_FORWARD_PRECONTROL]
+         * - RPM-varying KFLDIMX (stock Bosch FR PID) → [BOSCH_LINEARIZED_PID]
+         */
+        AUTO,
+
+        /**
+         * Repurposed feed-forward pre-control (NefMoto topic 12352 / README Stage 3):
+         * KFLDIMX maps requested boost (plsolr_w) → controller duty (ldtvr_w) uniformly across RPM,
+         * and KFLDRL(nmot, ldtvr_w) is the 2D feed-forward WGDC table optimized from WOT logs.
+         */
+        FEED_FORWARD_PRECONTROL,
+
+        /**
+         * Stock Bosch Funktionsrahmen PID:
+         * KFLDRL linearizes valve duty (ldtvr_w → ldtvm) from a controlled-duty sweep (LDRPID tab);
+         * the Optimizer tunes KFLDIMX(nmot, plsolr_w) from steady-state tracking samples.
+         */
+        BOSCH_LINEARIZED_PID
+    }
 
     /** Single row of relevant WOT data extracted from a log. */
     data class WotLogEntry(
@@ -69,6 +102,144 @@ object OptimizerCalculator {
     }
 
     /** Complete result bundle from the optimizer. */
+    /**
+     * Unified MED17 WOT fueling, PFI split, ethanol/map-switch, and HPFP rail health summary
+     * surfaced in the Optimizer Overview tab so tuners see boost + fueling + DI headroom in one pass.
+     */
+    data class Med17FuelingHealthSummary(
+        val activeMapSwitch: Int?,
+        val ethanolPercent: Double?,
+        val maxDiOnTimeMs: Double?,
+        val diOverSixMsCount: Int,
+        val meanWotPfiSharePct: Double?,
+        val meanWotStftPct: Double?,
+        val meanWotLambdaError: Double?,
+        val minHpfpBar: Double?,
+        val hpfpDroopPct: Double?,
+        val alerts: List<String>
+    )
+
+    fun summarizeMed17FuelingHealth(
+        rawMed17Values: Map<Med17LogFileContract.Header, List<Double>>?,
+        minThrottleAngle: Double = 80.0
+    ): Med17FuelingHealthSummary? {
+        if (rawMed17Values.isNullOrEmpty()) return null
+        val rpmCol = rawMed17Values[Med17LogFileContract.Header.RPM_COLUMN_HEADER].orEmpty()
+        val wdkCol = rawMed17Values[Med17LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER].orEmpty()
+        val n = minOf(rpmCol.size, wdkCol.size)
+        if (n == 0) return null
+
+        val diCol = rawMed17Values[Med17LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER].orEmpty()
+        val pfiCol = rawMed17Values[Med17LogFileContract.Header.PFI_SPLIT_FACTOR_HEADER].orEmpty()
+        val stftCol = rawMed17Values[Med17LogFileContract.Header.STFT_MIXED_COLUMN_HEADER].orEmpty()
+        val actLamCol = rawMed17Values[Med17LogFileContract.Header.WIDE_BAND_O2_HEADER].orEmpty()
+        val reqLamCol = rawMed17Values[Med17LogFileContract.Header.REQUESTED_LAMBDA_HEADER].orEmpty()
+        val hpfpCol = rawMed17Values[Med17LogFileContract.Header.FUEL_PRESSURE_DIRECT_HEADER].orEmpty()
+
+        val diVals = mutableListOf<Double>()
+        var diOverSix = 0
+        val pfiVals = mutableListOf<Double>()
+        val stftPcts = mutableListOf<Double>()
+        val lamErrors = mutableListOf<Double>()
+        val hpfpBars = mutableListOf<Double>()
+
+        for (i in 0 until n) {
+            if (!rpmCol[i].isFinite() || !wdkCol[i].isFinite() || wdkCol[i] < minThrottleAngle) continue
+            diCol.getOrNull(i)?.takeIf { it.isFinite() && it > 0.05 && it < 40.0 }?.let { di ->
+                diVals.add(di)
+                if (di > 6.0) diOverSix++
+            }
+            pfiCol.getOrNull(i)?.takeIf { it.isFinite() && it >= 0.0 }?.let { raw ->
+                val pct = if (raw <= 1.05) raw * 100.0 else raw.coerceIn(0.0, 100.0)
+                pfiVals.add(pct)
+            }
+            stftCol.getOrNull(i)?.takeIf { it.isFinite() && it in 0.5..1.5 }?.let { mult ->
+                stftPcts.add((mult - 1.0) * 100.0)
+            }
+            val act = actLamCol.getOrNull(i)
+            val req = reqLamCol.getOrNull(i)
+            if (act != null && req != null && act.isFinite() && req.isFinite() && act in 0.5..1.5 && req in 0.5..1.5) {
+                lamErrors.add(act - req)
+            }
+            hpfpCol.getOrNull(i)?.takeIf { it.isFinite() && it > 5.0 }?.let { raw ->
+                val bar = when {
+                    raw in 5.0..40.0 -> raw * 10.0
+                    raw > 1000.0 -> raw / 1000.0
+                    else -> raw
+                }
+                if (bar in 30.0..400.0) hpfpBars.add(bar)
+            }
+        }
+
+        val activeSwitch = domain.model.pfi.PfiShareCalculator.extractLoggedMapSwitch(rawMed17Values, minThrottleAngle)
+        val ethanolPct = domain.model.pfi.PfiShareCalculator.extractLoggedEthanolPercent(rawMed17Values, minThrottleAngle)
+        val maxDi = diVals.maxOrNull()
+        val meanPfi = pfiVals.takeIf { it.isNotEmpty() }?.average()
+        val meanStft = stftPcts.takeIf { it.isNotEmpty() }?.average()
+        val meanLamErr = lamErrors.takeIf { it.isNotEmpty() }?.average()
+        val minHpfp = hpfpBars.minOrNull()
+        val maxHpfp = hpfpBars.maxOrNull()
+        val hpfpDroop = if (minHpfp != null && maxHpfp != null && maxHpfp > 50.0) {
+            ((maxHpfp - minHpfp) / maxHpfp * 100.0).coerceAtLeast(0.0)
+        } else null
+
+        if (activeSwitch == null && ethanolPct == null && maxDi == null && meanPfi == null &&
+            meanStft == null && meanLamErr == null && minHpfp == null) {
+            return null
+        }
+
+        val alerts = mutableListOf<String>()
+        if (maxDi != null && maxDi > 6.0) {
+            alerts.add(
+                String.format(
+                    java.util.Locale.ROOT,
+                    "DI on-time peaked at %.2f ms (%d WOT samples > 6.0 ms DAZA HPFP ceiling) — open Dual Injection → Split Calculator to auto-tune PFI share.",
+                    maxDi, diOverSix
+                )
+            )
+        }
+        if (hpfpDroop != null && hpfpDroop > 10.0 && minHpfp != null) {
+            alerts.add(
+                String.format(
+                    java.util.Locale.ROOT,
+                    "HPFP rail pressure drooped %.1f%% (min %.0f bar) — shift more fuel to PFI or check HPFP headroom.",
+                    hpfpDroop, minHpfp
+                )
+            )
+        }
+        if (meanStft != null && abs(meanStft) > 4.0) {
+            alerts.add(
+                String.format(
+                    java.util.Locale.ROOT,
+                    "Mean WOT STFT is %+.1f%% — run Calibration → Fuel Trim (rk_w) to bring trims within ±3%%.",
+                    meanStft
+                )
+            )
+        }
+        if (meanLamErr != null && meanLamErr > 0.03) {
+            alerts.add(
+                String.format(
+                    java.util.Locale.ROOT,
+                    "Wideband averaged %+.3f λ leaner than requested at WOT — verify fueling trims and injector headroom.",
+                    meanLamErr
+                )
+            )
+        }
+
+        return Med17FuelingHealthSummary(
+            activeMapSwitch = activeSwitch,
+            ethanolPercent = ethanolPct,
+            maxDiOnTimeMs = maxDi,
+            diOverSixMsCount = diOverSix,
+            meanWotPfiSharePct = meanPfi,
+            meanWotStftPct = meanStft,
+            meanWotLambdaError = meanLamErr,
+            minHpfpBar = minHpfp,
+            hpfpDroopPct = hpfpDroop,
+            alerts = alerts
+        )
+    }
+
     data class OptimizerResult(
         val suggestedKfldrl: Map3d?,
         val suggestedKfldimx: Map3d?,
@@ -99,10 +270,19 @@ object OptimizerCalculator {
         val convergenceHistory: IterativeConvergence.ConvergenceHistory? = null,
         val kfurlSolverResult: KfurlSolver.SolverResult? = null,
         val pidSimulation: PidSimulator.PidSimulationResult? = null,
+        val pidOptimization: PidGainOptimizer.PidOptimizationResult? = null,
+        /** MED17: unified fueling / DI on-time / PFI share / HPFP health summary from WOT logs. */
+        val med17FuelingHealth: Med17FuelingHealthSummary? = null,
         // v6: KFPRG solver
         val kfprgSolverResult: KfprgSolver.SolverResult? = null,
         /** Why no KFLDRL is suggested, when the configured KFLDRL cannot be calibrated from these logs. */
         val kfldrlRefusal: String? = null,
+        /** Effective boost control strategy used for this analysis ([BoostControlMode.FEED_FORWARD_PRECONTROL] or [BoostControlMode.BOSCH_LINEARIZED_PID]). */
+        val boostControlMode: BoostControlMode = BoostControlMode.BOSCH_LINEARIZED_PID,
+        /** Strategy auto-detected from the BIN's KFLDIMX structure. */
+        val detectedBoostControlMode: BoostControlMode = BoostControlMode.BOSCH_LINEARIZED_PID,
+        /** Informational note explaining why KFLDIMX was kept unchanged (e.g., Feed-Forward Pre-Control mode or 0% WGDC logs). */
+        val kfldimxNote: String? = null,
         /** MED17: which measured pressure the logs' actual boost came from. */
         val boostChannel: String? = null,
         /** LDRXN the analysis judged the logs against (%). */
@@ -226,6 +406,206 @@ object OptimizerCalculator {
         "No KFLDRL suggestion: its x axis is the controller duty ldtvr_w (%), not boost pressure. " +
             "The Funktionsrahmen calibrates KFLDRL from a controlled-duty dyno sweep (CWMDAPP, pvdkds " +
             "over ldtvm, 0 % to 95 %), which closed-loop WOT logs do not contain."
+
+    const val KFLDIMX_FEED_FORWARD_NOTE =
+        "Feed-Forward Pre-Control mode: KFLDIMX acts as the fixed requested-boost (plsolr_w) → " +
+            "controller-duty (ldtvr_w) coordinate map and is kept unchanged. Boost corrections are written to KFLDRL."
+
+    const val KFLDIMX_ZERO_WGDC_NOTE =
+        "No KFLDIMX suggestion: logged WGDC stayed near 0% (zeroed KFLDRL or external boost control) — " +
+            "overwriting KFLDIMX with 0% would disable PID I-term authority."
+
+    /**
+     * Auto-detect whether this BIN uses repurposed Feed-Forward Pre-Control (NefMoto topic 12352:
+     * KFLDIMX rows are uniform across RPM so KFLDIMX maps plsolr_w → ldtvr_w and KFLDRL acts as the
+     * 2D feed-forward WGDC map) or stock Bosch Linearized PID (RPM-varying KFLDIMX).
+     */
+    fun detectBoostControlMode(kfldimxMap: Map3d?, kfldrlMap: Map3d?): BoostControlMode {
+        if (kfldrlMap == null || kfldimxMap == null) return BoostControlMode.BOSCH_LINEARIZED_PID
+        val z = kfldimxMap.zAxis
+        if (z.size < 2) return BoostControlMode.BOSCH_LINEARIZED_PID
+        val cols = z[0].size
+        if (cols < 2 || z.any { it.size != cols }) return BoostControlMode.BOSCH_LINEARIZED_PID
+
+        val colMeans = DoubleArray(cols)
+        for (c in 0 until cols) {
+            var minV = Double.POSITIVE_INFINITY
+            var maxV = Double.NEGATIVE_INFINITY
+            var sum = 0.0
+            var count = 0
+            for (r in z.indices) {
+                val v = z[r][c]
+                if (!v.isFinite()) return BoostControlMode.BOSCH_LINEARIZED_PID
+                if (v < minV) minV = v
+                if (v > maxV) maxV = v
+                sum += v
+                count++
+            }
+            if (count == 0 || (maxV - minV) > 1.0) return BoostControlMode.BOSCH_LINEARIZED_PID
+            colMeans[c] = sum / count
+        }
+        // Must span a meaningful duty range across boost breakpoints (not an all-flat/all-zero table)
+        val dutySpan = colMeans.last() - colMeans.first()
+        val nonDecreasing = (1 until cols).all { colMeans[it] >= colMeans[it - 1] - 0.5 }
+        return if (dutySpan >= 5.0 && nonDecreasing) {
+            BoostControlMode.FEED_FORWARD_PRECONTROL
+        } else {
+            BoostControlMode.BOSCH_LINEARIZED_PID
+        }
+    }
+
+    /**
+     * Resolve the effective boost control strategy ([BoostControlMode.FEED_FORWARD_PRECONTROL] or
+     * [BoostControlMode.BOSCH_LINEARIZED_PID]) from a user selection and the available maps.
+     */
+    fun resolveBoostControlMode(
+        requested: BoostControlMode,
+        kfldimxMap: Map3d?,
+        kfldrlMap: Map3d?
+    ): BoostControlMode = when (requested) {
+        BoostControlMode.AUTO -> detectBoostControlMode(kfldimxMap, kfldrlMap)
+        BoostControlMode.FEED_FORWARD_PRECONTROL ->
+            if (kfldrlMap != null && kfldimxMap != null) BoostControlMode.FEED_FORWARD_PRECONTROL
+            else BoostControlMode.BOSCH_LINEARIZED_PID
+        BoostControlMode.BOSCH_LINEARIZED_PID -> BoostControlMode.BOSCH_LINEARIZED_PID
+    }
+
+    /**
+     * Bilinear 2D lookup on [map] at ([rpm] on yAxis, [xVal] on xAxis), clamped to axis bounds.
+     */
+    fun lookupMap2d(map: Map3d, rpm: Double, xVal: Double): Double {
+        if (map.yAxis.isEmpty() || map.xAxis.isEmpty() || map.zAxis.isEmpty()) return 0.0
+        val (r0, r1, rt) = bracketAxis(map.yAxis, rpm)
+        val (c0, c1, ct) = bracketAxis(map.xAxis, xVal)
+        val v00 = map.zAxis[r0][c0]
+        val v01 = map.zAxis[r0][c1]
+        val v10 = map.zAxis[r1][c0]
+        val v11 = map.zAxis[r1][c1]
+        val top = v00 + ct * (v01 - v00)
+        val bot = v10 + ct * (v11 - v10)
+        return top + rt * (bot - top)
+    }
+
+    private fun bracketAxis(axis: Array<Double>, value: Double): Triple<Int, Int, Double> {
+        if (axis.size == 1 || value <= axis.first()) return Triple(0, 0, 0.0)
+        if (value >= axis.last()) return Triple(axis.lastIndex, axis.lastIndex, 0.0)
+        for (i in 0 until axis.lastIndex) {
+            val a = axis[i]
+            val b = axis[i + 1]
+            if (value in a..b) {
+                val span = b - a
+                val t = if (span > 1e-9) (value - a) / span else 0.0
+                return Triple(i, i + 1, t)
+            }
+        }
+        return Triple(axis.lastIndex, axis.lastIndex, 0.0)
+    }
+
+    /**
+     * Suggest KFLDRL feed-forward corrections by mapping each WOT sample's requested boost
+     * (`plsolr_w`, hPa) through `KFLDIMX(nmot, plsolr_w)` → controller duty `ldtvr_w` (%), which
+     * is KFLDRL's true X-axis in ME7/MED17.
+     *
+     * For each `(rpmIdx, dutyIdx)` bin:
+     * - Tracking samples (`|actual - requested| <= toleranceMbar`) supply the exact steady-state
+     *   WGDC (`ldtvm`) needed to hold target boost.
+     * - Bins with only off-target samples take a bounded proportional WGDC step
+     *   (`±0.04 %/mbar`, clamped to `±25%` per iteration and `[0, 95]%`) in the direction of the
+     *   boost error, so even a zeroed KFLDRL or underboosting pull converges safely without jumping
+     *   straight to 95%.
+     * - Column 0 (`ldtvr_w ≈ 0%`) is preserved at 0% when already 0%, and unmeasured columns to
+     *   the right of measured cells enforce non-decreasing monotonicity.
+     */
+    fun suggestKfldrlFeedForwardDelta(
+        wotEntries: List<WotLogEntry>,
+        kfldrlMap: Map3d,
+        kfldimxMap: Map3d,
+        toleranceMbar: Double = 30.0
+    ): MapDelta {
+        val rpmAxis = kfldrlMap.yAxis
+        val dutyAxis = kfldrlMap.xAxis
+        val rows = rpmAxis.size
+        val cols = dutyAxis.size
+        val suggested = Array(rows) { r -> Array(cols) { c -> kfldrlMap.zAxis[r][c] } }
+        val sampleCounts = Array(rows) { IntArray(cols) }
+
+        val trackingSum = Array(rows) { DoubleArray(cols) }
+        val trackingCount = Array(rows) { IntArray(cols) }
+        val offTargetSum = Array(rows) { DoubleArray(cols) }
+        val offTargetCount = Array(rows) { IntArray(cols) }
+
+        val boostEntries = wotEntries.filter { it.relativeBoostPsi > 0.0 }
+
+        for (entry in boostEntries) {
+            val ldtvr = lookupMap2d(kfldimxMap, entry.rpm, entry.relativeRequestedMbar).coerceIn(0.0, 100.0)
+            val rpmIdx = Index.getInsertIndex(rpmAxis.toList(), entry.rpm)
+            val dutyIdx = Index.getInsertIndex(dutyAxis.toList(), ldtvr)
+            // Keep 0% controller duty anchored to wastegate spring when already 0%
+            if (dutyAxis[dutyIdx] <= 0.5 && kfldrlMap.zAxis[rpmIdx][dutyIdx] <= 0.5) continue
+
+            val errorMbar = entry.requestedMap - entry.actualMap
+            if (abs(errorMbar) <= toleranceMbar) {
+                trackingSum[rpmIdx][dutyIdx] += entry.wgdc.coerceIn(0.0, 95.0)
+                trackingCount[rpmIdx][dutyIdx]++
+            } else {
+                val step = (errorMbar * FEED_FORWARD_ERROR_GAIN_PCT_PER_MBAR)
+                    .coerceIn(-FEED_FORWARD_MAX_STEP_PCT, FEED_FORWARD_MAX_STEP_PCT)
+                val targetWgdc = (entry.wgdc + step).coerceIn(0.0, 95.0)
+                offTargetSum[rpmIdx][dutyIdx] += targetWgdc
+                offTargetCount[rpmIdx][dutyIdx]++
+            }
+            sampleCounts[rpmIdx][dutyIdx]++
+        }
+
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                suggested[r][c] = when {
+                    trackingCount[r][c] > 0 -> trackingSum[r][c] / trackingCount[r][c]
+                    offTargetCount[r][c] > 0 -> offTargetSum[r][c] / offTargetCount[r][c]
+                    else -> kfldrlMap.zAxis[r][c]
+                }
+            }
+
+            // Enforce non-decreasing monotonicity across measured columns before cubic smoothing
+            val measured = (0 until cols).filter { sampleCounts[r][it] > 0 }
+            for (k in 1 until measured.size) {
+                val prev = measured[k - 1]
+                val cur = measured[k]
+                if (suggested[r][cur] < suggested[r][prev]) {
+                    suggested[r][cur] = suggested[r][prev]
+                }
+            }
+
+            if (measured.size >= 3) {
+                val knownX = measured.map { dutyAxis[it] }.toDoubleArray()
+                val knownY = measured.map { suggested[r][it] }.toDoubleArray()
+                for (c in measured) {
+                    suggested[r][c] = MonotoneCubicInterpolator.interpolate(knownX, knownY, dutyAxis[c]).coerceIn(0.0, 95.0)
+                }
+            }
+
+            // Propagate monotonicity rightward into unmeasured high-duty columns after the first measured cell
+            val firstMeasured = measured.firstOrNull()
+            if (firstMeasured != null) {
+                for (c in (firstMeasured + 1) until cols) {
+                    if (sampleCounts[r][c] == 0 && suggested[r][c] < suggested[r][c - 1]) {
+                        suggested[r][c] = suggested[r][c - 1]
+                    }
+                }
+            }
+        }
+
+        val suggestedMap = Map3d(dutyAxis, rpmAxis, suggested)
+        return MapDelta.build("KFLDRL", kfldrlMap, suggestedMap, sampleCounts)
+    }
+
+    /** Whether boosted WOT log samples stayed near 0% WGDC (zeroed KFLDRL during logging or external boost control). */
+    private fun isZeroWgdcCondition(wotEntries: List<WotLogEntry>): Boolean {
+        val boostEntries = wotEntries.filter { it.relativeBoostPsi > 0.0 }
+        if (boostEntries.size < 10) return false
+        val zeroCount = boostEntries.count { it.wgdc <= 0.5 }
+        return zeroCount.toDouble() / boostEntries.size >= 0.90
+    }
 
     /**
      * KFLDRL's x axis is the controller duty ldtvr_w (LDRPID block diagram: KFLDRL (SNM16LDUW, STV10LDSW)
@@ -1333,19 +1713,24 @@ object OptimizerCalculator {
         /** The largest value KFMIOP's z can store (#170); null when not known. */
         kfmiopMaxEncodable: Double? = null,
         /** When true, invert measured actuator duty (ldtvm) through KFLDRL⁻¹ to obtain pre-linearization I-limit. */
-        invertThroughKfldrl: Boolean = false
+        invertThroughKfldrl: Boolean = false,
+        /** Boost control optimization strategy (AUTO detects repurposed uniform KFLDIMX vs stock Bosch PID). */
+        boostControlMode: BoostControlMode = BoostControlMode.AUTO
     ): OptimizerResult {
         val filteredData = filterWotEntriesWithOptionalData(values, minThrottleAngle)
         val wotEntries = filteredData.wotEntries
 
-        // ── Simulation ───────────────────────────────────────────
-        // A KFLDRL on a duty axis is neither looked up by pressure nor suggested.
-        val kfldrlRefusal = KFLDRL_DUTY_AXIS_REFUSAL.takeIf { kfldrlMap != null }
-        val pressureKfldrl = kfldrlMap?.takeIf { kfldrlRefusal == null }
+        // ── Boost Control Strategy Detection ─────────────────────
+        val detectedMode = detectBoostControlMode(kfldimxMap, kfldrlMap)
+        val effectiveMode = resolveBoostControlMode(boostControlMode, kfldimxMap, kfldrlMap)
+        val isFeedForwardMode = effectiveMode == BoostControlMode.FEED_FORWARD_PRECONTROL
+
+        val kfldrlRefusal = if (!isFeedForwardMode && kfldrlMap != null) KFLDRL_DUTY_AXIS_REFUSAL else null
+        val activeKfldrlForSim = kfldrlMap?.takeIf { isFeedForwardMode }
 
         val calibration = Me7Simulator.CalibrationSet(
             kfpbrk = kfpbrkMap,
-            kfldrl = pressureKfldrl,
+            kfldrl = activeKfldrlForSim,
             kfldimx = kfldimxMap,
             kfurl = kfurl,
             kfurlMap = kfurlMap,    // Finding 2: RPM-dependent KFURL
@@ -1364,15 +1749,24 @@ object OptimizerCalculator {
         )
 
         // ── v3: MapDelta-based suggestions ──────────────────────
-        val kfldrlDelta = pressureKfldrl?.let { suggestKfldrlDelta(wotEntries, it, toleranceMbar) }
+        val kfldrlDelta = if (isFeedForwardMode && kfldrlMap != null && kfldimxMap != null) {
+            suggestKfldrlFeedForwardDelta(wotEntries, kfldrlMap, kfldimxMap, toleranceMbar)
+        } else null
 
-        val kfldimxDelta = kfldimxMap?.let {
+        val zeroWgdcBlocked = !isFeedForwardMode && isZeroWgdcCondition(wotEntries)
+        val kfldimxNote = when {
+            isFeedForwardMode && kfldimxMap != null -> KFLDIMX_FEED_FORWARD_NOTE
+            zeroWgdcBlocked && kfldimxMap != null -> KFLDIMX_ZERO_WGDC_NOTE
+            else -> null
+        }
+
+        val kfldimxDelta = if (!isFeedForwardMode && !zeroWgdcBlocked && kfldimxMap != null) {
             suggestKfldimxDelta(
-                wotEntries, kfldrlDelta, it, kfldimxOverheadPercent,
+                wotEntries, kfldrlDelta, kfldimxMap, kfldimxOverheadPercent,
                 currentKfldrl = kfldrlMap,
                 invertThroughKfldrl = invertThroughKfldrl
             )
-        }
+        } else null
 
         val kfpbrkDelta = if (kfpbrkMap != null) {
             suggestKfpbrkDelta(wotEntries, kfpbrkMap, toleranceMbar, simulationResults = simulationResults)
@@ -1463,8 +1857,9 @@ object OptimizerCalculator {
             IterativeConvergence.converge(
                 wotEntries = wotEntries,
                 initialCalibration = calibration,
-                kfldrlMap = pressureKfldrl,
-                kfldimxMap = kfldimxMap,
+                kfldrlMap = activeKfldrlForSim,
+                kfldimxMap = if (isFeedForwardMode) null else kfldimxMap,
+                kfldimxLookupMap = if (isFeedForwardMode) kfldimxMap else null,
                 kfpbrkMap = kfpbrkMap,
                 kfmiopMap = kfmiopMap,
                 kfmirlMap = kfmirlMap,
@@ -1474,7 +1869,23 @@ object OptimizerCalculator {
             )
         } else null
 
-        // Phase 15: PID dynamics simulation (on the longest good pull)
+        // Phase 15: PID dynamics simulation & closed-loop KFLDRQ0/Q1/Q2 gain optimization
+        val pullEntryLists = pulls.mapNotNull { p ->
+            if (p.sampleCount >= 5) wotEntries.subList(p.startIdx, (p.endIdx + 1).coerceAtMost(wotEntries.size))
+            else null
+        }.ifEmpty { if (wotEntries.size >= 5) listOf(wotEntries) else emptyList() }
+        val pidOptimization = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {
+            PidGainOptimizer.optimize(
+                pulls = pullEntryLists,
+                kfldrq0 = kfldrq0Map,
+                kfldrq1 = kfldrq1Map,
+                kfldrq2 = kfldrq2Map,
+                kfldrl = kfldrlMap,
+                kfldimx = kfldimxMap,
+                platform = EcuPlatform.ME7,
+                toleranceMbar = toleranceMbar
+            )
+        } else null
         val pidSimulation = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {
             val bestPull = pulls.filter { it.quality == PullSegmenter.PullQuality.GOOD }
                 .maxByOrNull { it.sampleCount }
@@ -1494,7 +1905,7 @@ object OptimizerCalculator {
                     kfldimx = kfldimxMap,
                     ldrq0dy = ldrq0dy
                 )
-            } else null
+            } else pidOptimization?.baselineSimulation
         } else null
 
         // ── Collect v4 warnings ───────────────────────────────
@@ -1580,8 +1991,12 @@ object OptimizerCalculator {
             convergenceHistory = convergenceHistory,
             kfurlSolverResult = kfurlSolverResult,
             pidSimulation = pidSimulation,
+            pidOptimization = pidOptimization,
             kfprgSolverResult = kfprgSolverResult,
             kfldrlRefusal = kfldrlRefusal,
+            boostControlMode = effectiveMode,
+            detectedBoostControlMode = detectedMode,
+            kfldimxNote = kfldimxNote,
             ldrxnTarget = ldrxnTarget,
             toleranceMbar = toleranceMbar
         )
@@ -1620,23 +2035,39 @@ object OptimizerCalculator {
         /** The largest value KFMIOP's z can store (#170); null when not known. */
         kfmiopMaxEncodable: Double? = null,
         /** When true, invert measured actuator duty through KFLDRL⁻¹ to obtain pre-linearization I-limit. */
-        invertThroughKfldrl: Boolean = false
+        invertThroughKfldrl: Boolean = false,
+        /** Boost control optimization strategy (AUTO detects repurposed uniform KFLDIMX vs stock Bosch PID). */
+        boostControlMode: BoostControlMode = BoostControlMode.AUTO,
+        /** Optional raw MED17 channels for unified DI on-time, PFI share, STFT, and HPFP health summary. */
+        rawMed17Values: Map<Med17LogFileContract.Header, List<Double>>? = null
     ): OptimizerResult {
         val filteredData = filterWotEntriesWithOptionalData(values, minThrottleAngle)
         val wotEntries = filteredData.wotEntries
 
         // ── KFLDRL / KFLDIMX suggestions (shared with ME7) ──────────
-        val kfldrlRefusal = KFLDRL_DUTY_AXIS_REFUSAL.takeIf { kfldrlMap != null }
-        val kfldrlDelta = kfldrlMap?.takeIf { kfldrlRefusal == null }
-            ?.let { suggestKfldrlDelta(wotEntries, it, toleranceMbar) }
+        val detectedMode = detectBoostControlMode(kfldimxMap, kfldrlMap)
+        val effectiveMode = resolveBoostControlMode(boostControlMode, kfldimxMap, kfldrlMap)
+        val isFeedForwardMode = effectiveMode == BoostControlMode.FEED_FORWARD_PRECONTROL
 
-        val kfldimxDelta = kfldimxMap?.let {
+        val kfldrlRefusal = if (!isFeedForwardMode && kfldrlMap != null) KFLDRL_DUTY_AXIS_REFUSAL else null
+        val kfldrlDelta = if (isFeedForwardMode && kfldrlMap != null && kfldimxMap != null) {
+            suggestKfldrlFeedForwardDelta(wotEntries, kfldrlMap, kfldimxMap, toleranceMbar)
+        } else null
+
+        val zeroWgdcBlocked = !isFeedForwardMode && isZeroWgdcCondition(wotEntries)
+        val kfldimxNote = when {
+            isFeedForwardMode && kfldimxMap != null -> KFLDIMX_FEED_FORWARD_NOTE
+            zeroWgdcBlocked && kfldimxMap != null -> KFLDIMX_ZERO_WGDC_NOTE
+            else -> null
+        }
+
+        val kfldimxDelta = if (!isFeedForwardMode && !zeroWgdcBlocked && kfldimxMap != null) {
             suggestKfldimxDelta(
-                wotEntries, kfldrlDelta, it, kfldimxOverheadPercent,
+                wotEntries, kfldrlDelta, kfldimxMap, kfldimxOverheadPercent,
                 currentKfldrl = kfldrlMap,
                 invertThroughKfldrl = invertThroughKfldrl
             )
-        }
+        } else null
 
         // ── Synthetic torque-cap detection (MED17 — no ME7 simulator) ──
         // Detect entries where rlsol < ldrxn*0.95 above 3500 RPM
@@ -1721,7 +2152,23 @@ object OptimizerCalculator {
         )
         val throttleCheck = ThrottleBodyChecker.check(wotEntries, turboMaxed = mechanicalLimits.turboMaxed)
 
-        // PID dynamics (if gain maps available)
+        // PID dynamics & closed-loop KFLDRQ0/Q1/Q2 gain optimization (if gain maps available)
+        val med17PullEntryLists = pulls.mapNotNull { p ->
+            if (p.sampleCount >= 5) wotEntries.subList(p.startIdx, (p.endIdx + 1).coerceAtMost(wotEntries.size))
+            else null
+        }.ifEmpty { if (wotEntries.size >= 5) listOf(wotEntries) else emptyList() }
+        val pidOptimization = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {
+            PidGainOptimizer.optimize(
+                pulls = med17PullEntryLists,
+                kfldrq0 = kfldrq0Map,
+                kfldrq1 = kfldrq1Map,
+                kfldrq2 = kfldrq2Map,
+                kfldrl = kfldrlMap,
+                kfldimx = kfldimxMap,
+                platform = EcuPlatform.MED17,
+                toleranceMbar = toleranceMbar
+            )
+        } else null
         val pidSimulation = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {
             val bestPull = pulls.filter { it.quality == PullSegmenter.PullQuality.GOOD }
                 .maxByOrNull { it.sampleCount }
@@ -1741,7 +2188,7 @@ object OptimizerCalculator {
                     kfldimx = kfldimxMap,
                     platform = EcuPlatform.MED17
                 )
-            } else null
+            } else pidOptimization?.baselineSimulation
         } else null
 
         // ── Collect warnings ────────────────────────────────────────
@@ -1787,6 +2234,8 @@ object OptimizerCalculator {
             ldrxnTarget, toleranceMbar
         )
 
+        val med17FuelingHealth = summarizeMed17FuelingHealth(rawMed17Values, minThrottleAngle)
+
         return OptimizerResult(
             suggestedKfldrl = suggestedKfldrl,
             suggestedKfldimx = suggestedKfldimx,
@@ -1813,8 +2262,13 @@ object OptimizerCalculator {
             convergenceHistory = null,
             kfurlSolverResult = null,
             pidSimulation = pidSimulation,
+            pidOptimization = pidOptimization,
+            med17FuelingHealth = med17FuelingHealth,
             kfprgSolverResult = null,
             kfldrlRefusal = kfldrlRefusal,
+            boostControlMode = effectiveMode,
+            detectedBoostControlMode = detectedMode,
+            kfldimxNote = kfldimxNote,
             ldrxnTarget = ldrxnTarget,
             toleranceMbar = toleranceMbar
         )

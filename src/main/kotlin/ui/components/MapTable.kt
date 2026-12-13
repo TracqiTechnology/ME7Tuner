@@ -246,7 +246,7 @@ fun MapTable(
                     when {
                         meta && event.key == Key.C -> { handleCopy(); true }
                         meta && event.key == Key.V -> { handlePaste(); true }
-                        event.key == Key.Enter -> { commitEdit(); true }
+                        event.key == Key.Enter || event.key == Key.NumPadEnter -> { commitEdit(); true }
                         event.key == Key.Tab -> { commitEdit(advanceSelection = true); true }
                         event.key == Key.Escape -> { editingRow = -1; editingCol = -1; true }
                         else -> false

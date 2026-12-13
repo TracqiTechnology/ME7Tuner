@@ -146,7 +146,7 @@
         "numCylinders": 5,
         "stoichiometricAfr": 14.7,
         "gasolineGramsPerCcm": 0.755,
-        "fuelInjectorSize": 220.0
+        "fuelInjectorSize": 145.0
     },
     "plsol": {
         "barometricPressure": 1013.0,
@@ -176,14 +176,14 @@
         "minMe7Points": 75,
         "minAfrPoints": 150,
         "maxAfr": 16.0,
-        "fuelInjectorSize": 220.0,
+        "fuelInjectorSize": 145.0,
         "gasolineGramsPerCcm": 0.755,
         "numFuelInjectors": 5.0
     },
     "dualInjection": {
-        "portInjectorFlowRateCcMin": 220.0,
+        "portInjectorFlowRateCcMin": 145.0,
         "portInjectorFuelPressureBar": 4.0,
-        "directInjectorFlowRateCcMin": 380.0,
+        "directInjectorFlowRateCcMin": 1077.0,
         "directInjectorFuelPressureBar": 240.0,
         "portSharePercentDefault": 30.0,
         "numPortInjectors": 5,
@@ -238,6 +238,7 @@
         "STFT_BANK2_HEADER": "fr_w_b2",
         "ADDITIVE_ADAPTATION_HEADER": "rka_w",
         "MAP_SWITCH_HEADER": "mapswitch",
+        "ETHANOL_CONTENT_HEADER": "ethanolpercent",
         "LAMBDA_CONTROL_CONTINUOUS_HEADER": "B_lrs",
         "FUEL_CUT_HEADER": "B_sa",
         "PURGE_ACTIVE_HEADER": "B_te",
@@ -283,6 +284,76 @@
             {
                 "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 2",
                 "tableDescription": "IgCtl_agGDIout_GM_0_ Ethanol 2 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 3",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Gasoline 3 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 3",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Ethanol 3 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 4",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Gasoline 4 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 4",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Ethanol 4 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 5",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Gasoline 5 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 5",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Ethanol 5 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 6",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Gasoline 6 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 6",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Ethanol 6 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 7",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Gasoline 7 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 7",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Ethanol 7 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 8",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Gasoline 8 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 8",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Ethanol 8 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 9",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Gasoline 9 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 9",
+                "tableDescription": "IgCtl_agGDIout_GM_0_ Ethanol 9 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
                 "unit": "Grad KW"
             }
         ],

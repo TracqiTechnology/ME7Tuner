@@ -83,6 +83,7 @@ fun PlsolScreen(initialTab: Int = 0) {
     val openCar by CurrentProject.car.collectAsState()
     val hack5120 = !isMed17 && openCar?.hack5120 == true
     var showMbar by remember { mutableStateOf(false) }
+    var showMed17Guide by remember { mutableStateOf(false) }
 
     // Log overlay state
     var loggedPoints by remember { mutableStateOf<List<Pair<Double, Double>>>(emptyList()) }
@@ -451,6 +452,14 @@ fun PlsolScreen(initialTab: Int = 0) {
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 12.dp)
                     ) {
+                        if (isMed17) {
+                            FilterChip(
+                                selected = showMed17Guide,
+                                onClick = { showMed17Guide = !showMed17Guide },
+                                label = { Text(if (showMed17Guide) "Hide Guide" else "MED17 Guide") },
+                                modifier = Modifier.padding(end = 8.dp).testTag("plsol-med17-guide-toggle")
+                            )
+                        }
                         Text(
                             text = if (showMbar) "mbar" else "PSI",
                             style = MaterialTheme.typography.labelSmall,
@@ -462,6 +471,24 @@ fun PlsolScreen(initialTab: Int = 0) {
                             onCheckedChange = { showMbar = it }
                         )
                     }
+                }
+            }
+            if (isMed17 && showMed17Guide) {
+                Surface(
+                    tonalElevation = 1.dp,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("plsol-med17-guide-body")
+                ) {
+                    Text(
+                        "MED17 PLSOL Guide: On MED17, the ECU computes target manifold pressure via " +
+                            "psrs_w = rl / fupsrls_w + pbrints_w. Use this tab to verify your car's logged VE slope " +
+                            "(fupsrls_w) and residual gas pressure (pbrints_w) against actual psrg_w boost — the logged " +
+                            "values automatically feed KFLMIOP's MED17 PLSOL pressure model.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
             }
 

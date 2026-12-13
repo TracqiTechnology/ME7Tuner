@@ -23,6 +23,7 @@ import data.writer.BinWriter
 import data.preferences.kfmiop.KfmiopPreferences
 import domain.math.SharedAxisResample
 import domain.math.map.Map3d
+import domain.math.map.snappedTo
 import data.model.EcuPlatform
 import data.preferences.platform.EcuPlatformPreference
 import kotlinx.coroutines.delay
@@ -366,6 +367,22 @@ fun KfzwopScreen() {
                     onTabSelected = { selectedTab = it },
                     editedInputMap = editedInputMap,
                     onInputMapChanged = { editedInputMap = it },
+                    onMapPasted = { pasted ->
+                        val base = inputKfzwop
+                        when {
+                            base == null -> "No KFZWOP map is loaded"
+                            pasted.yAxis.size != base.yAxis.size || pasted.xAxis.size != base.xAxis.size ->
+                                "Pasted map is ${pasted.yAxis.size}×${pasted.xAxis.size} (rows × columns) but the KFZWOP in the BIN is " +
+                                    "${base.yAxis.size}×${base.xAxis.size}; rescale it to the same number of breakpoints first"
+                            else -> {
+                                val snapped = pasted.snappedTo(base)
+                                editedInputMap = snapped
+                                editedXAxis = arrayOf(snapped.xAxis.copyOf())
+                                editedYAxis = arrayOf(snapped.yAxis.copyOf())
+                                null
+                            }
+                        }
+                    },
                     originalKfzwop = kfzwopPair?.second,
                     outputKfzwop = outputKfzwop
                 )
@@ -594,6 +611,7 @@ private fun ComparisonArea(
     onTabSelected: (Int) -> Unit,
     editedInputMap: Map3d?,
     onInputMapChanged: (Map3d) -> Unit,
+    onMapPasted: ((Map3d) -> String?)? = null,
     originalKfzwop: Map3d?,
     outputKfzwop: Map3d?
 ) {
@@ -620,6 +638,7 @@ private fun ComparisonArea(
             0 -> EditableInputSection(
                 editedInputMap = editedInputMap,
                 onInputMapChanged = onInputMapChanged,
+                onMapPasted = onMapPasted,
                 modifier = Modifier.fillMaxWidth().weight(1f)
             )
             1 -> SideBySideTables(
@@ -627,11 +646,20 @@ private fun ComparisonArea(
                 calculatedKfzwop = outputKfzwop,
                 modifier = Modifier.fillMaxWidth().weight(1f)
             )
-            2 -> TimingCharts(
-                originalMap = originalKfzwop,
-                calculatedMap = outputKfzwop,
-                modifier = Modifier.fillMaxWidth().weight(1f)
-            )
+            2 -> Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                Text(
+                    "Chart Guide: KFZWOP is Bosch's theoretical MBT reference (not live spark advance — values are intentionally high). " +
+                        "The ECU compares actual KFZW against KFZWOP to calculate torque efficiency; contour lines show smooth timing gradients vs RPM & load, and the delta view highlights cells changed by rescaling.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp).testTag("kfzwop-chart-guide")
+                )
+                TimingCharts(
+                    originalMap = originalKfzwop,
+                    calculatedMap = outputKfzwop,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            }
         }
     }
 }
@@ -640,6 +668,7 @@ private fun ComparisonArea(
 private fun EditableInputSection(
     editedInputMap: Map3d?,
     onInputMapChanged: (Map3d) -> Unit,
+    onMapPasted: ((Map3d) -> String?)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
@@ -654,7 +683,7 @@ private fun EditableInputSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "Edit values to adjust the interpolation.",
+                text = "Edit values or paste a map to adjust the interpolation.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -665,6 +694,7 @@ private fun EditableInputSection(
                     map = editedInputMap,
                     editable = true,
                     onMapChanged = onInputMapChanged,
+                    onMapPasted = onMapPasted,
                     testTagPrefix = "kfzwop-input"
                 )
             }

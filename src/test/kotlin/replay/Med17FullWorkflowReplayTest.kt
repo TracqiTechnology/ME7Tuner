@@ -269,7 +269,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                 // ── STEP 1: Fueling (KRKATE_PFI 440 cc/min) ───────────────
                 waitForText("krkte-bin-value", "In BIN: 0.238396 ms/%")
                 assertEquals("0.496", text("krkte-cylinder-displacement"), "2.48L / 5 cyl = 0.496 dm^3")
-                InjectionW7.run { fieldHolding("220.0") }.performScrollTo().performTextReplacement("440")
+                InjectionW7.run { fieldHolding("145.0") }.performScrollTo().performTextReplacement("440")
                 waitForIdle()
                 val shownKrkate = text("krkte-result")
                 assertEquals("0.0788", shownKrkate)
@@ -292,50 +292,50 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                 // ── STEP 2: Dual Injection (Port chained on Step 1 + Direct + Split Calc) ──
                 openTab("Dual Injection")
                 // Step 2a: Port injector scaling chained ON TOP OF Step 1's written 0.078781 ms/%!
-                waitForText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.078781 ms/%")
+                waitForText("dual-injection-pfi-current", "KRKATE_PFI in BIN: 0.078781 ms/%")
                 InjectionW7.run { field("Flow Rate (cc/min)", 0) }.performScrollTo().performTextReplacement("440")
                 InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("880")
-                onNodeWithText("Calculate Port KRKTE Scale Factor").performScrollTo().performClick()
+                onNodeWithText("Calculate Port KRKATE Scale Factor").performScrollTo().performClick()
                 waitForIdle()
-                assertTrue(allTexts().any { it.contains("KRKTE_PFI scale factor: 0.500000") }, "Step 2a port scale factor")
-                assertTrue(allTexts().any { it.contains("Current KRKTE_PFI: 0.078781  →  New: 0.039391") }, "Step 2a chained port KRKTE")
+                assertTrue(allTexts().any { it.contains("KRKATE_PFI scale factor: 0.500000") }, "Step 2a port scale factor")
+                assertTrue(allTexts().any { it.contains("Current KRKATE_PFI: 0.078781  →  New: 0.039391") }, "Step 2a chained port KRKATE")
                 val beforeStep2a = r1.readBytes()
-                onNodeWithText("Write KRKTE_PFI to R1").performScrollTo().performClick()
+                onNodeWithText("Write KRKATE_PFI to R1").performScrollTo().performClick()
                 waitForIdle()
                 onNodeWithText("Yes").performClick()
                 waitForIdle()
                 assertEquals("Written successfully", tagText("dual-injection-write-status"), "Step 2a PFI status")
                 val afterStep2a = r1.readBytes()
-                assertEquals(PFI_880_BYTES, InjectionW7.bytes(afterStep2a, InjectionW7.KRKTE_PFI, 2), "Step 2a KRKTE_PFI 880cc bytes")
-                assertChangedOnly("Step 2a KRKTE_PFI", beforeStep2a, afterStep2a, InjectionW7.KRKTE_PFI..InjectionW7.KRKTE_PFI + 1)
-                waitForText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.039385 ms/%")
+                assertEquals(PFI_880_BYTES, InjectionW7.bytes(afterStep2a, InjectionW7.KRKTE_PFI, 2), "Step 2a KRKATE_PFI 880cc bytes")
+                assertChangedOnly("Step 2a KRKATE_PFI", beforeStep2a, afterStep2a, InjectionW7.KRKTE_PFI..InjectionW7.KRKTE_PFI + 1)
+                waitForText("dual-injection-pfi-current", "KRKATE_PFI in BIN: 0.039385 ms/%")
 
-                // Step 2b: Direct injector scaling 380 -> 570 cc/min
+                // Step 2b: Direct injector scaling 1077 -> 1615.5 cc/min (0.666667x factor)
                 openTab("Direct Injector")
-                waitForText("dual-injection-gdi-current", "KRKTE_GDI in BIN: 0.032156 ms/%")
-                InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("570")
-                onNodeWithText("Calculate DI KRKTE Scale Factor").performScrollTo().performClick()
+                waitForText("dual-injection-gdi-current", "KRKATE_GDI in BIN: 0.032156 ms/%")
+                InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("1615.5")
+                onNodeWithText("Calculate DI KRKATE Scale Factor").performScrollTo().performClick()
                 waitForIdle()
-                assertTrue(allTexts().any { it.contains("KRKTE_GDI scale factor: 0.666667") }, "Step 2b DI scale factor")
+                assertTrue(allTexts().any { it.contains("KRKATE_GDI scale factor: 0.666667") }, "Step 2b DI scale factor")
                 val beforeStep2b = r1.readBytes()
-                onNodeWithText("Write KRKTE_GDI to R1").performScrollTo().performClick()
+                onNodeWithText("Write KRKATE_GDI to R1").performScrollTo().performClick()
                 waitForIdle()
                 onNodeWithText("Yes").performClick()
                 waitForIdle()
                 assertEquals("Written successfully", tagText("dual-injection-write-status"), "Step 2b GDI status")
                 val afterStep2b = r1.readBytes()
-                assertEquals(GDI_570_BYTES, InjectionW7.bytes(afterStep2b, InjectionW7.KRKTE_GDI, 2), "Step 2b KRKTE_GDI 570cc bytes")
-                assertChangedOnly("Step 2b KRKTE_GDI", beforeStep2b, afterStep2b, InjectionW7.KRKTE_GDI..InjectionW7.KRKTE_GDI + 1)
-                waitForText("dual-injection-gdi-current", "KRKTE_GDI in BIN: 0.021437 ms/%")
+                assertEquals(GDI_570_BYTES, InjectionW7.bytes(afterStep2b, InjectionW7.KRKTE_GDI, 2), "Step 2b KRKATE_GDI 1.5x flow bytes")
+                assertChangedOnly("Step 2b KRKATE_GDI", beforeStep2b, afterStep2b, InjectionW7.KRKTE_GDI..InjectionW7.KRKTE_GDI + 1)
+                waitForText("dual-injection-gdi-current", "KRKATE_GDI in BIN: 0.021437 ms/%")
 
-                // Step 2c: Split Calculator with real DS1 InjSys_facPrtnPfiTar log + FRLFSDP sqrt(dP) math
+                // Step 2c: Split Calculator with real DS1 InjSys_facPrtnPfiTar log (WOT-filtered) + FRLFSDP sqrt(dP) math
                 openTab("Split Calculator")
                 importOnTool(chooser, listOf(wotLog1))
                 waitUntil(timeoutMillis = WAIT_MS) {
-                    exists("pfi-log-status") && tagText("pfi-log-status").startsWith("✓ Loaded 12 RPM points from ${wotLog1.name}")
+                    exists("pfi-log-status") && tagText("pfi-log-status").startsWith("✓ Loaded 11 RPM points from ${wotLog1.name}")
                 }
                 val screenAfterLog = allTexts()
-                for (expectedPfiPct in listOf("18.6", "19.1", "43.7", "35.5")) {
+                for (expectedPfiPct in listOf("48.1", "50.0", "45.8", "35.6")) {
                     assertTrue(expectedPfiPct in screenAfterLog, "Step 2c logged PFI share must contain $expectedPfiPct%")
                 }
                 // FRLFSDP check: 5000 RPM, 150% load, manual 50% PFI, ref dP 4.0 bar, rail 4.0 bar, boost 1.5 bar -> op dP 2.5 bar
@@ -489,7 +489,8 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                 confirm("Yes")
                 assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"))
                 val afterIrl = r1.readBytes()
-                assertImage("Step 6 KFLMIRL z-only", withRegions(beforeIrl, afterIrl, variant.irl.z), afterIrl)
+                assertEquals(36000, variant.irl.y.raw(afterIrl, 15), "Step 6 KFLMIRL rpm[15] synced to 9000 RPM")
+                assertImage("Step 6 KFLMIRL y+z", withRegions(beforeIrl, afterIrl, variant.irl.y, variant.irl.z), afterIrl)
                 TunerSession404e.inverseViolation(variant, afterIrl)?.let { fail("Step 6 KFLMIRL inverse violation: $it") }
                 kflmirlWrittenBytes = afterIrl.copyOfRange(variant.irl.z.at, variant.irl.z.bytes.last + 1)
 
@@ -640,9 +641,9 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
             waitForText("krkte-bin-value", "In BIN: 0.039385 ms/%")
             onNode(hasText("Write KRKATE") and hasClickAction()).assertIsNotEnabled()
             openTab("Dual Injection")
-            waitForText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.039385 ms/%")
+            waitForText("dual-injection-pfi-current", "KRKATE_PFI in BIN: 0.039385 ms/%")
             openTab("Direct Injector")
-            waitForText("dual-injection-gdi-current", "KRKTE_GDI in BIN: 0.021437 ms/%")
+            waitForText("dual-injection-gdi-current", "KRKATE_GDI in BIN: 0.021437 ms/%")
             openTab("KFLMIOP")
             assertEquals(listOf("5200", "5200"), analyzedPressures(), "$pairLabel: KFLMIOP analyzed pressures survive restart")
             openTab("KFZW")
@@ -717,7 +718,14 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
 
         app(chooser, window = E2E_WINDOW) {
             addCustomer("Variant Customer $pairLabel")
-            val car = createCar(chooser, stockBin, "RS3 $pairLabel", chooseProfileOption = 0)
+            // On 404H & 404L the dedicated DNWA profile uniquely wins auto-detection (no tie-breaker needed);
+            // on 404A/G/J the generic & DAZA profiles tie, so pick option 0.
+            val car = createCar(
+                chooser,
+                stockBin,
+                "RS3 $pairLabel",
+                chooseProfileOption = if (variant.profileLeavesKfzw) null else 0
+            )
             carId = car.id
             openSection("Setup")
             awaitMapParsed {
@@ -725,8 +733,15 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                     KfmirlPreferences.getSelectedMap() != null
             }
 
-            // On 404H & 404L the profile intentionally leaves KFZW undefined; select variant.zwTitle in Setup UI!
+            // On 404H & 404L, verify the auto-detected DNWA profile already resolved GDI+-PFI MAIN KFZW,
+            // then switch to variant.zwTitle (STD_VALVE_LIFT) to verify TunerSession404e's hand-derived byte oracle.
             if (variant.profileLeavesKfzw) {
+                awaitMapParsed { KfzwPreferences.getSelectedMap() != null }
+                assertEquals(
+                    "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 0",
+                    KfzwPreferences.getSelectedMap()?.first?.tableName,
+                    "$pairLabel must auto-resolve DNWA GDI+-PFI MAIN KFZW"
+                )
                 onNodeWithTag("config-map-select-KFZW").performScrollTo().performClick()
                 waitForIdle()
                 onNode(hasSetTextAction() and hasText("Filter")).performTextReplacement(variant.zwTitle)
@@ -764,7 +779,8 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
             confirm("Yes")
             assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"))
             val afterIrl = r1.readBytes()
-            assertImage("$pairLabel KFLMIRL regions", withRegions(beforeIrl, afterIrl, variant.irl.z), afterIrl)
+            assertEquals(36000, variant.irl.y.raw(afterIrl, 15), "$pairLabel KFLMIRL rpm[15] synced to 9000 RPM")
+            assertImage("$pairLabel KFLMIRL regions", withRegions(beforeIrl, afterIrl, variant.irl.y, variant.irl.z), afterIrl)
             TunerSession404e.inverseViolation(variant, afterIrl)?.let { fail("$pairLabel KFLMIRL inverse: $it") }
 
             // 3. KFZW 475% / 9000 RPM

@@ -161,10 +161,10 @@ class PresetsTest {
     }
 
     @Test
-    fun `PFI presets use 4 bar absolute pressure`() {
-        // Port fuel rail runs at 3 bar gauge = 4 bar absolute
+    fun `PFI presets use 3 bar gauge rated pressure`() {
+        // Port injectors are rated at the Bosch/ID 3 bar gauge (4 bar abs) standard
         InjectorPresets.byType(InjectorType.PFI).forEach {
-            assertEquals(4.0, it.fuelPressureBar, "${it.name} must use 4.0 bar (3 bar gauge + 1 bar atm)")
+            assertEquals(3.0, it.fuelPressureBar, "${it.name} must use 3.0 bar gauge rated pressure")
         }
     }
 

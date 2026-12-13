@@ -216,33 +216,49 @@ object PidSimulator {
 
             val ldptv: Double
             val ldrdtv: Double
+            val isMed17Style = platform == EcuPlatform.MED17 || platform == EcuPlatform.MED9
 
-            when (currentMode) {
-                PidMode.DYNAMIC -> {
-                    // P-term: (LDRQ0DY / KFLDRQ0 − Q2) × lde
-                    val effectivePGain = effectiveDynamicPGain - q2
-                    ldptv = effectivePGain * lde / 100.0
+            if (isMed17Style) {
+                // Bosch MED17 LDRPID: KFLDRQ0/Q1/Q2(nmot, lde) are 2D maps scaled in %/1000 hPa
+                // with independent parallel P, I, D terms (low-lde columns already encode gentle
+                // quasi-stationary gains; do NOT subtract Q2 from Q0 as ME7 velocity form does).
+                val dtScale = if (dtMs > 0.0) (DEFAULT_SAMPLE_INTERVAL_MS / dtMs).coerceIn(0.1, 4.0) else 1.0
+                ldptv = effectiveDynamicPGain * lde / 1000.0
+                ldrdtv = if (i > 0) {
+                    q2 * (lde - previousLde) * dtScale / 1000.0
+                } else 0.0
+                if (i > 0) {
+                    val dtSteps = (dtMs / DEFAULT_SAMPLE_INTERVAL_MS).coerceIn(0.1, 10.0)
+                    lditv += q1 * previousLde * dtSteps / 1000.0
+                }
+            } else {
+                when (currentMode) {
+                    PidMode.DYNAMIC -> {
+                        // ME7 FR LDRPID P-term: (LDRQ0DY / KFLDRQ0 − Q2) × lde
+                        val effectivePGain = effectiveDynamicPGain - q2
+                        ldptv = effectivePGain * lde / 100.0
 
-                    // D-term scaled to 20 ms reference cycle for variable log rates
-                    val dtScale = if (dtMs > 0.0) (DEFAULT_SAMPLE_INTERVAL_MS / dtMs).coerceIn(0.1, 4.0) else 1.0
-                    ldrdtv = if (i > 0) {
-                        q2 * (lde - previousLde) * dtScale / 100.0
-                    } else 0.0
+                        // D-term scaled to 20 ms reference cycle for variable log rates
+                        val dtScale = if (dtMs > 0.0) (DEFAULT_SAMPLE_INTERVAL_MS / dtMs).coerceIn(0.1, 4.0) else 1.0
+                        ldrdtv = if (i > 0) {
+                            q2 * (lde - previousLde) * dtScale / 100.0
+                        } else 0.0
+                    }
+                    PidMode.QUASI_STATIONARY -> {
+                        ldptv = ldrq0s * lde / 100.0
+                        ldrdtv = 0.0
+                    }
                 }
-                PidMode.QUASI_STATIONARY -> {
-                    ldptv = ldrq0s * lde / 100.0
-                    ldrdtv = 0.0
-                }
-            }
 
-            // I-term scaled by dt / 20 ms reference cycle
-            if (i > 0) {
-                val effectiveIGain = when (currentMode) {
-                    PidMode.DYNAMIC -> q1
-                    PidMode.QUASI_STATIONARY -> ldrq1st
+                // I-term scaled by dt / 20 ms reference cycle
+                if (i > 0) {
+                    val effectiveIGain = when (currentMode) {
+                        PidMode.DYNAMIC -> q1
+                        PidMode.QUASI_STATIONARY -> ldrq1st
+                    }
+                    val dtSteps = (dtMs / DEFAULT_SAMPLE_INTERVAL_MS).coerceIn(0.1, 10.0)
+                    lditv += effectiveIGain * previousLde * dtSteps / 100.0
                 }
-                val dtSteps = (dtMs / DEFAULT_SAMPLE_INTERVAL_MS).coerceIn(0.1, 10.0)
-                lditv += effectiveIGain * previousLde * dtSteps / 100.0
             }
 
             // Clamp I-term by KFLDIMX (x-axis is relative boost setpoint plsolr_w in hPa)
@@ -389,11 +405,11 @@ object PidSimulator {
         val slowConvergence = convergenceTimeMs > 1500  // >1.5 seconds
 
         // ── Overshoot detection ────────────────────────────
-        // After reaching near-zero lde, does it go negative (pvdks > plsol)?
+        // After reaching or crossing target (lde <= 0 or |lde| < 20), does boost overshoot past setpoint?
         var overshootMagnitude = 0.0
         var reachedTarget = false
         for (state in states) {
-            if (abs(state.lde) < 20) reachedTarget = true
+            if (abs(state.lde) < 20 || state.lde <= 0.0) reachedTarget = true
             if (reachedTarget && state.lde < -30) {
                 overshootMagnitude = maxOf(overshootMagnitude, abs(state.lde))
             }

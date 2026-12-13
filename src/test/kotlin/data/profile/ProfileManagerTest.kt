@@ -77,8 +77,8 @@ class ProfileManagerTest {
         val profile = loadProfile("MED17_162_RS3_TTRS_2_5T.mxtprofile.json")
         val di = profile.dualInjection
 
-        assertEquals(220.0, di.portInjectorFlowRateCcMin, "portInjectorFlowRateCcMin")
-        assertEquals(380.0, di.directInjectorFlowRateCcMin, "directInjectorFlowRateCcMin")
+        assertEquals(145.0, di.portInjectorFlowRateCcMin, "portInjectorFlowRateCcMin")
+        assertEquals(1077.0, di.directInjectorFlowRateCcMin, "directInjectorFlowRateCcMin")
         assertEquals(240.0, di.directInjectorFuelPressureBar, "directInjectorFuelPressureBar")
         assertEquals(30.0, di.portSharePercentDefault, "portSharePercentDefault")
         assertEquals(5, di.numPortInjectors, "numPortInjectors")

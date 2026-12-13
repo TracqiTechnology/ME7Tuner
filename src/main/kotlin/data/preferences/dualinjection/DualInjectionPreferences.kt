@@ -6,7 +6,7 @@ object DualInjectionPreferences {
     private val prefs = Preferences.userNodeForPackage(DualInjectionPreferences::class.java)
 
     var portInjectorFlowRateCcMin: Double
-        get() = prefs.get("port_flow_rate", "220.0").toDouble()
+        get() = prefs.get("port_flow_rate", "145.0").toDouble()
         set(value) = prefs.put("port_flow_rate", value.toString())
 
     /** PFI rail pressure in bar gauge (relative to atmospheric). Typical range: 3–5 bar. */
@@ -19,7 +19,7 @@ object DualInjectionPreferences {
         set(value) = prefs.put("port_dead_time", value.toString())
 
     var directInjectorFlowRateCcMin: Double
-        get() = prefs.get("direct_flow_rate", "160.0").toDouble()
+        get() = prefs.get("direct_flow_rate", "1077.0").toDouble()
         set(value) = prefs.put("direct_flow_rate", value.toString())
 
     /** GDI rail pressure in bar absolute. Nominal 240 bar at full load, varies with RPM/load. */

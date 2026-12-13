@@ -36,6 +36,7 @@ import domain.model.injector.InjectorScalingSolver
 import domain.model.injector.InjectorSpec
 import domain.model.injector.KrkteScalingResult
 import domain.model.injector.TvubResult
+import domain.model.krkte.KrkteCalculator
 import domain.model.pfi.*
 import domain.model.presets.InjectorPresets
 import domain.model.presets.InjectorType
@@ -58,6 +59,9 @@ import data.project.draft.WriteTarget
 import ui.theme.TqTheme
 
 private enum class PfiShareSource { MANUAL, DEFAULT_CURVE, LOGGED_CURVE, LOGGED_SURFACE }
+private enum class ReverseCalcMode { LOG_DRIVEN, ANALYTICAL }
+private enum class Ds1KrkateSlotScope { ALL_GASOLINE, ALL_ETHANOL, ALL_SWITCH_AND_NATIVE }
+private const val STD_BARO_BAR = 1.01325
 
 /**
  * MED17-only screen for dual injection (port + direct) calibration.
@@ -134,6 +138,10 @@ private fun PortInjectorTab() {
     val pfiMapConfigured = pfiMap != null
     val currentKrktePfi = pfiMap?.second?.zAxis?.firstOrNull()?.firstOrNull()
     val canWrite = binLoaded && pfiMapConfigured && scalingResult != null && currentKrktePfi != null
+    val ds1PfiSlots = remember(parsedMaps) { KrkteCalculator.enumerateDs1Slots(parsedMaps, isGdi = false) }
+    var ds1PfiScope by remember { mutableStateOf(Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE) }
+    var showDs1PfiWriteConfirm by remember { mutableStateOf(false) }
+    var ds1PfiWriteStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
 
     var showWriteConfirmation by remember { mutableStateOf(false) }
     var showTvubWriteConfirmation by remember { mutableStateOf(false) }
@@ -141,6 +149,9 @@ private fun PortInjectorTab() {
     var tvubWriteStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
     LaunchedEffect(writeStatus) {
         if (writeStatus == BinWriteStatus.Success) { delay(3000); writeStatus = BinWriteStatus.Idle }
+    }
+    LaunchedEffect(ds1PfiWriteStatus) {
+        if (ds1PfiWriteStatus == BinWriteStatus.Success) { delay(3000); ds1PfiWriteStatus = BinWriteStatus.Idle }
     }
     LaunchedEffect(tvubWriteStatus) {
         if (tvubWriteStatus == BinWriteStatus.Success) { delay(3000); tvubWriteStatus = BinWriteStatus.Idle }
@@ -163,13 +174,13 @@ private fun PortInjectorTab() {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     "MED17 2.5T dual-fuel: port injectors deliver fuel into the intake manifold. " +
-                        "Compute KRKTE_PFI scale factor when upgrading port injectors.",
+                        "Compute KRKATE_PFI scale factor when upgrading port injectors.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "te_pfi = rk_w × KRKTE_PFI × portShare + TVUB_PFI(ubat)",
+                    "te_pfi = rk_w × KRKATE_PFI × portShare + TVUB_PFI(ubat)",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace
                 )
@@ -195,7 +206,7 @@ private fun PortInjectorTab() {
                                     DropdownMenuItem(text = { Text(engine, fontWeight = FontWeight.Bold) }, onClick = {}, enabled = false)
                                     presets.forEach { preset ->
                                         DropdownMenuItem(
-                                            text = { Text("  ${preset.name} (${preset.flowRateCcPerMin} cc/min @ ${preset.fuelPressureBar} bar)") },
+                                            text = { Text("  ${preset.name} (${preset.flowRateCcPerMin} cc/min @ ${preset.fuelPressureBar} bar gauge)") },
                                             onClick = {
                                                 oldFlowRate = preset.flowRateCcPerMin.toString()
                                                 oldPressure = preset.fuelPressureBar.toString()
@@ -272,7 +283,7 @@ private fun PortInjectorTab() {
                 errorMessage = e.message ?: "Calculation error"
             }
         }) {
-            Text("Calculate Port KRKTE Scale Factor")
+            Text("Calculate Port KRKATE Scale Factor")
         }
         errorMessage?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -287,20 +298,20 @@ private fun PortInjectorTab() {
                     Text("Result", style = MaterialTheme.typography.titleSmall)
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "KRKTE_PFI scale factor: %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
+                        "KRKATE_PFI scale factor: %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = FontFamily.Monospace
                     )
                     if (currentKrktePfi != null) {
                         val newValue = currentKrktePfi * result.scaleFactor
                         Text(
-                            "Current KRKTE_PFI: %.6f  →  New: %.6f".format(java.util.Locale.ROOT, currentKrktePfi, newValue),
+                            "Current KRKATE_PFI: %.6f  →  New: %.6f".format(java.util.Locale.ROOT, currentKrktePfi, newValue),
                             style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace
                         )
                     } else {
                         Text(
-                            "KRKTE_PFI_new = KRKTE_PFI_old × %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
+                            "KRKATE_PFI_new = KRKATE_PFI_old × %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -325,11 +336,11 @@ private fun PortInjectorTab() {
                 Text("Write to Binary", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 12.dp))
 
                 WritePfiPrerequisiteRow("BIN file", if (binLoaded) binFile.name else "Not loaded", binLoaded)
-                WritePfiPrerequisiteRow("KRKTE_PFI map", if (pfiMapConfigured) pfiMap!!.first.tableName else "Not configured", pfiMapConfigured)
+                WritePfiPrerequisiteRow("KRKATE_PFI map", if (pfiMapConfigured) pfiMap!!.first.tableName else "Not configured", pfiMapConfigured)
                 WritePfiPrerequisiteRow("Scale factor", if (scalingResult != null) "%.6f".format(java.util.Locale.ROOT, scalingResult!!.scaleFactor) else "Not calculated", scalingResult != null)
                 if (currentKrktePfi != null) {
                     Text(
-                        "KRKTE_PFI in BIN: %.6f ms/%%".format(java.util.Locale.ROOT, currentKrktePfi),
+                        "KRKATE_PFI in BIN: %.6f ms/%%".format(java.util.Locale.ROOT, currentKrktePfi),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp).testTag("dual-injection-pfi-current")
                     )
@@ -339,7 +350,7 @@ private fun PortInjectorTab() {
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { showWriteConfirmation = true }, enabled = canWrite && writeTarget.isWritable) {
-                        Text(writeTarget.writeLabel("KRKTE_PFI"))
+                        Text(writeTarget.writeLabel("KRKATE_PFI"))
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     WriteStatusLine(
@@ -348,6 +359,62 @@ private fun PortInjectorTab() {
                     )
                 }
                 WriteTargetNote(writeTarget)
+
+                if (ds1PfiSlots.hasSlots) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                    Text(
+                        "DS1 Map-Switch KRKATE_PFI Slots (${ds1PfiSlots.totalCount} detected: " +
+                            "${ds1PfiSlots.gasolineSlots.size} Gasoline + ${ds1PfiSlots.ethanolSlots.size} Ethanol)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "On DS1, map-switch KRKATE_PFI scalars overwrite the native scalar. Each slot scales " +
+                            "from its own current BIN value × scaleFactor, preserving E0 vs E100 ratios.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                    )
+                    val ds1TargetCount = when (ds1PfiScope) {
+                        Ds1KrkateSlotScope.ALL_GASOLINE -> ds1PfiSlots.gasolineSlots.size
+                        Ds1KrkateSlotScope.ALL_ETHANOL -> ds1PfiSlots.ethanolSlots.size
+                        Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE -> ds1PfiSlots.totalCount + if (pfiMap != null) 1 else 0
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = ds1PfiScope == Ds1KrkateSlotScope.ALL_GASOLINE,
+                            onClick = { ds1PfiScope = Ds1KrkateSlotScope.ALL_GASOLINE },
+                            label = { Text("Gasoline (${ds1PfiSlots.gasolineSlots.size})") },
+                            modifier = Modifier.testTag("dual-injection-pfi-ds1-scope-gas")
+                        )
+                        FilterChip(
+                            selected = ds1PfiScope == Ds1KrkateSlotScope.ALL_ETHANOL,
+                            onClick = { ds1PfiScope = Ds1KrkateSlotScope.ALL_ETHANOL },
+                            label = { Text("Ethanol (${ds1PfiSlots.ethanolSlots.size})") },
+                            modifier = Modifier.testTag("dual-injection-pfi-ds1-scope-eth")
+                        )
+                        FilterChip(
+                            selected = ds1PfiScope == Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE,
+                            onClick = { ds1PfiScope = Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE },
+                            label = { Text("All Slots + Native ($ds1TargetCount)") },
+                            modifier = Modifier.testTag("dual-injection-pfi-ds1-scope-all")
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = { showDs1PfiWriteConfirm = true },
+                            enabled = binLoaded && scalingResult != null && ds1TargetCount > 0 && writeTarget.isWritable,
+                            modifier = Modifier.testTag("dual-injection-pfi-write-ds1")
+                        ) {
+                            Text(writeTarget.writeLabel("DS1 KRKATE_PFI ($ds1TargetCount)"))
+                        }
+                        WriteStatusLine(
+                            status = ds1PfiWriteStatus,
+                            modifier = Modifier.testTag("dual-injection-pfi-ds1-status")
+                        )
+                    }
+                }
 
                 if (tvubResult != null && tvubPfiMap != null) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
@@ -375,7 +442,7 @@ private fun PortInjectorTab() {
                 if (!canWrite) {
                     val message = when {
                         !binLoaded -> "Load a BIN file to write."
-                        !pfiMapConfigured -> "Configure the KRKTE_PFI map definition in the Configuration screen."
+                        !pfiMapConfigured -> "Configure the KRKATE_PFI map definition in the Configuration screen."
                         scalingResult == null -> "Calculate a scale factor first."
                         else -> ""
                     }
@@ -391,8 +458,8 @@ private fun PortInjectorTab() {
         val newValue = currentKrktePfi * scalingResult!!.scaleFactor
         AlertDialog(
             onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion("KRKTE_PFI")) },
-            text = { Text("Write %.6f to KRKTE_PFI? (was %.6f)".format(java.util.Locale.ROOT, newValue, currentKrktePfi)) },
+            title = { Text(writeTarget.writeQuestion("KRKATE_PFI")) },
+            text = { Text("Write %.6f to KRKATE_PFI? (was %.6f)".format(java.util.Locale.ROOT, newValue, currentKrktePfi)) },
             confirmButton = {
                 TextButton(onClick = {
                     showWriteConfirmation = false
@@ -438,6 +505,59 @@ private fun PortInjectorTab() {
             }
         )
     }
+
+    if (showDs1PfiWriteConfirm && scalingResult != null) {
+        val factor = scalingResult!!.scaleFactor
+        val targetDefs = buildList {
+            when (ds1PfiScope) {
+                Ds1KrkateSlotScope.ALL_GASOLINE -> addAll(ds1PfiSlots.gasolineSlots)
+                Ds1KrkateSlotScope.ALL_ETHANOL -> addAll(ds1PfiSlots.ethanolSlots)
+                Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE -> {
+                    addAll(ds1PfiSlots.gasolineSlots)
+                    addAll(ds1PfiSlots.ethanolSlots)
+                    pfiMap?.first?.let { nativeDef ->
+                        if (none { it.zAxis.address == nativeDef.zAxis.address }) add(nativeDef)
+                    }
+                }
+            }
+        }
+        val byAddr = parsedMaps.associateBy { it.first.zAxis.address }
+        AlertDialog(
+            onDismissRequest = { showDs1PfiWriteConfirm = false },
+            title = { Text(writeTarget.writeQuestion("DS1 KRKATE_PFI (${targetDefs.size} slots)")) },
+            text = {
+                Text(
+                    "Scale ${targetDefs.size} KRKATE_PFI scalar(s) atomically by ×${"%.6f".format(java.util.Locale.ROOT, factor)} " +
+                        "(each slot scaled from its own current BIN value)?"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("write-confirm-yes"),
+                    onClick = {
+                        showDs1PfiWriteConfirm = false
+                        val writes = targetDefs.mapNotNull { def ->
+                            val cur = byAddr[def.zAxis.address]?.second?.zAxis?.firstOrNull()?.firstOrNull()
+                                ?: return@mapNotNull null
+                            if (!cur.isFinite() || cur <= 0.0) return@mapNotNull null
+                            def to Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(cur * factor)))
+                        }
+                        if (writes.isNotEmpty()) {
+                            ds1PfiWriteStatus = binWriteStatusToDraft { draftBin ->
+                                BinWriter.writeBatch(draftBin, writes)
+                            }
+                            if (ds1PfiWriteStatus == BinWriteStatus.Success) {
+                                scalingResult = null
+                            }
+                        }
+                    }
+                ) { Text("Yes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDs1PfiWriteConfirm = false }) { Text("No") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -467,10 +587,8 @@ private fun DirectInjectorTab() {
 
     var oldFlowRate by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.directInjectorFlowRateCcMin.let { if (it > 0) it.toString() else "" }) }
     var oldPressure by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.directInjectorFuelPressureBar.toString()) }
-    var oldDeadTime by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.directInjectorDeadTimeMs.let { if (it > 0) it.toString() else "" }) }
     var newFlowRate by remember { mutableStateOf("") }
     var newPressure by remember { mutableStateOf("240.0") }
-    var newDeadTime by remember { mutableStateOf("") }
 
     var scalingResult by remember { mutableStateOf<KrkteScalingResult?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -488,11 +606,18 @@ private fun DirectInjectorTab() {
     val gdiMapConfigured = gdiMap != null
     val currentKrkteGdi = gdiMap?.second?.zAxis?.firstOrNull()?.firstOrNull()
     val canWrite = binLoaded && gdiMapConfigured && scalingResult != null && currentKrkteGdi != null
+    val ds1GdiSlots = remember(parsedMaps) { KrkteCalculator.enumerateDs1Slots(parsedMaps, isGdi = true) }
+    var ds1GdiScope by remember { mutableStateOf(Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE) }
+    var showDs1GdiWriteConfirm by remember { mutableStateOf(false) }
+    var ds1GdiWriteStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
 
     var showWriteConfirmation by remember { mutableStateOf(false) }
     var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
     LaunchedEffect(writeStatus) {
         if (writeStatus == BinWriteStatus.Success) { delay(3000); writeStatus = BinWriteStatus.Idle }
+    }
+    LaunchedEffect(ds1GdiWriteStatus) {
+        if (ds1GdiWriteStatus == BinWriteStatus.Success) { delay(3000); ds1GdiWriteStatus = BinWriteStatus.Idle }
     }
 
     Column(
@@ -512,13 +637,13 @@ private fun DirectInjectorTab() {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     "MED17 2.5T dual-fuel: direct injectors deliver fuel into the combustion chamber " +
-                        "at high pressure (nominal 240 bar at full load). Compute KRKTE_GDI scale factor when upgrading DI injectors.",
+                        "at high pressure (nominal 240 bar abs at full load). Compute KRKATE_GDI scale factor when upgrading DI injectors.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "te_gdi = rk_w × KRKTE_GDI × (1 − portShare) + TVUB_GDI(ubat)",
+                    "te_gdi = rk_w × KRKATE_GDI × (1 − portShare)",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace
                 )
@@ -551,7 +676,7 @@ private fun DirectInjectorTab() {
                                     DropdownMenuItem(text = { Text(engine, fontWeight = FontWeight.Bold) }, onClick = {}, enabled = false)
                                     presets.forEach { preset ->
                                         DropdownMenuItem(
-                                            text = { Text("  ${preset.name} (${preset.flowRateCcPerMin} cc/min @ ${preset.fuelPressureBar} bar)") },
+                                            text = { Text("  ${preset.name} (${preset.flowRateCcPerMin} cc/min @ ${preset.fuelPressureBar} bar abs)") },
                                             onClick = {
                                                 oldFlowRate = preset.flowRateCcPerMin.toString()
                                                 oldPressure = preset.fuelPressureBar.toString()
@@ -594,24 +719,21 @@ private fun DirectInjectorTab() {
             try {
                 val oldSpec = InjectorSpec(
                     flowRateCcPerMin = parseRequiredPositiveDouble(oldFlowRate, "Stock DI flow rate"),
-                    fuelPressureBar = parseRequiredPositiveDouble(oldPressure, "Stock DI fuel pressure"),
-                    deadTimeMs = parseOptionalNonNegativeDouble(oldDeadTime, "Old dead time")
+                    fuelPressureBar = parseRequiredPositiveDouble(oldPressure, "Stock DI fuel pressure")
                 )
                 val newSpec = InjectorSpec(
                     flowRateCcPerMin = parseRequiredPositiveDouble(newFlowRate, "New DI flow rate"),
-                    fuelPressureBar = parseRequiredPositiveDouble(newPressure, "New DI fuel pressure"),
-                    deadTimeMs = parseOptionalNonNegativeDouble(newDeadTime, "New dead time")
+                    fuelPressureBar = parseRequiredPositiveDouble(newPressure, "New DI fuel pressure")
                 )
                 scalingResult = InjectorScalingSolver.computeKrkteScaling(oldSpec, newSpec)
                 // Persist direct injector specs
                 DualInjectionPreferences.directInjectorFlowRateCcMin = oldSpec.flowRateCcPerMin
                 DualInjectionPreferences.directInjectorFuelPressureBar = oldSpec.fuelPressureBar
-                DualInjectionPreferences.directInjectorDeadTimeMs = oldSpec.deadTimeMs
             } catch (e: Exception) {
                 errorMessage = e.message ?: "Calculation error"
             }
         }) {
-            Text("Calculate DI KRKTE Scale Factor")
+            Text("Calculate DI KRKATE Scale Factor")
         }
 
         // Results
@@ -628,20 +750,20 @@ private fun DirectInjectorTab() {
                     Text("Result", style = MaterialTheme.typography.titleSmall)
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "KRKTE_GDI scale factor: %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
+                        "KRKATE_GDI scale factor: %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = FontFamily.Monospace
                     )
                     if (currentKrkteGdi != null) {
                         val newValue = currentKrkteGdi * result.scaleFactor
                         Text(
-                            "Current KRKTE_GDI: %.6f  →  New: %.6f".format(java.util.Locale.ROOT, currentKrkteGdi, newValue),
+                            "Current KRKATE_GDI: %.6f  →  New: %.6f".format(java.util.Locale.ROOT, currentKrkteGdi, newValue),
                             style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace
                         )
                     } else {
                         Text(
-                            "KRKTE_GDI_new = KRKTE_GDI_old × %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
+                            "KRKATE_GDI_new = KRKATE_GDI_old × %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -666,11 +788,11 @@ private fun DirectInjectorTab() {
                 Text("Write to Binary", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 12.dp))
 
                 WritePfiPrerequisiteRow("BIN file", if (binLoaded) binFile.name else "Not loaded", binLoaded)
-                WritePfiPrerequisiteRow("KRKTE_GDI map", if (gdiMapConfigured) gdiMap!!.first.tableName else "Not configured", gdiMapConfigured)
+                WritePfiPrerequisiteRow("KRKATE_GDI map", if (gdiMapConfigured) gdiMap!!.first.tableName else "Not configured", gdiMapConfigured)
                 WritePfiPrerequisiteRow("Scale factor", if (scalingResult != null) "%.6f".format(java.util.Locale.ROOT, scalingResult!!.scaleFactor) else "Not calculated", scalingResult != null)
                 if (currentKrkteGdi != null) {
                     Text(
-                        "KRKTE_GDI in BIN: %.6f ms/%%".format(java.util.Locale.ROOT, currentKrkteGdi),
+                        "KRKATE_GDI in BIN: %.6f ms/%%".format(java.util.Locale.ROOT, currentKrkteGdi),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp).testTag("dual-injection-gdi-current")
                     )
@@ -680,7 +802,7 @@ private fun DirectInjectorTab() {
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = { showWriteConfirmation = true }, enabled = canWrite && writeTarget.isWritable) {
-                        Text(writeTarget.writeLabel("KRKTE_GDI"))
+                        Text(writeTarget.writeLabel("KRKATE_GDI"))
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     WriteStatusLine(
@@ -690,10 +812,66 @@ private fun DirectInjectorTab() {
                 }
                 WriteTargetNote(writeTarget)
 
+                if (ds1GdiSlots.hasSlots) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                    Text(
+                        "DS1 Map-Switch KRKATE_GDI Slots (${ds1GdiSlots.totalCount} detected: " +
+                            "${ds1GdiSlots.gasolineSlots.size} Gasoline + ${ds1GdiSlots.ethanolSlots.size} Ethanol)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "On DS1, map-switch KRKATE_GDI scalars overwrite the native scalar. Each slot scales " +
+                            "from its own current BIN value × scaleFactor, preserving E0 vs E100 ratios.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                    )
+                    val ds1TargetCount = when (ds1GdiScope) {
+                        Ds1KrkateSlotScope.ALL_GASOLINE -> ds1GdiSlots.gasolineSlots.size
+                        Ds1KrkateSlotScope.ALL_ETHANOL -> ds1GdiSlots.ethanolSlots.size
+                        Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE -> ds1GdiSlots.totalCount + if (gdiMap != null) 1 else 0
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = ds1GdiScope == Ds1KrkateSlotScope.ALL_GASOLINE,
+                            onClick = { ds1GdiScope = Ds1KrkateSlotScope.ALL_GASOLINE },
+                            label = { Text("Gasoline (${ds1GdiSlots.gasolineSlots.size})") },
+                            modifier = Modifier.testTag("dual-injection-gdi-ds1-scope-gas")
+                        )
+                        FilterChip(
+                            selected = ds1GdiScope == Ds1KrkateSlotScope.ALL_ETHANOL,
+                            onClick = { ds1GdiScope = Ds1KrkateSlotScope.ALL_ETHANOL },
+                            label = { Text("Ethanol (${ds1GdiSlots.ethanolSlots.size})") },
+                            modifier = Modifier.testTag("dual-injection-gdi-ds1-scope-eth")
+                        )
+                        FilterChip(
+                            selected = ds1GdiScope == Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE,
+                            onClick = { ds1GdiScope = Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE },
+                            label = { Text("All Slots + Native ($ds1TargetCount)") },
+                            modifier = Modifier.testTag("dual-injection-gdi-ds1-scope-all")
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = { showDs1GdiWriteConfirm = true },
+                            enabled = binLoaded && scalingResult != null && ds1TargetCount > 0 && writeTarget.isWritable,
+                            modifier = Modifier.testTag("dual-injection-gdi-write-ds1")
+                        ) {
+                            Text(writeTarget.writeLabel("DS1 KRKATE_GDI ($ds1TargetCount)"))
+                        }
+                        WriteStatusLine(
+                            status = ds1GdiWriteStatus,
+                            modifier = Modifier.testTag("dual-injection-gdi-ds1-status")
+                        )
+                    }
+                }
+
                 if (!canWrite) {
                     val message = when {
                         !binLoaded -> "Load a BIN file to write."
-                        !gdiMapConfigured -> "Configure the KRKTE_GDI map definition in the Configuration screen."
+                        !gdiMapConfigured -> "Configure the KRKATE_GDI map definition in the Configuration screen."
                         scalingResult == null -> "Calculate a scale factor first."
                         else -> ""
                     }
@@ -709,8 +887,8 @@ private fun DirectInjectorTab() {
         val newValue = currentKrkteGdi * scalingResult!!.scaleFactor
         AlertDialog(
             onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion("KRKTE_GDI")) },
-            text = { Text("Write %.6f to KRKTE_GDI? (was %.6f)".format(java.util.Locale.ROOT, newValue, currentKrkteGdi)) },
+            title = { Text(writeTarget.writeQuestion("KRKATE_GDI")) },
+            text = { Text("Write %.6f to KRKATE_GDI? (was %.6f)".format(java.util.Locale.ROOT, newValue, currentKrkteGdi)) },
             confirmButton = {
                 TextButton(onClick = {
                     showWriteConfirmation = false
@@ -729,6 +907,59 @@ private fun DirectInjectorTab() {
             },
             dismissButton = {
                 TextButton(onClick = { showWriteConfirmation = false }) { Text("No") }
+            }
+        )
+    }
+
+    if (showDs1GdiWriteConfirm && scalingResult != null) {
+        val factor = scalingResult!!.scaleFactor
+        val targetDefs = buildList {
+            when (ds1GdiScope) {
+                Ds1KrkateSlotScope.ALL_GASOLINE -> addAll(ds1GdiSlots.gasolineSlots)
+                Ds1KrkateSlotScope.ALL_ETHANOL -> addAll(ds1GdiSlots.ethanolSlots)
+                Ds1KrkateSlotScope.ALL_SWITCH_AND_NATIVE -> {
+                    addAll(ds1GdiSlots.gasolineSlots)
+                    addAll(ds1GdiSlots.ethanolSlots)
+                    gdiMap?.first?.let { nativeDef ->
+                        if (none { it.zAxis.address == nativeDef.zAxis.address }) add(nativeDef)
+                    }
+                }
+            }
+        }
+        val byAddr = parsedMaps.associateBy { it.first.zAxis.address }
+        AlertDialog(
+            onDismissRequest = { showDs1GdiWriteConfirm = false },
+            title = { Text(writeTarget.writeQuestion("DS1 KRKATE_GDI (${targetDefs.size} slots)")) },
+            text = {
+                Text(
+                    "Scale ${targetDefs.size} KRKATE_GDI scalar(s) atomically by ×${"%.6f".format(java.util.Locale.ROOT, factor)} " +
+                        "(each slot scaled from its own current BIN value)?"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("write-confirm-yes"),
+                    onClick = {
+                        showDs1GdiWriteConfirm = false
+                        val writes = targetDefs.mapNotNull { def ->
+                            val cur = byAddr[def.zAxis.address]?.second?.zAxis?.firstOrNull()?.firstOrNull()
+                                ?: return@mapNotNull null
+                            if (!cur.isFinite() || cur <= 0.0) return@mapNotNull null
+                            def to Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(cur * factor)))
+                        }
+                        if (writes.isNotEmpty()) {
+                            ds1GdiWriteStatus = binWriteStatusToDraft { draftBin ->
+                                BinWriter.writeBatch(draftBin, writes)
+                            }
+                            if (ds1GdiWriteStatus == BinWriteStatus.Success) {
+                                scalingResult = null
+                            }
+                        }
+                    }
+                ) { Text("Yes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDs1GdiWriteConfirm = false }) { Text("No") }
             }
         )
     }
@@ -773,6 +1004,7 @@ private fun SplitCalculatorTab(
     var operatingGdiPressure by remember(profileVersion) {
         mutableStateOf(DualInjectionPreferences.directInjectorFuelPressureBar.toString())
     }
+    var useAbsolutePfiPressures by remember { mutableStateOf(false) }
     var targetLambdaText by remember { mutableStateOf("1.0") }
     var portDeadTimeText by remember { mutableStateOf("0.0") }
     var diWindowCrankDegText by remember { mutableStateOf("") }
@@ -780,24 +1012,47 @@ private fun SplitCalculatorTab(
 
     var pfiResult by remember { mutableStateOf<PfiShareResult?>(null) }
     var pfi2dResult by remember { mutableStateOf<PfiShare2dResult?>(null) }
+    var loadedLogData by remember { mutableStateOf<Map<Med17LogFileContract.Header, List<Double>>?>(null) }
     var railDiagnostics by remember { mutableStateOf<FuelRailDiagnosticResult?>(null) }
     var show2dView by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var logStatus by remember { mutableStateOf<String?>(null) }
     var showProgress by remember { mutableStateOf(false) }
 
-    // BIN write state for PFI_SPLIT_WARM
+    // BIN write state for PFI_SPLIT_WARM + auto-resolved BIN E0/E100 KRKATE context
     val binFile by BinFilePreferences.file.collectAsState()
     val binLoaded = binFile.exists() && binFile.isFile
     val writeTarget = rememberWriteTarget()
     val parsedMaps by BinParser.mapList.collectAsState()
-    val pfiSplitWarmMap = remember(parsedMaps) {
-        parsedMaps.firstOrNull { (d, m) ->
+    val binKrkateContext = remember(parsedMaps, loadedLogData) {
+        PfiShareCalculator.resolveBinKrkateContext(parsedMaps, loadedLogData)
+    }
+    LaunchedEffect(binKrkateContext) {
+        val ctx = binKrkateContext ?: return@LaunchedEffect
+        if (portKrkte.isBlank() && ctx.blendedPfiKrkate != null) {
+            portKrkte = "%.6f".format(java.util.Locale.ROOT, ctx.blendedPfiKrkate)
+        }
+        if (diKrkte.isBlank() && ctx.blendedGdiKrkate != null) {
+            diKrkte = "%.6f".format(java.util.Locale.ROOT, ctx.blendedGdiKrkate)
+        }
+    }
+    val pfiSplitCatalog = remember(parsedMaps) {
+        PfiShareCalculator.enumerateDs1PfiShareTables(parsedMaps)
+    }
+    val pfiSplitWarmMap = remember(parsedMaps, pfiSplitCatalog) {
+        pfiSplitCatalog.nativeWarm ?: parsedMaps.firstOrNull { (d, m) ->
             (d.tableDescription.contains("InjSys_facPrtnPfiGdiHomNrmWrm_GM", ignoreCase = true) ||
                 d.tableName.equals("PFI share normal op HOM warm", ignoreCase = true)) &&
                 m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2
         }
     }
+    var pfiWriteScope by remember(pfiSplitCatalog.hasDs1Slots) {
+        mutableStateOf(
+            if (pfiSplitCatalog.hasDs1Slots) PfiShareCalculator.PfiWriteScope.ACTIVE_SWITCH
+            else PfiShareCalculator.PfiWriteScope.NATIVE_ONLY
+        )
+    }
+    var includeNativePfiWithDs1 by remember { mutableStateOf(false) }
     var showSplitWriteConfirm by remember { mutableStateOf(false) }
     var splitWriteStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
     LaunchedEffect(splitWriteStatus) {
@@ -808,10 +1063,12 @@ private fun SplitCalculatorTab(
     var sweepLoad by remember { mutableStateOf("100.0") }
     var sweepRows by remember { mutableStateOf<List<RpmSweepRow>>(emptyList()) }
 
-    // Reverse calculator state
+    // Reverse calculator state (supports both log-driven DI on-time auto-tune & analytical KRKATE mode)
     var showReverseCalc by remember { mutableStateOf(false) }
     var reverseTargetDi by remember { mutableStateOf("5.0") }
+    var reverseCalcMode by remember { mutableStateOf(ReverseCalcMode.ANALYTICAL) }
     var reverseResult by remember { mutableStateOf<ReversePfiResult?>(null) }
+    var logDrivenResult by remember { mutableStateOf<LogDrivenPfiTuneResult?>(null) }
 
     val loadRun = remember { longArrayOf(0L) }
 
@@ -821,39 +1078,64 @@ private fun SplitCalculatorTab(
         logStatus = "Loading..."
         pfiResult = PfiShareCalculator.calculateRpmDependentShare()
         pfi2dResult = null
+        loadedLogData = null
         railDiagnostics = null
         pfiShareSource = PfiShareSource.DEFAULT_CURVE
         show2dView = false
         sweepRows = emptyList()
         reverseResult = null
+        logDrivenResult = null
         errorMessage = null
         scope.launch {
             try {
-                val (refined, refined2d, railDiag) = withContext(Dispatchers.IO) {
+                data class LoadedPfiLog(
+                    val raw: Map<Med17LogFileContract.Header, List<Double>>,
+                    val refined: PfiShareResult,
+                    val refined2d: PfiShare2dResult,
+                    val railDiag: FuelRailDiagnosticResult,
+                    val usedExtendedBins: Boolean
+                )
+                val loaded = withContext(Dispatchers.IO) {
                     val logData = Med17LogParser().parseLogFile(
                         Med17LogParser.LogType.PFI_SPLIT, logFile
                     )
-                    Triple(
-                        PfiShareCalculator.refineFromLog(logData),
-                        PfiShareCalculator.refineFromLog2d(logData),
-                        FuelRailDiagnostics.analyze(logData)
+                    val loadBins = PfiShareCalculator.selectLoadBinsForLog(logData)
+                    LoadedPfiLog(
+                        raw = logData,
+                        refined = PfiShareCalculator.refineFromLog(logData),
+                        refined2d = PfiShareCalculator.refineFromLog2d(logData, loadBins = loadBins),
+                        railDiag = FuelRailDiagnostics.analyze(logData),
+                        usedExtendedBins = loadBins.contentEquals(PfiShareCalculator.EXTENDED_2D_LOAD_BINS)
                     )
                 }
                 if (runId != loadRun[0]) return@launch
-                pfiResult = refined
-                pfi2dResult = refined2d
-                railDiagnostics = railDiag.takeIf { it.hasAnyData }
-                val measuredCells = refined2d.provenance.sumOf { row ->
+                loadedLogData = loaded.raw
+                pfiResult = loaded.refined
+                pfi2dResult = loaded.refined2d
+                railDiagnostics = loaded.railDiag.takeIf { it.hasAnyData }
+                if (loaded.usedExtendedBins) useExtendedLoadBins = true
+                val hasLogDiTime = loaded.raw[Med17LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER]
+                    ?.any { it.isFinite() && it > 0.05 } == true
+                if (hasLogDiTime) {
+                    reverseCalcMode = ReverseCalcMode.LOG_DRIVEN
+                }
+                val measuredCells = loaded.refined2d.provenance.sumOf { row ->
                     row.count { it == GridValueProvenance.MEASURED }
                 }
                 val hasMeasuredSurface = measuredCells > 0
                 pfiShareSource = when {
                     hasMeasuredSurface -> PfiShareSource.LOGGED_SURFACE
-                    refined.loggedRpmAxis != null -> PfiShareSource.LOGGED_CURVE
+                    loaded.refined.loggedRpmAxis != null -> PfiShareSource.LOGGED_CURVE
                     else -> PfiShareSource.DEFAULT_CURVE
                 }
-                logStatus = if (refined.loggedRpmAxis != null) {
-                    "✓ Loaded ${refined.loggedRpmAxis!!.size} RPM points from ${logFile.name}" +
+                val ethLabel = PfiShareCalculator.extractLoggedEthanolPercent(loaded.raw)?.let {
+                    String.format(java.util.Locale.ROOT, " · E%.1f%%", it)
+                } ?: ""
+                val msLabel = PfiShareCalculator.extractLoggedMapSwitch(loaded.raw)?.let {
+                    " · Map $it"
+                } ?: ""
+                logStatus = if (loaded.refined.loggedRpmAxis != null) {
+                    "✓ Loaded ${loaded.refined.loggedRpmAxis!!.size} RPM points from ${logFile.name}$ethLabel$msLabel" +
                         if (hasMeasuredSurface) {
                             " ($measuredCells measured 2D cells; remaining cells are interpolated/default)"
                         } else {
@@ -890,11 +1172,15 @@ private fun SplitCalculatorTab(
             DualInjectionPreferences.krkateAlreadyPressureCompensated = true
             return InjectionPressureContext(mode = PressureCompensationMode.ALREADY_COMPENSATED)
         }
+        val rawPfiRail = parseRequiredFiniteDouble(operatingPfiRailPressure, "PFI operating rail pressure")
+        val rawManifold = parseRequiredFiniteDouble(operatingManifoldPressure, "Operating manifold pressure")
+        val pfiRailGauge = if (useAbsolutePfiPressures) rawPfiRail - STD_BARO_BAR else rawPfiRail
+        val manifoldGauge = if (useAbsolutePfiPressures) rawManifold - STD_BARO_BAR else rawManifold
         val context = InjectionPressureContext(
             mode = PressureCompensationMode.REFERENCE_TO_OPERATING,
             referencePfiDifferentialBar = parseRequiredFiniteDouble(referencePfiPressure, "PFI reference differential pressure"),
-            operatingPfiRailGaugeBar = parseRequiredFiniteDouble(operatingPfiRailPressure, "PFI operating rail pressure"),
-            operatingManifoldGaugeBar = parseRequiredFiniteDouble(operatingManifoldPressure, "Operating manifold pressure"),
+            operatingPfiRailGaugeBar = pfiRailGauge,
+            operatingManifoldGaugeBar = manifoldGauge,
             referenceGdiRailBarAbsolute = parseRequiredFiniteDouble(referenceGdiPressure, "GDI reference rail pressure"),
             operatingGdiRailBarAbsolute = parseRequiredFiniteDouble(operatingGdiPressure, "GDI operating rail pressure")
         )
@@ -1275,8 +1561,36 @@ private fun SplitCalculatorTab(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(value = portKrkte, onValueChange = { portKrkte = it }, label = { Text("KRKTE_PFI (ms/%)") }, modifier = Modifier.weight(1f).testTag("pfi-krkte-port"), singleLine = true)
-                    OutlinedTextField(value = diKrkte, onValueChange = { diKrkte = it }, label = { Text("KRKTE_GDI (ms/%)") }, modifier = Modifier.weight(1f).testTag("pfi-krkte-direct"), singleLine = true)
+                    OutlinedTextField(value = portKrkte, onValueChange = { portKrkte = it }, label = { Text("KRKATE_PFI (ms/%)") }, modifier = Modifier.weight(1f).testTag("pfi-krkte-port"), singleLine = true)
+                    OutlinedTextField(value = diKrkte, onValueChange = { diKrkte = it }, label = { Text("KRKATE_GDI (ms/%)") }, modifier = Modifier.weight(1f).testTag("pfi-krkte-direct"), singleLine = true)
+                }
+                binKrkateContext?.let { ctx ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            buildString {
+                                append("BIN: ${ctx.sourceDescription}")
+                                ctx.blendedPfiKrkate?.let { append(" · PFI %.5f".format(java.util.Locale.ROOT, it)) }
+                                ctx.blendedGdiKrkate?.let { append(" · GDI %.5f".format(java.util.Locale.ROOT, it)) }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.weight(1f).testTag("pfi-bin-krkate-context")
+                        )
+                        OutlinedButton(
+                            modifier = Modifier.testTag("pfi-load-bin-krkate"),
+                            onClick = {
+                                ctx.blendedPfiKrkate?.let { portKrkte = "%.6f".format(java.util.Locale.ROOT, it) }
+                                ctx.blendedGdiKrkate?.let { diKrkte = "%.6f".format(java.util.Locale.ROOT, it) }
+                            }
+                        ) {
+                            Text("Load BIN KRKATE")
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1359,11 +1673,49 @@ private fun SplitCalculatorTab(
                 }
                 AnimatedVisibility(!pressureAlreadyCompensated) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "Pressure correction: effective KRKATE = entered KRKATE × √(reference pressure / operating pressure)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Pressure correction: effective KRKATE = entered KRKATE × √(reference / operating)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = !useAbsolutePfiPressures,
+                                onClick = {
+                                    if (useAbsolutePfiPressures) {
+                                        operatingPfiRailPressure.parseDecimalOrNull()?.let {
+                                            operatingPfiRailPressure = "%.2f".format(java.util.Locale.ROOT, it - STD_BARO_BAR)
+                                        }
+                                        operatingManifoldPressure.parseDecimalOrNull()?.let {
+                                            operatingManifoldPressure = "%.2f".format(java.util.Locale.ROOT, it - STD_BARO_BAR)
+                                        }
+                                        useAbsolutePfiPressures = false
+                                    }
+                                },
+                                label = { Text("PFI Gauge / GDI Abs") },
+                                modifier = Modifier.testTag("pfi-pressure-mode-gauge")
+                            )
+                            FilterChip(
+                                selected = useAbsolutePfiPressures,
+                                onClick = {
+                                    if (!useAbsolutePfiPressures) {
+                                        operatingPfiRailPressure.parseDecimalOrNull()?.let {
+                                            operatingPfiRailPressure = "%.2f".format(java.util.Locale.ROOT, it + STD_BARO_BAR)
+                                        }
+                                        operatingManifoldPressure.parseDecimalOrNull()?.let {
+                                            operatingManifoldPressure = "%.2f".format(java.util.Locale.ROOT, it + STD_BARO_BAR)
+                                        }
+                                        useAbsolutePfiPressures = true
+                                    }
+                                },
+                                label = { Text("All Bar Abs") },
+                                modifier = Modifier.testTag("pfi-pressure-mode-abs")
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 referencePfiPressure,
@@ -1375,14 +1727,14 @@ private fun SplitCalculatorTab(
                             OutlinedTextField(
                                 operatingPfiRailPressure,
                                 { operatingPfiRailPressure = it },
-                                label = { Text("PFI rail gauge (bar)") },
+                                label = { Text(if (useAbsolutePfiPressures) "PFI rail abs (bar)" else "PFI rail gauge (bar)") },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true
                             )
                             OutlinedTextField(
                                 operatingManifoldPressure,
                                 { operatingManifoldPressure = it },
-                                label = { Text("Manifold gauge (bar)") },
+                                label = { Text(if (useAbsolutePfiPressures) "Manifold abs (bar)" else "Manifold gauge (bar)") },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true
                             )
@@ -1415,8 +1767,8 @@ private fun SplitCalculatorTab(
             errorMessage = null
             if (logStatus?.contains("on-time:") == true) logStatus = null
             try {
-                val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKTE_PFI")
-                val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKTE_GDI")
+                val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKATE_PFI")
+                val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKATE_GDI")
                 val load = parseRequiredPositiveDouble(targetLoad, "Target load")
                 val rpm = parseRequiredPositiveDouble(targetRpm, "RPM")
 
@@ -1529,7 +1881,7 @@ private fun SplitCalculatorTab(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     "Shows DI/PFI on-times across the RPM range at a fixed load. " +
-                        "Enter KRKTE values above, then set the sweep load and press Calculate Sweep.",
+                        "Enter KRKATE values above, then set the sweep load and press Calculate Sweep.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1549,8 +1901,8 @@ private fun SplitCalculatorTab(
                         errorMessage = null
                         sweepRows = emptyList()
                         try {
-                            val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKTE_PFI")
-                            val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKTE_GDI")
+                            val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKATE_PFI")
+                            val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKATE_GDI")
                             val load = parseRequiredPositiveDouble(sweepLoad, "Sweep load")
 
                             sweepRows = PfiShareCalculator.calculateRpmSweep(
@@ -1658,11 +2010,44 @@ private fun SplitCalculatorTab(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "Given a target max DI on-time, computes the PFI share needed at each RPM × load " +
-                                "point to stay within that limit. Enter KRKTE values above first.",
+                            "Given a target max DI on-time (golden rule: ~6.0 ms DAZA, ~5.0 ms DNWA), computes the PFI share " +
+                                "needed at each RPM × load point. When a DS1 log with DI on-time (ti_l) is loaded, solves directly " +
+                                "from logged DI pulse widths + ethanol-blended BIN KRKATE values.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val hasLogDiTime = loadedLogData?.get(Med17LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER)
+                            ?.any { it.isFinite() && it > 0.05 } == true
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = reverseTargetDi == "6.0",
+                                onClick = { reverseTargetDi = "6.0" },
+                                label = { Text("DAZA (6.0 ms)") },
+                                modifier = Modifier.testTag("pfi-reverse-preset-daza")
+                            )
+                            FilterChip(
+                                selected = reverseTargetDi == "5.0",
+                                onClick = { reverseTargetDi = "5.0" },
+                                label = { Text("DNWA (5.0 ms)") },
+                                modifier = Modifier.testTag("pfi-reverse-preset-dnwa")
+                            )
+                            FilterChip(
+                                selected = reverseCalcMode == ReverseCalcMode.LOG_DRIVEN && hasLogDiTime,
+                                enabled = hasLogDiTime,
+                                onClick = { reverseCalcMode = ReverseCalcMode.LOG_DRIVEN },
+                                label = { Text("From Log (DI On-Time)") },
+                                modifier = Modifier.testTag("pfi-reverse-mode-log")
+                            )
+                            FilterChip(
+                                selected = reverseCalcMode == ReverseCalcMode.ANALYTICAL || !hasLogDiTime,
+                                onClick = { reverseCalcMode = ReverseCalcMode.ANALYTICAL },
+                                label = { Text("Analytical (KRKATE)") },
+                                modifier = Modifier.testTag("pfi-reverse-mode-analytical")
+                            )
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1691,26 +2076,46 @@ private fun SplitCalculatorTab(
                                 onClick = {
                                 errorMessage = null
                                 reverseResult = null
+                                logDrivenResult = null
                                 try {
-                                    val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKTE_PFI")
-                                    val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKTE_GDI")
+                                    val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKATE_PFI")
+                                    val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKATE_GDI")
                                     val targetDi = parseRequiredPositiveDouble(reverseTargetDi, "Target DI on-time")
-
-                                    reverseResult = PfiShareCalculator.reverseCalculate(
-                                        targetDiOnTimeMs = targetDi,
-                                        rpmBins = PfiShareCalculator.DEFAULT_2D_RPM_BINS,
-                                        loadBins = if (useExtendedLoadBins) {
-                                            PfiShareCalculator.EXTENDED_2D_LOAD_BINS
-                                        } else {
-                                            PfiShareCalculator.DEFAULT_2D_LOAD_BINS
-                                        },
-                                        portKrkte = pKrkte,
-                                        directKrkte = dKrkte,
-                                        pressureContext = pressureContext(),
-                                        targetLambda = parsedTargetLambda(),
-                                        portDeadTimeMs = parsedPortDeadTimeMs(),
-                                        diWindowCrankDeg = parsedDiWindowCrankDeg()
-                                    )
+                                    val loadBins = if (useExtendedLoadBins) {
+                                        PfiShareCalculator.EXTENDED_2D_LOAD_BINS
+                                    } else {
+                                        PfiShareCalculator.DEFAULT_2D_LOAD_BINS
+                                    }
+                                    val logRaw = loadedLogData
+                                    if (reverseCalcMode == ReverseCalcMode.LOG_DRIVEN && logRaw != null && hasLogDiTime) {
+                                        val tuned = PfiShareCalculator.autoTunePfiFromLog(
+                                            logData = logRaw,
+                                            targetDiOnTimeMs = targetDi,
+                                            rpmBins = PfiShareCalculator.DEFAULT_2D_RPM_BINS,
+                                            loadBins = loadBins,
+                                            portKrkte = pKrkte,
+                                            directKrkte = dKrkte,
+                                            diMaxOnTimeMs = targetDi,
+                                            pressureContext = pressureContext(),
+                                            targetLambda = parsedTargetLambda(),
+                                            portDeadTimeMs = parsedPortDeadTimeMs(),
+                                            diWindowCrankDeg = parsedDiWindowCrankDeg()
+                                        )
+                                        logDrivenResult = tuned
+                                        reverseResult = tuned.reverseResult
+                                    } else {
+                                        reverseResult = PfiShareCalculator.reverseCalculate(
+                                            targetDiOnTimeMs = targetDi,
+                                            rpmBins = PfiShareCalculator.DEFAULT_2D_RPM_BINS,
+                                            loadBins = loadBins,
+                                            portKrkte = pKrkte,
+                                            directKrkte = dKrkte,
+                                            pressureContext = pressureContext(),
+                                            targetLambda = parsedTargetLambda(),
+                                            portDeadTimeMs = parsedPortDeadTimeMs(),
+                                            diWindowCrankDeg = parsedDiWindowCrankDeg()
+                                        )
+                                    }
                                 } catch (e: Exception) {
                                     errorMessage = e.message ?: "Reverse calculation error"
                                 }
@@ -1718,6 +2123,24 @@ private fun SplitCalculatorTab(
                             ) {
                                 Text("Calculate")
                             }
+                        }
+
+                        logDrivenResult?.let { tuned ->
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                buildString {
+                                    append("Log-Driven DI On-Time Auto-Tune: ")
+                                    append("${tuned.measuredCells} measured cells")
+                                    append(" · max logged DI %.2f ms".format(java.util.Locale.ROOT, tuned.maxLoggedDiMs))
+                                    append(" · ${tuned.overTargetCells} cell(s) raised to hold target DI")
+                                    tuned.ethanolPercent?.let { append(" · E%.1f%%".format(java.util.Locale.ROOT, it)) }
+                                    tuned.mapSwitch?.let { append(" · Map $it") }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.testTag("pfi-reverse-log-summary")
+                            )
                         }
 
                         reverseResult?.let { result ->
@@ -1753,17 +2176,103 @@ private fun SplitCalculatorTab(
                                 }
                             )
                             Spacer(modifier = Modifier.height(10.dp))
-                            if (pfiSplitWarmMap != null) {
+                            val resolvedPfiTargets = PfiShareCalculator.resolvePfiWriteTargets(
+                                catalog = pfiSplitCatalog,
+                                scope = pfiWriteScope,
+                                mapSwitch = logDrivenResult?.mapSwitch ?: binKrkateContext?.mapSwitchIndex,
+                                ethanolPercent = logDrivenResult?.ethanolPercent ?: binKrkateContext?.ethanolPercent,
+                                includeNative = includeNativePfiWithDs1,
+                                fallbackNative = pfiSplitWarmMap
+                            )
+                            if (pfiSplitCatalog.hasDs1Slots || pfiSplitWarmMap != null) {
+                                if (pfiSplitCatalog.hasDs1Slots) {
+                                    val activeSw = logDrivenResult?.mapSwitch ?: binKrkateContext?.mapSwitchIndex ?: 0
+                                    val activeEth = logDrivenResult?.ethanolPercent ?: binKrkateContext?.ethanolPercent
+                                    val activeLabel = when {
+                                        activeEth != null && activeEth >= 60.0 -> "Active: Map $activeSw Ethanol"
+                                        activeEth != null && activeEth <= 20.0 -> "Active: Map $activeSw Gasoline"
+                                        else -> "Active: Map $activeSw Gas+Eth"
+                                    }
+                                    Text(
+                                        "Write Target (${pfiSplitCatalog.warmSwitchCount} DS1 warm switch maps detected — Z-only, shared axes preserved):",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilterChip(
+                                            selected = pfiWriteScope == PfiShareCalculator.PfiWriteScope.ACTIVE_SWITCH,
+                                            onClick = { pfiWriteScope = PfiShareCalculator.PfiWriteScope.ACTIVE_SWITCH },
+                                            label = { Text(activeLabel) },
+                                            modifier = Modifier.testTag("pfi-write-scope-active")
+                                        )
+                                        FilterChip(
+                                            selected = pfiWriteScope == PfiShareCalculator.PfiWriteScope.ALL_ETHANOL,
+                                            onClick = { pfiWriteScope = PfiShareCalculator.PfiWriteScope.ALL_ETHANOL },
+                                            label = { Text("All Ethanol (${pfiSplitCatalog.warmEthanol.size})") },
+                                            modifier = Modifier.testTag("pfi-write-scope-ethanol")
+                                        )
+                                        FilterChip(
+                                            selected = pfiWriteScope == PfiShareCalculator.PfiWriteScope.ALL_GASOLINE,
+                                            onClick = { pfiWriteScope = PfiShareCalculator.PfiWriteScope.ALL_GASOLINE },
+                                            label = { Text("All Gasoline (${pfiSplitCatalog.warmGasoline.size})") },
+                                            modifier = Modifier.testTag("pfi-write-scope-gasoline")
+                                        )
+                                        FilterChip(
+                                            selected = pfiWriteScope == PfiShareCalculator.PfiWriteScope.ALL_WARM_SWITCHES,
+                                            onClick = { pfiWriteScope = PfiShareCalculator.PfiWriteScope.ALL_WARM_SWITCHES },
+                                            label = { Text("All Warm (${pfiSplitCatalog.warmSwitchCount})") },
+                                            modifier = Modifier.testTag("pfi-write-scope-all-warm")
+                                        )
+                                        if (pfiSplitCatalog.avgTempSwitchCount > 0) {
+                                            FilterChip(
+                                                selected = pfiWriteScope == PfiShareCalculator.PfiWriteScope.ALL_WARM_AND_AVG_TEMP,
+                                                onClick = { pfiWriteScope = PfiShareCalculator.PfiWriteScope.ALL_WARM_AND_AVG_TEMP },
+                                                label = { Text("Warm + Avg (${pfiSplitCatalog.warmSwitchCount + pfiSplitCatalog.avgTempSwitchCount})") },
+                                                modifier = Modifier.testTag("pfi-write-scope-all-warm-avg")
+                                            )
+                                        }
+                                        if (pfiSplitWarmMap != null) {
+                                            FilterChip(
+                                                selected = pfiWriteScope == PfiShareCalculator.PfiWriteScope.NATIVE_ONLY,
+                                                onClick = { pfiWriteScope = PfiShareCalculator.PfiWriteScope.NATIVE_ONLY },
+                                                label = { Text("Native Only") },
+                                                modifier = Modifier.testTag("pfi-write-scope-native")
+                                            )
+                                        }
+                                    }
+                                    if (pfiWriteScope == PfiShareCalculator.PfiWriteScope.NATIVE_ONLY) {
+                                        Text(
+                                            "Warning: ${pfiSplitCatalog.warmSwitchCount} DS1 map-switch PFI share tables exist in this XDF — DS1 overwrites native PFI_SPLIT_WARM with the active Gasoline/Ethanol map-switch table.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.testTag("pfi-native-overwrite-warning")
+                                        )
+                                    } else if (pfiSplitWarmMap != null) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(
+                                                checked = includeNativePfiWithDs1,
+                                                onCheckedChange = { includeNativePfiWithDs1 = it },
+                                                modifier = Modifier.testTag("pfi-include-native")
+                                            )
+                                            Text("Also update native PFI_SPLIT_WARM", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    val writeBtnSubject = if (pfiSplitCatalog.hasDs1Slots && pfiWriteScope != PfiShareCalculator.PfiWriteScope.NATIVE_ONLY) {
+                                        "PFI Share (${resolvedPfiTargets.size} ${if (resolvedPfiTargets.size == 1) "map" else "maps"})"
+                                    } else {
+                                        "PFI_SPLIT_WARM"
+                                    }
                                     Button(
                                         onClick = { showSplitWriteConfirm = true },
-                                        enabled = binLoaded && writeTarget.isWritable,
+                                        enabled = binLoaded && resolvedPfiTargets.isNotEmpty() && writeTarget.isWritable,
                                         modifier = Modifier.testTag("pfi-write-split-warm")
                                     ) {
-                                        Text(writeTarget.writeLabel("PFI_SPLIT_WARM"))
+                                        Text(writeTarget.writeLabel(writeBtnSubject))
                                     }
                                     WriteStatusLine(
                                         status = splitWriteStatus,
@@ -1785,35 +2294,59 @@ private fun SplitCalculatorTab(
         }
     }
 
-    if (showSplitWriteConfirm && reverseResult != null && pfiSplitWarmMap != null) {
-        val (def, binMap) = pfiSplitWarmMap
-        AlertDialog(
-            onDismissRequest = { showSplitWriteConfirm = false },
-            title = { Text(writeTarget.writeQuestion("PFI_SPLIT_WARM")) },
-            text = { Text("Resample and write the suggested PFI share grid onto ${def.tableName} (${binMap.yAxis.size}×${binMap.xAxis.size})? Axes remain untouched.") },
-            confirmButton = {
-                TextButton(
-                    modifier = Modifier.testTag("write-confirm-yes"),
-                    onClick = {
-                        showSplitWriteConfirm = false
-                        val zOnly = PfiShareCalculator.resampleForPfiSplitMap(reverseResult!!, binMap)
-                        splitWriteStatus = binWriteStatusToDraft { draftBin ->
-                            BinWriter.write(draftBin, def, zOnly)
-                        }
-                    }
-                ) { Text("Yes") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSplitWriteConfirm = false }) { Text("No") }
-            }
+    if (showSplitWriteConfirm && reverseResult != null) {
+        val targets = PfiShareCalculator.resolvePfiWriteTargets(
+            catalog = pfiSplitCatalog,
+            scope = pfiWriteScope,
+            mapSwitch = logDrivenResult?.mapSwitch ?: binKrkateContext?.mapSwitchIndex,
+            ethanolPercent = logDrivenResult?.ethanolPercent ?: binKrkateContext?.ethanolPercent,
+            includeNative = includeNativePfiWithDs1,
+            fallbackNative = pfiSplitWarmMap
         )
+        if (targets.isNotEmpty()) {
+            val firstDef = targets.first().first
+            val firstMap = targets.first().second
+            val dialogSubject = if (targets.size == 1) firstDef.tableName else "${targets.size} PFI Share maps"
+            val previewNames = targets.take(5).joinToString("\n") { "• ${it.first.tableName}" } +
+                if (targets.size > 5) "\n• … and ${targets.size - 5} more" else ""
+            AlertDialog(
+                onDismissRequest = { showSplitWriteConfirm = false },
+                title = { Text(writeTarget.writeQuestion(dialogSubject)) },
+                text = {
+                    Text(
+                        "Resample and write Z-only PFI share values (${firstMap.yAxis.size}×${firstMap.xAxis.size}) atomically to:\n$previewNames\n\nShared load/RPM axes remain untouched."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        modifier = Modifier.testTag("write-confirm-yes"),
+                        onClick = {
+                            showSplitWriteConfirm = false
+                            val batch = targets.map { (def, binMap) ->
+                                def to PfiShareCalculator.resampleForPfiSplitMap(reverseResult!!, binMap, zOnly = true)
+                            }
+                            splitWriteStatus = binWriteStatusToDraft { draftBin ->
+                                BinWriter.writeBatch(draftBin, batch)
+                            }
+                        }
+                    ) { Text("Yes") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSplitWriteConfirm = false }) { Text("No") }
+                }
+            )
+        }
     }
 }
 
 private fun parseTvubPairs(input: String): Map<Double, Double> {
     if (input.isBlank()) return emptyMap()
     val result = linkedMapOf<Double, Double>()
-    val entries = if (';' in input || '\n' in input) input.split(';', '\n') else input.split(",")
+    val entries = when {
+        ';' in input || '\n' in input -> input.split(';', '\n')
+        input.count { it == ':' } <= 1 -> listOf(input)
+        else -> input.split(Regex(""",(?=\s*\d+(?:[.,]\d+)?\s*:)"""))
+    }
     for (rawPair in entries) {
         val pair = rawPair.trim()
         if (pair.isEmpty()) continue

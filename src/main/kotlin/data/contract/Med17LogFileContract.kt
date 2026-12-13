@@ -63,6 +63,7 @@ object Med17LogFileContract {
     // filter channels (DS1 signal names).
     const val ADDITIVE_ADAPTATION_LABEL = "rka_w"
     const val MAP_SWITCH_LABEL = "mapswitch"
+    const val ETHANOL_CONTENT_LABEL = "ethanolpercent"
     const val LAMBDA_CONTROL_CONTINUOUS_LABEL = "B_lrs"
     const val FUEL_CUT_LABEL = "B_sa"
     const val PURGE_ACTIVE_LABEL = "B_te"
@@ -131,6 +132,7 @@ object Med17LogFileContract {
         // Bug #6: additive idle adaptation + map switch + contamination filters
         ADDITIVE_ADAPTATION_HEADER(ADDITIVE_ADAPTATION_LABEL, "Additive Mixture Adaptation"),
         MAP_SWITCH_HEADER(MAP_SWITCH_LABEL, "Map Switch"),
+        ETHANOL_CONTENT_HEADER(ETHANOL_CONTENT_LABEL, "Ethanol Content"),
         LAMBDA_CONTROL_CONTINUOUS_HEADER(LAMBDA_CONTROL_CONTINUOUS_LABEL, "Lambda Control (Continuous)"),
         FUEL_CUT_HEADER(FUEL_CUT_LABEL, "Overrun Fuel Cut"),
         PURGE_ACTIVE_HEADER(PURGE_ACTIVE_LABEL, "Canister Purge Active"),

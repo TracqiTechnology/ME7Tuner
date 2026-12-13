@@ -79,6 +79,34 @@ object KfzwSwitchMapPreferences {
         MapPreferenceManager.notifyChanged()
     }
 
+    /**
+     * Auto-discover all DS1 MAIN map-switch ignition tables (`Gasoline 0..N` & `Ethanol 0..N`)
+     * from a parsed MED17 BIN/XDF (supports both DAZA `GDI` and DNWA `GDI+-PFI` MAIN naming).
+     */
+    fun enumerateDs1MainSwitchMaps(mapList: List<Pair<TableDefinition, Map3d>>): List<TableDefinition> {
+        val pattern = Regex(
+            """^Ignition\s+GDI(?:\+-PFI)?\s+ex\s+cam\s+control/std\s+valve\s+lift\s+\(MAIN\)\s+(Gasoline|Ethanol)\s+(\d+)$""",
+            RegexOption.IGNORE_CASE
+        )
+        val seen = HashSet<Int>()
+        data class Entry(val slot: Int, val isEthanol: Boolean, val def: TableDefinition)
+        val found = mutableListOf<Entry>()
+        for ((def, map) in mapList) {
+            if (map.xAxis.isEmpty() || map.yAxis.isEmpty() || map.zAxis.isEmpty()) continue
+            val m = pattern.find(def.tableName) ?: continue
+            if (!seen.add(def.zAxis.address)) continue
+            val isEth = m.groupValues[1].equals("Ethanol", ignoreCase = true)
+            val slot = m.groupValues[2].toIntOrNull() ?: 0
+            found += Entry(slot, isEth, def)
+        }
+        return found.sortedWith(compareBy<Entry> { it.slot }.thenBy { if (it.isEthanol) 1 else 0 }).map { it.def }
+    }
+
+    /** Replace all configured switch map slots with [defs] in a single update. */
+    fun replaceAll(defs: List<TableDefinition>) {
+        restoreRefs(defs.map { MapDefinitionRef(it.tableName, it.tableDescription, it.zAxis.unit) })
+    }
+
     /** The stored switch maps as references, read without resolving them against a parse. */
     internal fun snapshotRefs(): List<MapDefinitionRef> = (0 until count).mapNotNull { i ->
         val state = getSlot(i).snapshotState()

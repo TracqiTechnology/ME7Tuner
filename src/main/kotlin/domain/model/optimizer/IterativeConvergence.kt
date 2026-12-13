@@ -81,7 +81,9 @@ object IterativeConvergence {
         maxIterations: Int = DEFAULT_MAX_ITERATIONS,
         damping: Double = DEFAULT_DAMPING,
         threshold: Double = DEFAULT_THRESHOLD,
-        kfldimxXUnit: String = "hPa"
+        kfldimxXUnit: String = "hPa",
+        /** Fixed KFLDIMX boost→duty coordinate map in Feed-Forward Pre-Control mode (used to address KFLDRL). */
+        kfldimxLookupMap: Map3d? = null
     ): ConvergenceHistory {
         if (wotEntries.isEmpty()) {
             return ConvergenceHistory(emptyList(), false, Double.MAX_VALUE, 0, false, SuggestedMaps())
@@ -126,7 +128,11 @@ object IterativeConvergence {
 
             // Compute suggestions from current simulation
             val kfldrlDelta = if (currentKfldrl != null) {
-                OptimizerCalculator.suggestKfldrlDelta(wotEntries, currentKfldrl, toleranceMbar)
+                if (kfldimxLookupMap != null) {
+                    OptimizerCalculator.suggestKfldrlFeedForwardDelta(wotEntries, currentKfldrl, kfldimxLookupMap, toleranceMbar)
+                } else {
+                    OptimizerCalculator.suggestKfldrlDelta(wotEntries, currentKfldrl, toleranceMbar)
+                }
             } else null
 
             val kfldimxDelta = currentKfldimx?.let {

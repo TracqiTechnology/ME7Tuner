@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.testTag
@@ -65,6 +66,7 @@ import ui.screens.logs.ToolLogsBar
 import ui.screens.logs.rememberToolLogs
 import ui.components.MapTable
 import ui.components.ParameterField
+import ui.components.PidGainOptimizationCard
 import ui.components.WriteStatusLine
 import ui.components.binWriteStatusOf
 import data.project.draft.Drafts
@@ -277,6 +279,7 @@ fun OptimizerScreen() {
     var minThrottleAngle by remember { mutableStateOf(OptimizerPreferences.minThrottleAngle.toString()) }
     var kfurl by remember { mutableStateOf(OptimizerPreferences.kfurl.toString()) }
     var invertThroughKfldrl by remember { mutableStateOf(false) }
+    var boostControlMode by remember(mapSource) { mutableStateOf(OptimizerCalculator.BoostControlMode.AUTO) }
 
     // Auto-populate KFURL from BIN on first load
     LaunchedEffect(autoKfurl) {
@@ -462,7 +465,9 @@ fun OptimizerScreen() {
                             kfldrq2Map = normKfldrq2Map,
                             fupsrlsValues = rawMed17Values?.get(data.contract.Med17LogFileContract.Header.FUPSRLS_HEADER),
                             kfmiopMaxEncodable = kfmiopMaxEncodable,
-                            invertThroughKfldrl = invertThroughKfldrl
+                            invertThroughKfldrl = invertThroughKfldrl,
+                            boostControlMode = boostControlMode,
+                            rawMed17Values = rawMed17Values
                         )
                     } else {
                         OptimizerCalculator.analyze(
@@ -483,7 +488,8 @@ fun OptimizerScreen() {
                             kfldrq1Map = kfldrq1Pair?.second,
                             kfldrq2Map = normKfldrq2Map,
                             kfmiopMaxEncodable = kfmiopMaxEncodable,
-                            invertThroughKfldrl = invertThroughKfldrl
+                            invertThroughKfldrl = invertThroughKfldrl,
+                            boostControlMode = boostControlMode
                         )
                     }
                 } catch (e: Exception) {
@@ -533,7 +539,7 @@ fun OptimizerScreen() {
         kfurl.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.kfurl,
     )
     val activeFamily = optimizerEcuFamily()
-    LaunchedEffect(logSignature, mapsKnown, mapSource, reanalyse, kfldimxAxisChoice, optimizerParamKey, invertThroughKfldrl, activeFamily) {
+    LaunchedEffect(logSignature, mapsKnown, mapSource, reanalyse, kfldimxAxisChoice, optimizerParamKey, invertThroughKfldrl, boostControlMode, activeFamily) {
         if (activeFamily == EcuPlatform.MOTRONIC) {
             analysisRun[0]++
             analysed = null
@@ -839,7 +845,15 @@ fun OptimizerScreen() {
                     unassigned = unassignedMaps, logsPresent = logsPresent
                 )
                 1 -> OverviewTab(result, isMed17)
-                2 -> BoostControlTab(result, kfldrlPair, kfldimxPair, kfldimxConflicts, kfldimxAxisChoice) { kfldimxAxisChoice = it }
+                2 -> BoostControlTab(
+                    result, kfldrlPair, kfldimxPair, kfldimxConflicts, kfldimxAxisChoice,
+                    onKfldimxAxisChoice = { kfldimxAxisChoice = it },
+                    boostControlMode = boostControlMode,
+                    onBoostControlModeChange = { boostControlMode = it },
+                    kfldrq0Pair = kfldrq0Pair,
+                    kfldrq1Pair = kfldrq1Pair,
+                    kfldrq2Pair = kfldrq2Pair
+                )
                 3 -> if (hasKfpbrk) VeModelTab(result, kfpbrkPair, kfpbrknwPair, twice) else CalibrationTab(result, kfpbrkPair, kfmirlPair)
                 4 -> if (hasKfpbrk) CalibrationTab(result, kfpbrkPair, kfmirlPair) else PredictionTab(result, isMed17)
                 5 -> if (hasKfpbrk) PredictionTab(result, isMed17) else PullsTab(result)
@@ -919,7 +933,12 @@ private fun BoostControlTab(
     kfldimxPair: Pair<TableDefinition, Map3d>?,
     kfldimxConflicts: List<KfldimxAxisConflict> = emptyList(),
     kfldimxAxisChoice: Int = 0,
-    onKfldimxAxisChoice: (Int) -> Unit = {}
+    onKfldimxAxisChoice: (Int) -> Unit = {},
+    boostControlMode: OptimizerCalculator.BoostControlMode = OptimizerCalculator.BoostControlMode.AUTO,
+    onBoostControlModeChange: (OptimizerCalculator.BoostControlMode) -> Unit = {},
+    kfldrq0Pair: Pair<TableDefinition, Map3d>? = null,
+    kfldrq1Pair: Pair<TableDefinition, Map3d>? = null,
+    kfldrq2Pair: Pair<TableDefinition, Map3d>? = null
 ) {
     val tq = TqTheme.colors
     // #317: KFLDIMX on the scale this result was binned on, which is the scale it is written on
@@ -937,6 +956,13 @@ private fun BoostControlTab(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        BoostControlModeBar(
+            selected = boostControlMode,
+            detected = result.detectedBoostControlMode,
+            effective = result.boostControlMode,
+            onSelect = onBoostControlModeChange
+        )
+        Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1098,6 +1124,12 @@ private fun BoostControlTab(
                     }
                     WriteStatusLine(kfldimxWriteStatus, Modifier.testTag("opt-kfldimx-write-status"))
                     WriteTargetNote(writeTarget)
+                } else if (result.kfldimxNote != null) {
+                    Text(
+                        result.kfldimxNote,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.testTag("opt-kfldimx-note")
+                    )
                 } else {
                     Text("No suggestion (KFLDIMX not configured)", style = MaterialTheme.typography.bodySmall)
                 }
@@ -1106,6 +1138,77 @@ private fun BoostControlTab(
 
         // Confidence legend
         ConfidenceLegend()
+
+        // Closed-loop PID gain optimization (KFLDRQ0 P / KFLDRQ1 I / KFLDRQ2 D)
+        PidGainOptimizationCard(
+            pidOpt = result.pidOptimization,
+            kfldrq0Pair = kfldrq0Pair,
+            kfldrq1Pair = kfldrq1Pair,
+            kfldrq2Pair = kfldrq2Pair,
+            writeTarget = writeTarget,
+            testTagPrefix = "opt-pid-opt"
+        )
+    }
+}
+
+@Composable
+private fun BoostControlModeBar(
+    selected: OptimizerCalculator.BoostControlMode,
+    detected: OptimizerCalculator.BoostControlMode,
+    effective: OptimizerCalculator.BoostControlMode,
+    onSelect: (OptimizerCalculator.BoostControlMode) -> Unit
+) {
+    val modes = listOf(
+        OptimizerCalculator.BoostControlMode.AUTO,
+        OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL,
+        OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID
+    )
+    val detectedLabel = if (detected == OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL) {
+        "Feed-Forward"
+    } else {
+        "Bosch PID"
+    }
+    val explanation = when (effective) {
+        OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL ->
+            "Feed-Forward Pre-Control (repurposed KFLDIMX boost→duty map): KFLDRL(nmot, ldtvr_w) is optimized via KFLDIMX(plsolr_w) → ldtvr_w."
+        else ->
+            "Bosch Linearized PID (RPM-varying KFLDIMX): KFLDIMX is tuned from steady-state tracking; use LDRPID for KFLDRL duty sweeps, or switch to Feed-Forward if repurposing KFLDRL."
+    }
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth().testTag("opt-boost-mode-bar")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Boost Control Strategy", style = MaterialTheme.typography.labelMedium)
+                TqSegmented(
+                    options = modes,
+                    selected = selected,
+                    onSelect = onSelect,
+                    label = { mode ->
+                        when (mode) {
+                            OptimizerCalculator.BoostControlMode.AUTO -> "Auto ($detectedLabel)"
+                            OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL -> "Feed-Forward (KFLDRL)"
+                            OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID -> "Bosch PID (KFLDIMX)"
+                        }
+                    },
+                    optionTag = { mode -> "opt-boost-mode-${mode.name.lowercase(java.util.Locale.ROOT)}" },
+                    modifier = Modifier.testTag("opt-boost-mode")
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                explanation,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("opt-boost-mode-explanation")
+            )
+        }
     }
 }
 
@@ -1380,6 +1483,52 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                     Text(limits.dataReliabilityDetail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        // ── MED17 Unified Fueling, PFI & Rail Health ─────────────
+        if (isMed17) {
+            result.med17FuelingHealth?.let { fh ->
+                Card(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("opt-med17-fueling-health")) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconSectionTitle(Icons.Filled.LocalGasStation, "MED17 Fueling, PFI & Rail Health")
+                        val chips = buildList {
+                            fh.activeMapSwitch?.let { add("Map Switch $it") }
+                            fh.ethanolPercent?.let { add("E%.1f%%".format(java.util.Locale.ROOT, it)) }
+                            fh.maxDiOnTimeMs?.let { add("Max DI %.2f ms".format(java.util.Locale.ROOT, it)) }
+                            fh.meanWotPfiSharePct?.let { add("Mean WOT PFI %.1f%%".format(java.util.Locale.ROOT, it)) }
+                            fh.meanWotStftPct?.let { add("WOT STFT %+.1f%%".format(java.util.Locale.ROOT, it)) }
+                            fh.meanWotLambdaError?.let { add("Δλ %+.3f".format(java.util.Locale.ROOT, it)) }
+                            fh.minHpfpBar?.let { minBar ->
+                                val droopTxt = fh.hpfpDroopPct?.let { " (%.1f%% droop)".format(java.util.Locale.ROOT, it) } ?: ""
+                                add("Min HPFP %.0f bar%s".format(java.util.Locale.ROOT, minBar, droopTxt))
+                            }
+                        }
+                        if (chips.isNotEmpty()) {
+                            Text(
+                                chips.joinToString("  ·  "),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.testTag("opt-med17-fueling-metrics")
+                            )
+                        }
+                        if (fh.alerts.isEmpty()) {
+                            Text(
+                                "DI on-time, HPFP rail pressure, and WOT fuel trims look healthy.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            fh.alerts.forEach { alert ->
+                                Text(
+                                    "⚠ $alert",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

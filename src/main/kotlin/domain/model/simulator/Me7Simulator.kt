@@ -423,9 +423,16 @@ object Me7Simulator {
         val boostError = entry.requestedMap - entry.actualMap
 
         // What WGDC would KFLDRL predict for the actual operating point?
+        // When KFLDIMX is present, map plsolr_w → ldtvr_w (%) through KFLDIMX before addressing KFLDRL's duty axis.
         val relativePsi = (entry.actualMap - entry.barometricPressure) * MBAR_TO_PSI
         val predictedWgdc = if (calibration.kfldrl != null && relativePsi > 0) {
-            predictWgdc(entry.rpm, relativePsi, calibration.kfldrl)
+            val kfldrlX = if (calibration.kfldimx != null) {
+                OptimizerCalculator.lookupMap2d(calibration.kfldimx, entry.rpm, entry.relativeRequestedMbar)
+                    .coerceIn(0.0, 100.0)
+            } else {
+                relativePsi
+            }
+            predictWgdc(entry.rpm, kfldrlX, calibration.kfldrl)
         } else {
             entry.wgdc
         }

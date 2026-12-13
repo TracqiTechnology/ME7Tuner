@@ -384,8 +384,7 @@ fun KfmirlScreen() {
                                         if (calculated.yAxis.isNotEmpty() &&
                                             editedYAxis.isNotEmpty() &&
                                             calculated.yAxis.size == editedYAxis[0].size &&
-                                            inputKfmiop != null &&
-                                            !calculated.yAxis.contentEquals(inputKfmiop.yAxis)
+                                            !calculated.yAxis.contentEquals(editedYAxis[0])
                                         ) {
                                             editedYAxis = arrayOf(calculated.yAxis.copyOf())
                                         }
@@ -412,9 +411,9 @@ fun KfmirlScreen() {
                                 "DS1 Note: $kfmiopLabel is a scalar on this ECU. " +
                                     "$kfmirlLabel will be rescaled to the target max load using its own axis."
                             else
-                                "DS1 Note: DS1 reduces $kfmiopLabel/$kfmirlLabel to scalar values and bypasses " +
-                                    "the native torque model. $kfmirlLabel here works as a simple inverse calculator " +
-                                    "to convert between load and torque values.",
+                                "DS1 Note (2D Torque Structure): $kfmirlLabel is the inverse of $kfmiopLabel " +
+                                    "(requested torque % of MDNORM → target load %). Click 'Use in $kfmirlLabel' above " +
+                                    "after rescaling $kfmiopLabel (or raising MDNORM) to keep both tables synchronized.",
                             modifier = Modifier.padding(12.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer

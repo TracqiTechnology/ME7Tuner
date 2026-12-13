@@ -41,7 +41,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
         onNodeWithText("New Port Injector").assertExists()
 
         // Calculate button
-        onNodeWithText("Calculate Port KRKTE Scale Factor").assertExists()
+        onNodeWithText("Calculate Port KRKATE Scale Factor").assertExists()
     }
 
     @Test
@@ -203,7 +203,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
         }
 
         onNodeWithTag("pfi-calculate").performScrollTo().performClick()
-        onNodeWithText("KRKTE_PFI must be positive").assertExists()
+        onNodeWithText("KRKATE_PFI must be positive").assertExists()
         onAllNodesWithTag("pfi-calculation-result").assertCountEquals(0)
     }
 }

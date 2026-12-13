@@ -112,33 +112,33 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
             // Port injector: calculate & write once -> Write button must immediately disable!
             openTab("Dual Injection")
             InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("440")
-            onNodeWithText("Calculate Port KRKTE Scale Factor").performScrollTo().performClick()
+            onNodeWithText("Calculate Port KRKATE Scale Factor").performScrollTo().performClick()
             waitForIdle()
-            onNodeWithText("Write KRKTE_PFI to R1").performScrollTo().performClick()
+            onNodeWithText("Write KRKATE_PFI to R1").performScrollTo().performClick()
             waitForIdle()
             onNodeWithText("Yes").performClick()
             waitForIdle()
             val afterPfiWrite = r1.readBytes()
-            onNodeWithText("Write KRKTE_PFI to R1").assertIsNotEnabled()
+            onNodeWithText("Write KRKATE_PFI to R1").assertIsNotEnabled()
             assertFalse(
-                onAllNodes(hasText("KRKTE_PFI scale factor:", substring = true)).fetchSemanticsNodes().isNotEmpty(),
+                onAllNodes(hasText("KRKATE_PFI scale factor:", substring = true)).fetchSemanticsNodes().isNotEmpty(),
                 "Port Result card must clear after Write instead of recomputing scaleFactor^2"
             )
 
             // Direct injector: calculate & write once -> Write button must immediately disable!
             openTab("Direct Injector")
-            InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("570")
-            onNodeWithText("Calculate DI KRKTE Scale Factor").performScrollTo().performClick()
+            InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("1615.5")
+            onNodeWithText("Calculate DI KRKATE Scale Factor").performScrollTo().performClick()
             waitForIdle()
-            onNodeWithText("Write KRKTE_GDI to R1").performScrollTo().performClick()
+            onNodeWithText("Write KRKATE_GDI to R1").performScrollTo().performClick()
             waitForIdle()
             onNodeWithText("Yes").performClick()
             waitForIdle()
             val afterGdiWrite = r1.readBytes()
             assertFalse(afterGdiWrite.contentEquals(afterPfiWrite), "DI write must modify BIN")
-            onNodeWithText("Write KRKTE_GDI to R1").assertIsNotEnabled()
+            onNodeWithText("Write KRKATE_GDI to R1").assertIsNotEnabled()
             assertFalse(
-                onAllNodes(hasText("KRKTE_GDI scale factor:", substring = true)).fetchSemanticsNodes().isNotEmpty(),
+                onAllNodes(hasText("KRKATE_GDI scale factor:", substring = true)).fetchSemanticsNodes().isNotEmpty(),
                 "DI Result card must clear after Write instead of recomputing scaleFactor^2"
             )
         }

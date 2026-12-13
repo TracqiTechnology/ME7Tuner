@@ -21,7 +21,7 @@ object FuelTrimPreferences {
             minimumSamples = prefs.getInt("minimum_samples", 3),
             // Bug #6: the historical "Max std deviation" key now feeds the outlier
             // tolerance δ so stored user values carry over.
-            outlierTolerancePercent = prefs.getDouble("std_dev_limit_percent", 5.0),
+            outlierTolerancePercent = prefs.getDouble("std_dev_limit_percent", 5.0).takeIf { it.isFinite() && it > 0.0 } ?: 5.0,
             maximumRpmChangePerSecond = prefs.getDouble("maximum_rpm_change_per_second", 1000.0),
             requireClosedLoopWhenAvailable = prefs.getBoolean("require_closed_loop", true),
             maximumLambdaDeviation = prefs.getDouble(LAMBDA_DEVIATION_KEY, FuelTrimSettings().maximumLambdaDeviation),

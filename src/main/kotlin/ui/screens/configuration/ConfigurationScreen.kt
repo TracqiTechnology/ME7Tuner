@@ -88,8 +88,8 @@ private val allMapDefinitions = listOf(
     MapDefinitionEntry("KRKTE", KrktePreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
     MapDefinitionEntry("MLHFM", MlhfmPreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC)),
     // MED17-only (dual injection)
-    MapDefinitionEntry("KRKTE (Port)", KrktePfiPreferences, platforms = setOf(EcuPlatform.MED17)),
-    MapDefinitionEntry("KRKTE (Direct)", KrkteGdiPreferences, platforms = setOf(EcuPlatform.MED17)),
+    MapDefinitionEntry("KRKATE (Port)", KrktePfiPreferences, platforms = setOf(EcuPlatform.MED17)),
+    MapDefinitionEntry("KRKATE (Direct)", KrkteGdiPreferences, platforms = setOf(EcuPlatform.MED17)),
     MapDefinitionEntry("TVUB (Port)", TvubPfiPreferences, platforms = setOf(EcuPlatform.MED17)),
     // Shared — torque/load/ignition/boost
     MapDefinitionEntry("KFMIOP", KfmiopPreferences),

@@ -334,7 +334,7 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
             awaitMapParsed { KrktePfiPreferences.getSelectedMap() != null }
             openTab("Dual Injection")
             waitUntil(timeoutMillis = WAIT_MS) {
-                onAllNodes(hasText("Calculate Port KRKTE Scale Factor")).fetchSemanticsNodes().isNotEmpty()
+                onAllNodes(hasText("Calculate Port KRKATE Scale Factor")).fetchSemanticsNodes().isNotEmpty()
             }
 
             // Fill stock flow = 500, stock pressure = 0 (divide by zero!), new flow = 1000, new pressure = 4.0
@@ -345,13 +345,13 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
             textFields[4].performTextReplacement("4.0")
             waitForIdle()
 
-            onNodeWithText("Calculate Port KRKTE Scale Factor").performClick()
+            onNodeWithText("Calculate Port KRKATE Scale Factor").performClick()
             waitForIdle()
 
             val texts = allTexts().joinToString("\n")
             assertFalse(texts.contains("Infinity"), "DualInjectionScreen displayed Infinity:\n$texts")
             assertFalse(texts.contains("NaN"), "DualInjectionScreen displayed NaN:\n$texts")
-            onNode(hasText("Write KRKTE_PFI", substring = true) and hasClickAction()).assertIsNotEnabled()
+            onNode(hasText("Write KRKATE_PFI", substring = true) and hasClickAction()).assertIsNotEnabled()
         }
     }
 

@@ -1,0 +1,362 @@
+{
+    "name": "Audi RS3 / TTRS 2.5T DNWA (OPF) — MED17.1.62 (DS1)",
+    "description": "EA855 EVO 2.5 TFSI DNWA (OPF / 404H / 404L) variant, 5-cylinder, MED17.1.62 ECU. Dual fuel: port + direct injection. DS1 flash via Dyno Spectrum. DNWA uses GDI+-PFI MAIN ignition switch maps, native HO1/HO2/HO3 rk_w tables, ~1333 cc/min GDI @ 240 bar (5.0 ms HPFP target) + ~145 cc/min PFI @ 3 bar gauge.",
+    "ecuPlatform": "MED17",
+    "ecuPartNumbers": [],
+    "mapDefinitions": {
+        "KRKTE_PFI": {
+            "tableName": "Conv rel fuel mass rk to effective inj time te or intake man inj PFI",
+            "tableDescription": "KRKATEPFI ms/%",
+            "unit": "ms/%"
+        },
+        "KRKTE_GDI": {
+            "tableName": "Conv rel fuel mass rk into effective inj time te",
+            "tableDescription": "KRKATE ms/%",
+            "unit": "ms/%"
+        },
+        "TVUB_PFI": {
+            "tableName": "Batt V-dependent delay time for inj valves",
+            "tableDescription": "TVUBAT ubsq(V) vs - = ms",
+            "unit": "ms"
+        },
+        "KFMIOP": {
+            "tableName": "Opt eng tq",
+            "tableDescription": "KFMIOP rlmdzs_w(%) vs nmot_w(1/min) = %",
+            "unit": "%"
+        },
+        "KFMIRL": {
+            "tableName": "Tgt filling",
+            "tableDescription": "KFMIRL milsol_w(%) vs nmot_w(1/min) = %",
+            "unit": "%"
+        },
+        "KFZWOP": {
+            "tableName": "Opt model ref ignition",
+            "tableDescription": "ZWOPTL1_CL.TrqMod_agOpt.TrqMod_agOpt_GM rlmdzs_w(%) vs nmot_w(1/min) = Grad KW",
+            "unit": "Grad KW"
+        },
+        "KFZW": {
+            "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 0",
+            "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 0 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+            "unit": "Grad KW"
+        },
+        "KFLDRL": {
+            "tableName": "KF to linearize boost pressure = fTV",
+            "tableDescription": "KFLDRL ldtvr_w(%) vs nmot_w(1/min) = %",
+            "unit": "%"
+        },
+        "KFLDIMX": {
+            "tableName": "LDR I controller limitation map",
+            "tableDescription": "KFLDIMX plsolr_w(hPa) vs nmot_w(1/min) = %",
+            "unit": "%"
+        },
+        "KFLDIOPU": {
+            "tableName": "Correction of the TV values by the influence of altitude",
+            "tableDescription": "KFLDIOPU pu(hPa) vs nmot(1/min) = %",
+            "unit": "%"
+        },
+        "KFLDRQ0": {
+            "tableName": "LDR control parameter Q0",
+            "tableDescription": "KFLDRQ0 lde(hPa) vs nmot(1/min) =",
+            "unit": "-"
+        },
+        "KFLDRQ1": {
+            "tableName": "LDR controller parameter Q1 integrator coefficient",
+            "tableDescription": "KFLDRQ1 lde(hPa) vs nmot(1/min) =",
+            "unit": "-"
+        },
+        "KFLDRQ2": {
+            "tableName": "Characteristic map LDR controller parameters Q2",
+            "tableDescription": "KFLDRQ2 lde(hPa) vs nmot(1/min) =",
+            "unit": "-"
+        },
+        "RKW": {
+            "tableName": "Rel fuel mass fac inj type corr HO1",
+            "tableDescription": "InjSys_RelMCorHom1_MAP rl_w(%) vs nmot_w(1/min) = --",
+            "unit": "--"
+        },
+        "PFI_SPLIT_WARM": {
+            "tableName": "PFI share normal op HOM warm",
+            "tableDescription": "InjSys_facPrtnPfiGdiHomNrmWrm_GM InjSys_ratPrdcAirPrtnPfiAxis(%) vs InjSys_nHysPrtnPfiAxis(1/min) = --",
+            "unit": "--"
+        },
+        "PFI_SPLIT_MID": {
+            "tableName": "PFI share normal op HOM avg temp (Collapsed into InjSys_facPrtnPfiGdiHomNrmWrm_GM)",
+            "tableDescription": "InjSys_facPrtnPfiGdiHomNrmMid_GM InjSys_ratPrdcAirPrtnPfiAxis(%) vs InjSys_nHysPrtnPfiAxis(1/min) = --",
+            "unit": "--"
+        },
+        "PFI_SPLIT_COLD": {
+            "tableName": "PFI share normal op HOM cold (Collapsed into InjSys_facPrtnPfiGdiHomNrmWrm_GM)",
+            "tableDescription": "InjSys_facPrtnPfiGdiHomNrmCld_GM InjSys_ratPrdcAirPrtnPfiAxis(%) vs InjSys_nHysPrtnPfiAxis(1/min) = --",
+            "unit": "--"
+        },
+        "KFZWOP_GDI": {
+            "tableName": "Opt model ref ignition BDE op",
+            "tableDescription": "ZWOPTL1_CL.TrqMod_agOpt.TrqMod_agOptGDI_GM rlmdzs_w(%) vs nmot_w(1/min) = Grad KW",
+            "unit": "Grad KW"
+        },
+        "KFZWOP_PFI": {
+            "tableName": "Opt model ref ignition SRE op",
+            "tableDescription": "ZWOPTL1_CL.TrqMod_agOpt.TrqMod_agOptPFI_GM rlmdzs_w(%) vs nmot_w(1/min) = Grad KW",
+            "unit": "Grad KW"
+        },
+        "KFZWOP_GDIPFI": {
+            "tableName": "Opt model ref ignition BDE must be able to SRE",
+            "tableDescription": "ZWOPTL1_CL.TrqMod_agOpt.TrqMod_agOptGDIPFI_GM rlmdzs_w(%) vs nmot_w(1/min) = Grad KW",
+            "unit": "Grad KW"
+        },
+        "KFLDRQ0LC": {
+            "tableName": "LDR control parameter Q0 Launch Control",
+            "tableDescription": "KFLDRQ0LC lde(hPa) vs nmot(1/min) =",
+            "unit": "-"
+        },
+        "KFLDRQ1LC": {
+            "tableName": "LDR controller parameter Q1 Launch Control Integrator coefficient",
+            "tableDescription": "KFLDRQ1LC lde(hPa) vs nmot(1/min) =",
+            "unit": "-"
+        },
+        "KFLDRQ2LC": {
+            "tableName": "Characteristic map LDR controller parameters Q2 Launch Control",
+            "tableDescription": "KFLDRQ2LC lde(hPa) vs nmot(1/min) =",
+            "unit": "-"
+        },
+        "KFLDRQ0H": {
+            "tableName": "Correction of the control parameter P-Antail speed and altitude dependent",
+            "tableDescription": "KFLDRQ0H fho_w(--) vs nmot(1/min) = --",
+            "unit": "--"
+        },
+        "KFLDRQ1H": {
+            "tableName": "Correction of the control parameter I-Antail speed and altitude dependent",
+            "tableDescription": "KFLDRQ1H fho_w(--) vs nmot(1/min) = --",
+            "unit": "--"
+        },
+        "KFLDRQ2H": {
+            "tableName": "Correction of the control parameter D-Antail speed and altitude dependent",
+            "tableDescription": "KFLDRQ2H fho_w(--) vs nmot(1/min) = --",
+            "unit": "--"
+        },
+        "KFLDRPRECTL": {
+            "tableName": "Precontrol wastegate for LDR inactive",
+            "tableDescription": "KFLDRPRECTL rl_w(%) vs nmot_w(1/min) = %",
+            "unit": "%"
+        }
+    },
+    "primaryFueling": {
+        "airDensity": 1.2929,
+        "displacement": 2.48,
+        "numCylinders": 5,
+        "stoichiometricAfr": 14.7,
+        "gasolineGramsPerCcm": 0.755,
+        "fuelInjectorSize": 145.0
+    },
+    "plsol": {
+        "barometricPressure": 1013.0,
+        "intakeAirTemperature": 20.0,
+        "kfurl": 0.1037,
+        "displacement": 2.48,
+        "rpm": 7000
+    },
+    "kfmiop": {
+        "maxMapPressure": 3500.0,
+        "maxBoostPressure": 2800.0
+    },
+    "kfvpdksd": {
+        "maxWastegateCrackingPressure": 200.0
+    },
+    "wdkugdn": {
+        "displacement": 2.48
+    },
+    "closedLoopFueling": {
+        "minThrottleAngle": 0.0,
+        "minRpm": 0.0,
+        "maxDerivative": 50.0
+    },
+    "openLoopFueling": {
+        "minThrottleAngle": 80.0,
+        "minRpm": 2000.0,
+        "minMe7Points": 75,
+        "minAfrPoints": 150,
+        "maxAfr": 16.0,
+        "fuelInjectorSize": 145.0,
+        "gasolineGramsPerCcm": 0.755,
+        "numFuelInjectors": 5.0
+    },
+    "dualInjection": {
+        "portInjectorFlowRateCcMin": 145.0,
+        "portInjectorFuelPressureBar": 4.0,
+        "directInjectorFlowRateCcMin": 1333.0,
+        "directInjectorFuelPressureBar": 240.0,
+        "portSharePercentDefault": 30.0,
+        "numPortInjectors": 5,
+        "numDirectInjectors": 5
+    },
+    "logHeaders": {},
+    "med17LogHeaders": {
+        "START_TIME_HEADER": "start_time",
+        "TIME_STAMP_COLUMN_HEADER": "Time",
+        "RPM_COLUMN_HEADER": "nmot_w",
+        "ENGINE_LOAD_HEADER": "rl_w",
+        "REQUESTED_LOAD_HEADER": "rlsol_w",
+        "REQUESTED_LOAD_ALT_HEADER": "rlmds_w",
+        "THROTTLE_PLATE_ANGLE_HEADER": "wdkba",
+        "WASTEGATE_DUTY_CYCLE_HEADER": "tvldste_w",
+        "LDR_DUTY_CYCLE_HEADER": "ldtvm_w",
+        "ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER": "psrg_w",
+        "REQUESTED_PRESSURE_HEADER": "pvds_w",
+        "REQUESTED_PRESSURE_MAX_HEADER": "pvdxs_w",
+        "PRE_THROTTLE_PRESSURE_HEADER": "pvdg1_w",
+        "RELATIVE_REQUESTED_PRESSURE_HEADER": "plsolr_w",
+        "BAROMETRIC_PRESSURE_HEADER": "pu_w",
+        "STFT_COLUMN_HEADER": "frm_w",
+        "STFT_MIXED_COLUMN_HEADER": "frm_w",
+        "LTFT_COLUMN_HEADER": "fra_w",
+        "LONG_TERM_FT_HEADER": "longft1_w",
+        "REQUESTED_LAMBDA_HEADER": "lamsbg_w",
+        "ENGINE_TEMPERATURE_HEADER": "tmot",
+        "WIDE_BAND_O2_HEADER": "lamsoni_w",
+        "LAMBDA_CONTROL_ACTIVE_HEADER": "B_lr",
+        "FUEL_INJECTOR_FIRST_PULSE_HEADER": "ti1a_l",
+        "FUEL_INJECTOR_ON_TIME_HEADER": "ti_l",
+        "PFI_INJECTION_TIME_HEADER": "te_l",
+        "PORT_FUEL_MASS_REL_HEADER": "rkpfi_w",
+        "FUEL_MASS_REL_HEADER": "rk_w",
+        "PFI_SPLIT_FACTOR_HEADER": "InjSys_facPrtnPfiTar",
+        "PFI_SPLIT_FACTOR_UNLIM_HEADER": "InjSys_facPrtnPfiSpUnlimModNew",
+        "FUPSRLS_HEADER": "fupsrls_w",
+        "PBRINTS_HEADER": "pbrints_w",
+        "LOAD_FOR_INJECTION_HEADER": "rlp_w",
+        "SELECTED_GEAR_HEADER": "gangi",
+        "BATTERY_VOLTAGE_HEADER": "ubsq",
+        "ACTUAL_LOAD_HEADER": "rl",
+        "DIRECT_FUEL_SHARE_HEADER": "tqfuel_gdi_w",
+        "FUEL_INJECTOR_ON_TIME_DIRECT_HEADER": "ti_b1_gdi",
+        "FUEL_INJECTOR_ON_TIME_PORT_HEADER": "ti_b1_pfi",
+        "FUEL_PRESSURE_DIRECT_HEADER": "pfuel_hde_w",
+        "FUEL_PRESSURE_PORT_HEADER": "pfuel_pfi_w",
+        "PORT_FUEL_SHARE_HEADER": "tqfuel_pfi_w",
+        "INTAKE_TEMPERATURE_HEADER": "tans",
+        "STFT_BANK1_HEADER": "fr_w_b1",
+        "STFT_BANK2_HEADER": "fr_w_b2",
+        "ADDITIVE_ADAPTATION_HEADER": "rka_w",
+        "MAP_SWITCH_HEADER": "mapswitch",
+        "ETHANOL_CONTENT_HEADER": "ethanolpercent",
+        "LAMBDA_CONTROL_CONTINUOUS_HEADER": "B_lrs",
+        "FUEL_CUT_HEADER": "B_sa",
+        "PURGE_ACTIVE_HEADER": "B_te",
+        "PURGE_RATE_HEADER": "tateout_w",
+        "PURGE_FUEL_SHARE_HEADER": "ftead_w",
+        "FULL_LOAD_ENRICHMENT_HEADER": "B_vl",
+        "CATALYST_HEATING_HEADER": "B_lamkh",
+        "TRANSIENT_COMP_ACTIVE_HEADER": "B_ukg",
+        "TRANSIENT_COMP_MASS_HEADER": "rkukg_w",
+        "CONTROLLER_HELD_MIN_HEADER": "B_lamsmn",
+        "CONTROLLER_HELD_STRATEGY_HEADER": "B_lrmsbs",
+        "SOURCE_FILE_INDEX_HEADER": "mxt_source_file",
+        "LTFT_FROM_LONGFT_HEADER": "mxt_ltft_longft1",
+        "RKA_LOGGED_HEADER": "mxt_rka_logged"
+    },
+    "multiMapDefinitions": {
+        "KFZW_SWITCH": [
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 0",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 0 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 0",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 0 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 1",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 1 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 1",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 1 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 2",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 2 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 2",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 2 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 3",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 3 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 3",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 3 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 4",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 4 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 4",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 4 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 5",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 5 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 5",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 5 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 6",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 6 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 6",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 6 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 7",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 7 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 7",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 7 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 8",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 8 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 8",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 8 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 9",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Gasoline 9 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            },
+            {
+                "tableName": "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Ethanol 9",
+                "tableDescription": "IgCtl_agGDIPFIOut_GM_0_ Ethanol 9 rlzwgru_w(%) vs nmot_w(1/min) = Grad KW",
+                "unit": "Grad KW"
+            }
+        ],
+        "RKW_SWITCH": []
+    }
+}

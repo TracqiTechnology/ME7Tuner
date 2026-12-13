@@ -73,6 +73,11 @@ SIGNALS = {
     "boost_actual": "psrg_w",
     "boost_pre_throttle": "pvdg1_w",
     "boost_requested": "pvds_w",
+    "di_time": "ti_l",
+    "di_time_alt": "ti_b1_gdi",
+    "di_time_first": "ti1a_l",
+    "pfi_time": "te_l",
+    "pfi_time_alt": "ti_b1_pfi",
 }
 
 
@@ -188,6 +193,10 @@ def interpolate_clamped(value: float, xs: list[float], ys: list[float]) -> float
 def pfi_oracle(data: dict[str, list[float]]) -> dict[str, Any]:
     parsed = []
     source_size = min(len(data.get("time", [])), len(data.get("rpm", [])))
+    throttle_col = data.get("throttle", [])
+    fuel_cut_col = data.get("fuel_cut", [])
+    di_col = data.get("di_time") or data.get("di_time_alt") or data.get("di_time_first") or []
+    pfi_t_col = data.get("pfi_time") or data.get("pfi_time_alt") or []
     for index in range(source_size):
         time = data["time"][index]
         rpm = data["rpm"][index]
@@ -203,7 +212,20 @@ def pfi_oracle(data: dict[str, list[float]]) -> dict[str, Any]:
             "rpm": rpm,
             "pfi": pfi,
             "load": load[index] if index < len(load) else None,
+            "throttle": throttle_col[index] if index < len(throttle_col) else None,
+            "fuel_cut": fuel_cut_col[index] if index < len(fuel_cut_col) else None,
+            "di_time": di_col[index] if index < len(di_col) else None,
+            "pfi_time": pfi_t_col[index] if index < len(pfi_t_col) else None,
         })
+
+    def is_fuel_cut(row: dict[str, Any]) -> bool:
+        b_sa = row["fuel_cut"]
+        if finite(b_sa) and b_sa > 0.5:
+            return True
+        di_t, pfi_t = row["di_time"], row["pfi_time"]
+        if finite(di_t) and finite(pfi_t) and di_t <= 0.05 and pfi_t <= 0.05:
+            return True
+        return False
 
     sums = [[0.0 for _ in PFI_LOAD] for _ in PFI_RPM]
     weights = [[0.0 for _ in PFI_LOAD] for _ in PFI_RPM]
@@ -212,7 +234,8 @@ def pfi_oracle(data: dict[str, list[float]]) -> dict[str, Any]:
     for row in parsed:
         rpm, load, pfi = row["rpm"], row["load"], row["pfi"]
         if (not finite(rpm) or not finite(load) or not finite(pfi)
-                or rpm <= 0.0 or load <= 0.0 or pfi < 0.0 or pfi > 1.0):
+                or rpm <= 0.0 or load <= 0.0 or pfi < 0.0 or pfi > 1.0
+                or is_fuel_cut(row)):
             continue
         valid += 1
         for rpm_index, rpm_weight in interpolated_weights(rpm, PFI_RPM):
@@ -263,12 +286,22 @@ def pfi_oracle(data: dict[str, list[float]]) -> dict[str, Any]:
             )
         provenance.append(provenance_row)
 
+    has_wot = any(
+        finite(row["rpm"]) and finite(row["pfi"]) and row["rpm"] > 0.0 and 0.0 <= row["pfi"] <= 1.0
+        and finite(row["throttle"]) and row["throttle"] >= 80.0 and not is_fuel_cut(row)
+        for row in parsed
+    )
     buckets: dict[int, list[float]] = {}
     for row in parsed:
         rpm, pfi = row["rpm"], row["pfi"]
-        if finite(rpm) and finite(pfi) and rpm > 0.0 and 0.0 <= pfi <= 1.0:
-            key = int(rpm / 500) * 500
-            buckets.setdefault(key, []).append(pfi)
+        if not (finite(rpm) and finite(pfi) and rpm > 0.0 and 0.0 <= pfi <= 1.0):
+            continue
+        if is_fuel_cut(row):
+            continue
+        if has_wot and (not finite(row["throttle"]) or row["throttle"] < 80.0):
+            continue
+        key = int(rpm / 500) * 500
+        buckets.setdefault(key, []).append(pfi)
 
     return {
         "rpmAxis": PFI_RPM,
