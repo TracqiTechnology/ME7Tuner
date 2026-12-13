@@ -83,6 +83,9 @@ dependencies {
     // Serial port communication (native KWP2000/UDS logger)
     implementation("com.fazecast:jSerialComm:2.10.4")
 
+    // Native C library access (direct PCANBasic.dll on Windows / libPCBUSB.dylib on macOS — no JNI bridge DLL needed)
+    implementation("net.java.dev.jna:jna:5.15.0")
+
     // Removed: jfreechart, rxjava, flatlaf, flatlaf-intellij-themes
 
     // Testing

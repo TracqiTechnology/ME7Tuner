@@ -20,6 +20,11 @@ class IsoTpTransport(
     private var blockSize: Int = 0
     private var separationTimeMs: Long = 10
 
+    /** Drain any stale frames sitting in a hardware CAN RX buffer before starting a new request. */
+    fun flushRx() {
+        canTransport.flushRx()
+    }
+
     /**
      * Send an ISO-TP message. Automatically segments if > 7 bytes.
      */
@@ -158,11 +163,11 @@ class IsoTpTransport(
         }
         firstFrame.data.copyInto(result, 0, 2, 2 + firstChunkSize)
 
-        // Send Flow Control (continue, BS=0, STmin=10ms)
+        // Send Flow Control (continue, BS=0 unlimited, STmin=0ms for full-speed PCAN/SLCAN streaming)
         val fc = ByteArray(ProtocolConstants.CAN_MAX_DATA)
         fc[0] = (PCI_FLOW_CONTROL shl 4 or FC_CONTINUE).toByte()
         fc[1] = 0 // block size = unlimited
-        fc[2] = 10 // STmin = 10ms
+        fc[2] = 0 // STmin = 0ms
         canTransport.sendFrame(txId, fc)
 
         // Receive Consecutive Frames

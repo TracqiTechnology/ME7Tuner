@@ -408,12 +408,41 @@ data class VehicleDynoProfile(
             drivetrainLossPct = 18.0,
         )
 
-        val ALL_PRESETS: List<VehicleDynoProfile> = listOf(B5_S4, RS3_8V, B5_RS4, GOLF_R_S3)
+        val S6_C7_5 = VehicleDynoProfile(
+            name = "Audi C7.5 S6 / S7 (4.0T · DL501 7DCT)",
+            curbWeightKg = 2035.0, // 4,486 lb
+            occupantCargoKg = 90.0,
+            dragCoefficientCd = 0.29,
+            frontalAreaM2 = 2.31, // 24.9 ft²
+            rollingResistanceCrr = 0.015,
+            tireSizeSpec = "255/35R20",
+            tireDiameterMm = parseTireDiameterMm("255/35R20")!!,
+            gearRatios = mapOf(
+                1 to 3.692,
+                2 to 2.150,
+                3 to 1.406,
+                4 to 1.025,
+                5 to 0.787,
+                6 to 0.625,
+                7 to 0.519,
+            ),
+            finalDriveRatio = 4.093,
+            defaultGear = 3,
+            drivetrainLossPct = 18.0,
+        )
 
-        fun defaultFor(platform: EcuPlatform): VehicleDynoProfile = when (platform) {
-            EcuPlatform.MED17 -> RS3_8V
-            EcuPlatform.MED9 -> GOLF_R_S3
-            EcuPlatform.ME7, EcuPlatform.MOTRONIC -> B5_S4
+        val ALL_PRESETS: List<VehicleDynoProfile> = listOf(B5_S4, S6_C7_5, RS3_8V, B5_RS4, GOLF_R_S3)
+
+        fun defaultFor(platform: EcuPlatform, carName: String = ""): VehicleDynoProfile {
+            val lower = carName.lowercase(java.util.Locale.ROOT)
+            if (lower.contains("s6") || lower.contains("s7") || lower.contains("rs6") || lower.contains("rs7") || lower.contains("4.0")) {
+                return S6_C7_5
+            }
+            return when (platform) {
+                EcuPlatform.MED17 -> RS3_8V
+                EcuPlatform.MED9 -> GOLF_R_S3
+                EcuPlatform.ME7, EcuPlatform.MOTRONIC -> B5_S4
+            }
         }
     }
 }

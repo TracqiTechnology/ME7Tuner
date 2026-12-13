@@ -8,6 +8,10 @@ interface CanTransport {
     suspend fun open(config: CanConfig)
     suspend fun sendFrame(id: Int, data: ByteArray)
     suspend fun receiveFrame(timeout: Long = 1000): CanFrame?
+
+    /** Best-effort drain of stale RX frames already queued in a hardware CAN adapter before a new request. */
+    fun flushRx() {}
+
     fun close()
 }
 
@@ -38,7 +42,8 @@ data class CanConfig(
     val portName: String = "",
     val bitrate: Int = 500_000,
     val txId: Int = 0x7E0,
-    val rxId: Int = 0x7E8
+    val rxId: Int = 0x7E8,
+    val pcanChannel: String = "PCAN_USBBUS1",
 )
 
 /**

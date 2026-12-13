@@ -3,6 +3,7 @@ package data.logger.uds
 import data.logger.LoggerConfig
 import data.logger.LoggerMode
 import data.logger.LoggerStatus
+import data.logger.UdsLoggingMethod
 import data.logger.protocol.ProtocolConstants
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -866,20 +867,280 @@ class IsoTpTransportTest {
 
 class PcanTransportTest {
 
-    @Test
-    fun `PCAN availability check`() {
-        // In test environment, PCAN native lib won't be available
-        assertFalse(PcanTransport.isAvailable())
+    private class FakePcanBackend : PcanBackend {
+        override val libraryName: String = "PCANBasic.dll"
+        val calls = mutableListOf<String>()
+        val txMessages = mutableListOf<Triple<Short, Int, ByteArray>>()
+        val rxQueue = ArrayDeque<Pair<Int, PcanRawMessage?>>()
+        val channelConditions = mutableMapOf<Short, Int>()
+        var initStatus: Int = PcanTransport.PCAN_ERROR_OK
+
+        override fun initialize(channel: Short, btr0btr1: Short): Int {
+            calls += "init:${channel.toInt() and 0xFFFF}:${btr0btr1.toInt() and 0xFFFF}"
+            return initStatus
+        }
+
+        override fun uninitialize(channel: Short): Int {
+            calls += "uninit:${channel.toInt() and 0xFFFF}"
+            return PcanTransport.PCAN_ERROR_OK
+        }
+
+        override fun reset(channel: Short): Int {
+            calls += "reset:${channel.toInt() and 0xFFFF}"
+            return PcanTransport.PCAN_ERROR_OK
+        }
+
+        override fun write(channel: Short, id: Int, msgType: Byte, data: ByteArray): Int {
+            txMessages += Triple(channel, id, data.clone())
+            return PcanTransport.PCAN_ERROR_OK
+        }
+
+        override fun read(channel: Short): Pair<Int, PcanRawMessage?> =
+            if (rxQueue.isNotEmpty()) rxQueue.removeFirst() else PcanTransport.PCAN_ERROR_QRCVEMPTY to null
+
+        override fun setIntValue(channel: Short, parameter: Byte, value: Int): Int {
+            calls += "set:${parameter.toInt() and 0xFF}=$value"
+            return PcanTransport.PCAN_ERROR_OK
+        }
+
+        override fun getIntValue(channel: Short, parameter: Byte): Pair<Int, Int> {
+            val cond = channelConditions[channel] ?: PcanTransport.PCAN_CHANNEL_UNAVAILABLE
+            return PcanTransport.PCAN_ERROR_OK to cond
+        }
+
+        override fun filterMessages(channel: Short, fromId: Int, toId: Int, mode: Byte): Int {
+            calls += "filter:$fromId..$toId:$mode"
+            return PcanTransport.PCAN_ERROR_OK
+        }
     }
 
     @Test
-    fun `PCAN bitrate conversion`() {
-        // Verify bitrate constants map correctly to TPCANBaudrate enums
-        assertEquals(peak.can.basic.TPCANBaudrate.PCAN_BAUD_500K, PcanTransport.bitrateToTpcan(500_000))
-        assertEquals(peak.can.basic.TPCANBaudrate.PCAN_BAUD_250K, PcanTransport.bitrateToTpcan(250_000))
-        assertEquals(peak.can.basic.TPCANBaudrate.PCAN_BAUD_125K, PcanTransport.bitrateToTpcan(125_000))
-        assertEquals(peak.can.basic.TPCANBaudrate.PCAN_BAUD_1M, PcanTransport.bitrateToTpcan(1_000_000))
-        // Unknown bitrate defaults to 500k
-        assertEquals(peak.can.basic.TPCANBaudrate.PCAN_BAUD_500K, PcanTransport.bitrateToTpcan(333_333))
+    fun `PCAN bitrate conversion maps standard CAN rates to BTR0-BTR1`() {
+        assertEquals(PcanTransport.PCAN_BAUD_500K, PcanTransport.bitrateToBtr0Btr1(500_000))
+        assertEquals(PcanTransport.PCAN_BAUD_250K, PcanTransport.bitrateToBtr0Btr1(250_000))
+        assertEquals(PcanTransport.PCAN_BAUD_125K, PcanTransport.bitrateToBtr0Btr1(125_000))
+        assertEquals(PcanTransport.PCAN_BAUD_1M, PcanTransport.bitrateToBtr0Btr1(1_000_000))
+        assertEquals(PcanTransport.PCAN_BAUD_500K, PcanTransport.bitrateToBtr0Btr1(333_333))
+    }
+
+    @Test
+    fun `TPCANMsgStruct matches Peak PCANBasic and MacCAN PCBUSB C ABI layout`() {
+        val msg = TPCANMsgStruct()
+        assertEquals(16, msg.size(), "TPCANMsg must be 16 bytes (4 + 1 + 1 + 8 + 2 trailing align pad)")
+    }
+
+    @Test
+    fun `PCAN environment probe detects Ready, Occupied, and PCAN-View USB channels`() {
+        val fake = FakePcanBackend().apply {
+            channelConditions[PcanChannel.USB1.handle] = PcanTransport.PCAN_CHANNEL_AVAILABLE
+            channelConditions[PcanChannel.USB2.handle] = PcanTransport.PCAN_CHANNEL_OCCUPIED
+            channelConditions[PcanChannel.USB3.handle] = PcanTransport.PCAN_CHANNEL_PCANVIEW
+        }
+
+        val env = PcanTransport.inspectEnvironment { fake }
+        assertTrue(env.driverLoaded)
+        assertEquals("PCANBasic.dll", env.libraryName)
+        assertEquals(3, env.connectedChannels.size)
+        assertEquals(PcanChannelState.AVAILABLE, env.channels.first { it.channel == PcanChannel.USB1 }.state)
+        assertEquals(PcanChannelState.OCCUPIED, env.channels.first { it.channel == PcanChannel.USB2 }.state)
+        assertEquals(PcanChannelState.PCANVIEW, env.channels.first { it.channel == PcanChannel.USB3 }.state)
+        assertTrue(env.hintMessage.contains("PCAN-USB 1 (Ready)"))
+        assertTrue(env.hintMessage.contains("PCAN-USB 3 (PCAN-View (shared))"))
+    }
+
+    @Test
+    fun `PcanTransport initializes channel, applies RX filter, skips status-RTR-foreign frames, and tolerates QOVERRUN`() = runBlocking {
+        val fake = FakePcanBackend()
+        val transport = PcanTransport { fake }
+
+        transport.open(CanConfig(bitrate = 500_000, txId = 0x7E0, rxId = 0x7E8, pcanChannel = "PCAN_USBBUS2"))
+
+        assertTrue(fake.calls.contains("init:${PcanChannel.USB2.handle.toInt() and 0xFFFF}:${PcanTransport.PCAN_BAUD_500K.toInt() and 0xFFFF}"))
+        assertTrue(fake.calls.contains("set:${PcanTransport.PCAN_BUSOFF_AUTORESET.toInt()}=1"))
+        assertTrue(fake.calls.contains("set:${PcanTransport.PCAN_MESSAGE_FILTER.toInt()}=0"))
+        assertTrue(fake.calls.contains("filter:${0x7E8}..${0x7E8}:0"))
+        assertTrue(fake.calls.contains("reset:${PcanChannel.USB2.handle.toInt() and 0xFFFF}"))
+
+        transport.sendFrame(0x7E0, byteArrayOf(0x02, 0x10, 0x03, 0, 0, 0, 0, 0))
+        assertEquals(1, fake.txMessages.size)
+        assertEquals(PcanChannel.USB2.handle, fake.txMessages[0].first)
+        assertEquals(0x7E0, fake.txMessages[0].second)
+
+        // Queue status frame, foreign ID frame, transient QOVERRUN, and finally valid 0x7E8 response
+        fake.rxQueue.addLast(PcanTransport.PCAN_ERROR_OK to PcanRawMessage(0x7E8, PcanTransport.PCAN_MESSAGE_STATUS, byteArrayOf(0, 0, 0, 0)))
+        fake.rxQueue.addLast(PcanTransport.PCAN_ERROR_OK to PcanRawMessage(0x280, 0, byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)))
+        fake.rxQueue.addLast(PcanTransport.PCAN_ERROR_QOVERRUN to null)
+        fake.rxQueue.addLast(PcanTransport.PCAN_ERROR_OK to PcanRawMessage(0x7E8, 0, byteArrayOf(0x02, 0x50, 0x03, 0, 0, 0, 0, 0)))
+
+        val frame = transport.receiveFrame(timeout = 500)
+        assertNotNull(frame)
+        assertEquals(0x7E8, frame!!.id)
+        assertEquals(0x50.toByte(), frame.data[1])
+
+        // flushRx drains stale frames cleanly
+        fake.rxQueue.addLast(PcanTransport.PCAN_ERROR_OK to PcanRawMessage(0x7E8, 0, byteArrayOf(0x01, 0x00)))
+        transport.flushRx()
+        assertTrue(fake.rxQueue.isEmpty())
+
+        transport.close()
+        assertTrue(fake.calls.contains("uninit:${PcanChannel.USB2.handle.toInt() and 0xFFFF}"))
+    }
+
+    @Test
+    fun `missing driver message is OS-specific for Windows and macOS`() {
+        assertTrue(PcanTransport.missingDriverMessage("Windows 11").contains("PCANBasic.dll"))
+        assertTrue(PcanTransport.missingDriverMessage("Mac OS X").contains("libPCBUSB.dylib"))
+        assertTrue(PcanTransport.missingDriverMessage("Linux").contains("libpcanbasic.so"))
+    }
+}
+
+class StandardUdsDidAndMed17Test {
+
+    private fun queueSf(fake: FakeCanTransport, rxId: Int, data: ByteArray) {
+        val frame = ByteArray(8)
+        frame[0] = data.size.toByte()
+        data.copyInto(frame, 1)
+        fake.queueResponse(CanFrame(rxId, frame))
+    }
+
+    private fun queueMf(fake: FakeCanTransport, rxId: Int, data: ByteArray) {
+        val ff = ByteArray(8)
+        ff[0] = (0x10 or ((data.size shr 8) and 0x0F)).toByte()
+        ff[1] = (data.size and 0xFF).toByte()
+        val first = minOf(6, data.size)
+        data.copyInto(ff, 2, 0, first)
+        fake.queueResponse(CanFrame(rxId, ff))
+        var offset = first
+        var seq = 1
+        while (offset < data.size) {
+            val cf = ByteArray(8)
+            cf[0] = (0x20 or (seq and 0x0F)).toByte()
+            val chunk = minOf(7, data.size - offset)
+            data.copyInto(cf, 1, offset, offset + chunk)
+            fake.queueResponse(CanFrame(rxId, cf))
+            offset += chunk
+            seq = (seq + 1) and 0x0F
+        }
+    }
+
+    @Test
+    fun `StandardUdsDids decodes ISO 14229 0xF4xx signals accurately`() {
+        assertEquals(3500.0, StandardUdsDids.BY_DID[0xF40C]!!.decode(byteArrayOf(0x36, 0xB0.toByte())), 0.01) // RPM = 14000 / 4
+        assertEquals(2500.0, StandardUdsDids.BY_DID[0xF40B]!!.decode(byteArrayOf(250.toByte())), 0.01) // MAP 250 kPa = 2500 mbar
+        assertEquals(1010.0, StandardUdsDids.BY_DID[0xF433]!!.decode(byteArrayOf(101.toByte())), 0.01) // Baro 101 kPa = 1010 mbar
+        assertEquals(14.0, StandardUdsDids.BY_DID[0xF40E]!!.decode(byteArrayOf(156.toByte())), 0.01) // Timing 156/2 - 64 = 14 deg
+        assertEquals(0.80, StandardUdsDids.BY_DID[0xF434]!!.decode(byteArrayOf(0x66, 0x66, 0x00, 0x00)), 0.002) // Lambda B1 ~0.80
+        assertEquals(0.82, StandardUdsDids.BY_DID[0xF438]!!.decode(byteArrayOf(0x68, 0xF6.toByte(), 0x00, 0x00)), 0.002) // Lambda B2 (4.0T V8) ~0.82
+        assertEquals(150.0, StandardUdsDids.BY_DID[0xF423]!!.decode(byteArrayOf(0x05, 0xDC.toByte())), 0.01) // Rail 1500 * 0.1 = 150 bar
+        assertEquals(90.0, StandardUdsDids.BY_DID[0xF405]!!.decode(byteArrayOf(130.toByte())), 0.01) // Coolant 130 - 40 = 90 C
+        assertEquals(102.0, StandardUdsDids.BY_DID[0xF45C]!!.decode(byteArrayOf(142.toByte())), 0.01) // Oil temp 142 - 40 = 102 C
+        assertEquals(14.2, StandardUdsDids.BY_DID[0xF442]!!.decode(byteArrayOf(0x37, 0x78)), 0.01) // Battery 14200 mV = 14.2 V
+    }
+
+    @Test
+    fun `probeEcu identifies MED17 part number, SW version, engine name, VIN, and live RPM`() = runBlocking {
+        val fake = FakeCanTransport()
+        val logger = UdsNativeLogger(fake, littleEndian = true)
+
+        // 1. Session 0x10 0x03 -> 0x50 0x03
+        queueSf(fake, 0x7E8, byteArrayOf(0x50, 0x03))
+        // 2. 0xF187 Spare Part Number ("8S0907404E ")
+        queueMf(fake, 0x7E8, byteArrayOf(0x62, 0xF1.toByte(), 0x87.toByte()) + "8S0907404E ".toByteArray())
+        // 3. 0xF189 SW Version ("0002")
+        queueSf(fake, 0x7E8, byteArrayOf(0x62, 0xF1.toByte(), 0x89.toByte()) + "0002".toByteArray())
+        // 4. 0xF197 System Name ("2.5l R5 TFSI")
+        queueMf(fake, 0x7E8, byteArrayOf(0x62, 0xF1.toByte(), 0x97.toByte()) + "2.5l R5 TFSI".toByteArray())
+        // 5. 0xF190 VIN
+        queueMf(fake, 0x7E8, byteArrayOf(0x62, 0xF1.toByte(), 0x90.toByte()) + "WUABWGFF7J1900001".toByteArray())
+        // 6. 0xF40C live RPM = 850 rpm (raw 3400 = 0x0D48)
+        queueSf(fake, 0x7E8, byteArrayOf(0x62, 0xF4.toByte(), 0x0C, 0x0D, 0x48))
+        // 7. Stop session 0x10 0x01
+        queueSf(fake, 0x7E8, byteArrayOf(0x50, 0x01))
+
+        val res = logger.probeEcu(LoggerConfig(loggerMode = LoggerMode.NATIVE_UDS, canAdapterType = CanAdapterType.PCAN))
+        assertTrue(res.success, "Expected successful ECU probe: ${res.summary}")
+        assertEquals("8S0907404E", res.partNumber)
+        assertEquals("0002", res.swVersion)
+        assertEquals("2.5l R5 TFSI", res.systemName)
+        assertEquals("WUABWGFF7J1900001", res.vin)
+        assertEquals(850.0, res.liveRpm!!, 0.1)
+        assertTrue(res.udsDidSupported)
+        assertFalse(fake.isOpen, "probeEcu must close CAN transport after probing")
+    }
+
+    @Test
+    fun `Standard UDS 0x22 mode logs without ecu file, skips unsupported DIDs, and uses batched reads`() = runBlocking {
+        val fake = FakeCanTransport()
+        val logger = UdsNativeLogger(fake, littleEndian = true)
+
+        logger.connect(
+            LoggerConfig(
+                loggerMode = LoggerMode.NATIVE_UDS,
+                udsLoggingMethod = UdsLoggingMethod.STANDARD_DID,
+                selectedVariableNames = listOf("nmot_w", "pvdks_w", "mshfm_w"),
+                samplesPerSecond = 50,
+            )
+        )
+        assertEquals(LoggerStatus.CONNECTED, logger.status.value)
+        assertEquals(3, logger.variables.value.size)
+
+        // Session start
+        queueSf(fake, 0x7E8, byteArrayOf(0x50, 0x03))
+        // Probe nmot_w (0xF40C) -> OK (1000 rpm)
+        queueSf(fake, 0x7E8, byteArrayOf(0x62, 0xF4.toByte(), 0x0C, 0x0F, 0xA0.toByte()))
+        // Probe pvdks_w (0xF40B) -> OK (2000 mbar)
+        queueSf(fake, 0x7E8, byteArrayOf(0x62, 0xF4.toByte(), 0x0B, 200.toByte()))
+        // Probe mshfm_w (0xF410) -> NRC 0x31 RequestOutOfRange (unsupported on speed-density RS3!)
+        queueSf(fake, 0x7E8, byteArrayOf(0x7F, 0x22, 0x31))
+        // Batch probe [0xF40C, 0xF40B] -> OK (multi-DID batched!)
+        queueMf(fake, 0x7E8, byteArrayOf(0x62, 0xF4.toByte(), 0x0C, 0x0F, 0xA0.toByte(), 0xF4.toByte(), 0x0B, 200.toByte()))
+        // Poll 1 batched: RPM=5000 (0x4E20), MAP=2450 mbar (245)
+        queueMf(fake, 0x7E8, byteArrayOf(0x62, 0xF4.toByte(), 0x0C, 0x4E, 0x20, 0xF4.toByte(), 0x0B, 245.toByte()))
+
+        logger.startLogging()
+        delay(250)
+
+        assertEquals(2, logger.variables.value.size, "Unsupported mshfm_w must be dropped automatically")
+        val session = logger.session.value!!
+        assertTrue(session.samples.isNotEmpty(), "Expected at least 1 batched UDS 0x22 sample")
+        assertEquals(5000.0, session.samples[0].values[1], 0.1)
+        assertEquals(2450.0, session.samples[0].values[2], 0.1)
+
+        logger.disconnect()
+    }
+
+    @Test
+    fun `TriCore littleEndian mode decodes 16-bit little-endian MED17 RAM values accurately`() = runBlocking {
+        val fake = FakeCanTransport()
+        val logger = UdsNativeLogger(fake, littleEndian = true)
+        val ecu = File.createTempFile("med17_le", ".ecu").apply {
+            writeText(
+                """
+                [Version]
+                Version = 1.10
+                [Measurements]
+                nmot_w, {EngineSpeed}, 0xB0001000, 2, 0xFFFF, {rpm}, 0, 0, 0.25, 0, {RPM}
+                """.trimIndent()
+            )
+            deleteOnExit()
+        }
+
+        logger.connect(LoggerConfig(loggerMode = LoggerMode.NATIVE_UDS, udsLoggingMethod = UdsLoggingMethod.RAM_ADDRESS_2C, ecuFile = ecu.absolutePath, samplesPerSecond = 50))
+        assertEquals(LoggerStatus.CONNECTED, logger.status.value)
+
+        // Session start
+        queueSf(fake, 0x7E8, byteArrayOf(0x50, 0x03))
+        // 0x2C 0x02 define (10 bytes -> multi-frame TX, needs FC)
+        fake.queueResponse(CanFrame(0x7E8, byteArrayOf(0x30, 0x00, 0x00, 0, 0, 0, 0, 0)))
+        queueSf(fake, 0x7E8, byteArrayOf(0x6C, 0x02, 0xF2.toByte(), 0x00))
+        // Poll response: raw 16000 (0x3E80) in LITTLE-ENDIAN -> [0x80, 0x3E] -> 0.25 * 16000 = 4000.0 rpm!
+        queueSf(fake, 0x7E8, byteArrayOf(0x62, 0xF2.toByte(), 0x00, 0x80.toByte(), 0x3E))
+
+        logger.startLogging()
+        delay(200)
+
+        val s = logger.session.value!!.samples.first()
+        assertEquals(4000.0, s.values[1], 0.1, "TriCore little-endian 0x80,0x3E must decode to 16000 * 0.25 = 4000 RPM")
+        logger.disconnect()
     }
 }

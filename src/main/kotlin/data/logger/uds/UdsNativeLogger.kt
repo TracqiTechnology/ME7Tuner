@@ -3,23 +3,29 @@ package data.logger.uds
 import data.logger.*
 import data.logger.kwp2000.Kwp2000NativeLogger
 import data.logger.protocol.ProtocolConstants
-import data.logger.protocol.SerialPortProvider
 import data.parser.a2l.EcuEntry
+import data.parser.ecu.CfgFile
 import data.parser.ecu.CfgFileParser
 import data.parser.ecu.EcuFile
 import data.parser.ecu.EcuFileParser
-import data.parser.ecu.CfgFile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
+import java.util.Locale
 
 /**
- * Native UDS logger — implements [LoggerManager] for CAN communication
- * with MED17 ECUs.
+ * Native UDS logger — implements [LoggerManager] for CAN communication with MED17 ECUs
+ * over PEAK PCAN-USB (Windows/macOS/Linux) or SLCAN adapters.
  *
- * Uses UDS services:
- * - 0x2C (DynamicallyDefineDataIdentifier) to define what to log
- * - 0x22 (ReadDataByIdentifier) to poll data
+ * Supports two logging strategies:
+ * 1. [UdsLoggingMethod.STANDARD_DID]: Zero-config ISO 14229-1 UDS `0x22 0xF4xx` (batched multi-DID
+ *    with automatic single-DID and SAE J1979 Mode `0x01` fallback) — works on any stock or tuned
+ *    MED17 without an `.ecu` file or security unlock.
+ * 2. [UdsLoggingMethod.RAM_ADDRESS_2C]: High-rate RAM-address logging via UDS `0x2C 0x02`
+ *    (`DynamicallyDefineDataIdentifier`) + `0x22` using a SW-matched `.ecu` file.
+ *
+ * Note: Bosch MED17 runs on Infineon TriCore (little-endian), so UI callers construct this with
+ * `littleEndian = true`. Default stays `false` for existing unit-test backwards compatibility.
  */
 class UdsNativeLogger(
     private val canTransport: CanTransport,
@@ -48,23 +54,34 @@ class UdsNativeLogger(
     private var ecuFile: EcuFile? = null
     private var cfgFile: CfgFile? = null
     private var logEntries: List<EcuEntry> = emptyList()
+    private var selectedStandardDids: List<StandardUdsDid> = emptyList()
     private var didGroups: List<Pair<Int, List<EcuEntry>>> = emptyList()
     private var pollScope: CoroutineScope? = null
 
     override suspend fun connect(config: LoggerConfig) {
         this.config = config
         _status.value = LoggerStatus.CONNECTING
-        _statusMessage.value = "Parsing ECU definition..."
 
         try {
-            // Parse .ecu file
+            if (config.udsLoggingMethod == UdsLoggingMethod.STANDARD_DID) {
+                ecuFile = null
+                cfgFile = null
+                logEntries = emptyList()
+                val chosen = resolveStandardDids(config.selectedVariableNames)
+                selectedStandardDids = chosen
+                _variables.value = StandardUdsDids.toLogVariables(chosen)
+                _status.value = LoggerStatus.CONNECTED
+                _statusMessage.value = "Ready. ${chosen.size} standard UDS 0x22 channels selected (auto-probes ECU on start)."
+                return
+            }
+
+            _statusMessage.value = "Parsing ECU definition..."
             val ecuFilePath = File(config.ecuFile)
             if (!ecuFilePath.exists()) {
                 throw UdsException(".ecu file not found: ${config.ecuFile}")
             }
             ecuFile = EcuFileParser.parse(ecuFilePath)
 
-            // Parse .cfg file if provided
             if (config.cfgFile.isNotEmpty()) {
                 val cfgFilePath = File(config.cfgFile)
                 if (cfgFilePath.exists()) {
@@ -72,13 +89,11 @@ class UdsNativeLogger(
                 }
             }
 
-            // Resolve log variables
             logEntries = resolveLogEntries()
             if (logEntries.isEmpty()) {
                 throw UdsException("No valid log variables found")
             }
 
-            // Build LogVariable list for UI — index is 1-based because sample.values[0] is timestamp
             val vars = logEntries.mapIndexed { i, entry ->
                 LogVariable(
                     name = entry.name,
@@ -97,6 +112,83 @@ class UdsNativeLogger(
         }
     }
 
+    /**
+     * Quick non-destructive hardware & ECU handshake ("Test Connection"):
+     * opens the CAN adapter, reads ISO 14229 identification DIDs (`0xF187` Part Number,
+     * `0xF189` SW Version, `0xF197` System Name, `0xF190` VIN), checks live RPM via UDS `0x22`
+     * and OBD Mode `0x01`, then closes the CAN adapter cleanly.
+     */
+    suspend fun probeEcu(cfg: LoggerConfig): UdsProbeResult {
+        val canConfig = buildCanConfig(cfg)
+        return try {
+            canTransport.open(canConfig)
+            val isotp = IsoTpTransport(canTransport, canConfig.txId, canConfig.rxId)
+            val session = UdsSession(isotp)
+
+            // Try extended session first; if rejected, stay in default session (0x22 works in default too!)
+            runCatching { session.startSession() }
+
+            val partNo = StandardUdsDids.decodeAsciiTrimmed(session.readDidOrNull(StandardUdsDids.DID_SPARE_PART_NUMBER))
+            val swVer = StandardUdsDids.decodeAsciiTrimmed(session.readDidOrNull(StandardUdsDids.DID_SW_VERSION))
+            val sysName = StandardUdsDids.decodeAsciiTrimmed(session.readDidOrNull(StandardUdsDids.DID_SYSTEM_NAME))
+            val vin = StandardUdsDids.decodeAsciiTrimmed(session.readDidOrNull(StandardUdsDids.DID_VIN))
+
+            val rpmDidSpec = StandardUdsDids.BY_DID[0xF40C]!!
+            val udsRpmPayload = session.readDidOrNull(rpmDidSpec.did)
+            val udsOk = udsRpmPayload != null && udsRpmPayload.size >= rpmDidSpec.dataLength
+            var liveRpm: Double? = if (udsOk) rpmDidSpec.decode(udsRpmPayload!!.copyOf(rpmDidSpec.dataLength)) else null
+
+            var mode01Ok = false
+            if (!udsOk) {
+                val m01 = readObdMode01OrNull(session, rpmDidSpec)
+                if (m01 != null) {
+                    mode01Ok = true
+                    liveRpm = m01
+                }
+            }
+
+            runCatching { session.stopSession() }
+
+            val anyResponse = partNo != null || swVer != null || sysName != null || vin != null || udsOk || mode01Ok
+            if (!anyResponse) {
+                UdsProbeResult(
+                    success = false,
+                    summary = "CAN adapter opened (${canConfig.bitrate / 1000} kbps, TX 0x${canConfig.txId.toString(16).uppercase(Locale.ROOT)} → RX 0x${canConfig.rxId.toString(16).uppercase(Locale.ROOT)}), but ECU did not respond. Check ignition ON, OBD cable wiring, and bitrate.",
+                )
+            } else {
+                val idParts = listOfNotNull(partNo, swVer?.let { "SW $it" }, sysName).joinToString(" · ")
+                val proto = when {
+                    udsOk -> "UDS 0x22 OK"
+                    mode01Ok -> "OBD Mode 01 OK"
+                    else -> "ECU replied (check ignition/engine)"
+                }
+                val rpmText = liveRpm?.let { " · RPM ${String.format(Locale.US, "%.0f", it)}" }.orEmpty()
+                UdsProbeResult(
+                    success = true,
+                    summary = buildString {
+                        append("Connected")
+                        if (idParts.isNotEmpty()) append(": $idParts")
+                        append(" · $proto$rpmText")
+                    },
+                    partNumber = partNo,
+                    swVersion = swVer,
+                    systemName = sysName,
+                    vin = vin,
+                    liveRpm = liveRpm,
+                    udsDidSupported = udsOk,
+                    obdMode01Supported = mode01Ok,
+                )
+            }
+        } catch (e: Exception) {
+            UdsProbeResult(
+                success = false,
+                summary = "CAN test failed: ${e.message ?: e::class.simpleName}",
+            )
+        } finally {
+            runCatching { canTransport.close() }
+        }
+    }
+
     override suspend fun startLogging() {
         val cfg = config ?: run {
             _status.value = LoggerStatus.ERROR
@@ -108,49 +200,121 @@ class UdsNativeLogger(
         _statusMessage.value = "Opening CAN adapter..."
 
         try {
-            // Open CAN transport honoring UI CAN bitrate and TX/RX IDs (with fallback to legacy baudRate >= 100kbps)
-            val resolvedBitrate = when {
-                cfg.canBitrate > 0 && cfg.canBitrate != 500_000 -> cfg.canBitrate
-                cfg.baudRate >= 100_000 -> cfg.baudRate
-                cfg.canBitrate > 0 -> cfg.canBitrate
-                else -> 500_000
-            }
-            val canConfig = CanConfig(
-                portName = cfg.comPort,
-                bitrate = resolvedBitrate,
-                txId = cfg.canTxId,
-                rxId = cfg.canRxId
-            )
+            val canConfig = buildCanConfig(cfg)
             canTransport.open(canConfig)
 
-            // Create ISO-TP layer
             val isotp = IsoTpTransport(canTransport, canConfig.txId, canConfig.rxId)
             isoTp = isotp
 
-            // Start UDS session
-            _statusMessage.value = "Starting UDS session..."
-            val session = UdsSession(isotp)
-            session.startSession()
-            udsSession = session
-
-            // Define dynamic DIDs
-            _statusMessage.value = "Defining log variables..."
-            didGroups = defineVariables(session)
-
-            // Start poll loop
-            _session.value = LogSession(variables = _variables.value)
-            _status.value = LoggerStatus.LOGGING
-            _statusMessage.value = "Logging ${logEntries.size} variables..."
-
-            val pScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            pollScope = pScope
-            pollJob = pScope.launch {
-                pollLoop(session)
+            if (cfg.udsLoggingMethod == UdsLoggingMethod.STANDARD_DID) {
+                startStandardDidLogging(cfg, isotp)
+            } else {
+                startRamAddressLogging(isotp)
             }
         } catch (e: Exception) {
             _status.value = LoggerStatus.ERROR
             _statusMessage.value = "Start failed: ${e.message}"
             cleanup()
+        }
+    }
+
+    private suspend fun startStandardDidLogging(cfg: LoggerConfig, isotp: IsoTpTransport) {
+        _statusMessage.value = "Probing ECU standard UDS 0x22 channels..."
+        val session = UdsSession(isotp)
+        // Extended session is optional for UDS 0x22; fall back cleanly to default session if rejected
+        runCatching { session.startSession() }
+        udsSession = session
+
+        val requested = selectedStandardDids.ifEmpty { resolveStandardDids(cfg.selectedVariableNames) }
+
+        // 1. Probe which 0xF4xx DIDs respond via UDS 0x22
+        val supportedUds = mutableListOf<StandardUdsDid>()
+        for (spec in requested) {
+            val payload = session.readDidOrNull(spec.did)
+            if (payload != null && payload.size >= spec.dataLength) {
+                supportedUds += spec
+            }
+        }
+
+        // 2. If UDS 0x22 0xF4xx didn't reply, automatically fall back to SAE J1979 Mode 0x01
+        val useMode01: Boolean
+        val activeDids: List<StandardUdsDid>
+        if (supportedUds.isNotEmpty()) {
+            useMode01 = false
+            activeDids = supportedUds
+        } else {
+            _statusMessage.value = "Falling back to OBD-II Mode 01 over CAN..."
+            val supportedM01 = mutableListOf<StandardUdsDid>()
+            for (spec in requested) {
+                if (readObdMode01OrNull(session, spec) != null) {
+                    supportedM01 += spec
+                }
+            }
+            if (supportedM01.isEmpty()) {
+                throw UdsException(
+                    "ECU did not respond to any UDS 0x22 (0xF4xx) or OBD Mode 01 channels. " +
+                        "Check ignition ON, CAN bitrate (500000), and TX/RX IDs (7E0/7E8)."
+                )
+            }
+            useMode01 = true
+            activeDids = supportedM01
+        }
+
+        // 3. Auto-probe largest safe multi-DID batch size (Bosch MED17 varies between 6, 3, or 1 DIDs per 0x22)
+        val batchSize = when {
+            useMode01 || activeDids.size < 2 -> 1
+            activeDids.size >= 6 && testMultiDidBatch(session, activeDids.take(6)) -> 6
+            activeDids.size >= 3 && testMultiDidBatch(session, activeDids.take(3)) -> 3
+            testMultiDidBatch(session, activeDids.take(2)) -> 2
+            else -> 1
+        }
+
+        val vars = StandardUdsDids.toLogVariables(activeDids)
+        _variables.value = vars
+        _session.value = LogSession(variables = vars)
+        _status.value = LoggerStatus.LOGGING
+        val modeLabel = when {
+            useMode01 -> "OBD Mode 01"
+            batchSize > 1 -> "UDS 0x22 batched ×$batchSize"
+            else -> "UDS 0x22"
+        }
+        _statusMessage.value = "Logging ${activeDids.size} channels ($modeLabel)..."
+
+        val pScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        pollScope = pScope
+        pollJob = pScope.launch {
+            pollStandardDidLoop(session, activeDids, useMode01, batchSize)
+        }
+    }
+
+    private suspend fun startRamAddressLogging(isotp: IsoTpTransport) {
+        _statusMessage.value = "Starting UDS extended session..."
+        val session = UdsSession(isotp)
+        session.startSession()
+        udsSession = session
+
+        _statusMessage.value = "Defining log variables (UDS 0x2C)..."
+        try {
+            didGroups = defineVariables(session)
+        } catch (e: UdsException) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("0x11") || msg.contains("0x12") || msg.contains("0x33") || msg.contains("0x7F")) {
+                throw UdsException(
+                    "$msg — this MED17 ECU restricts UDS 0x2C RAM-address logging. Switch Logging Method to \"Standard UDS 0x22\" to log without an unlocked 0x2C patch.",
+                    e
+                )
+            }
+            throw e
+        }
+
+        _session.value = LogSession(variables = _variables.value)
+        _status.value = LoggerStatus.LOGGING
+        _statusMessage.value = "Logging ${logEntries.size} RAM variables..."
+
+        val pScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        pollScope = pScope
+        pollJob = pScope.launch {
+            pollLoop(session)
         }
     }
 
@@ -161,7 +325,6 @@ class UdsNativeLogger(
         pollScope?.cancel()
         pollScope = null
 
-        // Clear dynamic DIDs
         try {
             udsSession?.let { session ->
                 for ((did, _) in didGroups) {
@@ -178,6 +341,7 @@ class UdsNativeLogger(
         } catch (_: Exception) {
             // Best effort
         } finally {
+            didGroups = emptyList()
             cleanup()
         }
 
@@ -196,9 +360,32 @@ class UdsNativeLogger(
         ecuFile = null
         cfgFile = null
         logEntries = emptyList()
+        selectedStandardDids = emptyList()
     }
 
     // ── Internal ─────────────────────────────────────────────────────────
+
+    private fun buildCanConfig(cfg: LoggerConfig): CanConfig {
+        val resolvedBitrate = when {
+            cfg.canBitrate > 0 && cfg.canBitrate != 500_000 -> cfg.canBitrate
+            cfg.baudRate >= 100_000 -> cfg.baudRate
+            cfg.canBitrate > 0 -> cfg.canBitrate
+            else -> 500_000
+        }
+        return CanConfig(
+            portName = cfg.comPort,
+            bitrate = resolvedBitrate,
+            txId = cfg.canTxId,
+            rxId = cfg.canRxId,
+            pcanChannel = cfg.pcanChannel,
+        )
+    }
+
+    private fun resolveStandardDids(selectedNames: List<String>): List<StandardUdsDid> {
+        if (selectedNames.isEmpty()) return StandardUdsDids.DEFAULTS
+        val picked = selectedNames.mapNotNull { StandardUdsDids.BY_NAME[it] }
+        return picked.ifEmpty { StandardUdsDids.DEFAULTS }
+    }
 
     private fun resolveLogEntries(): List<EcuEntry> {
         val ecu = ecuFile ?: return emptyList()
@@ -209,6 +396,129 @@ class UdsNativeLogger(
             selected.isNotEmpty() -> selected.mapNotNull { name -> ecu.entries[name] }
             cfg != null -> cfg.variables.mapNotNull { cfgVar -> ecu.entries[cfgVar.name] }
             else -> ecu.entries.values.take(20).toList()
+        }
+    }
+
+    private suspend fun testMultiDidBatch(session: UdsSession, sampleDids: List<StandardUdsDid>): Boolean {
+        val req = buildBatchedUdsReadRequest(sampleDids)
+        return try {
+            val resp = session.sendService(req)
+            StandardUdsDids.parseBatchedUdsResponse(resp, sampleDids) != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun buildBatchedUdsReadRequest(dids: List<StandardUdsDid>): ByteArray {
+        val req = ByteArray(1 + dids.size * 2)
+        req[0] = ProtocolConstants.UDS_READ_DATA_BY_ID
+        dids.forEachIndexed { idx, spec ->
+            req[1 + idx * 2] = (spec.did shr 8).toByte()
+            req[2 + idx * 2] = (spec.did and 0xFF).toByte()
+        }
+        return req
+    }
+
+    private suspend fun readObdMode01OrNull(session: UdsSession, spec: StandardUdsDid): Double? = try {
+        val resp = session.sendService(byteArrayOf(0x01, spec.obdPid))
+        if (resp.size >= 2 + spec.dataLength && resp[0] == 0x41.toByte() && resp[1] == spec.obdPid) {
+            spec.decode(resp.copyOfRange(2, 2 + spec.dataLength))
+        } else null
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun pollStandardDidLoop(
+        session: UdsSession,
+        activeDids: List<StandardUdsDid>,
+        useMode01: Boolean,
+        initialBatchSize: Int,
+    ) {
+        val startTime = System.currentTimeMillis()
+        val samplesPerSecond = (config?.samplesPerSecond ?: 20).coerceAtLeast(1)
+        val intervalMs = 1000L / samplesPerSecond
+        var batchSize = initialBatchSize.coerceAtLeast(1)
+        val lastValues = DoubleArray(activeDids.size) { Double.NaN }
+        val indexByDid = activeDids.withIndex().associate { it.value.did to it.index }
+
+        try {
+            while (currentCoroutineContext().isActive) {
+                val sampleStart = System.currentTimeMillis()
+                var anyReadThisTick = false
+
+                if (useMode01) {
+                    for ((i, spec) in activeDids.withIndex()) {
+                        val v = readObdMode01OrNull(session, spec)
+                        if (v != null) {
+                            lastValues[i] = v
+                            anyReadThisTick = true
+                        }
+                    }
+                } else if (batchSize > 1) {
+                    var batchFailed = false
+                    for (batch in activeDids.chunked(batchSize)) {
+                        val parsed = try {
+                            val resp = session.sendService(buildBatchedUdsReadRequest(batch))
+                            StandardUdsDids.parseBatchedUdsResponse(resp, batch)
+                        } catch (_: UdsException) {
+                            null
+                        }
+                        if (parsed != null) {
+                            for ((did, v) in parsed) {
+                                indexByDid[did]?.let { lastValues[it] = v }
+                            }
+                            anyReadThisTick = true
+                        } else {
+                            batchFailed = true
+                            break
+                        }
+                    }
+                    if (batchFailed) {
+                        // Drop back to single-DID reads automatically if ECU rejected a multi-DID chunk
+                        batchSize = 1
+                        for ((i, spec) in activeDids.withIndex()) {
+                            val payload = session.readDidOrNull(spec.did)
+                            if (payload != null && payload.size >= spec.dataLength) {
+                                lastValues[i] = spec.decode(payload.copyOf(spec.dataLength))
+                                anyReadThisTick = true
+                            }
+                        }
+                    }
+                } else {
+                    for ((i, spec) in activeDids.withIndex()) {
+                        val payload = session.readDidOrNull(spec.did)
+                        if (payload != null && payload.size >= spec.dataLength) {
+                            lastValues[i] = spec.decode(payload.copyOf(spec.dataLength))
+                            anyReadThisTick = true
+                        }
+                    }
+                }
+
+                if (!anyReadThisTick) {
+                    throw UdsException("Lost communication with ECU (no valid DID response)")
+                }
+
+                val timestamp = (sampleStart - startTime) / 1000.0
+                val physicalValues = DoubleArray(activeDids.size + 1)
+                physicalValues[0] = timestamp
+                for (i in activeDids.indices) {
+                    physicalValues[i + 1] = if (lastValues[i].isFinite()) lastValues[i] else 0.0
+                }
+
+                val sample = LogSample(timestamp = timestamp, values = physicalValues)
+                _session.value?.let { s -> synchronized(s.samples) { s.samples.add(sample) } }
+                _samples.tryEmit(sample)
+
+                val elapsed = System.currentTimeMillis() - sampleStart
+                if (elapsed < intervalMs) {
+                    delay(intervalMs - elapsed)
+                }
+            }
+        } catch (_: CancellationException) {
+            // Normal shutdown
+        } catch (e: Exception) {
+            _status.value = LoggerStatus.ERROR
+            _statusMessage.value = "Poll error: ${e.message}"
         }
     }
 
@@ -226,9 +536,10 @@ class UdsNativeLogger(
         // ISO 14229-1 Table 231: 0x14 => high nibble 1 (1-byte memorySize), low nibble 4 (4-byte memoryAddress)
         val addrLenFormat: Byte = 0x14
 
-        // Each variable: 4 bytes memoryAddress (BE) + 1 byte memorySize = 5 bytes
+        // Each variable: 4 bytes memoryAddress (BE) + 1 byte memorySize = 5 bytes.
+        // Cap at 16 entries (80 bytes) per DID so Bosch MED17 dynamic DID tables never overflow.
         val bytesPerVar = 5
-        val maxPayloadPerDid = 200
+        val maxPayloadPerDid = 80
 
         for (entry in logEntries) {
             if (currentByteCount + bytesPerVar > maxPayloadPerDid && currentPayload.isNotEmpty()) {
@@ -271,7 +582,7 @@ class UdsNativeLogger(
     }
 
     /**
-     * Main poll loop: reads all defined DIDs and emits samples.
+     * Main poll loop for `.ecu` RAM-address dynamic DIDs.
      */
     private suspend fun pollLoop(session: UdsSession) {
         val startTime = System.currentTimeMillis()

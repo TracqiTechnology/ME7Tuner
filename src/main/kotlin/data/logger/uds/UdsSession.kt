@@ -71,6 +71,22 @@ class UdsSession(
     suspend fun sendService(request: ByteArray): ByteArray = sendWithRetry(request)
 
     /**
+     * Read a single 16-bit UDS DID (`0x22 didHi didLo`), returning the payload after `[0x62, didHi, didLo]`
+     * or `null` if the ECU responds with a negative response (e.g. NRC 0x31 RequestOutOfRange).
+     */
+    suspend fun readDidOrNull(did: Int): ByteArray? = try {
+        val req = byteArrayOf(
+            ProtocolConstants.UDS_READ_DATA_BY_ID,
+            (did shr 8).toByte(),
+            (did and 0xFF).toByte(),
+        )
+        val resp = sendWithRetry(req, maxRetries = 1)
+        if (resp.size >= 3 && resp[0] == 0x62.toByte()) resp.copyOfRange(3, resp.size) else null
+    } catch (_: UdsException) {
+        null
+    }
+
+    /**
      * Perform SecurityAccess (0x27) — seed/key exchange.
      * The key algorithm is ECU-specific and must be provided.
      */
@@ -112,6 +128,7 @@ class UdsSession(
         var retries = 0
         var finalResponse: ByteArray
         while (true) {
+            transport.flushRx()
             transport.send(request)
             var response = transport.receive(ProtocolConstants.UDS_P2_DEFAULT_MS * 20)
             lastActivityMs = System.currentTimeMillis()

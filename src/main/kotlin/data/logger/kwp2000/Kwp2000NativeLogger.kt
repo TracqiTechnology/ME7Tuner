@@ -402,7 +402,7 @@ class Kwp2000NativeLogger(
                     else -> raw.toDouble()
                 }
             } else {
-                raw.toDouble()
+                if (entry.size == 4) raw.toUInt().toDouble() else raw.toDouble()
             }
             return if (entry.inverse == 1) {
                 val denom = v - entry.offset

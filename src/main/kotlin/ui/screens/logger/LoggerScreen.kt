@@ -99,8 +99,12 @@ fun LoggerScreen(
         mutableStateOf(availableModes.first())
     }
 
-    // CAN adapter type — declared before logger so it can be a remember key
-    var canAdapterType by remember { mutableStateOf(CanAdapterType.SLCAN) }
+    // CAN adapter type — auto-prefer PCAN when Peak/MacCAN driver is detected
+    var canAdapterType by remember {
+        mutableStateOf(if (PcanTransport.isAvailable()) CanAdapterType.PCAN else CanAdapterType.SLCAN)
+    }
+    var pcanChannel by remember { mutableStateOf(PcanChannel.USB1.id) }
+    var udsLoggingMethod by remember { mutableStateOf(UdsLoggingMethod.STANDARD_DID) }
 
     // Create logger based on mode and adapter type (re-created when either changes)
     val carId = car?.id
@@ -115,7 +119,8 @@ fun LoggerScreen(
                             CanAdapterType.SLCAN -> SlcanTransport(JSerialCommProvider())
                             CanAdapterType.PCAN -> PcanTransport()
                         }
-                        UdsNativeLogger(transport)
+                        // Bosch MED17 runs on Infineon TriCore (little-endian)
+                        UdsNativeLogger(transport, littleEndian = true)
                     }
                 }
             }
@@ -182,10 +187,28 @@ fun LoggerScreen(
     var canTxId by remember { mutableStateOf("7E0") }
     var canRxId by remember { mutableStateOf("7E8") }
     val serialPorts = remember { mutableStateListOf<String>() }
+    var pcanStatus by remember { mutableStateOf<PcanEnvironmentStatus?>(null) }
+    var pcanRefreshTrigger by remember { mutableStateOf(0) }
+    var probeResult by remember { mutableStateOf<UdsProbeResult?>(null) }
+    var isProbing by remember { mutableStateOf(false) }
 
     // Variable picker state
     var parsedEcuFile by remember { mutableStateOf<EcuFile?>(null) }
     var selectedVariableNames by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedStandardDidNames by remember { mutableStateOf(StandardUdsDids.DEFAULTS.map { it.name }.toSet()) }
+
+    // Refresh PCAN environment & detected USB channels
+    LaunchedEffect(loggerMode, canAdapterType, pcanRefreshTrigger) {
+        if (loggerMode == LoggerMode.NATIVE_UDS && canAdapterType == CanAdapterType.PCAN) {
+            val env = withContext(Dispatchers.IO) { PcanTransport.inspectEnvironment() }
+            pcanStatus = env
+            env.channels.firstOrNull { it.isConnectable }?.let { ready ->
+                if (env.channels.none { it.channel.id == pcanChannel && it.isConnectable }) {
+                    pcanChannel = ready.channel.id
+                }
+            }
+        }
+    }
 
     // Refresh serial ports on mode change or manual refresh
     var portRefreshTrigger by remember { mutableStateOf(0) }
@@ -469,10 +492,15 @@ fun LoggerScreen(
                     realTimeWrite = realTimeWrite,
                     loggerStatus = loggerStatus,
                     canAdapterType = canAdapterType,
+                    pcanChannel = pcanChannel,
+                    pcanStatus = pcanStatus,
+                    udsLoggingMethod = udsLoggingMethod,
                     canBitrate = canBitrate,
                     canTxId = canTxId,
                     canRxId = canRxId,
                     serialPorts = serialPorts,
+                    probeResult = probeResult,
+                    isProbing = isProbing,
                     onLoggerModeChange = { loggerMode = it },
                     onMe7loggerPathChange = { me7loggerPath = it },
                     onComPortChange = { comPort = it },
@@ -490,11 +518,45 @@ fun LoggerScreen(
                     onMillisecondTimestampsChange = { millisecondTimestamps = it },
                     onOutputLogFileChange = { outputLogFile = it },
                     onRealTimeWriteChange = { realTimeWrite = it },
-                    onCanAdapterTypeChange = { canAdapterType = it },
+                    onCanAdapterTypeChange = { canAdapterType = it; probeResult = null },
+                    onPcanChannelChange = { pcanChannel = it; probeResult = null },
+                    onRefreshPcan = { pcanRefreshTrigger++ },
+                    onUdsLoggingMethodChange = { udsLoggingMethod = it },
                     onCanBitrateChange = { canBitrate = it },
                     onCanTxIdChange = { canTxId = it },
                     onCanRxIdChange = { canRxId = it },
                     onRefreshPorts = { portRefreshTrigger++ },
+                    onProbeEcu = {
+                        if (!isProbing && loggerStatus != LoggerStatus.LOGGING) {
+                            scope.launch {
+                                isProbing = true
+                                probeResult = null
+                                val cfg = LoggerConfig(
+                                    loggerMode = LoggerMode.NATIVE_UDS,
+                                    comPort = comPort,
+                                    canAdapterType = canAdapterType,
+                                    pcanChannel = pcanChannel,
+                                    canBitrate = canBitrate.toIntOrNull() ?: 500_000,
+                                    canTxId = canTxId.toIntOrNull(16) ?: 0x7E0,
+                                    canRxId = canRxId.toIntOrNull(16) ?: 0x7E8,
+                                    udsLoggingMethod = udsLoggingMethod,
+                                )
+                                probeResult = withContext(Dispatchers.IO) {
+                                    val uds = logger as? UdsNativeLogger
+                                    if (uds != null) {
+                                        uds.probeEcu(cfg)
+                                    } else {
+                                        val tr: CanTransport = when (canAdapterType) {
+                                            CanAdapterType.SLCAN -> SlcanTransport(JSerialCommProvider())
+                                            CanAdapterType.PCAN -> PcanTransport()
+                                        }
+                                        UdsNativeLogger(tr, littleEndian = true).probeEcu(cfg)
+                                    }
+                                }
+                                isProbing = false
+                            }
+                        }
+                    },
                     onConnect = {
                         scope.launch {
                             val ftdiIdentifier = when (ftdiMode) {
@@ -502,6 +564,11 @@ fun LoggerScreen(
                                 "description" -> if (ftdiValue.isNotEmpty()) FtdiIdentifier.Description(ftdiValue) else FtdiIdentifier.None
                                 "location" -> if (ftdiValue.isNotEmpty()) FtdiIdentifier.Location(ftdiValue) else FtdiIdentifier.None
                                 else -> FtdiIdentifier.None
+                            }
+                            val activeVars = if (loggerMode == LoggerMode.NATIVE_UDS && udsLoggingMethod == UdsLoggingMethod.STANDARD_DID) {
+                                selectedStandardDidNames.toList()
+                            } else {
+                                selectedVariableNames.toList()
                             }
                             logger.connect(
                                 LoggerConfig(
@@ -522,10 +589,12 @@ fun LoggerScreen(
                                     outputLogFile = outputLogFile,
                                     realTimeWrite = realTimeWrite,
                                     canAdapterType = canAdapterType,
+                                    pcanChannel = pcanChannel,
                                     canBitrate = canBitrate.toIntOrNull() ?: 500_000,
                                     canTxId = canTxId.toIntOrNull(16) ?: 0x7E0,
                                     canRxId = canRxId.toIntOrNull(16) ?: 0x7E8,
-                                    selectedVariableNames = selectedVariableNames.toList()
+                                    udsLoggingMethod = udsLoggingMethod,
+                                    selectedVariableNames = activeVars
                                 )
                             )
                         }
@@ -563,29 +632,36 @@ fun LoggerScreen(
                         }
                     }
                 )
-                1 -> VariablesTab(
-                    ecuFile = parsedEcuFile,
-                    selectedNames = selectedVariableNames,
-                    onSelectionChange = { selectedVariableNames = it },
-                    ecuFilePath = ecuFile,
-                    onSaveAsCfg = { outputFile, varNames ->
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                val ecuName = File(ecuFile).name
-                                val triples = varNames.map { name ->
-                                    val entry = parsedEcuFile?.entries?.get(name)
-                                    Triple(name, entry?.alias ?: "", entry?.comment ?: "")
+                1 -> if (loggerMode == LoggerMode.NATIVE_UDS && udsLoggingMethod == UdsLoggingMethod.STANDARD_DID) {
+                    StandardUdsVariablesTab(
+                        selectedNames = selectedStandardDidNames,
+                        onSelectionChange = { selectedStandardDidNames = it },
+                    )
+                } else {
+                    VariablesTab(
+                        ecuFile = parsedEcuFile,
+                        selectedNames = selectedVariableNames,
+                        onSelectionChange = { selectedVariableNames = it },
+                        ecuFilePath = ecuFile,
+                        onSaveAsCfg = { outputFile, varNames ->
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    val ecuName = File(ecuFile).name
+                                    val triples = varNames.map { name ->
+                                        val entry = parsedEcuFile?.entries?.get(name)
+                                        Triple(name, entry?.alias ?: "", entry?.comment ?: "")
+                                    }
+                                    EcuWriter.writeCfgFile(
+                                        outputFile = outputFile,
+                                        ecuFilename = ecuName,
+                                        variables = triples,
+                                        description = "Custom log configuration"
+                                    )
                                 }
-                                EcuWriter.writeCfgFile(
-                                    outputFile = outputFile,
-                                    ecuFilename = ecuName,
-                                    variables = triples,
-                                    description = "Custom log configuration"
-                                )
                             }
                         }
-                    }
-                )
+                    )
+                }
                 2 -> LiveDataTab(
                     variables = variables,
                     latestSample = latestSample
@@ -630,10 +706,15 @@ private fun ConnectionTab(
     realTimeWrite: Boolean,
     loggerStatus: LoggerStatus,
     canAdapterType: CanAdapterType,
+    pcanChannel: String,
+    pcanStatus: PcanEnvironmentStatus?,
+    udsLoggingMethod: UdsLoggingMethod,
     canBitrate: String,
     canTxId: String,
     canRxId: String,
     serialPorts: List<String>,
+    probeResult: UdsProbeResult?,
+    isProbing: Boolean,
     onLoggerModeChange: (LoggerMode) -> Unit,
     onMe7loggerPathChange: (String) -> Unit,
     onComPortChange: (String) -> Unit,
@@ -652,10 +733,14 @@ private fun ConnectionTab(
     onOutputLogFileChange: (String) -> Unit,
     onRealTimeWriteChange: (Boolean) -> Unit,
     onCanAdapterTypeChange: (CanAdapterType) -> Unit,
+    onPcanChannelChange: (String) -> Unit,
+    onRefreshPcan: () -> Unit,
+    onUdsLoggingMethodChange: (UdsLoggingMethod) -> Unit,
     onCanBitrateChange: (String) -> Unit,
     onCanTxIdChange: (String) -> Unit,
     onCanRxIdChange: (String) -> Unit,
     onRefreshPorts: () -> Unit,
+    onProbeEcu: () -> Unit,
     onConnect: () -> Unit,
     canStartLogging: Boolean,
     onStartLogging: () -> Unit,
@@ -696,46 +781,70 @@ private fun ConnectionTab(
             modifier = Modifier.padding(bottom = 8.dp)
         )
 
-        // Section 1: Files
-        SectionTitle("Files")
-
-        if (loggerMode == LoggerMode.ME7LOGGER_EXE) {
-            FilePickerRow(
-                label = "ME7Logger.exe",
-                value = me7loggerPath,
-                onValueChange = onMe7loggerPathChange,
-                filterDescription = "ME7Logger executable",
-                filter = { it.endsWith(".exe", ignoreCase = true) }
+        // UDS Logging Method selector for MED17
+        if (loggerMode == LoggerMode.NATIVE_UDS) {
+            SectionTitle("Logging Method")
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.padding(bottom = 6.dp)) {
+                UdsLoggingMethod.entries.forEachIndexed { idx, method ->
+                    SegmentedButton(
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = UdsLoggingMethod.entries.size),
+                        onClick = { onUdsLoggingMethodChange(method) },
+                        selected = udsLoggingMethod == method,
+                        modifier = Modifier.testTag("logger-uds-method-${method.name}"),
+                    ) { Text(method.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                }
+            }
+            Text(
+                udsLoggingMethod.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp),
             )
-            Spacer(modifier = Modifier.height(8.dp))
         }
 
-        FilePickerRow(
-            label = ".ecu File",
-            value = ecuFile,
-            onValueChange = onEcuFileChange,
-            filterDescription = "ECU characteristics",
-            filter = { it.endsWith(".ecu", ignoreCase = true) }
-        )
+        // Section 1: Files (not needed for zero-config Standard UDS 0x22 mode)
+        val needsFiles = loggerMode != LoggerMode.NATIVE_UDS || udsLoggingMethod == UdsLoggingMethod.RAM_ADDRESS_2C
+        if (needsFiles) {
+            SectionTitle("Files")
 
-        Spacer(modifier = Modifier.height(8.dp))
+            if (loggerMode == LoggerMode.ME7LOGGER_EXE) {
+                FilePickerRow(
+                    label = "ME7Logger.exe",
+                    value = me7loggerPath,
+                    onValueChange = onMe7loggerPathChange,
+                    filterDescription = "ME7Logger executable",
+                    filter = { it.endsWith(".exe", ignoreCase = true) }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
 
-        if (loggerMode == LoggerMode.ME7LOGGER_EXE) {
             FilePickerRow(
-                label = ".cfg File",
-                value = cfgFile,
-                onValueChange = onCfgFileChange,
-                filterDescription = "Log configuration",
-                filter = { it.endsWith(".cfg", ignoreCase = true) }
+                label = ".ecu File",
+                value = ecuFile,
+                onValueChange = onEcuFileChange,
+                filterDescription = "ECU characteristics",
+                filter = { it.endsWith(".ecu", ignoreCase = true) }
             )
-        } else {
-            FilePickerRow(
-                label = ".cfg File (optional)",
-                value = cfgFile,
-                onValueChange = onCfgFileChange,
-                filterDescription = "Log configuration",
-                filter = { it.endsWith(".cfg", ignoreCase = true) }
-            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (loggerMode == LoggerMode.ME7LOGGER_EXE) {
+                FilePickerRow(
+                    label = ".cfg File",
+                    value = cfgFile,
+                    onValueChange = onCfgFileChange,
+                    filterDescription = "Log configuration",
+                    filter = { it.endsWith(".cfg", ignoreCase = true) }
+                )
+            } else {
+                FilePickerRow(
+                    label = ".cfg File (optional)",
+                    value = cfgFile,
+                    onValueChange = onCfgFileChange,
+                    filterDescription = "Log configuration",
+                    filter = { it.endsWith(".cfg", ignoreCase = true) }
+                )
+            }
         }
 
         // Section 2: Connection
@@ -867,20 +976,77 @@ private fun ConnectionTab(
                 }
 
                 if (canAdapterType == CanAdapterType.PCAN) {
-                    val pcanAvailable by produceState<Boolean?>(initialValue = null, canAdapterType) {
-                        value = withContext(Dispatchers.IO) { PcanTransport.isAvailable() }
-                    }
-                    val (pcanHint, pcanColor) = when (pcanAvailable) {
-                        true -> "PCAN-Basic JNI bridge detected." to TqTheme.colors.lime
-                        false -> PcanTransport.MISSING_NATIVE_BRIDGE_MESSAGE to MaterialTheme.colorScheme.onSurfaceVariant
-                        null -> "Checking PCAN-Basic native library..." to MaterialTheme.colorScheme.onSurfaceVariant
+                    val env = pcanStatus
+                    val (pcanHint, pcanColor) = when {
+                        env == null -> "Checking PEAK PCAN driver..." to MaterialTheme.colorScheme.onSurfaceVariant
+                        env.driverLoaded && env.connectedChannels.any { it.isConnectable } -> env.hintMessage to TqTheme.colors.lime
+                        env.driverLoaded -> env.hintMessage to TqTheme.colors.amber
+                        else -> env.hintMessage to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Text(
                         pcanHint,
                         style = MaterialTheme.typography.bodySmall,
                         color = pcanColor,
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        modifier = Modifier.padding(bottom = 8.dp).testTag("logger-pcan-status")
                     )
+
+                    // PCAN USB Channel selector (PCAN-USB 1..8) + Refresh button
+                    var pcanMenuOpen by remember { mutableStateOf(false) }
+                    val selectedInfo = env?.channels?.firstOrNull { it.channel.id == pcanChannel }
+                    val selectedChannel = PcanChannel.fromId(pcanChannel)
+                    val channelLabel = buildString {
+                        append(selectedChannel.displayName)
+                        if (selectedInfo != null) append(" (${selectedInfo.state.label})")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            OutlinedTextField(
+                                value = channelLabel,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("PCAN Channel") },
+                                singleLine = true,
+                                modifier = Modifier.width(300.dp).testTag("logger-pcan-channel"),
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                trailingIcon = {
+                                    IconButton(onClick = { pcanMenuOpen = !pcanMenuOpen }) {
+                                        Icon(
+                                            if (pcanMenuOpen) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                                            contentDescription = "Select PCAN channel",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                },
+                            )
+                            DropdownMenu(expanded = pcanMenuOpen, onDismissRequest = { pcanMenuOpen = false }) {
+                                val options = env?.channels?.takeIf { it.isNotEmpty() }
+                                    ?: PcanChannel.entries.map { PcanChannelInfo(it, PcanChannelState.UNAVAILABLE) }
+                                options.forEach { info ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "${info.channel.displayName} — ${info.state.label}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (info.isConnectable) TqTheme.colors.lime else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        },
+                                        onClick = {
+                                            onPcanChannelChange(info.channel.id)
+                                            pcanMenuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(onClick = onRefreshPcan) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Refresh PCAN adapters",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
 
                 // Port selection (SLCAN uses serial port)
@@ -1058,10 +1224,12 @@ private fun ConnectionTab(
         val connectEnabled = when (loggerMode) {
             LoggerMode.ME7LOGGER_EXE -> me7loggerPath.isNotEmpty() && ecuFile.isNotEmpty() && cfgFile.isNotEmpty()
             LoggerMode.NATIVE_KWP2000 -> ecuFile.isNotEmpty() && comPort.isNotEmpty()
-            LoggerMode.NATIVE_UDS -> ecuFile.isNotEmpty() && (canAdapterType == CanAdapterType.PCAN || comPort.isNotEmpty())
+            LoggerMode.NATIVE_UDS ->
+                (udsLoggingMethod == UdsLoggingMethod.STANDARD_DID || ecuFile.isNotEmpty()) &&
+                    (canAdapterType == CanAdapterType.PCAN || comPort.isNotEmpty())
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             when (loggerStatus) {
                 LoggerStatus.DISCONNECTED, LoggerStatus.ERROR -> {
                     Button(
@@ -1071,6 +1239,22 @@ private fun ConnectionTab(
                         Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Connect")
+                    }
+                    if (loggerMode == LoggerMode.NATIVE_UDS) {
+                        val canTest = canAdapterType == CanAdapterType.PCAN || comPort.isNotEmpty()
+                        OutlinedButton(
+                            onClick = onProbeEcu,
+                            enabled = canTest && !isProbing,
+                            modifier = Modifier.testTag("logger-probe-ecu"),
+                        ) {
+                            if (isProbing) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.Sensors, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (isProbing) "Testing CAN..." else "Test CAN / Identify ECU")
+                        }
                     }
                 }
                 LoggerStatus.CONNECTED -> {
@@ -1099,6 +1283,30 @@ private fun ConnectionTab(
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Connecting...", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+
+        if (loggerMode == LoggerMode.NATIVE_UDS && probeResult != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                color = if (probeResult.success) TqTheme.colors.okFill else TqTheme.colors.badFill,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth().testTag("logger-probe-result"),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = probeResult.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (probeResult.success) TqTheme.colors.ok else TqTheme.colors.bad,
+                    )
+                    if (!probeResult.vin.isNullOrBlank()) {
+                        Text(
+                            text = "VIN: ${probeResult.vin}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -1170,6 +1378,82 @@ private fun FilePickerRow(
             }
         }) {
             Icon(Icons.Default.FolderOpen, contentDescription = "Browse")
+        }
+    }
+}
+
+@Composable
+private fun StandardUdsVariablesTab(
+    selectedNames: Set<String>,
+    onSelectionChange: (Set<String>) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Standard UDS 0x22 Channels (${selectedNames.size} of ${StandardUdsDids.ALL.size})", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Unsupported channels are skipped automatically when connecting to the ECU.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(onClick = { onSelectionChange(StandardUdsDids.DEFAULTS.map { it.name }.toSet()) }) {
+                Text("Defaults", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(onClick = { onSelectionChange(StandardUdsDids.ALL.map { it.name }.toSet()) }) {
+                Text("Select All", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(onClick = { onSelectionChange(emptySet()) }) {
+                Text("Clear", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        HorizontalDivider()
+
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            items(StandardUdsDids.ALL, key = { it.did }) { spec ->
+                val checked = spec.name in selectedNames
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { on ->
+                            onSelectionChange(if (on) selectedNames + spec.name else selectedNames - spec.name)
+                        },
+                    )
+                    Text(
+                        text = "0x${spec.did.toString(16).uppercase(java.util.Locale.ROOT)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(64.dp),
+                    )
+                    Text(
+                        text = spec.name,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.width(130.dp),
+                    )
+                    Text(
+                        text = spec.alias,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = spec.unit,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            }
         }
     }
 }

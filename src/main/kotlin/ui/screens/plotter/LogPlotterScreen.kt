@@ -143,7 +143,7 @@ fun LogPlotterScreen(
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
     // Vehicle dyno profile, pull filters, and custom ET ranges
-    var dynoProfile by remember(car.id, car.family) { mutableStateOf(VehicleDynoProfile.defaultFor(car.family)) }
+    var dynoProfile by remember(car.id, car.family, car.name) { mutableStateOf(VehicleDynoProfile.defaultFor(car.family, car.name)) }
     var pullFilter by remember { mutableStateOf(PullFilterConfig()) }
     var etRanges by remember { mutableStateOf(EtRangeSpec.DEFAULTS) }
 

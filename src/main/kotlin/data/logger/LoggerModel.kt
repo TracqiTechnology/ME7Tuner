@@ -66,10 +66,20 @@ enum class LoggerStatus {
     ERROR
 }
 
-/**
- * Connection mode for ME7Logger: COM port or FTDI adapter.
- */
+/** Connection mode for ME7Logger: COM port or FTDI adapter. */
 enum class ConnectionType { COM_PORT, FTDI }
+
+/** UDS logging strategy for MED17 over CAN. */
+enum class UdsLoggingMethod(val label: String, val description: String) {
+    STANDARD_DID(
+        label = "Standard UDS 0x22",
+        description = "Works on any stock or tuned MED17 without an .ecu file (auto-probes supported DIDs + Mode 01 fallback)"
+    ),
+    RAM_ADDRESS_2C(
+        label = ".ecu RAM (0x2C)",
+        description = "Custom RAM addresses from a SW-matched .ecu file (requires ECU support for UDS 0x2C)"
+    ),
+}
 
 /**
  * FTDI device identification method.
@@ -109,9 +119,11 @@ data class LoggerConfig(
     val realTimeWrite: Boolean = false,
     // Native UDS mode (MED17)
     val canAdapterType: data.logger.uds.CanAdapterType = data.logger.uds.CanAdapterType.SLCAN,
+    val pcanChannel: String = "PCAN_USBBUS1",
     val canBitrate: Int = 500_000,
     val canTxId: Int = 0x7E0,
     val canRxId: Int = 0x7E8,
+    val udsLoggingMethod: UdsLoggingMethod = UdsLoggingMethod.RAM_ADDRESS_2C,
     // Variable selection (from UI picker — overrides .cfg when non-empty)
     val selectedVariableNames: List<String> = emptyList()
 )

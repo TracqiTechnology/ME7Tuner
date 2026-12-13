@@ -220,11 +220,14 @@ class WindowsSupportTest {
     // ── PCAN diagnostics & packaged smoke check ───────────────────────────
 
     @Test
-    fun `PCAN missing native library message explains both driver and JNI bridge`() {
-        val msg = PcanTransport.MISSING_NATIVE_BRIDGE_MESSAGE
-        assertTrue(msg.contains("PCANBasic.dll"))
-        assertTrue(msg.contains("PCANBasic_JNI.dll"))
-        assertTrue(msg.contains("peak-system.com"))
+    fun `PCAN missing native library message explains direct PCANBasic driver on Windows and MacCAN on macOS`() {
+        val winMsg = PcanTransport.missingDriverMessage("Windows 11")
+        assertTrue(winMsg.contains("PCANBasic.dll"))
+        assertTrue(winMsg.contains("peak-system.com"))
+
+        val macMsg = PcanTransport.missingDriverMessage("Mac OS X")
+        assertTrue(macMsg.contains("libPCBUSB.dylib"))
+        assertTrue(macMsg.contains("mac-can.com"))
     }
 
     @Test
