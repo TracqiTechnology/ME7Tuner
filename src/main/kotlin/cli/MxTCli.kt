@@ -160,6 +160,7 @@ private fun dispatch(args: Array<String>) {
             "calibrate-med17" -> cmdAgentCalibrate(cleanArgs, isMed17 = true, cmdJson)
             "plant-sim"       -> cmdAgentPlantSim(cleanArgs, cmdJson)
             "write-map"       -> cmdAgentWriteMap(cleanArgs, cmdJson)
+            "checksum"        -> cmdAgentChecksum(cleanArgs, cmdJson)
             "tool"            -> cmdAgentTool(cleanArgs, cmdJson)
             "help"       -> cmdHelp()
             else         -> {
@@ -1439,6 +1440,8 @@ private fun cmdHelp() {
     println("                                       Run 50 Hz closed-loop plant simulator (Base vs Draft)")
     println("  write-map <name> [--dry-run] [--confirm-shared-axes]")
     println("                                       Commit staged map proposal to open draft BIN")
+    println("  checksum <verify|fix> [bin] [--out <out.bin>] [--json]")
+    println("                                       Verify or fix Bosch ME7.1/ME7.5 flash checksums natively")
     println("  tool <mcp_tool_name> '<json>'        Invoke any MCP tool directly by name")
     println("  help                                 This message")
     println("  quit / exit                          Exit REPL")
@@ -2089,6 +2092,53 @@ private fun cmdAgentWriteMap(args: Array<String>, json: Boolean) {
     val res = agentEngine.writeMap(payload)
     syncLegacyFromEngine()
     printAgentJson(res, json)
+}
+
+private fun cmdAgentChecksum(args: Array<String>, json: Boolean) {
+    val sub = args.getOrNull(1)?.lowercase()
+    if (sub == null || sub !in setOf("verify", "check", "fix", "correct")) {
+        println("Usage: checksum <verify|fix> [bin-path] [--out <output-path>] [--json]")
+        return
+    }
+    var binPath: String? = null
+    var outPath: String? = null
+    var i = 2
+    while (i < args.size) {
+        when {
+            (args[i] == "--out" || args[i] == "--output" || args[i] == "-o") && i + 1 < args.size -> {
+                outPath = args[i + 1]; i += 2
+            }
+            !args[i].startsWith("--") && binPath == null -> {
+                binPath = args[i]; i += 1
+            }
+            !args[i].startsWith("--") && outPath == null && sub in setOf("fix", "correct") -> {
+                outPath = args[i]; i += 1
+            }
+            else -> i += 1
+        }
+    }
+    val payload = buildJsonObject {
+        put("action", if (sub in setOf("fix", "correct")) "fix" else "verify")
+        if (binPath != null) put("bin_path", binPath)
+        if (outPath != null) put("output_path", outPath)
+    }
+    val res = agentEngine.checksum(payload)
+    if (json) {
+        printAgentJson(res, compactJson = true)
+    } else {
+        val ok = res["ok"]?.jsonPrimitive?.booleanOrNull == true
+        if (!ok) {
+            println("ERROR: ${res["error"]?.jsonPrimitive?.contentOrNull ?: "checksum failed"}")
+        } else {
+            println(res["summary"]?.jsonPrimitive?.contentOrNull ?: "")
+            if (sub in setOf("fix", "correct")) {
+                val fixed = res["fixed_blocks"]?.jsonPrimitive?.intOrNull ?: 0
+                val bytesMod = res["bytes_modified"]?.jsonPrimitive?.intOrNull ?: 0
+                val out = res["output_path"]?.jsonPrimitive?.contentOrNull ?: ""
+                println("Fixed $fixed block(s) ($bytesMod bytes modified) -> $out")
+            }
+        }
+    }
 }
 
 private fun cmdAgentTool(args: Array<String>, json: Boolean) {

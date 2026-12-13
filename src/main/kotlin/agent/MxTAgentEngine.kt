@@ -44,6 +44,7 @@ import data.writer.XdfPatchWriter
 import domain.math.map.Map3d
 import domain.model.logplotter.*
 import domain.model.me7.Hack5120Mode
+import domain.model.me7.Me7Checksum
 import domain.model.optimizer.MapDelta
 import domain.model.optimizer.OptimizerCalculator
 import domain.model.pfi.FuelRailDiagnostics
@@ -138,6 +139,7 @@ class MxTAgentEngine(
                 "mxt_optimize" -> MxTAgentCalibrators.optimize(this, args)
                 "mxt_simulate" -> simulate(args)
                 "mxt_write_map" -> writeMap(args)
+                "mxt_checksum" -> checksum(args)
                 "mxt_export" -> export(args)
                 else -> errorObj("Unknown tool: $name", code = "unknown_tool")
             }
@@ -1721,6 +1723,134 @@ class MxTAgentEngine(
             if (d < bestD) { bestD = d; best = i }
         }
         return best
+    }
+
+    // ── 13. Native ME7 Checksum Verify / Fix ─────────────────────────────
+
+    fun checksum(args: JsonObject): JsonObject {
+        val action = (args.str("action") ?: "verify").lowercase(Locale.ROOT)
+        val explicitPath = args.str("bin_path")
+        val inputFile = when {
+            explicitPath != null -> File(explicitPath)
+            activeDraft != null -> activeDraft!!.binFile
+            standaloneDraftBin != null -> standaloneDraftBin!!
+            activeBinFile != null -> activeBinFile!!
+            else -> return errorObj(
+                "No BIN file specified and no ECU BIN or draft is currently loaded.",
+                code = "no_bin"
+            )
+        }
+        if (!inputFile.isFile) {
+            return errorObj("BIN file not found: ${inputFile.absolutePath}", code = "file_not_found")
+        }
+
+        return when (action) {
+            "verify", "check" -> {
+                val report = Me7Checksum.verifyFile(inputFile)
+                checksumReportJson(
+                    action = "verify",
+                    inputPath = inputFile.absolutePath,
+                    outputPath = null,
+                    report = report,
+                    fixedBlocks = 0,
+                    bytesModified = 0,
+                )
+            }
+            "fix", "correct", "repair" -> {
+                val outputFile = args.str("output_path")?.let { File(it) } ?: inputFile
+                val canonicalOut = runCatching { outputFile.canonicalFile }.getOrElse { outputFile.absoluteFile }
+                val canonicalBase = baseBinFile?.let { f -> runCatching { f.canonicalFile }.getOrElse { f.absoluteFile } }
+                val canonicalDraft = (activeDraft?.binFile ?: standaloneDraftBin)?.let { f ->
+                    runCatching { f.canonicalFile }.getOrElse { f.absoluteFile }
+                }
+                val isRevisionBin = canonicalOut.parentFile?.name.equals("revisions", ignoreCase = true)
+                val isProtectedBase = canonicalBase != null && canonicalOut == canonicalBase && canonicalOut != canonicalDraft
+                if (isRevisionBin || isProtectedBase) {
+                    return errorObj(
+                        "Refusing to overwrite immutable base/revision BIN in place (${outputFile.absolutePath}). " +
+                            "Pass output_path to write a new file or fix the open draft BIN instead.",
+                        code = "immutable_bin"
+                    )
+                }
+                val result = Me7Checksum.fixFile(inputFile, outputFile)
+                checksumReportJson(
+                    action = "fix",
+                    inputPath = inputFile.absolutePath,
+                    outputPath = outputFile.absolutePath,
+                    report = result.after,
+                    fixedBlocks = result.fixedBlocks,
+                    bytesModified = result.bytesModified,
+                    beforeInvalidBlocks = result.before.invalidBlocks,
+                )
+            }
+            else -> errorObj("Unknown checksum action '$action'. Use 'verify' or 'fix'.", code = "invalid_action")
+        }
+    }
+
+    private fun checksumReportJson(
+        action: String,
+        inputPath: String,
+        outputPath: String?,
+        report: Me7Checksum.Me7ChecksumReport,
+        fixedBlocks: Int,
+        bytesModified: Int,
+        beforeInvalidBlocks: Int? = null,
+    ): JsonObject = okObj {
+        put("action", action)
+        put("bin_path", inputPath)
+        if (outputPath != null) put("output_path", outputPath)
+        put("file_size", report.fileSize)
+        put("supported", report.supported)
+        if (report.unsupportedReason != null) put("unsupported_reason", report.unsupportedReason)
+        put("all_valid", report.allValid)
+        put("total_blocks", report.totalBlocks)
+        put("invalid_blocks", report.invalidBlocks)
+        if (beforeInvalidBlocks != null) put("before_invalid_blocks", beforeInvalidBlocks)
+        put("fixed_blocks", fixedBlocks)
+        put("bytes_modified", bytesModified)
+        report.crcTableOffset?.let { put("crc_table_offset", String.format(Locale.ROOT, "0x%05X", it)) }
+        report.multipointTableOffset?.let { put("multipoint_table_offset", String.format(Locale.ROOT, "0x%05X", it)) }
+        putJsonObject("crc32") {
+            put("valid", report.crcBlocks.count { it.valid })
+            put("total", report.crcBlocks.size)
+            putJsonArray("blocks") {
+                report.crcBlocks.forEach { b ->
+                    addJsonObject {
+                        put("offset", String.format(Locale.ROOT, "0x%05X", b.storedOffset))
+                        put("range", String.format(Locale.ROOT, "0x%05X..0x%05X", b.rangeStart, b.rangeEndInclusive))
+                        put("stored", String.format(Locale.ROOT, "0x%08X", b.stored))
+                        put("calculated", String.format(Locale.ROOT, "0x%08X", b.calculated))
+                        put("valid", b.valid)
+                    }
+                }
+            }
+        }
+        report.mainChecksum?.let { m ->
+            putJsonObject("main_checksum") {
+                put("offset", String.format(Locale.ROOT, "0x%05X", m.storedOffset))
+                put("stored", String.format(Locale.ROOT, "0x%08X", m.stored))
+                put("complement", String.format(Locale.ROOT, "0x%08X", m.storedComplement))
+                put("calculated", String.format(Locale.ROOT, "0x%08X", m.calculated))
+                put("valid", m.valid)
+            }
+        }
+        putJsonObject("multipoint") {
+            put("valid", report.multipointBlocks.count { it.valid })
+            put("total", report.multipointBlocks.size)
+            if (report.invalidMultipointBlocks.isNotEmpty()) {
+                putJsonArray("invalid_entries") {
+                    report.invalidMultipointBlocks.take(16).forEach { mp ->
+                        addJsonObject {
+                            put("table_offset", String.format(Locale.ROOT, "0x%05X", mp.tableOffset))
+                            put("range", String.format(Locale.ROOT, "0x%05X..0x%05X", mp.rangeStart, mp.rangeEndInclusive))
+                            put("stored", String.format(Locale.ROOT, "0x%08X", mp.stored))
+                            put("calculated", String.format(Locale.ROOT, "0x%08X", mp.calculated))
+                        }
+                    }
+                }
+            }
+        }
+        put("summary", report.formatSummary())
     }
 
     private fun fmtCsv(v: Double): String =

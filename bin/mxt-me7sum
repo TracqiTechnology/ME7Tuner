@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Native Bosch ME7.1/ME7.5 checksum verifier & corrector (cross-platform replacement for me7sum.exe).
+#
+# Usage:
+#   bin/mxt-me7sum verify <file.bin>
+#   bin/mxt-me7sum fix <in.bin> [out.bin]
+#   bin/mxt-me7sum fix <in.bin> --out <out.bin> [--json]
+
+set -euo pipefail
+
+if [ $# -lt 2 ]; then
+    echo "Usage: $(basename "$0") <verify|fix> <in.bin> [out.bin] [--json]" >&2
+    exit 1
+fi
+
+if [ -n "${MXT_BIN:-}" ] && [ -x "$MXT_BIN" ]; then
+    exec "$MXT_BIN" --cli checksum "$@"
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+cd "$PROJECT_DIR"
+
+# Build properly quoted Gradle --args string preserving spaces in file paths
+ARGS="checksum"
+for arg in "$@"; do
+    ESCAPED="${arg//\'/\'\\\'\'}"
+    ARGS+=" '${ESCAPED}'"
+done
+
+exec ./gradlew -q --console=plain --no-daemon cli --args="$ARGS"

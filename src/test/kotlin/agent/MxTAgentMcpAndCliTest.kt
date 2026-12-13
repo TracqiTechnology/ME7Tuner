@@ -98,9 +98,9 @@ class MxTAgentMcpAndCliTest {
         assertEquals(2, replies[1]["id"]?.jsonPrimitive?.int)
         assertTrue("result" in replies[1])
 
-        // 3. tools/list -> all 13 tools with valid inputSchema
+        // 3. tools/list -> all 14 tools with valid inputSchema
         val tools = replies[2]["result"]!!.jsonObject["tools"]!!.jsonArray
-        assertEquals(13, tools.size, "Expected 13 MCP tools")
+        assertEquals(14, tools.size, "Expected 14 MCP tools")
         val toolNames = tools.map { it.jsonObject["name"]!!.jsonPrimitive.content }.toSet()
         assertTrue("mxt_status" in toolNames)
         assertTrue("mxt_project" in toolNames)
@@ -111,6 +111,7 @@ class MxTAgentMcpAndCliTest {
         assertTrue("mxt_optimize" in toolNames)
         assertTrue("mxt_simulate" in toolNames)
         assertTrue("mxt_write_map" in toolNames)
+        assertTrue("mxt_checksum" in toolNames)
         tools.forEach { t ->
             assertEquals("object", t.jsonObject["inputSchema"]!!.jsonObject["type"]?.jsonPrimitive?.content)
         }

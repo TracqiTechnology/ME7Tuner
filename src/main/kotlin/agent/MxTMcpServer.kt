@@ -475,6 +475,15 @@ class MxTMcpServer(
             required = listOf("map_name"),
         )
         tool(
+            name = "mxt_checksum",
+            description = "Verify or fix Bosch ME7.1/ME7.5 flash checksums natively (calibration IEEE CRC32 blocks, Main ROM 32-bit word-sum + complement, and all 16 KB multipoint checksums). Refuses to mutate immutable base/revision BINs in place; fail-closed on RSA-signed or unsupported images.",
+            properties = {
+                prop("action", "string", "One of: verify (default), fix")
+                prop("bin_path", "string", "Optional BIN file path (defaults to active open draft or loaded BIN)")
+                prop("output_path", "string", "Optional destination path for action='fix' (defaults to in-place on open draft or standalone BIN)")
+            },
+        )
+        tool(
             name = "mxt_export",
             description = "Export a calibration map CSV ('map_csv'), Virtual Dyno pull summary CSV ('dyno_csv'), or Optimizer XDF patch ('xdf_patch') to disk.",
             properties = {
