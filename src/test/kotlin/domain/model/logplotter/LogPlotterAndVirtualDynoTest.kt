@@ -486,6 +486,72 @@ class LogPlotterAndVirtualDynoTest {
         assertTrue(aggCsv.contains("ET_60_90_mph_Mean_s"))
     }
 
+    @Test
+    fun `UniversalLogLoader does not double-scale 5120-hack logs already scaled to physical mbar by ecu definition`(@TempDir tempDir: Path) {
+        // Case 1: .ecu already scaled 5120 pressures to physical mbar (pus_w ≈ 1001, pvdks_w ≈ 3655, plsol ≈ 3640)
+        val preScaledCsv = File(tempDir.toFile(), "5120_prescaled_ecu.csv").apply {
+            writeText(
+                """
+                TimeStamp,nmot,wdkba,pus_w,pvdks_w,plsol
+                sec,rpm,%,mbar,mbar,mbar
+                0.00,4500,99.6,1001.0,3655.0,3640.0
+                0.05,4600,99.6,1001.0,3655.0,3640.0
+                """.trimIndent() + "\n"
+            )
+        }
+        val preScaled = UniversalLogLoader.load(preScaledCsv, hack5120 = true)
+        val actMbar1 = preScaled.channel(DerivedChannelIds.REL_BOOST_MBAR)!!.values[0]
+        val reqMbar1 = preScaled.channel(DerivedChannelIds.REQ_BOOST_MBAR)!!.values[0]
+        val actPsi1 = preScaled.channel(DerivedChannelIds.REL_BOOST_PSI)!!.values[0]
+        assertEquals(2654.0, actMbar1, 1.0, "Pre-scaled 5120 log must NOT be doubled (got $actMbar1 mbar)")
+        assertEquals(2639.0, reqMbar1, 1.0, "Pre-scaled 5120 requested boost must NOT be doubled")
+        assertEquals(2654.0 * VehicleDynoProfile.MBAR_TO_PSI, actPsi1, 0.1)
+
+        // Case 2: Raw halved 5120 log (pus_w ≈ 500.5, pvdks_w ≈ 1827.5, plsol ≈ 1820.0) — works with hack5120=true AND false
+        val halvedCsv = File(tempDir.toFile(), "5120_halved_raw.csv").apply {
+            writeText(
+                """
+                TimeStamp,nmot,wdkba,pus_w,pvdks_w,plsol
+                sec,rpm,%,mbar,mbar,mbar
+                0.00,4500,99.6,500.5,1827.5,1820.0
+                0.05,4600,99.6,500.5,1827.5,1820.0
+                """.trimIndent() + "\n"
+            )
+        }
+        for (flag in listOf(true, false)) {
+            val halved = UniversalLogLoader.load(halvedCsv, hack5120 = flag)
+            val actMbar2 = halved.channel(DerivedChannelIds.REL_BOOST_MBAR)!!.values[0]
+            val reqMbar2 = halved.channel(DerivedChannelIds.REQ_BOOST_MBAR)!!.values[0]
+            assertEquals(2654.0, actMbar2, 1.0, "Raw halved 5120 log (hack5120=$flag) should scale ×2")
+            assertEquals(2639.0, reqMbar2, 1.0, "Raw halved 5120 req boost (hack5120=$flag) should scale ×2")
+        }
+
+        // Case 3: No pus_w column with hack5120=true — halved pvdks_w<=2560 scales ×2, physical pvdks_w>2560 stays ×1
+        val noBaroPhysicalCsv = File(tempDir.toFile(), "5120_nobaro_phys.csv").apply {
+            writeText(
+                """
+                TimeStamp,nmot,wdkba,pvdks_w,plsol
+                sec,rpm,%,mbar,mbar
+                0.00,4500,99.6,3655.0,3640.0
+                """.trimIndent() + "\n"
+            )
+        }
+        val noBaroPhys = UniversalLogLoader.load(noBaroPhysicalCsv, hack5120 = true)
+        assertEquals(3655.0 - 1013.25, noBaroPhys.channel(DerivedChannelIds.REL_BOOST_MBAR)!!.values[0], 1.0)
+
+        val noBaroHalvedCsv = File(tempDir.toFile(), "5120_nobaro_halved.csv").apply {
+            writeText(
+                """
+                TimeStamp,nmot,wdkba,pvdks_w,plsol
+                sec,rpm,%,mbar,mbar
+                0.00,4500,99.6,1827.5,1820.0
+                """.trimIndent() + "\n"
+            )
+        }
+        val noBaroHalved = UniversalLogLoader.load(noBaroHalvedCsv, hack5120 = true)
+        assertEquals(3655.0 - 1013.25, noBaroHalved.channel(DerivedChannelIds.REL_BOOST_MBAR)!!.values[0], 1.0)
+    }
+
     private fun writeAnalyticalPullCsv(
         dir: File,
         fileName: String,

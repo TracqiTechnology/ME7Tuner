@@ -575,7 +575,7 @@ internal object MxTAgentCalibrators {
     private fun me7ProtectionAudit(engine: MxTAgentEngine, args: JsonObject): JsonObject {
         val iop = engine.pendingProposals["KFMIOP"]?.second ?: engine.findMap("KFMIOP")?.second
         val kfmizufil = engine.findMap("KFMIZUFIL")?.second
-        val audit = if (iop != null && kfmizufil != null) Me7ProtectionMaps.checkKfmizufil(kfmizufil, iop) else null
+        val audit = if (iop != null && kfmizufil != null) Me7ProtectionMaps.checkKfmizufil(iop, kfmizufil) else null
         return okObj {
             put("calculator", "me7.protection")
             putJsonArray("maps_present") {

@@ -255,18 +255,29 @@ object UniversalLogLoader {
         val injCh = canonicalMap[CanonicalSignal.INJ_PULSE_MS]?.let { byId[it] }
 
         // Detect whether ACT_MAP is already relative psi (e.g. Zeitronix Boost) vs absolute mbar
+        val actMapFinite = actMapCh?.values?.filter { it.isFinite() }.orEmpty()
+        val maxActMap = actMapFinite.maxOrNull() ?: 0.0
         val mapLooksLikeRelPsi = actMapCh != null && (
             actMapCh.unit.contains("psi", ignoreCase = true) ||
-                (actMapCh.values.filter { it.isFinite() }.maxOrNull() ?: 0.0) in 1.0..85.0
+                maxActMap in 1.0..85.0
             )
-        val mapScale = if (hack5120 && !mapLooksLikeRelPsi) 2.0 else 1.0
+        // Determine whether this log's pressures are raw halved 5120-hack ECU units (~400..550 mbar baro)
+        // vs already scaled to physical mbar by a 5120 .ecu definition (~800..1050 mbar baro).
+        // Mirrors PlantLogSamples.kt so .ecu-scaled 5120 logs are NEVER double-multiplied!
+        val finiteBaros = baroCh?.values?.filter { it.isFinite() && it > 0.0 }?.sorted().orEmpty()
+        val medianBaro = if (finiteBaros.isNotEmpty()) finiteBaros[finiteBaros.size / 2] else Double.NaN
+        val logIsHalved5120 = when {
+            mapLooksLikeRelPsi -> false
+            medianBaro.isFinite() -> medianBaro in 300.0..580.0
+            hack5120 -> maxActMap <= 2560.0
+            else -> false
+        }
+        val mapScale = if (logIsHalved5120) 2.0 else 1.0
 
         fun baroAt(i: Int): Double {
             val raw = baroCh?.values?.getOrNull(i)
             if (raw == null || !raw.isFinite()) return 1013.25
-            // In 5120-hack logs some .ecu files log raw halved baro (~400..550 mbar) while others
-            // already scale pus_w to physical mbar (~800..1030 mbar). Only double when clearly halved.
-            val scaled = if (hack5120 && raw in 300.0..580.0) raw * 2.0 else raw
+            val scaled = if (raw in 300.0..580.0) raw * 2.0 else raw
             return if (scaled in 650.0..1150.0) scaled else 1013.25
         }
 
