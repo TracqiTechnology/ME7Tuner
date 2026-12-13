@@ -24,6 +24,7 @@ import data.logger.LogVariable
 import data.logger.LoggerStatus
 import data.logs.LogPulls
 import data.logs.ProjectAccess
+import data.logs.RevisionLogStore
 import data.logs.Tone
 import data.model.EcuPlatform
 import data.preferences.optimizer.OptimizerPreferences
@@ -110,9 +111,20 @@ fun LoggerRevisionPanel(
 ) {
     val c = projectColors()
     // A recording goes to the revision that was on the car when it started; before that, to the one on the car now.
-    val revision = recordingTarget?.let { n -> car.revisions.firstOrNull { it.number == n } } ?: ProjectAccess.onTheCar(car)
+    // A car with no BIN revisions yet records directly into its car-level logs folder (UNASSIGNED_REVISION).
+    val isUnassigned = recordingTarget == RevisionLogStore.UNASSIGNED_REVISION ||
+        (recordingTarget == null && car.revisions.isEmpty())
+    val revision = if (isUnassigned) null else {
+        recordingTarget?.let { n -> car.revisions.firstOrNull { it.number == n } } ?: ProjectAccess.onTheCar(car)
+    }
     val changes by ProjectAccess.logs().changes.collectAsState()
-    val count = remember(car, revision, changes) { revision?.let { ProjectAccess.logs().count(car.id, it.number) } ?: 0 }
+    val count = remember(car, revision, isUnassigned, changes) {
+        when {
+            isUnassigned -> ProjectAccess.logs().count(car.id, RevisionLogStore.UNASSIGNED_REVISION)
+            revision != null -> ProjectAccess.logs().count(car.id, revision.number)
+            else -> 0
+        }
+    }
 
     Plate(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), contentPadding = PaddingValues(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -122,9 +134,12 @@ fun LoggerRevisionPanel(
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (revision == null) "No revision is marked as on the car: mark one in Revisions to record logs"
-                    else "Logs go to R${revision.number} · ${revision.name}" +
-                        " · $count ${if (count == 1) "log" else "logs"}",
+                    when {
+                        isUnassigned -> "Logs go to ${car.name} · $count ${if (count == 1) "log" else "logs"} (no BIN yet)"
+                        revision == null -> "No revision is marked as on the car: mark one in Revisions to record logs"
+                        else -> "Logs go to R${revision.number} · ${revision.name}" +
+                            " · $count ${if (count == 1) "log" else "logs"}"
+                    },
                     style = ProjectType.title(), color = c.text, modifier = Modifier.testTag("logger-logs-go-to"),
                 )
             }
@@ -134,8 +149,17 @@ fun LoggerRevisionPanel(
                 val (kind, text) = when {
                     status == LoggerStatus.LOGGING -> StatusKind.Recording to "Recording"
                     save is RecordingSave.Failed -> StatusKind.Bad to
-                        (save.revision?.let { "Couldn't save to R$it: ${save.reason}" } ?: "Couldn't save the recording: ${save.reason}")
-                    save is RecordingSave.Saved -> StatusKind.Ok to "Saved to R${save.revision} as ${save.fileName}"
+                        if (save.revision == null || save.revision == RevisionLogStore.UNASSIGNED_REVISION) {
+                            "Couldn't save the recording: ${save.reason}"
+                        } else {
+                            "Couldn't save to R${save.revision}: ${save.reason}"
+                        }
+                    save is RecordingSave.Saved -> StatusKind.Ok to
+                        if (save.revision == RevisionLogStore.UNASSIGNED_REVISION) {
+                            "Saved as ${save.fileName}"
+                        } else {
+                            "Saved to R${save.revision} as ${save.fileName}"
+                        }
                     status == LoggerStatus.CONNECTED -> StatusKind.Ok to "Connected"
                     status == LoggerStatus.ERROR -> StatusKind.Bad to "Error"
                     status == LoggerStatus.CONNECTING -> StatusKind.Warn to "Connecting"
@@ -147,9 +171,14 @@ fun LoggerRevisionPanel(
                     TqOutlineButton("Retry", onRetry, modifier = Modifier.testTag("logger-retry-save"))
                 }
                 if (save is RecordingSave.Saved && status != LoggerStatus.LOGGING && onPlotSaved != null) {
+                    val logId = if (save.revision == RevisionLogStore.UNASSIGNED_REVISION) {
+                        "logs/${save.fileName}"
+                    } else {
+                        "R${save.revision}/${save.fileName}"
+                    }
                     TqOutlineButton(
                         "Plot in Dyno →",
-                        onClick = { onPlotSaved("R${save.revision}/${save.fileName}") },
+                        onClick = { onPlotSaved(logId) },
                         modifier = Modifier.testTag("logger-plot-saved"),
                     )
                 }

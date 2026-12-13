@@ -5,6 +5,7 @@ import data.logger.LoggerManager
 import data.logger.LoggerStatus
 import data.logs.ImportResult
 import data.logs.ProjectAccess
+import data.logs.RevisionLogStore
 import data.project.Car
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +112,7 @@ internal object LoggerRecorder {
 
     private fun freeze(car: Car): Target? {
         val current = ProjectAccess.car()?.takeIf { it.id == car.id } ?: car
+        if (current.revisions.isEmpty()) return Target(current, RevisionLogStore.UNASSIGNED_REVISION)
         return ProjectAccess.onTheCar(current)?.let { Target(current, it.number) }
     }
 

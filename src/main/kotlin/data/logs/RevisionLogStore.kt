@@ -28,8 +28,8 @@ data class StoredLog(
     val sha256: String,
     val facts: LogFacts,
 ) {
-    /** Stable within a car: the revision and the file name. */
-    val id: String get() = "R$revision/${file.name}"
+    /** Stable within a car: the revision (or `logs` when no BIN revision exists) and the file name. */
+    val id: String get() = if (revision == RevisionLogStore.UNASSIGNED_REVISION) "logs/${file.name}" else "R$revision/${file.name}"
     val name: String get() = file.name
 }
 
@@ -43,11 +43,14 @@ sealed interface ImportResult {
 }
 
 /** The one-line text a screen shows for [this]. */
-fun ImportResult.summary(revision: Int): String = when (this) {
-    is ImportResult.Imported -> "Imported $fileName into R$revision" + if (log.name != fileName) " as ${log.name}" else ""
-    is ImportResult.AlreadyIn -> "$fileName is already in R${this.revision}"
-    is ImportResult.Refused -> reason
-    is ImportResult.Failed -> "Couldn't import $fileName into R$revision: $reason"
+fun ImportResult.summary(revision: Int): String {
+    val dest = RevisionLogStore.revisionLabel(revision)
+    return when (this) {
+        is ImportResult.Imported -> "Imported $fileName into $dest" + if (log.name != fileName) " as ${log.name}" else ""
+        is ImportResult.AlreadyIn -> "$fileName is already in ${RevisionLogStore.revisionLabel(this.revision)}"
+        is ImportResult.Refused -> reason
+        is ImportResult.Failed -> "Couldn't import $fileName into $dest: $reason"
+    }
 }
 
 /**
@@ -96,15 +99,22 @@ class RevisionLogStore(private val project: ProjectStore) {
     /** The logs of one revision, oldest first. */
     fun list(carId: String, revision: Int): List<StoredLog> = synchronized(lock) { listLocked(carId, revision) }
 
-    /** The logs of every revision of [car], by revision number. */
+    /** The logs of every revision of [car] (plus any pre-BIN car logs), by revision number. */
     fun listCar(car: Car): Map<Int, List<StoredLog>> = synchronized(lock) {
-        car.revisions.associate { it.number to listLocked(car.id, it.number) }
+        buildMap {
+            val unassigned = listLocked(car.id, UNASSIGNED_REVISION)
+            if (unassigned.isNotEmpty()) put(UNASSIGNED_REVISION, unassigned)
+            for (rev in car.revisions) {
+                put(rev.number, listLocked(car.id, rev.number))
+            }
+        }
     }
 
     fun count(carId: String, revision: Int): Int = list(carId, revision).size
 
     fun find(carId: String, id: String): StoredLog? {
-        val revision = id.substringBefore('/').removePrefix("R").toIntOrNull() ?: return null
+        val prefix = id.substringBefore('/')
+        val revision = if (prefix == "logs") UNASSIGNED_REVISION else prefix.removePrefix("R").toIntOrNull() ?: return null
         return list(carId, revision).firstOrNull { it.id == id }
     }
 
@@ -133,7 +143,7 @@ class RevisionLogStore(private val project: ProjectStore) {
     fun importOne(car: Car, revision: Int, source: File): ImportResult = synchronized(lock) {
         val name = source.name
         try {
-            if (car.revisions.none { it.number == revision }) {
+            if (revision != UNASSIGNED_REVISION && car.revisions.none { it.number == revision }) {
                 return ImportResult.Failed(name, "${car.name} has no R$revision")
             }
             val facts = LogDetector.inspect(source)
@@ -172,10 +182,12 @@ class RevisionLogStore(private val project: ProjectStore) {
         }
     }
 
-    private fun existing(car: Car, sha: String): StoredLog? =
-        car.revisions.sortedBy { it.number }.firstNotNullOfOrNull { rev ->
+    private fun existing(car: Car, sha: String): StoredLog? {
+        listLocked(car.id, UNASSIGNED_REVISION).firstOrNull { it.sha256 == sha }?.let { return it }
+        return car.revisions.sortedBy { it.number }.firstNotNullOfOrNull { rev ->
             listLocked(car.id, rev.number).firstOrNull { it.sha256 == sha }
         }
+    }
 
     /** Copies [source] into the folder under a name that is free, verifies it, records it. */
     private fun register(
@@ -219,6 +231,13 @@ class RevisionLogStore(private val project: ProjectStore) {
 
     companion object {
         const val INDEX = "logs.json"
+
+        /** Sentinel revision number for logs recorded/imported on a car that has no BIN revision yet. */
+        const val UNASSIGNED_REVISION = -1
+
+        /** Display label for a revision number (`"R0"`, `"R1"`, or `"Car logs"` when [UNASSIGNED_REVISION]). */
+        fun revisionLabel(revision: Int): String =
+            if (revision == UNASSIGNED_REVISION) "Car logs" else "R$revision"
 
         private val WINDOWS_ILLEGAL_CHARS = Regex("""[<>:"/\\|?*\u0000-\u001F]""")
         private val WINDOWS_RESERVED_STEMS = setOf(

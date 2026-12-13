@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import data.logs.RevisionLogStore
 import data.logs.StoredLog
 import data.project.Car
 import domain.model.logplotter.*
@@ -348,7 +349,7 @@ private fun PullsPanelBody(
                 val meta = if (anyLoaded) "${revLogs.size} $logWord · ${visPulls.size} $pullWord" else "${revLogs.size} $logWord"
 
                 RevisionGroupHeader(
-                    title = "R$rev",
+                    title = RevisionLogStore.revisionLabel(rev),
                     meta = meta,
                     expanded = isOpen,
                     testTag = "plotter-rev-group-$rev",
@@ -376,7 +377,7 @@ private fun PullsPanelBody(
                             text = if (hiddenCount > 0) {
                                 "$hiddenCount other ${if (hiddenCount == 1) "pull" else "pulls"} hidden by the filters"
                             } else {
-                                "No WOT pulls detected in R$rev."
+                                "No WOT pulls detected in ${RevisionLogStore.revisionLabel(rev)}."
                             },
                             fontSize = 11.5.sp,
                             color = tq.text3,
@@ -639,7 +640,7 @@ private fun AggregateSetsPanelBody(
             val isRenaming = renamingId == cohort.id
 
             val sourceSummary = buildList {
-                if (cohort.revisions.isNotEmpty()) add(cohort.revisions.sorted().joinToString(", ") { "R$it" })
+                if (cohort.revisions.isNotEmpty()) add(cohort.revisions.sorted().joinToString(", ") { RevisionLogStore.revisionLabel(it) })
                 if (cohort.otherCarIds.isNotEmpty()) {
                     val names = cohort.otherCarIds.mapNotNull { id -> otherCars.firstOrNull { it.id == id }?.name }
                     if (names.isNotEmpty()) add(names.joinToString(", "))
@@ -740,7 +741,7 @@ private fun AggregateSetsPanelBody(
                             availableRevisions.forEach { rev ->
                                 val selected = rev in cohort.revisions
                                 CompactPill(
-                                    label = "R$rev",
+                                    label = RevisionLogStore.revisionLabel(rev),
                                     selected = selected,
                                     accent = color,
                                     testTag = "plotter-cohort-$idx-rev-$rev",
@@ -972,7 +973,7 @@ private fun FullLogPanelBody(
             logsByRevision.forEach { (rev, revLogs) ->
                 val loadedInRev = revLogs.count { it.id in selectedLogIds }
                 RevisionGroupHeader(
-                    title = "R$rev",
+                    title = RevisionLogStore.revisionLabel(rev),
                     meta = "$loadedInRev of ${revLogs.size} selected",
                     expanded = true,
                     testTag = "plotter-fulllog-rev-$rev",

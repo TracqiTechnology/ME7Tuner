@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import data.logs.ProjectAccess
+import data.logs.RevisionLogStore
 import data.preferences.bin.BinFilePreferences
 import data.project.Car
 import data.project.CarDefinitions
@@ -97,6 +98,7 @@ fun RevisionsScreen(navState: NavigationState) {
     val logStore = ProjectAccess.logs()
     val logChanges by logStore.changes.collectAsState()
     val logCounts = remember(car, logChanges) { car.revisions.associate { it.number to logStore.count(car.id, it.number) } }
+    val unassignedLogCount = remember(car, logChanges) { logStore.count(car.id, RevisionLogStore.UNASSIGNED_REVISION) }
 
     val library = remember(car) { car.effectiveLibrary() }
     val activeRevNumber = remember(car, openBin) {
@@ -193,6 +195,16 @@ fun RevisionsScreen(navState: NavigationState) {
                             "No revisions yet: this car has no BIN copy. Pick the stock BIN in Setup.",
                             style = ProjectType.body(), color = c.text2, modifier = Modifier.testTag("revisions-empty"),
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TqPrimaryButton("Open Logger", onClick = { navState.openCarSection(CarSection.Logger) }, modifier = Modifier.testTag("revisions-open-logger"))
+                            if (unassignedLogCount > 0) {
+                                TqOutlineButton(
+                                    "$unassignedLogCount car ${if (unassignedLogCount == 1) "log" else "logs"}",
+                                    onClick = { navState.openCarSection(CarSection.RevisionLogs(RevisionLogStore.UNASSIGNED_REVISION)) },
+                                    modifier = Modifier.testTag("revisions-unassigned-logs"),
+                                )
+                            }
+                        }
                     } else {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -230,6 +242,21 @@ fun RevisionsScreen(navState: NavigationState) {
                                         .onSuccess { error = null }
                                 },
                             )
+                        }
+                        if (unassignedLogCount > 0) {
+                            TqTableRowDivider()
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp).testTag("revisions-unassigned-row"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Car logs (recorded before BIN)", style = ProjectType.body(), color = c.text2, modifier = Modifier.weight(1f))
+                                LinkText(
+                                    "$unassignedLogCount ${if (unassignedLogCount == 1) "log" else "logs"}",
+                                    onClick = { navState.openCarSection(CarSection.RevisionLogs(RevisionLogStore.UNASSIGNED_REVISION)) },
+                                    modifier = Modifier.testTag("revisions-unassigned-logs"),
+                                )
+                            }
                         }
                     }
                 }

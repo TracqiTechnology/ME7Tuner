@@ -315,7 +315,7 @@ fun LoggerScreen(
             currentSession?.let { s -> synchronized(s.samples) { s.samples.toList() } } ?: recentSamples.toList()
         }
     }
-    val canStartLogging = car?.let { ProjectAccess.onTheCar(it) != null } ?: true
+    val canStartLogging = car?.let { it.revisions.isEmpty() || ProjectAccess.onTheCar(it) != null } ?: true
 
     // Request focus on first composition for keyboard events
     LaunchedEffect(Unit) { focusRequester.requestFocus() }

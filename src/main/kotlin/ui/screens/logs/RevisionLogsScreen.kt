@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import data.logs.ImportResult
 import data.logs.ProjectAccess
+import data.logs.RevisionLogStore
 import data.logs.summary
 import data.project.Car
 import ui.components.LocalFileChooser
@@ -46,6 +47,8 @@ fun RevisionLogsScreen(car: Car, revision: Int, nav: NavigationState) {
     var messages by remember { mutableStateOf<List<String>>(emptyList()) }
     val logs = remember(car, revision, changes) { store.list(car.id, revision) }
     val rev = car.revisions.firstOrNull { it.number == revision }
+    val isUnassigned = revision == RevisionLogStore.UNASSIGNED_REVISION
+    val revLabel = RevisionLogStore.revisionLabel(revision)
 
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -54,7 +57,10 @@ fun RevisionLogsScreen(car: Car, revision: Int, nav: NavigationState) {
         ) {
             LinkText("← Revisions", { nav.openCarSection(CarSection.Revisions) }, Modifier.testTag("revision-logs-back"))
             Column {
-                Text("R$revision logs", style = ProjectType.h1(), color = c.text, modifier = Modifier.testTag("revision-logs-title"))
+                Text(
+                    if (isUnassigned) "Car logs" else "$revLabel logs",
+                    style = ProjectType.h1(), color = c.text, modifier = Modifier.testTag("revision-logs-title"),
+                )
                 Text(
                     listOfNotNull(car.name, rev?.name, "${logs.size} ${if (logs.size == 1) "log" else "logs"}").joinToString(" · "),
                     style = ProjectType.mono(), color = c.text2, modifier = Modifier.testTag("revision-logs-sub"),
@@ -64,11 +70,12 @@ fun RevisionLogsScreen(car: Car, revision: Int, nav: NavigationState) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "Logs on R$revision", style = ProjectType.title(), color = c.text,
+                            if (isUnassigned) "Logs (no BIN revision)" else "Logs on $revLabel",
+                            style = ProjectType.title(), color = c.text,
                             modifier = Modifier.weight(1f),
                         )
-                        TqOutlineButton("Import logs into R$revision…", onClick = {
-                            val files = chooser.openMultiple("Import logs into R$revision")
+                        TqOutlineButton("Import logs into $revLabel…", onClick = {
+                            val files = chooser.openMultiple("Import logs into $revLabel")
                             if (files.isNotEmpty()) {
                                 messages = store.import(car, revision, files).map { it.summary(revision) }
                             }
@@ -79,7 +86,7 @@ fun RevisionLogsScreen(car: Car, revision: Int, nav: NavigationState) {
                     }
                     if (logs.isEmpty()) {
                         Text(
-                            "No logs in R$revision yet. Record one in the Logger or import logs from elsewhere.",
+                            "No logs in $revLabel yet. Record one in the Logger or import logs from elsewhere.",
                             style = ProjectType.body(), color = c.text2, modifier = Modifier.testTag("revision-logs-empty"),
                         )
                     }

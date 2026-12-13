@@ -393,8 +393,12 @@ class ProjectStore(val root: File) {
     fun revisionBin(carId: String, number: Int): File = File(File(carDir(carId), "revisions"), "R$number.bin")
 
     /** Created with the revision; its contents belong to whoever stores logs. */
+    /** Logs recorded or imported for a car before any BIN revision exists. */
+    fun unassignedLogDir(carId: String): File = File(carDir(carId), "logs")
+
     fun revisionLogDir(carId: String, number: Int): File =
-        File(File(File(carDir(carId), "revisions"), "R$number"), "logs")
+        if (number < 0) unassignedLogDir(carId)
+        else File(File(File(carDir(carId), "revisions"), "R$number"), "logs")
 
     /** Removes a car and its folder (migration rollback). */
     internal fun deleteCar(carId: String) = locked {

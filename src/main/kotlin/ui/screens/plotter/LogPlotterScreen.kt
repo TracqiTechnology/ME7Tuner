@@ -156,8 +156,8 @@ fun LogPlotterScreen(
         val revsAsc = availableRevisions.sorted()
         val setARevs = if (revsAsc.size >= 2) revsAsc.take(revsAsc.size / 2).toSet() else revsAsc.toSet()
         val setBRevs = if (revsAsc.size >= 2) revsAsc.drop(revsAsc.size / 2).toSet() else emptySet()
-        val setALabel = if (setARevs.size == 1) "R${setARevs.first()}" else "Set A"
-        val setBLabel = if (setBRevs.size == 1) "R${setBRevs.first()}" else "Set B"
+        val setALabel = if (setARevs.size == 1) data.logs.RevisionLogStore.revisionLabel(setARevs.first()) else "Set A"
+        val setBLabel = if (setBRevs.size == 1) data.logs.RevisionLogStore.revisionLabel(setBRevs.first()) else "Set B"
         mutableStateOf(
             listOf(
                 LogCohortDefinition("set-a", setALabel, colorIndex = 0, revisions = setARevs),
@@ -181,7 +181,9 @@ fun LogPlotterScreen(
             val out = mutableListOf<LogTable>()
             for (log in selectedStored) {
                 runCatching {
-                    UniversalLogLoader.load(log.file, log.id, "R${log.revision} · ${log.name}", log.revision, car.hack5120)
+                    val revNum = log.revision.takeIf { it >= 0 }
+                    val label = if (revNum != null) "R$revNum · ${log.name}" else log.name
+                    UniversalLogLoader.load(log.file, log.id, label, revNum, car.hack5120)
                 }.getOrNull()?.takeIf { it.rowCount > 0 }?.let { out += it }
             }
             for (ext in selectedExternal) {
@@ -222,17 +224,21 @@ fun LogPlotterScreen(
             for (cohort in cohorts) {
                 val memberFiles = LinkedHashMap<String, CohortLogFile>()
                 for (rev in cohort.revisions.sorted()) {
+                    val revNum = rev.takeIf { it >= 0 }
                     for (log in logStore.list(car.id, rev)) {
                         val canon = runCatching { log.file.canonicalPath }.getOrDefault(log.file.absolutePath)
-                        memberFiles.putIfAbsent(canon, CohortLogFile(log.id, log.file, "R$rev · ${log.name}", rev, car.hack5120))
+                        val label = if (revNum != null) "R$revNum · ${log.name}" else log.name
+                        memberFiles.putIfAbsent(canon, CohortLogFile(log.id, log.file, label, revNum, car.hack5120))
                     }
                 }
                 for (otherId in cohort.otherCarIds) {
                     val otherCar = allCustomerCars.firstOrNull { it.id == otherId } ?: continue
                     logStore.listCar(otherCar).forEach { (rev, logs) ->
+                        val revNum = rev.takeIf { it >= 0 }
                         for (log in logs) {
                             val canon = runCatching { log.file.canonicalPath }.getOrDefault(log.file.absolutePath)
-                            memberFiles.putIfAbsent(canon, CohortLogFile("${otherCar.id}/${log.id}", log.file, "${otherCar.name} R$rev · ${log.name}", rev, otherCar.hack5120))
+                            val label = if (revNum != null) "${otherCar.name} R$revNum · ${log.name}" else "${otherCar.name} · ${log.name}"
+                            memberFiles.putIfAbsent(canon, CohortLogFile("${otherCar.id}/${log.id}", log.file, label, revNum, otherCar.hack5120))
                         }
                     }
                 }

@@ -98,22 +98,25 @@ internal fun linkedRows(car: Car, customerName: String?, log: StoredLog): List<L
     }
     val carVerdict = if (recorded) null else LogVerdicts.ecu(car, f) ?: LogVerdicts.vin(car, f)
     val flash = if (recorded) null else LogVerdicts.lastFlash(car, f)
+    val revLabel = data.logs.RevisionLogStore.revisionLabel(log.revision)
+    val isUnassigned = log.revision == data.logs.RevisionLogStore.UNASSIGNED_REVISION
     val filed = when {
-        recorded -> "Recorded into R${log.revision} by the Logger"
+        recorded && isUnassigned -> "Recorded by the Logger (no BIN revision yet)"
+        recorded -> "Recorded into $revLabel by the Logger"
         f.kind == LogKind.DS1_CSV && f.lastFlash != null ->
-            "Filed into R${log.revision} by you. Last flash in this log: ${LogPrivacy.show(f.lastFlash)}"
-        else -> "Filed into R${log.revision} by you. ${f.kind.source} logs don't say which file was flashed"
+            "Filed into $revLabel by you. Last flash in this log: ${LogPrivacy.show(f.lastFlash)}"
+        else -> "Filed into $revLabel by you. ${f.kind.source} logs don't say which file was flashed"
     }
     val revisionRow = when (flash) {
         is FlashVerdict.Named -> if (flash.revision == log.revision) {
             LinkedRow(
-                "Revision", "R${log.revision}", filed, StatusKind.Ok, "log-linked-revision",
+                "Revision", revLabel, filed, StatusKind.Ok, "log-linked-revision",
                 Verdict(Tone.OK, "Last-flashed file has the name of R${flash.revision}'s file"),
             )
         } else {
             LinkedRow(
-                "Revision", "R${log.revision}", filed, StatusKind.Bad, "log-linked-revision",
-                Verdict(Tone.BAD, "Filed under R${log.revision}, but last-flashed file has the name of R${flash.revision}'s file"),
+                "Revision", revLabel, filed, StatusKind.Bad, "log-linked-revision",
+                Verdict(Tone.BAD, "Filed under $revLabel, but last-flashed file has the name of R${flash.revision}'s file"),
                 valueTone = Tone.BAD,
             )
         }
@@ -122,7 +125,7 @@ internal fun linkedRows(car: Car, customerName: String?, log: StoredLog): List<L
             "Revision", "Unknown: the name matches ${LogVerdicts.revisionList(flash.revisions)}", filed, StatusKind.Bad,
             "log-linked-revision", valueTone = Tone.BAD,
         )
-        null -> LinkedRow("Revision", "R${log.revision}", filed, if (recorded) StatusKind.Ok else null, "log-linked-revision")
+        null -> LinkedRow("Revision", if (isUnassigned) "None (no BIN)" else revLabel, filed, if (recorded) StatusKind.Ok else null, "log-linked-revision")
     }
     val revDefs = car.definitionFor(log.revision)?.definitions ?: car.definitions
     val definition = (revDefs.xdf ?: revDefs.kp ?: revDefs.a2l)?.let { File(it).name }

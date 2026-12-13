@@ -98,7 +98,11 @@ fun NewCarScreen(navState: NavigationState) {
     val profileOptions = if (det != null && family != null && family in det.families && det.profiles.isNotEmpty())
         det.profiles.filter { it.ecuPlatform == family!!.name } else familyProfiles
     val profileChosen = profileName != null || noProfile
-    val canCreate = bin != null && det != null && family != null && carName.isNotBlank() && profileChosen && customer != null
+    val canCreate = if (bin != null) {
+        det != null && family != null && carName.isNotBlank() && profileChosen && customer != null
+    } else {
+        family != null && carName.isNotBlank() && customer != null
+    }
 
     fun pickBin() {
         chooser.open("Choose stock BIN", { it.endsWith(".bin", ignoreCase = true) })?.let { bin = it }
@@ -128,7 +132,11 @@ fun NewCarScreen(navState: NavigationState) {
                     Column(Modifier.weight(1f)) {
                         val picked = bin
                         if (picked == null) {
-                            Text("Choose the stock BIN", style = ProjectType.body(), color = c.text2)
+                            Text("Choose the stock BIN (optional)", style = ProjectType.body(), color = c.text2)
+                            Text(
+                                "Skip this if you just want to log right now — you can import a BIN later.",
+                                style = ProjectType.small(), color = c.text3,
+                            )
                         } else {
                             Text(
                                 picked.name, style = ProjectType.mono(), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -139,6 +147,39 @@ fun NewCarScreen(navState: NavigationState) {
                     }
                     if (bin == null) TqPrimaryButton("Choose BIN", onClick = ::pickBin, modifier = Modifier.testTag("new-car-choose-bin"))
                     else TqOutlineButton("Replace", onClick = ::pickBin, modifier = Modifier.testTag("new-car-replace-bin"))
+                }
+            }
+
+            if (bin == null) {
+                Plate(Modifier.fillMaxWidth().testTag("new-car-without-bin"), contentPadding = PaddingValues(0.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Or start without a BIN", style = ProjectType.title(), color = c.text)
+                        Text(
+                            "Pick the ECU family and name the car to jump straight into the Logger.",
+                            style = ProjectType.small(), color = c.text2,
+                        )
+                        Kicker("ECU family")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (f in familyOrder) {
+                                ChoiceRow(
+                                    selected = family == f, label = f.displayName,
+                                    onClick = { family = f },
+                                    modifier = Modifier.testTag("new-car-family-${f.name}"),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                TqPillField(
+                    value = carName, onValueChange = { carName = it }, placeholder = "Car (e.g. 2016 Audi S6)",
+                    modifier = Modifier.fillMaxWidth().testTag("new-car-name"),
+                )
+                family?.let {
+                    Text(
+                        "It will show under ${it.shortName} for ${customer?.name.orEmpty()} and open Logger right away.",
+                        style = ProjectType.small(), color = c.text2, modifier = Modifier.testTag("new-car-note"),
+                    )
                 }
             }
 
@@ -239,22 +280,33 @@ fun NewCarScreen(navState: NavigationState) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TqOutlineButton("Cancel", onClick = { navState.navigateToCustomerHome() }, modifier = Modifier.testTag("new-car-cancel"))
                 TqPrimaryButton(
-                    "Create car", enabled = canCreate, modifier = Modifier.testTag("new-car-create"),
+                    if (bin == null && canCreate) "Create & open Logger" else "Create car",
+                    enabled = canCreate, modifier = Modifier.testTag("new-car-create"),
                     onClick = {
-                        val picked = bin ?: return@TqPrimaryButton
                         val chosenFamily = family ?: return@TqPrimaryButton
                         val owner = customer ?: return@TqPrimaryButton
+                        val picked = bin
                         try {
-                            val car = store.createCar(
-                                customerId = owner.id, name = carName, family = chosenFamily, stockBin = picked,
-                                definitions = CarDefinitions(xdf = xdf?.absolutePath, kp = kp?.absolutePath, a2l = a2l?.absolutePath),
-                                profileName = if (noProfile) Car.NO_PROFILE else profileName,
-                                partNumber = det?.matchedPartNumber?.takeIf { chosenFamily in (det.families) },
-                                workingBin = picked,
-                            )
+                            val car = if (picked != null) {
+                                store.createCar(
+                                    customerId = owner.id, name = carName, family = chosenFamily, stockBin = picked,
+                                    definitions = CarDefinitions(xdf = xdf?.absolutePath, kp = kp?.absolutePath, a2l = a2l?.absolutePath),
+                                    profileName = if (noProfile) Car.NO_PROFILE else profileName,
+                                    partNumber = det?.matchedPartNumber?.takeIf { chosenFamily in (det.families) },
+                                    workingBin = picked,
+                                )
+                            } else {
+                                store.createCarWithoutBin(
+                                    customerId = owner.id, name = carName, family = chosenFamily,
+                                    workingBin = null,
+                                    definitions = CarDefinitions(),
+                                    profileName = Car.NO_PROFILE,
+                                    partNumber = null,
+                                )
+                            }
                             ui.screens.logger.RecordingGuard.request(ui.screens.logger.RecordingGuard.Reason.SWITCH) {
                                 CurrentProject.openCar(car.id)
-                                navState.navigateToCar(CarSection.Revisions)
+                                navState.navigateToCar(if (picked != null) CarSection.Revisions else CarSection.Logger)
                             }
                         } catch (e: Exception) {
                             error = "Could not create the car: ${e.message}"
