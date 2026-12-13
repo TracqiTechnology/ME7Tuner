@@ -186,6 +186,60 @@ object Me7Checksum {
     }
 
     /**
+     * Returns the exact mutable checksum byte ranges (`CRC32` slots, `Main ROM` sum/~sum slot, and
+     * `Multipoint` table sum/~sum slots) for a supported ME7 binary, or empty if unsupported.
+     *
+     * Useful for diff/spill checks that verify a calibration write touched only the target map and
+     * its corresponding ME7 checksum slots.
+     */
+    fun checksumByteRanges(bytes: ByteArray): List<IntRange> {
+        val layout = discoverLayout(bytes)
+        if (!layout.supported) return emptyList()
+        val ranges = mutableListOf<IntRange>()
+        for ((storedOffset, _, _) in layout.crcDescriptors) {
+            ranges += storedOffset until (storedOffset + 4)
+        }
+        layout.mainChecksumOffset?.let { mainOff ->
+            ranges += mainOff until (mainOff + 8)
+        }
+        for ((tableOffset, _, _) in layout.multipointDescriptors) {
+            ranges += (tableOffset + 8) until (tableOffset + 16)
+        }
+        return ranges
+    }
+
+    /**
+     * Outcome of attempting an automatic ME7 checksum update during a BIN write.
+     * Non-ME7 binaries (MED17, MED9, Motronic, small test fixtures) return [NotApplicable]
+     * without modifying any bytes; RSA-signed or unrecognized 512KB/1MB ME7 images return
+     * [SkippedUnsupported] without failing the map write.
+     */
+    sealed interface AutoFixOutcome {
+        data class Updated(val result: Me7ChecksumFixResult) : AutoFixOutcome
+        data class SkippedUnsupported(val reason: String) : AutoFixOutcome
+        data object NotApplicable : AutoFixOutcome
+    }
+
+    /**
+     * Attempts to recompute ME7 checksums on [bytes] if it is a supported 512 KB / 1 MB Bosch ME7
+     * image. Never throws on non-ME7 or unsupported/RSA images.
+     */
+    fun autoFixIfSupported(bytes: ByteArray): AutoFixOutcome {
+        if (bytes.size != SIZE_512K && bytes.size != SIZE_1M) return AutoFixOutcome.NotApplicable
+        val layout = discoverLayout(bytes)
+        if (!layout.supported) {
+            // Only surface an unsupported warning if it actually looks like an ME7 image (has a
+            // multipoint table or IEEE CRC32 table); otherwise treat as another 512KB/1MB ECU family.
+            return if (layout.multipointTableOffset != null || layout.crcTableOffset != null) {
+                AutoFixOutcome.SkippedUnsupported(layout.unsupportedReason ?: "unsupported ME7 layout")
+            } else {
+                AutoFixOutcome.NotApplicable
+            }
+        }
+        return AutoFixOutcome.Updated(fix(bytes))
+    }
+
+    /**
      * Recomputes and updates all Bosch ME7 checksums on a copy of [bytes], then runs a mandatory
      * post-fix verification pass. Throws [IllegalArgumentException] if the binary layout is
      * unsupported (e.g. RSA-signed ME7.5 / ME7.1.1 or non-ME7 image).

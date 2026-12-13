@@ -1,5 +1,6 @@
 package ui.screens.med17
 
+import domain.model.me7.Me7Checksum
 import java.io.File
 import java.io.RandomAccessFile
 import kotlin.test.fail
@@ -120,11 +121,20 @@ object BinaryDiffHelper {
         requireChanges: Boolean = true
     ) {
         val tableDef = tableDefs.first()
+        val modBytes = modified.readBytes()
         val result = diff(original, modified)
-        val expected = tableDefs.flatMap { expectedWriteRanges(it) }
+        val me7CsRanges = Me7Checksum.checksumByteRanges(modBytes).map { it.first.toLong()..it.last.toLong() }
+        val expected = tableDefs.flatMap { expectedWriteRanges(it) } + me7CsRanges
 
         if (requireChanges && !result.hasChanges) {
             fail("Expected BIN to change after writing '${tableDef.tableName}' but no bytes were modified")
+        }
+
+        if (me7CsRanges.isNotEmpty() && result.hasChanges) {
+            val report = Me7Checksum.verify(modBytes)
+            if (!report.allValid) {
+                fail("ME7 checksums invalid after writing '${tableDef.tableName}':\n${report.formatSummary()}")
+            }
         }
 
         for ((changeAddr, changeLen) in result.changedRanges) {

@@ -796,6 +796,7 @@ class MxTAgentEngine(
         }
 
         BinWriter.writeBatch(targetFile, batch)
+        val csStatus = BinWriter.lastChecksumStatus.value
         val afterBytes = targetFile.readBytes()
         var bytesChanged = 0
         for (i in beforeBytes.indices) if (beforeBytes[i] != afterBytes[i]) bytesChanged++
@@ -813,6 +814,7 @@ class MxTAgentEngine(
             put("min_delta", num(cellDelta.minDelta, 4))
             put("max_delta", num(cellDelta.maxDelta, 4))
             put("round_trip_valid", true)
+            put("checksum", checksumStatusJson(csStatus))
         }
     }
 
@@ -839,6 +841,7 @@ class MxTAgentEngine(
             }
         }
         BinWriter.writeBatch(targetFile, writes)
+        val csStatus = BinWriter.lastChecksumStatus.value
         val afterBytes = targetFile.readBytes()
         var bytesChanged = 0
         for (i in beforeBytes.indices) if (beforeBytes[i] != afterBytes[i]) bytesChanged++
@@ -850,6 +853,27 @@ class MxTAgentEngine(
             put("bytes_changed", bytesChanged)
             put("target_bin", targetFile.absolutePath)
             put("round_trip_valid", true)
+            put("checksum", checksumStatusJson(csStatus))
+        }
+    }
+
+    private fun checksumStatusJson(status: BinWriter.ChecksumWriteStatus?): JsonObject = buildJsonObject {
+        when (status) {
+            is BinWriter.ChecksumWriteStatus.Updated -> {
+                put("status", "UPDATED")
+                put("all_valid", true)
+                put("total_blocks", status.totalBlocks)
+                put("fixed_blocks", status.fixedBlocks)
+                put("bytes_modified", status.bytesModified)
+            }
+            is BinWriter.ChecksumWriteStatus.SkippedUnsupported -> {
+                put("status", "SKIPPED_UNSUPPORTED")
+                put("all_valid", false)
+                put("reason", status.reason)
+            }
+            BinWriter.ChecksumWriteStatus.NotApplicable, null -> {
+                put("status", "NOT_APPLICABLE")
+            }
         }
     }
 

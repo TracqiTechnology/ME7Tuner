@@ -14,6 +14,7 @@ Every agent write passes through the exact same safety rails as the MxT desktop 
 - **Base and flashed revisions are immutable.** Any write attempt against `R0`, a finished revision, a flashed ("on the car") revision, or a standalone BIN file is refused with `draft_required` unless an editable draft is open (via `mxt_project(action="create_draft")`).
 - **Dry-run preview before mutation.** Every calibrator (`mxt_calibrate_me7`, `mxt_calibrate_med17`, `mxt_optimize`) and raw map writer (`mxt_write_map`) defaults to read-only calculation (`apply_to_draft=false`) or supports `dry_run=true`, running full `BinWriter.checkBatch` encoding + round-trip verification without touching disk.
 - **Atomic shared-axis sibling resampling.** Modifying a shared load or RPM axis (e.g. `KFMIOP` load axis shared with `KFZWOP`, `KFZWOP2`, `KFMDS`) automatically uses `SharedAxisBatch` so sibling maps are resampled and written together in one verified batch.
+- **Automatic Bosch ME7 checksum updates.** Every `BinWriter.write` / `BinWriter.writeBatch` that modifies a supported 512 KB / 1 MB Bosch ME7 binary automatically recalculates all calibration IEEE 802.3 CRC32 blocks, the Main ROM 32-bit word-sum + complement, and all 16 KB Multipoint checksums atomically before committing to disk (fail-closed on RSA-signed ME7.5 / ME7.1.1 images).
 - **Clean stdio framing.** In `--mcp` mode, `System.out` is redirected to `System.err` before any parser runs so XDF/BIN diagnostic notices never corrupt JSON-RPC 2.0 frames.
 
 ---
@@ -99,7 +100,7 @@ Copy [`documentation/skills/mxt-ecu-tuner/SKILL.md`](skills/mxt-ecu-tuner/SKILL.
 
 ## MCP Surface Reference
 
-### 13 Tools
+### 14 Tools
 
 | Tool | Purpose |
 |------|---------|
@@ -114,7 +115,8 @@ Copy [`documentation/skills/mxt-ecu-tuner/SKILL.md`](skills/mxt-ecu-tuner/SKILL.
 | `mxt_calibrate_med17` | Run MED17 calibrators: `fuel_trim` (closed-loop + WOT wideband + bulk RKW apply), `dual_injection` (PFI/GDI scaling, rail droop check, reverse PFI split → `PFI_SPLIT_WARM`), `kfmiop`, `kfmirl`, `kfzw`, `kfzwop`, `plsol`. Supports `dry_run` and `apply_to_draft`. |
 | `mxt_optimize` | Run the 6-phase boost & load optimizer (`WOT detection → pressure error → KFLDRL → KFLDIMX → KFPBRK/KFURL/KFPRG → mechanical limits & chain diagnosis`). Supports `dry_run` and `apply_to_draft`. |
 | `mxt_simulate` | Run the **50 Hz closed-loop plant simulator** (`mode="plant"`, comparing Base vs Draft BIN calibrated to a real pull log), the **4-link static chain** (`mode="static"`), or the **PID boost transient simulator** (`mode="pid"`). |
-| `mxt_write_map` | Write explicit `z_values`, `x_axis`, `y_axis`, or individual `cell_edits` to the open draft BIN (or stage a calculated preview). Enforces draft-only safety, shared-axis sibling resampling, and `BinWriter` round-trip verification. |
+| `mxt_write_map` | Write explicit `z_values`, `x_axis`, `y_axis`, or individual `cell_edits` to the open draft BIN (or stage a calculated preview). Enforces draft-only safety, shared-axis sibling resampling, automatic ME7 checksum updates, and `BinWriter` round-trip verification. |
+| `mxt_checksum` | Verify or fix Bosch ME7.1/ME7.5 flash checksums natively (`verify` or `fix`: calibration CRC32s, Main ROM word-sum + complement, and all 16 KB Multipoint blocks). Refuses in-place overwrite of immutable `revisions/` BINs; fail-closed on RSA-signed images. |
 | `mxt_export` | Export any loaded or calculated map to CSV, or export an aggregate cohort comparison CSV. |
 
 ### 4 Live Resources
@@ -168,5 +170,6 @@ bin/mxtcli tool mxt_status '{}'
 - `calibrate-med17 <step> [--key value ...] [--dry-run] [--apply]`
 - `plant-sim [--gear 3] [--ambient-mbar 1013] [--ambient-c 20] [--json]`
 - `write-map <name> [--dry-run] [--json]`
-- `tool <mcp_tool_name> '<json_args>'` — Invoke any of the 13 MCP tools directly from the shell or REPL.
+- `checksum <verify|fix> [bin] [--out <out.bin>] [--json]` — Native Bosch ME7.1/ME7.5 checksum verifier & fixer (also callable directly via `bin/mxt-me7sum`).
+- `tool <mcp_tool_name> '<json_args>'` — Invoke any of the 14 MCP tools directly from the shell or REPL.
 - `mcp` — Switch into stdio JSON-RPC 2.0 MCP server mode.

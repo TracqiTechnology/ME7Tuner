@@ -231,11 +231,12 @@ class SharedAxisScaleConflictReplayTest : ReplayTestBase() {
     private fun selected() = KfzwPreferences.getSelectedMap()?.first ?: error("no KFZW map is selected")
 
     private fun assertImage(want: ByteArray, got: ByteArray) {
+        val expected = SweepOracles.expectedChecksummedImage(want)
         assertEquals(
-            ReplayOracles.changedOffsets(want, got).map { "0x${it.toString(16)}" }, emptyList(),
-            "bytes that differ from the expected BIN"
+            ReplayOracles.changedOffsets(expected, got).map { "0x${it.toString(16)}" }, emptyList(),
+            "bytes that differ from the expected checksummed BIN"
         )
-        assertContentEquals(want, got)
+        assertContentEquals(expected, got)
     }
 
     private fun ByteArray.u8(at: Int) = this[at].toInt() and 0xFF

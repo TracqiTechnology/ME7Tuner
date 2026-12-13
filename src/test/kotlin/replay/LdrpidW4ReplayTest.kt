@@ -535,7 +535,7 @@ class LdrpidW4ReplayTest {
     )
 
     private fun assertOnlyChanged(what: String, before: ByteArray, after: ByteArray, allowed: List<IntRange>) {
-        val outside = ReplayOracles.changedOffsets(before, after).filter { at -> allowed.none { at in it } }
+        val outside = SweepOracles.nonChecksumChangedOffsets(before, after).filter { at -> allowed.none { at in it } }
         assertTrue(
             outside.isEmpty(),
             "$what changed ${outside.size} bytes outside its own table, first at " +

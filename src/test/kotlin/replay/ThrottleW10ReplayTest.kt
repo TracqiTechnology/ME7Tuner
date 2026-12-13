@@ -781,7 +781,7 @@ class ThrottleW10ReplayTest {
     }
 
     private fun assertChangedOnly(what: String, before: ByteArray, after: ByteArray, vararg allowed: IntRange) {
-        val outside = ReplayOracles.changedOffsets(before, after).filter { at -> allowed.none { at in it } }
+        val outside = SweepOracles.nonChecksumChangedOffsets(before, after).filter { at -> allowed.none { at in it } }
         assertTrue(outside.isEmpty(), "$what changed ${outside.size} bytes elsewhere, first at 0x${outside.firstOrNull()?.toString(16)}")
     }
 }

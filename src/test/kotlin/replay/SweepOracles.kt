@@ -2,6 +2,7 @@ package replay
 
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
+import domain.model.me7.Me7Checksum
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -11,6 +12,30 @@ import kotlin.math.max
  * only use APIs that existed in March 2026.
  */
 object SweepOracles {
+    /**
+     * Byte offsets that differ between [before] and [after] excluding the exact Bosch ME7 checksum
+     * slots automatically maintained by [data.writer.BinWriter]. Whenever a supported ME7 binary
+     * changed any non-checksum byte, also asserts that ALL ME7 checksums in [after] verify valid.
+     */
+    fun nonChecksumChangedOffsets(before: ByteArray, after: ByteArray): List<Int> {
+        val allChanged = ReplayOracles.changedOffsets(before, after)
+        val csRanges = Me7Checksum.checksumByteRanges(after)
+        if (csRanges.isEmpty()) return allChanged
+        val nonCs = allChanged.filter { o -> csRanges.none { o in it } }
+        if (nonCs.isNotEmpty() || allChanged.isNotEmpty()) {
+            val report = Me7Checksum.verify(after)
+            check(report.allValid) { "ME7 checksums invalid after BIN write:\n${report.formatSummary()}" }
+        }
+        return nonCs
+    }
+
+    /** Returns [want] with Bosch ME7 checksums recomputed when [want] is a supported ME7 image. */
+    fun expectedChecksummedImage(want: ByteArray): ByteArray =
+        when (val outcome = Me7Checksum.autoFixIfSupported(want)) {
+            is Me7Checksum.AutoFixOutcome.Updated -> outcome.result.bytes
+            else -> want
+        }
+
     /** The byte ranges a write of [def] may touch: its z cells and its own axes. */
     fun ownedRanges(def: TableDefinition): List<IntRange> =
         listOfNotNull(

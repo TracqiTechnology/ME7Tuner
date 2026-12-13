@@ -5,6 +5,7 @@ import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
 import domain.math.map.Map3d
+import domain.model.me7.Me7Checksum
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import java.io.File
@@ -193,14 +194,15 @@ class SharedAxisWriteRefusalTest {
             assertEquals(kfmdsWord(stock, r, 10), kfmdsWord(after, r, 9), "KFMDS row $r column 9 holds the old edge value")
         }
         assertTrue((0 until 16).any { kfmdsWord(stock, it, 5) != kfmdsWord(after, it, 5) }, "KFMDS was resampled in the middle")
-        // Nothing outside {shared load axis, KFMIOP z, KFZWOP z, KFZWOP2 z, KFMDS z} changed.
+        // Nothing outside {shared load axis, KFMIOP z, KFZWOP z, KFZWOP2 z, KFMDS z, ME7 checksum slots} changed.
+        assertTrue(Me7Checksum.verify(after).allValid, "ME7 checksums must remain valid after shared-axis batch write")
         val allowed = listOf(
             LOAD_AXIS_ADDR until LOAD_AXIS_ADDR + 22,
             KFMIOP_Z until KFMIOP_Z + 352,
             KFZWOP_Z until KFZWOP_Z + 176,
             KFZWOP2_Z until KFZWOP2_Z + 176,
             KFMDS_Z until KFMDS_Z + 352
-        )
+        ) + Me7Checksum.checksumByteRanges(after)
         val illegal = stock.indices.filter { i -> stock[i] != after[i] && allowed.none { i in it } }
         assertTrue(illegal.isEmpty(), "unexpected bytes changed: " +
             illegal.take(8).joinToString { "0x${it.toString(16)}" })

@@ -107,7 +107,7 @@ class OptimizerUnitStringAndInverseReplayTest {
             assertTrue("kfldrl" !in offered, "maps Export offers: $offered")
             for (map in offered - "kfldimx") uncheckExport(map)
             assertEquals(OptimizerW9.written(1), exportSelected(1), "Export status")
-            val outside = ReplayOracles.changedOffsets(before, open.bytes())
+            val outside = SweepOracles.nonChecksumChangedOffsets(before, open.bytes())
                 .filter { it !in pair.z until pair.z + OptimizerW9.Z_BYTES }
             assertTrue(outside.isEmpty(), "bytes changed outside KFLDIMX z, first at ${outside.take(5)}")
         }

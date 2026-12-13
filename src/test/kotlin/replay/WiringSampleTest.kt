@@ -91,7 +91,7 @@ class WiringSampleTest {
 
     private fun outsideMap(def: TableDefinition, before: ByteArray, after: ByteArray): List<String> {
         val owned = SweepOracles.ownedRanges(def)
-        val outside = ReplayOracles.changedOffsets(before, after).filter { o -> owned.none { o in it } }
+        val outside = SweepOracles.nonChecksumChangedOffsets(before, after).filter { o -> owned.none { o in it } }
         return if (outside.isEmpty()) emptyList()
         else listOf("'${def.tableName}': edit changed ${outside.size} bytes outside the map, first at 0x${outside.first().toString(16)}")
     }

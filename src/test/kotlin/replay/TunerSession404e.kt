@@ -735,13 +735,14 @@ object TunerSession404e {
     }
 
     fun assertImage(what: String, expected: ByteArray, actual: ByteArray) {
-        assertEquals(expected.size, actual.size, "$what: BIN size")
-        val differing = expected.indices.filter { expected[it] != actual[it] }
+        val want = SweepOracles.expectedChecksummedImage(expected)
+        assertEquals(want.size, actual.size, "$what: BIN size")
+        val differing = want.indices.filter { want[it] != actual[it] }
         if (differing.isNotEmpty()) {
             val i = differing.first()
             fail(
                 "$what: ${differing.size} bytes differ, first at 0x${i.toString(16)}: expected " +
-                    "%02x, on disk %02x".format(expected[i].toInt() and 0xff, actual[i].toInt() and 0xff)
+                    "%02x, on disk %02x".format(want[i].toInt() and 0xff, actual[i].toInt() and 0xff)
             )
         }
     }

@@ -2,12 +2,18 @@ package domain.model.me7
 
 import agent.MxTAgentEngine
 import cli.runCli
+import data.parser.bin.BinParser
+import data.parser.xdf.XdfParser
+import data.writer.BinWriter
+import domain.math.map.Map3d
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.PrintStream
 
 class Me7ChecksumTest {
@@ -182,5 +188,40 @@ class Me7ChecksumTest {
         val cliJson = Json.parseToJsonElement(outBuf.toString().trim()).jsonObject
         assertEquals(true, cliJson["all_valid"]?.jsonPrimitive?.boolean)
         assertEquals(68, cliJson["total_blocks"]?.jsonPrimitive?.int)
+    }
+
+    @Test
+    fun `BinWriter automatically recalculates ME7 checksums on every map write and preserves no-op identity`(@TempDir tmpDir: File) {
+        val xdf = File("example/me7/xdf/8D0907551M-20190711.xdf")
+        assertTrue(xdf.isFile, "Missing XDF fixture: ${xdf.path}")
+        val (_, defs) = XdfParser.parseToList(FileInputStream(xdf))
+        val krkteDef = defs.first { it.tableName.equals("KRKTE", ignoreCase = true) }
+
+        val workBin = File(tmpDir, "work.bin").also { it.writeBytes(stockBin.readBytes()) }
+        val origBytes = workBin.readBytes()
+        val parsed = BinParser.parseToList(ByteArrayInputStream(origBytes), listOf(krkteDef)).single().second
+
+        // 1. Identity write must not touch a single byte
+        BinWriter.write(workBin, krkteDef, Map3d(parsed))
+        assertArrayEquals(origBytes, workBin.readBytes(), "Identity write must stay 0-byte change")
+
+        // 2. Real edit via BinWriter.write must automatically leave ALL 68 ME7 checksums valid!
+        val edited = Map3d(parsed).apply { zAxis[0][0] = parsed.zAxis[0][0] * 0.85 }
+        BinWriter.write(workBin, krkteDef, edited)
+        val after = workBin.readBytes()
+        val report = Me7Checksum.verify(after)
+        assertTrue(report.allValid, "BinWriter.write must leave all 68 ME7 checksums valid:\n${report.formatSummary()}")
+        assertEquals(68, report.totalBlocks)
+        val status = BinWriter.lastChecksumStatus.value
+        assertTrue(status is BinWriter.ChecksumWriteStatus.Updated, "Expected Updated checksum status, got $status")
+        assertTrue((status as BinWriter.ChecksumWriteStatus.Updated).fixedBlocks > 0)
+
+        // 3. Only KRKTE bytes + ME7 checksum slots may have changed
+        val csRanges = Me7Checksum.checksumByteRanges(after)
+        val krkteRange = krkteDef.zAxis.address until (krkteDef.zAxis.address + (krkteDef.zAxis.sizeBits / 8))
+        val unexpectedDiffs = origBytes.indices.filter { i ->
+            origBytes[i] != after[i] && i !in krkteRange && csRanges.none { i in it }
+        }
+        assertTrue(unexpectedDiffs.isEmpty(), "Unexpected byte diffs outside KRKTE & ME7 checksums: $unexpectedDiffs")
     }
 }

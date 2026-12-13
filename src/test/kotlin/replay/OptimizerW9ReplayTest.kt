@@ -349,7 +349,7 @@ class OptimizerW9ReplayTest {
     }
 
     private fun assertOnlyKfldimx(what: String, pair: OptimizerW9.Pair, before: ByteArray, after: ByteArray) {
-        val outside = ReplayOracles.changedOffsets(before, after).filter { it !in pair.z until pair.z + OptimizerW9.Z_BYTES }
+        val outside = SweepOracles.nonChecksumChangedOffsets(before, after).filter { it !in pair.z until pair.z + OptimizerW9.Z_BYTES }
         assertTrue(
             outside.isEmpty(),
             "$what changed ${outside.size} bytes outside KFLDIMX z, first at " +
@@ -365,7 +365,7 @@ class OptimizerW9ReplayTest {
             OptimizerKfmiopWrites.region(OptimizerKfmiopWrites.ME7_KFMIRL)
         )
         val allowed = listOf(pair.z until pair.z + OptimizerW9.Z_BYTES) + torque
-        val outside = ReplayOracles.changedOffsets(before, after).filter { at -> allowed.none { at in it } }
+        val outside = SweepOracles.nonChecksumChangedOffsets(before, after).filter { at -> allowed.none { at in it } }
         assertTrue(
             outside.isEmpty(),
             "$what changed ${outside.size} bytes outside KFLDIMX, KFMIOP and KFMIRL z, first at " +

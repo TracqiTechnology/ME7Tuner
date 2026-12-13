@@ -8,6 +8,7 @@ import data.parser.bin.EquationEvaluator
 import data.preferences.SharedAxisPreferences
 import data.project.draft.Drafts
 import domain.math.map.Map3d
+import domain.model.me7.Me7Checksum
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,6 +51,26 @@ object BinWriter {
 
     /** Counts committed writes. Raised before [write] returns, so a screen knows at once that it is behind the BIN. */
     val commitCount: StateFlow<Long> = _commitCount.asStateFlow()
+
+    /** Summary of the automatic ME7 checksum step executed during the most recent [writeBatch] commit. */
+    sealed interface ChecksumWriteStatus {
+        data class Updated(val totalBlocks: Int, val fixedBlocks: Int, val bytesModified: Int) : ChecksumWriteStatus
+        data class SkippedUnsupported(val reason: String) : ChecksumWriteStatus
+        data object NotApplicable : ChecksumWriteStatus
+    }
+
+    private val _lastChecksumStatus = MutableStateFlow<ChecksumWriteStatus?>(null)
+
+    /** Latest automatic checksum outcome produced by [write] / [writeBatch]. */
+    val lastChecksumStatus: StateFlow<ChecksumWriteStatus?> = _lastChecksumStatus.asStateFlow()
+
+    /**
+     * When true (default), every [write] / [writeBatch] that mutates bytes in a supported Bosch ME7
+     * 512 KB / 1 MB binary automatically recalculates all CRC32, Main ROM, and Multipoint checksums
+     * atomically inside the same staged image before committing to disk.
+     */
+    @Volatile
+    var autoUpdateChecksums: Boolean = true
 
     /**
      * Returns true if the active ECU platform supports BIN writing.
@@ -116,9 +137,10 @@ object BinWriter {
         // Bug #13: capture the pre-write stamp so a successful commit can advance
         // workspace values derived from these exact BIN bytes.
         val preStamp = SharedAxisPreferences.WorkspaceStamp(file.length(), file.lastModified())
-        val staged = stageBatch(file, writes)
+        val (staged, checksumStatus) = stageBatchWithChecksum(file, writes, applyChecksums = autoUpdateChecksums)
 
         replaceAtomically(file, staged)
+        _lastChecksumStatus.value = checksumStatus
         // Bug #13: advance matching workspace stamps synchronously, before any
         // write event can trigger UI reactions, so a calculated KFMIOP survives
         // MxT's own committed writes.
@@ -135,11 +157,15 @@ object BinWriter {
      * the user confirms, whether the writer will accept [writes] (#217).
      */
     internal fun checkBatch(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
-        stageBatch(file, writes)
+        stageBatchWithChecksum(file, writes, applyChecksums = false)
     }
 
     /** The BIN image [writes] produce on [file], once every check on it has passed. Reads [file]; writes nothing. */
-    private fun stageBatch(file: File, writes: List<Pair<TableDefinition, Map3d>>): ByteArray {
+    private fun stageBatchWithChecksum(
+        file: File,
+        writes: List<Pair<TableDefinition, Map3d>>,
+        applyChecksums: Boolean,
+    ): Pair<ByteArray, ChecksumWriteStatus> {
         require(writes.isNotEmpty()) { "At least one table is required for a BIN write" }
         require(file.exists() && file.isFile) { "BIN file does not exist: ${file.path}" }
 
@@ -179,11 +205,40 @@ object BinWriter {
             appliedRegions += region
         }
 
+        // Automatically recalculate Bosch ME7 checksums (CRC32 + Main ROM + Multipoint) whenever
+        // a write actually changed bytes in a supported ME7 binary. Running before round-trip
+        // validation also proves checksum updates never collide with any calibration table written.
+        val checksumStatus: ChecksumWriteStatus
+        val finalStaged: ByteArray
+        if (applyChecksums && !staged.contentEquals(original)) {
+            when (val outcome = Me7Checksum.autoFixIfSupported(staged)) {
+                is Me7Checksum.AutoFixOutcome.Updated -> {
+                    finalStaged = outcome.result.bytes
+                    checksumStatus = ChecksumWriteStatus.Updated(
+                        totalBlocks = outcome.result.after.totalBlocks,
+                        fixedBlocks = outcome.result.fixedBlocks,
+                        bytesModified = outcome.result.bytesModified,
+                    )
+                }
+                is Me7Checksum.AutoFixOutcome.SkippedUnsupported -> {
+                    finalStaged = staged
+                    checksumStatus = ChecksumWriteStatus.SkippedUnsupported(outcome.reason)
+                }
+                Me7Checksum.AutoFixOutcome.NotApplicable -> {
+                    finalStaged = staged
+                    checksumStatus = ChecksumWriteStatus.NotApplicable
+                }
+            }
+        } else {
+            finalStaged = staged
+            checksumStatus = ChecksumWriteStatus.NotApplicable
+        }
+
         // Decode every table from the combined staged image and compare engineering
         // values, not merely dimensions. This validates equations, addresses,
         // endianness, strides and multi-table interactions together.
         val parsedMaps = BinParser.parseToList(
-            ByteArrayInputStream(staged),
+            ByteArrayInputStream(finalStaged),
             writes.map { it.first }
         )
         require(parsedMaps.size == writes.size) {
@@ -193,7 +248,7 @@ object BinWriter {
             val parsed = parsedMaps[index].second
             validateDecodedMap(tableDefinition, requestedMap, parsed)
         }
-        return staged
+        return finalStaged to checksumStatus
     }
 
     /**

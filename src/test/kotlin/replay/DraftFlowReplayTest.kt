@@ -327,7 +327,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
 
         val after = draft.readBytes()
         val zBytes = irl.zAt until irl.zAt + 2 * irl.rows * irl.cols
-        val changed = ReplayOracles.changedOffsets(before, after)
+        val changed = SweepOracles.nonChecksumChangedOffsets(before, after)
         assertTrue(changed.isNotEmpty(), "(b) the ${irl.label} write changed the draft")
         assertTrue(changed.all { it in zBytes }, "(b) only ${irl.label}'s words change, not ${changed.filter { it !in zBytes }.take(5)}")
         assertContentEquals(case.firstBytes, readBinBytes(draft, case.offset, 2), "the KFMIOP write survives the second write")
@@ -487,7 +487,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
 
             val written = draft.readBytes()
             assertEquals(expected, List(ClosedOpenLoopW8.ROWS) { word(written, it) }, "(b) the 256 MLHFM words of the draft")
-            val outside = ReplayOracles.changedOffsets(fixtureBytes, written)
+            val outside = SweepOracles.nonChecksumChangedOffsets(fixtureBytes, written)
                 .filter { it !in ClosedOpenLoopW8.MLHFM until ClosedOpenLoopW8.MLHFM + 2 * ClosedOpenLoopW8.ROWS }
             assertTrue(outside.isEmpty(), "the write changed ${outside.size} bytes outside MLHFM")
             assertContentEquals(fixtureBytes, r0.readBytes(), "(e) R0 is the picked file's bytes")
@@ -521,7 +521,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
             val open = ClosedOpenLoopW8.OPEN_WRITE
             val expectedOpen = List(ClosedOpenLoopW8.ROWS) { row -> open.words.getOrNull(row - open.firstRow) ?: word(afterClosed, row) }
             assertEquals(expectedOpen, List(ClosedOpenLoopW8.ROWS) { word(afterOpen, it) }, "(b) the 256 MLHFM words after the Open Loop write")
-            val outsideOpen = ReplayOracles.changedOffsets(afterClosed, afterOpen)
+            val outsideOpen = SweepOracles.nonChecksumChangedOffsets(afterClosed, afterOpen)
                 .filter { it !in ClosedOpenLoopW8.MLHFM until ClosedOpenLoopW8.MLHFM + 2 * ClosedOpenLoopW8.ROWS }
             assertTrue(outsideOpen.isEmpty(), "the Open Loop write changed ${outsideOpen.size} bytes outside MLHFM")
             assertContentEquals(fixtureBytes, r0.readBytes(), "(e) R0 after the Open Loop write")

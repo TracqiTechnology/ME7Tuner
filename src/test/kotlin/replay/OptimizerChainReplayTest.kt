@@ -297,7 +297,7 @@ class OptimizerChainReplayTest {
                         OptimizerKfmiopWrites.region(OptimizerW9.ME7_KFMIOP),
                         OptimizerKfmiopWrites.region(OptimizerKfmiopWrites.ME7_KFMIRL)
                     ) else OptimizerKfmiopWrites.torqueRegions()
-                    val outside = ReplayOracles.changedOffsets(stock, written)
+                    val outside = SweepOracles.nonChecksumChangedOffsets(stock, written)
                         .filter { at -> at !in pair.z until pair.z + OptimizerW9.Z_BYTES && torque.none { at in it } }
                     assertTrue(outside.isEmpty(), "the write changed ${outside.size} bytes outside KFLDIMX, KFMIOP and KFMIRL z")
                     assertTrue(ReplayOracles.changedOffsets(stock, written).isNotEmpty(), "the write changed nothing")

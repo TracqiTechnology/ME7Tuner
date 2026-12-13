@@ -596,10 +596,10 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
 
         val after = s.bytes()
         assertEquals(stored, after.u8(cell.offset), "byte at 0x${cell.offset.toString(16)}")
-        assertEquals(listOf(cell.offset), ReplayOracles.changedOffsets(before, after), "only that cell's byte changes")
+        assertEquals(listOf(cell.offset), SweepOracles.nonChecksumChangedOffsets(before, after), "only that cell's byte changes")
         assertEquals(
             if (stored == cell.stored) emptyList() else listOf(cell.offset),
-            ReplayOracles.changedOffsets(stock, after), "bytes that differ from the original BIN"
+            SweepOracles.nonChecksumChangedOffsets(stock, after), "bytes that differ from the original BIN"
         )
 
         val def = if (plan.kfzw != null) KfzwPreferences.getSelectedMap()!!.first else error("no KFZW")

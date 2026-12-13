@@ -6,6 +6,7 @@ import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
 import data.preferences.platform.EcuPlatformPreference
 import domain.math.map.Map3d
+import domain.model.me7.Me7Checksum
 import java.io.*
 import kotlin.math.abs
 import kotlin.test.*
@@ -333,15 +334,17 @@ class BinWriterEndToEndTest {
         addCoveredBytes(kfldrlBytes, kfldrlDef.yAxis)
         addCoveredBytes(kfldrlBytes, kfldrlDef.zAxis)
 
-        // Every byte NOT in KFLDRL's range should be identical
+        // Every byte NOT in KFLDRL's range (or ME7 checksum slots) should be identical
+        val csRanges = Me7Checksum.checksumByteRanges(writtenBytes)
+        assertTrue(Me7Checksum.verify(writtenBytes).allValid, "ME7 checksums must remain valid after writing KFLDRL")
         var diffs = 0
         for (i in originalBytes.indices) {
-            if (i !in kfldrlBytes && originalBytes[i] != writtenBytes[i]) {
+            if (i !in kfldrlBytes && csRanges.none { i in it } && originalBytes[i] != writtenBytes[i]) {
                 diffs++
             }
         }
         assertEquals(0, diffs,
-            "All bytes outside KFLDRL's address range should be unchanged")
+            "All bytes outside KFLDRL's address range and ME7 checksum slots should be unchanged")
 
         // KFLDRL z-axis bytes SHOULD have changed (we wrote different values)
         var kfldrlChanges = 0
@@ -372,15 +375,17 @@ class BinWriterEndToEndTest {
             addCoveredBytes(coveredRanges, def.zAxis)
         }
 
-        // Every byte NOT in a table range should be identical
+        // Every byte NOT in a table range (or ME7 checksum slots) should be identical
+        val csRanges = Me7Checksum.checksumByteRanges(writtenBytes)
+        assertTrue(Me7Checksum.verify(writtenBytes).allValid, "ME7 checksums must remain valid after writing KFZW")
         var uncoveredDiffs = 0
         for (i in originalBytes.indices) {
-            if (i !in coveredRanges && originalBytes[i] != writtenBytes[i]) {
+            if (i !in coveredRanges && csRanges.none { i in it } && originalBytes[i] != writtenBytes[i]) {
                 uncoveredDiffs++
             }
         }
         assertEquals(0, uncoveredDiffs,
-            "Bytes outside all table address ranges should be unchanged")
+            "Bytes outside all table address ranges and ME7 checksum slots should be unchanged")
         tmpBin.delete()
     }
 

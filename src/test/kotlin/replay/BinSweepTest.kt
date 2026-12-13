@@ -137,7 +137,7 @@ class BinSweepTest {
         }
 
         val owned = SweepOracles.ownedRanges(def)
-        val spilled = ReplayOracles.changedOffsets(original, after).filter { o -> owned.none { o in it } }
+        val spilled = SweepOracles.nonChecksumChangedOffsets(original, after).filter { o -> owned.none { o in it } }
         if (spilled.isNotEmpty()) {
             t.failures += "'${def.tableName}': edit changed ${spilled.size} bytes outside the map: ${hexDiff(spilled, original, after)}"
         }

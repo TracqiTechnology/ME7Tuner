@@ -290,7 +290,7 @@ class ClosedOpenLoopW8ReplayTest {
             write.words.getOrNull(row - write.firstRow) ?: word(before, row)
         }
         assertEquals(expected, List(ClosedOpenLoopW8.ROWS) { word(after, it) }, "$what: the 256 words at 0x7554")
-        val outside = ReplayOracles.changedOffsets(before, after).filter { it !in region }
+        val outside = SweepOracles.nonChecksumChangedOffsets(before, after).filter { it !in region }
         assertTrue(outside.isEmpty(), "$what changed ${outside.size} bytes outside MLHFM, first at 0x${outside.firstOrNull()?.toString(16)}")
     }
 

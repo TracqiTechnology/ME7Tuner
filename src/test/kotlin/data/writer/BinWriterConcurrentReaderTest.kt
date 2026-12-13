@@ -4,6 +4,7 @@ import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
 import domain.math.map.Map3d
+import domain.model.me7.Me7Checksum
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -83,10 +84,12 @@ class BinWriterConcurrentReaderTest {
         val after = bin.readBytes()
         assertEquals(0xAA.toByte(), after[CELL_ADDRESS], "low byte of raw 4266 at 0x14BEE")
         assertEquals(0x10.toByte(), after[CELL_ADDRESS + 1], "high byte of raw 4266 at 0x14BEF")
-        val changed = before.indices.filter { before[it] != after[it] }
+        val csRanges = Me7Checksum.checksumByteRanges(after)
+        assertTrue(Me7Checksum.verify(after).allValid, "ME7 checksums must remain valid after write")
+        val changed = before.indices.filter { before[it] != after[it] && csRanges.none { r -> it in r } }
         assertTrue(
             changed.all { it == CELL_ADDRESS || it == CELL_ADDRESS + 1 },
-            "only cell (0,0) may change, changed offsets: ${changed.take(8)}"
+            "only cell (0,0) (and ME7 checksum slots) may change, changed offsets: ${changed.take(8)}"
         )
         assertEquals(emptyList(), stagedLeftovers(), "no staged image may be left behind")
     }

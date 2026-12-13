@@ -192,7 +192,7 @@ class OptimizerKfldimxAxisReplayTest {
                     "KFLDIMX (${cell.row},${cell.col})"
                 )
             }
-            val outside = ReplayOracles.changedOffsets(before, after)
+            val outside = SweepOracles.nonChecksumChangedOffsets(before, after)
                 .filter { it !in pair.z until pair.z + OptimizerW9.Z_BYTES }
             assertTrue(outside.isEmpty(), "bytes changed outside KFLDIMX z, first at ${outside.take(5)}")
         }
@@ -207,7 +207,7 @@ class OptimizerKfldimxAxisReplayTest {
                 "KFLDIMX (${cell.row},${cell.col}) at ${pair.rpm[cell.row]} rpm"
             )
         }
-        val outside = ReplayOracles.changedOffsets(before, after)
+        val outside = SweepOracles.nonChecksumChangedOffsets(before, after)
             .filter { it !in pair.z until pair.z + OptimizerW9.Z_BYTES }
         assertTrue(outside.isEmpty(), "bytes changed outside KFLDIMX z, first at ${outside.take(5)}")
     }

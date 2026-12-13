@@ -111,7 +111,7 @@ class BinSwitchReplayTest : ReplayTestBase() {
                 assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
                 val written = files.second.readBytes()
                 assertEquals(0xF2, written[OFFSET].toInt() and 0xFF, "byte at 0x11C7A")
-                assertEquals(listOf(OFFSET), ReplayOracles.changedOffsets(asChosen, written), "only that cell's byte")
+                assertEquals(listOf(OFFSET), SweepOracles.nonChecksumChangedOffsets(asChosen, written), "only that cell's byte")
                 assertContentEquals(original, files.first.readBytes(), "the first file")
                 second.awaitShownMatchesDisk(listOf(assertNotNull(KfzwPreferences.getSelectedMap()).first))
                 waitForIdle()

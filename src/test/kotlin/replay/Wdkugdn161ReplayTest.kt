@@ -382,7 +382,7 @@ class Wdkugdn161ReplayTest {
     }
 
     private fun assertChangedOnly(before: ByteArray, after: ByteArray) {
-        val outside = ReplayOracles.changedOffsets(before, after).filter { it !in WDKUGDN_Z until WDKUGDN_Z + 24 }
+        val outside = SweepOracles.nonChecksumChangedOffsets(before, after).filter { it !in WDKUGDN_Z until WDKUGDN_Z + 24 }
         assertTrue(outside.isEmpty(), "the write changed ${outside.size} bytes outside WDKUGDN, first at 0x${outside.firstOrNull()?.toString(16)}")
     }
 
