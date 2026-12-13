@@ -134,6 +134,71 @@ class Me7ChecksumTest {
         assertFalse(rsaReport.supported, "RSA block must be refused fail-closed")
         assertTrue(rsaReport.unsupportedReason!!.contains("RSA", ignoreCase = true))
         assertThrows(IllegalArgumentException::class.java) { Me7Checksum.fix(rsaSim) }
+        val autoOutcome = Me7Checksum.autoFixIfSupported(rsaSim)
+        assertTrue(autoOutcome is Me7Checksum.AutoFixOutcome.SkippedUnsupported, "RSA ME7 image must report SkippedUnsupported, got $autoOutcome")
+
+        // Synthetic 512 KB ME7 image with valid multipoint table + RSA signature at 0x7F800..0x7F87F
+        val rsa512 = ByteArray(524_288) { 0xFF.toByte() }
+        val mpBase = 0x1FC00
+        for (blk in 0 until 32) {
+            val s = 0x0080_0000L + blk * 0x4000L
+            val e = s + 0x3FFFL
+            val off = mpBase + blk * 16
+            for (k in 0..3) {
+                rsa512[off + k] = ((s ushr (k * 8)) and 0xFFL).toByte()
+                rsa512[off + 4 + k] = ((e ushr (k * 8)) and 0xFFL).toByte()
+            }
+        }
+        for (i in 0x7F800 until 0x7F880) rsa512[i] = ((i * 53) and 0x7F).toByte()
+        val rsa512Report = Me7Checksum.verify(rsa512)
+        assertFalse(rsa512Report.supported, "512 KB RSA block at 0x7F800 must be refused fail-closed")
+        assertTrue(rsa512Report.unsupportedReason!!.contains("0x7F800", ignoreCase = true))
+        assertThrows(IllegalArgumentException::class.java) { Me7Checksum.fix(rsa512) }
+
+        // Secondary Bosch (sum, ~sum) checksum in 0x1FFE0..0x1FFEF footer tail must be refused fail-closed
+        val secCs = stockBin.readBytes()
+        val v = 0x12345678L
+        val inv = v xor 0xFFFF_FFFFL
+        for (k in 0..3) {
+            secCs[0x1FFE0 + k] = ((v ushr (k * 8)) and 0xFFL).toByte()
+            secCs[0x1FFE4 + k] = ((inv ushr (k * 8)) and 0xFFL).toByte()
+        }
+        val secReport = Me7Checksum.verify(secCs)
+        assertFalse(secReport.supported, "Unmanaged secondary checksum pair in 0x1FFE0..0x1FFFD must fail closed")
+        assertTrue(secReport.unsupportedReason!!.contains("Secondary checksum", ignoreCase = true))
+        assertThrows(IllegalArgumentException::class.java) { Me7Checksum.fix(secCs) }
+
+        // Overlapping / non-monotonic multipoint table entry must be refused fail-closed
+        val badMp = stockBin.readBytes()
+        val mpOff = Me7Checksum.verify(stockBin.readBytes()).multipointTableOffset!!
+        // Overwrite entry #2's start address to overlap entry #1 (0x0080_2000 < 0x0080_3FFF)
+        val overlapStart = 0x0080_2000L
+        for (k in 0..3) {
+            badMp[mpOff + 16 + k] = ((overlapStart ushr (k * 8)) and 0xFFL).toByte()
+        }
+        val badMpReport = Me7Checksum.verify(badMp)
+        assertFalse(badMpReport.supported, "Overlapping multipoint entry must fail closed")
+        assertTrue(badMpReport.unsupportedReason!!.contains("overlapping", ignoreCase = true))
+        assertThrows(IllegalArgumentException::class.java) { Me7Checksum.fix(badMp) }
+
+        // Extra unmatched Bosch CRC32 compare call in the CRC routine window must be refused fail-closed
+        val extraCrc = stockBin.readBytes()
+        // Inject a 4th `E6 F4 <lo> E6 F5 <hi> DA 00 D8 7E` compare call right after the 3rd compare site (0x7ADC0)
+        // pointing to a valid flash address (0x0081_0000) with no matching setup state.
+        val injectAt = 0x7ADF0
+        val callStub = byteArrayOf(
+            0xE6.toByte(), 0xF4.toByte(), 0x00, 0x00,
+            0xE6.toByte(), 0xF5.toByte(), 0x81.toByte(), 0x00,
+            0xDA.toByte(), 0x00, 0xD8.toByte(), 0x7E
+        )
+        System.arraycopy(callStub, 0, extraCrc, injectAt, callStub.size)
+        val extraCrcReport = Me7Checksum.verify(extraCrc)
+        assertFalse(extraCrcReport.supported, "Unmatched extra CRC32 compare call must fail closed")
+        assertTrue(
+            extraCrcReport.unsupportedReason!!.contains("CRC32 compare calls", ignoreCase = true),
+            "Expected CRC32 compare call completeness refusal, got: ${extraCrcReport.unsupportedReason}"
+        )
+        assertThrows(IllegalArgumentException::class.java) { Me7Checksum.fix(extraCrc) }
     }
 
     @Test

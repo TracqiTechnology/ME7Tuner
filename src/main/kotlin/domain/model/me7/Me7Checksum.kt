@@ -353,6 +353,7 @@ object Me7Checksum {
 
         val mpDescriptors = mutableListOf<Triple<Int, Int, Int>>()
         var off = mpStart
+        var prevEnd = -1
         while (off + 16 <= 0x20000) {
             val s = readU32Le(buf, off)
             val e = readU32Le(buf, off + 4)
@@ -360,24 +361,29 @@ object Me7Checksum {
             if (s >= FLASH_BASE && e >= s && e < FLASH_BASE + sz) {
                 val startOff = (s - FLASH_BASE).toInt()
                 val endOff = (e - FLASH_BASE).toInt()
-                if (((endOff - startOff + 1) and 1) != 0) {
-                    return unsupported("Multipoint entry at 0x${off.toString(16)} has odd byte length")
+                if ((startOff and 1) != 0 || (endOff and 1) == 0 || ((endOff - startOff + 1) and 1) != 0) {
+                    return unsupported("Multipoint entry at 0x${off.toString(16)} has invalid alignment or odd length", mpOff = mpStart)
+                }
+                if (startOff <= prevEnd) {
+                    return unsupported("Multipoint table at 0x${mpStart.toString(16)} has overlapping or non-monotonic entry at 0x${off.toString(16)}", mpOff = mpStart)
                 }
                 mpDescriptors += Triple(off, startOff, endOff)
+                prevEnd = endOff
                 off += 16
             } else {
                 break
             }
         }
-        if (mpDescriptors.isEmpty() || mpDescriptors.last().third != sz - 1) {
+        val mpEndOff = off
+        if (mpDescriptors.isEmpty() || mpDescriptors.first().second != 0 || mpDescriptors.last().third != sz - 1) {
             return unsupported(
-                "Multipoint table at 0x${mpStart.toString(16)} does not cover end of flash (found ${mpDescriptors.size} entries)"
+                "Multipoint table at 0x${mpStart.toString(16)} does not span 0x00000..0x${(sz - 1).toString(16)} (found ${mpDescriptors.size} entries)",
+                mpOff = mpStart
             )
         }
 
-        // Fail-closed RSA detection: on ME7.1.1 / ME7.5 RSA-signed binaries, a 128-byte RSA-1024
-        // signature/key block is stored right above the multipoint table (typically 0x1F800..0x1FBAF)
-        // or an explicit RSA-1024 public exponent 0x00010001 appears alongside a non-0xFF 128-byte block.
+        // Fail-closed RSA detection (1 MB & 512 KB ME7.5 / ME7.1.1):
+        // Check standard Bosch 128-byte RSA-1024 signature zones at 0x1F800 (1 MB) and 0x7F800 (512 KB).
         val rsaZoneEnd = (mpStart - 32).coerceAtMost(0x1FBB0)
         if (rsaZoneEnd >= 0x1F880) {
             val rsaBlockNonFf = (0x1F800 until 0x1F880).count { (buf[it].toInt() and 0xFF) != 0xFF }
@@ -387,6 +393,30 @@ object Me7Checksum {
                     mpOff = mpStart
                 )
             }
+        }
+        if (sz == SIZE_512K) {
+            val rsa512NonFf = (0x7F800 until 0x7F880).count { (buf[it].toInt() and 0xFF) != 0xFF }
+            if (rsa512NonFf >= 96) {
+                return unsupported(
+                    "RSA signature block detected at 0x7F800 (512 KB ME7.5 RSA signing is not yet supported — use ME7Sum for RSA-signed binaries)",
+                    mpOff = mpStart
+                )
+            }
+        }
+
+        // Fail-closed check for an unmanaged secondary Bosch (sum, ~sum) checksum in the 0x1FFE0..0x1FFFD
+        // footer tail after the multipoint table (present on some non-551M ME7.1/ME7.5 variants).
+        var tail = maxOf(mpEndOff, 0x1FFE0)
+        while (tail + 8 <= 0x1FFFE) {
+            val v = readU32Le(buf, tail)
+            val comp = readU32Le(buf, tail + 4)
+            if (v != 0xFFFF_FFFFL && v != 0L && ((v xor comp) and 0xFFFF_FFFFL) == 0xFFFF_FFFFL) {
+                return unsupported(
+                    "Secondary checksum slot detected at 0x${tail.toString(16)} outside multipoint table (unsupported ME7 variant — use ME7Sum)",
+                    mpOff = mpStart
+                )
+            }
+            tail += 2
         }
 
         // 2. Discover IEEE 802.3 CRC32 lookup table + preceding Main ROM range table
@@ -411,14 +441,38 @@ object Me7Checksum {
             )
         }
 
-        // 3. Discover Bosch calibration CRC32 blocks via C167 state-machine pairing
-        val crcDescriptors = discoverCrc32Blocks(buf)
+        // 3. Discover Bosch calibration CRC32 blocks via C167 state-machine pairing + completeness check
+        val crcDiscovery = discoverCrc32Blocks(buf)
+        if (crcDiscovery.incompleteReason != null) {
+            return unsupported(
+                crcDiscovery.incompleteReason,
+                crcOff = crcTableOffset.takeIf { it >= 0 },
+                mpOff = mpStart
+            )
+        }
+        val crcDescriptors = crcDiscovery.blocks
         if (crcTableOffset >= 0 && crcDescriptors.isEmpty()) {
             return unsupported(
                 "IEEE CRC32 table found at 0x${crcTableOffset.toString(16)}, but calibration CRC32 check blocks could not be located — refusing partial checksum fix",
                 crcOff = crcTableOffset,
                 mpOff = mpStart
             )
+        }
+
+        // 4. Verify no discovered checksum byte slots overlap each other
+        val slotRanges = mutableListOf<IntRange>()
+        crcDescriptors.forEach { (cOff, _, _) -> slotRanges += cOff until (cOff + 4) }
+        slotRanges += mainChecksumOffset until (mainChecksumOffset + 8)
+        mpDescriptors.forEach { (tOff, _, _) -> slotRanges += (tOff + 8) until (tOff + 16) }
+        val sortedSlots = slotRanges.sortedBy { it.first }
+        for (i in 1 until sortedSlots.size) {
+            if (sortedSlots[i].first <= sortedSlots[i - 1].last) {
+                return unsupported(
+                    "Discovered checksum slots overlap at 0x${sortedSlots[i].first.toString(16)}",
+                    crcOff = crcTableOffset.takeIf { it >= 0 },
+                    mpOff = mpStart
+                )
+            }
         }
 
         return DiscoveredLayout(
@@ -434,12 +488,20 @@ object Me7Checksum {
         )
     }
 
+    private data class CrcDiscoveryResult(
+        val blocks: List<Triple<Int, Int, Int>>,
+        val incompleteReason: String? = null,
+    )
+
     /**
      * Discovers Bosch ME7.1 calibration CRC32 blocks directly from C167 machine code:
      * - Setup block: `E6 F8 <sLo> E6 F9 <sHi>` ... `E6 F4 <eLo> E6 F5 <eHi>` ... `E7 F8 <stateVal> F7 F8 <stateVar>`
-     * - Check block: `F3 F8 <stateVar> 47 F8 <stateVal>` ... `E6 F4 <cLo> E6 F5 <cHi> DA`
+     * - Check block: `F3 F8 <stateVar> 47 F8 <stateVal>` ... `E6 F4 <cLo> E6 F5 <cHi> DA <seg> <lo> <hi>`
+     *
+     * Also cross-checks that EVERY `E6 F4 <cLo> E6 F5 <cHi> DA <helper>` call in the discovered
+     * CRC routine window matched a setup range, failing closed if any compare block went unmatched.
      */
-    private fun discoverCrc32Blocks(buf: ByteArray): List<Triple<Int, Int, Int>> {
+    private fun discoverCrc32Blocks(buf: ByteArray): CrcDiscoveryResult {
         val sz = buf.size
         data class Setup(val startOff: Int, val endOff: Int, val codePos: Int)
         val setups = LinkedHashMap<Pair<Int, Int>, Setup>()
@@ -473,6 +535,8 @@ object Me7Checksum {
         }
 
         val blocks = mutableListOf<Triple<Int, Int, Int>>()
+        val compareCallSites = mutableListOf<Int>()
+        val helperTargets = mutableSetOf<Int>()
         for ((key, setup) in setups.entries.sortedBy { it.value.startOff }) {
             val (stVar, stVal) = key
             val pat = byteArrayOf(
@@ -484,7 +548,7 @@ object Me7Checksum {
             val cmpIdx = indexOf(buf, pat, setup.codePos, (setup.codePos + 1024).coerceAtMost(sz - 64))
             if (cmpIdx >= 0) {
                 var p = cmpIdx + pat.size
-                val hi = (cmpIdx + 96).coerceAtMost(sz - 10)
+                val hi = (cmpIdx + 96).coerceAtMost(sz - 12)
                 while (p < hi) {
                     val ci = indexOfBytes(buf, 0xE6, 0xF4, p, hi)
                     if (ci < 0) break
@@ -492,6 +556,9 @@ object Me7Checksum {
                         val cAddr = (readU16Le(buf, ci + 6).toLong() shl 16) or readU16Le(buf, ci + 2).toLong()
                         if (cAddr in FLASH_BASE until (FLASH_BASE + sz - 4)) {
                             blocks += Triple((cAddr - FLASH_BASE).toInt(), setup.startOff, setup.endOff)
+                            compareCallSites += ci
+                            val helper = (u8(buf, ci + 9) shl 16) or readU16Le(buf, ci + 10)
+                            helperTargets += helper
                             break
                         }
                     }
@@ -499,7 +566,35 @@ object Me7Checksum {
                 }
             }
         }
-        return blocks
+
+        // Completeness cross-check: count every flash-pointer `E6 F4 .. E6 F5 .. DA <helper>` call
+        // in the CRC routine window. If more compare calls exist than matched blocks, refuse partial fix.
+        if (blocks.isNotEmpty() && helperTargets.isNotEmpty()) {
+            val winStart = (setups.values.minOf { it.codePos } - 64).coerceAtLeast(0x20000)
+            val winEnd = (compareCallSites.max() + 256).coerceAtMost(sz - 12)
+            var totalCompareCalls = 0
+            var p = winStart
+            while (p < winEnd) {
+                val ci = indexOfBytes(buf, 0xE6, 0xF4, p, winEnd)
+                if (ci < 0) break
+                if (u8(buf, ci + 4) == 0xE6 && u8(buf, ci + 5) == 0xF5 && u8(buf, ci + 8) == 0xDA) {
+                    val h = (u8(buf, ci + 9) shl 16) or readU16Le(buf, ci + 10)
+                    val cAddr = (readU16Le(buf, ci + 6).toLong() shl 16) or readU16Le(buf, ci + 2).toLong()
+                    if (h in helperTargets && cAddr in FLASH_BASE until (FLASH_BASE + sz - 4)) {
+                        totalCompareCalls++
+                    }
+                }
+                p = ci + 2
+            }
+            if (totalCompareCalls != blocks.size) {
+                return CrcDiscoveryResult(
+                    blocks = emptyList(),
+                    incompleteReason = "Found $totalCompareCalls Bosch CRC32 compare calls in routine window but only matched ${blocks.size} range setups — refusing partial checksum fix"
+                )
+            }
+        }
+
+        return CrcDiscoveryResult(blocks)
     }
 
     private fun evaluate(buf: ByteArray, layout: DiscoveredLayout): Me7ChecksumReport {

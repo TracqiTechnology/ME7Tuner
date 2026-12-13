@@ -3,6 +3,8 @@ package ui.components
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -14,6 +16,7 @@ import data.project.draft.DraftCar
 import data.project.draft.Drafts
 import data.project.draft.ParentLogs
 import data.project.draft.WriteTarget
+import domain.model.me7.Me7Checksum
 import support.FakeDraftProjects
 import support.GlobalTestStateSnapshot
 import support.onAllNodesWithTagExists
@@ -153,5 +156,97 @@ class DraftBannerTest {
         onNodeWithTag("draft-bar-reason").assertExists()
         assertFalse(onAllNodesWithTagExists("draft-create"))
         assertFalse(onAllNodesWithTagExists("draft-continue"))
+    }
+
+    @Test
+    fun `non-ME7 draft hides ME7 checksum pill and finish dialog warning`() = runComposeUiTest {
+        Drafts.create(car); Drafts.open(car)
+        setContent { DraftBanner() }
+        awaitTag("draft-banner")
+        assertFalse(onAllNodesWithTagExists("draft-checksum-status"))
+        assertFalse(onAllNodesWithTagExists("draft-checksum-fix"))
+        onNodeWithText("Finish R1").performClick()
+        awaitTag("draft-finish-name")
+        assertFalse(onAllNodesWithTagExists("finish-checksum-status"))
+    }
+
+    @Test
+    fun `ME7 draft shows valid checksum status, detects corruption, and fixes via banner and finish dialog`() = runComposeUiTest {
+        val stockMe7 = File("example/me7/bin/8D0907551M-0002.bin")
+        assertTrue(stockMe7.isFile, "Missing ME7 stock fixture")
+        val me7Car = projects.addCar("me7-s4", stockMe7)
+        Drafts.create(me7Car); Drafts.open(me7Car)
+        val draftBin = (Drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
+
+        setContent { DraftBanner() }
+        awaitTag("draft-banner")
+        awaitTag("draft-checksum-status")
+        onNodeWithTag("draft-checksum-status").assertTextEquals("CS 68/68 OK")
+        assertFalse(onAllNodesWithTagExists("draft-checksum-fix"))
+
+        // Finish dialog confirms 68/68 valid
+        onNodeWithText("Finish R1").performClick()
+        awaitTag("finish-checksum-status")
+        onNodeWithTag("finish-checksum-status").assertTextContains("ME7 checksums valid (68/68", substring = true)
+        assertFalse(onAllNodesWithTagExists("finish-checksum-fix"))
+        onNodeWithText("Cancel").performClick()
+        awaitTag("finish-checksum-status", present = false)
+
+        // Corrupt a calibration byte externally & trigger recomposition by creating a fresh banner session
+        val mutated = draftBin.readBytes().also { it[0x14500] = (it[0x14500].toInt() xor 0x33).toByte() }
+        draftBin.writeBytes(mutated)
+        assertFalse(Me7Checksum.verifyFile(draftBin).allValid)
+        // Re-open the draft via a second draft-car session to observe fresh bad state in the banner
+        val badCar = projects.addCar("me7-bad", draftBin)
+        Drafts.create(badCar); Drafts.open(badCar)
+        val badDraftBin = (Drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
+        waitUntil(timeoutMillis = 5_000) { onAllNodesWithTagExists("draft-checksum-fix") }
+        onNodeWithTag("draft-checksum-status").assertTextEquals("CS 2 bad")
+
+        // Fix via FinishDraftDialog button, then Cancel and verify banner updates to CS 68/68 OK!
+        onNodeWithText("Finish R1").performClick()
+        awaitTag("finish-checksum-fix")
+        onNodeWithTag("finish-checksum-status").assertTextContains("ME7 checksums invalid (2/68", substring = true)
+        onNodeWithTag("finish-checksum-fix").performClick()
+        awaitTag("finish-checksum-fix", present = false)
+        onNodeWithTag("finish-checksum-status").assertTextContains("ME7 checksums valid (68/68", substring = true)
+        assertTrue(Me7Checksum.verifyFile(badDraftBin).allValid)
+        onNodeWithText("Cancel").performClick()
+        awaitTag("finish-checksum-status", present = false)
+        onNodeWithTag("draft-checksum-status").assertTextEquals("CS 68/68 OK")
+        assertFalse(onAllNodesWithTagExists("draft-checksum-fix"))
+
+        // Also test direct 1-click Fix CS button in the banner itself
+        val badBin2 = File(root, "me7-bad2.bin").also { it.writeBytes(mutated) }
+        val badCar2 = projects.addCar("me7-bad2", badBin2)
+        Drafts.create(badCar2); Drafts.open(badCar2)
+        val badDraftBin2 = (Drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
+        awaitTag("draft-checksum-fix")
+        onNodeWithTag("draft-checksum-fix").performClick()
+        awaitTag("draft-checksum-fix", present = false)
+        onNodeWithTag("draft-checksum-status").assertTextEquals("CS 68/68 OK")
+        assertTrue(Me7Checksum.verifyFile(badDraftBin2).allValid)
+    }
+
+    @Test
+    fun `RSA-signed ME7 draft shows manual checksum warning in banner and finish dialog without Fix button`() = runComposeUiTest {
+        val stockMe7 = File("example/me7/bin/8D0907551M-0002.bin")
+        val rsaBytes = stockMe7.readBytes().also { b ->
+            for (i in 0x1F800 until 0x1F880) b[i] = ((i * 37) and 0x7F).toByte()
+        }
+        val rsaFile = File(root, "rsa-me7.bin").also { it.writeBytes(rsaBytes) }
+        val rsaCar = projects.addCar("me7-rsa", rsaFile)
+        Drafts.create(rsaCar); Drafts.open(rsaCar)
+
+        setContent { DraftBanner() }
+        awaitTag("draft-checksum-status")
+        onNodeWithTag("draft-checksum-status").assertTextEquals("CS manual")
+        assertFalse(onAllNodesWithTagExists("draft-checksum-fix"))
+
+        onNodeWithText("Finish R1").performClick()
+        awaitTag("finish-checksum-status")
+        onNodeWithTag("finish-checksum-status").assertTextContains("ME7 checksums NOT auto-updated", substring = true)
+        onNodeWithTag("finish-checksum-status").assertTextContains("RSA", substring = true)
+        assertFalse(onAllNodesWithTagExists("finish-checksum-fix"))
     }
 }

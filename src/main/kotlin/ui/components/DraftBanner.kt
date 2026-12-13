@@ -7,12 +7,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -22,6 +28,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import data.model.EcuPlatform
 import data.preferences.a2l.A2lFilePreferences
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kp.KpFilePreferences
@@ -34,6 +41,8 @@ import data.project.draft.DraftCar
 import data.project.draft.DraftRefused
 import data.project.draft.DraftState
 import data.project.draft.Drafts
+import data.writer.BinWriter
+import domain.model.me7.Me7Checksum
 import ui.screens.draft.FinishDraftDialog
 import ui.screens.projects.PickDefinitionDialog
 import ui.screens.projects.definitionsFromFile
@@ -97,9 +106,12 @@ fun DraftBanner(onViewRevision: ((Int) -> Unit)? = null, modifier: Modifier = Mo
     val onPickDef: (() -> Unit)? = if (projectCar != null) ({ showDefPicker = true }) else null
 
     if (open != null && isOpenFile) {
+        val isMe7 = projectCar?.family == EcuPlatform.ME7 ||
+            (projectCar == null && open.binFile.isFile && open.binFile.length().let { it == 524_288L || it == 1_048_576L })
         OpenDraftBar(
             car = currentCar,
             draft = open,
+            isMe7 = isMe7,
             definitionLabel = activeDefName,
             onPickDefinition = onPickDef,
             onViewRevision = onViewRevision,
@@ -159,16 +171,24 @@ private fun activeDefinitionLabel(car: Car?, xdf: File, kp: File, a2l: File): St
 private fun sameBin(a: File, draft: Draft): Boolean =
     runCatching { a.canonicalFile == draft.binFile.canonicalFile }.getOrDefault(false)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OpenDraftBar(
     car: DraftCar,
     draft: Draft,
+    isMe7: Boolean,
     definitionLabel: String?,
     onPickDefinition: (() -> Unit)?,
     onViewRevision: ((Int) -> Unit)?,
     modifier: Modifier,
 ) {
     var showFinish by remember { mutableStateOf(false) }
+    var checksumTick by remember { mutableIntStateOf(0) }
+    val commitCount by BinWriter.commitCount.collectAsState()
+    val checksumReport = remember(draft.binFile, isMe7, commitCount, checksumTick) {
+        if (!isMe7 || !draft.binFile.isFile) null
+        else runCatching { Me7Checksum.verifyFile(draft.binFile) }.getOrNull()
+    }
     val parentLogs = remember(car, draft.parent) { Drafts.parentLogs.logsOf(car, draft.parent) }
     val summary = buildString {
         append("R${draft.number} DRAFT · From R${draft.parent}")
@@ -213,6 +233,51 @@ private fun OpenDraftBar(
                     )
                 }
             }
+            if (checksumReport != null) {
+                val csLabel = when {
+                    checksumReport.allValid -> "CS ${checksumReport.totalBlocks}/${checksumReport.totalBlocks} OK"
+                    checksumReport.supported -> "CS ${checksumReport.invalidBlocks} bad"
+                    else -> "CS manual"
+                }
+                val csColor = when {
+                    checksumReport.allValid -> TqTheme.colors.ok
+                    checksumReport.supported -> TqTheme.colors.amber
+                    else -> TqTheme.colors.bad
+                }
+                val csTooltip = when {
+                    checksumReport.allValid ->
+                        "ME7 checksums valid (${checksumReport.crcBlocks.size} CRC32, Main ROM, ${checksumReport.multipointBlocks.size} Multipoint)."
+                    checksumReport.supported ->
+                        "ME7 checksums need update (${checksumReport.invalidBlocks}/${checksumReport.totalBlocks} blocks invalid). Click Fix CS or write a map to recalculate."
+                    else ->
+                        "ME7 checksums NOT auto-updated: ${checksumReport.unsupportedReason ?: "unsupported ROM layout"}. Run ME7Sum before flashing."
+                }
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                    tooltip = { PlainTooltip { Text(csTooltip) } },
+                    state = rememberTooltipState(),
+                    modifier = Modifier.testTag("draft-checksum-status"),
+                ) {
+                    Text(
+                        text = csLabel,
+                        style = TqTheme.typography.monoNumbers,
+                        color = csColor,
+                        maxLines = 1,
+                    )
+                }
+                if (checksumReport.supported && !checksumReport.allValid) {
+                    TextButton(
+                        onClick = {
+                            runCatching { Me7Checksum.fixFile(draft.binFile) }
+                            checksumTick++
+                        },
+                        modifier = Modifier.height(BAR_ACTION_HEIGHT).testTag("draft-checksum-fix"),
+                        contentPadding = BAR_ACTION_PADDING
+                    ) {
+                        Text("Fix CS")
+                    }
+                }
+            }
             if (onViewRevision != null) {
                 TextButton(
                     onClick = { onViewRevision(draft.parent) },
@@ -225,7 +290,12 @@ private fun OpenDraftBar(
             DraftPrimaryAction("Finish R${draft.number}", "draft-finish") { showFinish = true }
         }
     }
-    if (showFinish) FinishDraftDialog(car, onFinished = { showFinish = false }, onDismiss = { showFinish = false })
+    if (showFinish) FinishDraftDialog(
+        car = car,
+        onFinished = { showFinish = false },
+        onDismiss = { showFinish = false },
+        onChecksumFixed = { checksumTick++ },
+    )
 }
 
 @Composable
