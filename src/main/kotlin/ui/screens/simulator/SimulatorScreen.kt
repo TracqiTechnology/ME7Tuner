@@ -705,35 +705,6 @@ fun SimulatorScreen() {
             )
         }
 
-        // ── Highlights / Warnings ────────────────────────────────────────
-        val plantWarnings = cmp.plant.summary.warnings
-        val plantNotes = cmp.plant.summary.notes
-        if (cmp.highlights.isNotEmpty() || plantWarnings.isNotEmpty() || plantNotes.isNotEmpty()) {
-            Surface(
-                color = c.plate,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth().border(1.dp, c.border, RoundedCornerShape(10.dp)).testTag("sim-highlights")
-            ) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Kicker("SIMULATION SUMMARY")
-                    for (warn in plantWarnings) {
-                        Text("⚠ $warn", style = ProjectType.body(), color = tq.amber)
-                    }
-                    for (note in plantNotes) {
-                        Text("• $note", style = ProjectType.body(), color = Color(0xFF64B5F6))
-                    }
-                    for (line in cmp.highlights) {
-                        val warnColor = when {
-                            line.contains("warning", ignoreCase = true) || line.contains("cap detected", ignoreCase = true) -> c.bad
-                            line.contains("improved", ignoreCase = true) -> tq.lime
-                            else -> c.text
-                        }
-                        Text("• $line", style = ProjectType.body(), color = warnColor)
-                    }
-                }
-            }
-        }
-
         // ── 4 Analysis Tabs ──────────────────────────────────────────────
         val tabs = listOf("Boost & Load", "Fueling & Trims", "Virtual Dyno", "Timing & Knock Risk")
         PrimaryTabRow(
