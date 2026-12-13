@@ -11,7 +11,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -163,33 +165,38 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             click("rail-sub-Plotter")
             waitForTag("plotter-chart-container", timeoutMs = 20_000)
 
-            // Cruise section MUST be ignored; exactly 3 pulls (short G2 + good G3 + good G4) detected
-            awaitText("WOT Pulls (3)", timeoutMs = 15_000)
-            assertShows("G2")
-            assertShows("G3")
-            assertShows("G4")
+            // Cruise section MUST be ignored; exactly 3 pulls (short G2 + good G3 + good G4) detected in R0
+            awaitText("1 log · 3 pulls", timeoutMs = 15_000)
+            assertShows("2nd")
+            assertShows("3rd")
+            assertShows("4th")
 
-            // Gear filter G3 keeps only the 3rd-gear pull
+            // Gear filter 3rd keeps only the 3rd-gear pull
             click("plotter-gear-filter-3")
-            awaitText("WOT Pulls (1)", timeoutMs = 10_000)
+            awaitText("1 log · 1 pull", timeoutMs = 10_000)
+            awaitText("2 other pulls hidden by the filters", timeoutMs = 10_000)
 
-            // Gear filter G4 keeps only the 4th-gear pull
+            // Gear filter 4th keeps only the 4th-gear pull
             click("plotter-gear-filter-4")
-            awaitText("WOT Pulls (1)", timeoutMs = 10_000)
+            awaitText("1 log · 1 pull", timeoutMs = 10_000)
 
             // Clear gear filter -> back to all 3 pulls
             click("plotter-gear-filter-all")
-            awaitText("WOT Pulls (3)", timeoutMs = 10_000)
+            awaitText("1 log · 3 pulls", timeoutMs = 10_000)
 
-            // Good-only filter drops the short G2 pull, keeping G3 + G4
+            // Good-only filter drops the short 2nd-gear pull, keeping 3rd + 4th
             click("plotter-good-only")
-            awaitText("WOT Pulls (2)", timeoutMs = 10_000)
+            awaitText("1 log · 2 pulls", timeoutMs = 10_000)
+            awaitText("1 other pull hidden by the filters", timeoutMs = 10_000)
 
-            // Select both good pulls to verify multi-pull overlay comparison & positive delta
-            click("plotter-pulls-good")
-            awaitText("Pull Overlay (2)", timeoutMs = 10_000)
+            // Select both good pulls to verify multi-pull overlay comparison & baseline/delta table
+            click("plotter-pulls-clear")
+            click("plotter-pull-R0/multi_gear_cruise_and_pulls.csv#P2")
+            click("plotter-pull-R0/multi_gear_cruise_and_pulls.csv#P3")
+            waitForTag("plotter-comparison-table", timeoutMs = 10_000)
+            awaitText("PULL (2)", timeoutMs = 10_000)
             awaitText("Baseline", timeoutMs = 10_000)
-            assertShows("WHP")
+            assertShows("whp")
         }
     }
 
@@ -219,8 +226,9 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             val baseWhp = parsePowerKpiValue()
             assertTrue(baseWhp in 388.0..415.0, "Baseline analytical 400 WHP pull should read ~400 WHP, got $baseWhp")
 
-            // Open Dyno Setup tab
-            click("plotter-sidebar-DYNO_SETUP")
+            // Open right-side Dyno Setup slide-over drawer
+            click("plotter-setup-toggle")
+            waitForTag("plotter-setup-drawer", timeoutMs = 10_000)
 
             // 1. Increase Curb Weight (3594 -> 4300 lb) -> required acceleration force & WHP MUST jump up
             onNodeWithTag("plotter-curb-weight").performScrollTo().performTextReplacement("4300")
@@ -241,7 +249,9 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             val bigTireWhp = parsePowerKpiValue()
             assertTrue(bigTireWhp > highDragWhp + 40.0, "Larger tire diameter must raise WHP (> ${highDragWhp + 40}), got $bigTireWhp")
 
-            // 4. Taller Final Drive (4.111 -> 3.500) + taller G3 (1.231 -> 1.100) -> overall ratio updates & WHP jumps
+            // 4. Expand Gear ratios editor, set Taller Final Drive (4.111 -> 3.500) + taller G3 (1.231 -> 1.100)
+            onNodeWithTag("plotter-gears-edit").performScrollTo().performClick()
+            waitForIdle()
             onNodeWithTag("plotter-final-drive").performScrollTo().performTextReplacement("3.500")
             onNodeWithTag("plotter-gear-ratio-3").performScrollTo().performTextReplacement("1.100")
             waitForIdle()
@@ -249,12 +259,15 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             val tallGearWhp = parsePowerKpiValue()
             assertTrue(tallGearWhp > bigTireWhp + 100.0, "Taller final drive & G3 ratio must raise WHP, got $tallGearWhp")
 
-            // 5. Imperial <-> Metric switch converts WHP/lb-ft -> WkW/Nm cleanly
-            click("plotter-units-toggle")
-            awaitText("WkW", timeoutMs = 10_000)
-            assertShows("Nm")
-            click("plotter-units-toggle")
-            awaitText("WHP", timeoutMs = 10_000)
+            // 5. Imperial <-> Metric switch inside Readout converts whp/lb-ft -> wkw/nm cleanly
+            onNodeWithTag("plotter-units-metric").performScrollTo().performClick()
+            waitForIdle()
+            awaitText("wkw", timeoutMs = 10_000)
+            assertShows("nm")
+            onNodeWithTag("plotter-units-imperial").performScrollTo().performClick()
+            waitForIdle()
+            awaitText("whp", timeoutMs = 10_000)
+            click("plotter-setup-done")
         }
     }
 
@@ -281,20 +294,23 @@ class LogPlotterReplayTest : ProjectReplayTest() {
                 "Expected ~2.68s 60–90 mph ET in bar, got: $barText"
             )
 
-            // Add custom 50–100 mph range
-            click("plotter-sidebar-ETS_AND_CHANNELS")
-            onNodeWithTag("plotter-et-start").performTextReplacement("50")
-            onNodeWithTag("plotter-et-end").performTextReplacement("100")
-            click("plotter-et-add")
-            onNodeWithTag("plotter-et-chip-speed_mph_50_100").assertIsDisplayed()
+            // Open Dyno Setup drawer -> Times -> add custom 50–100 mph range
+            click("plotter-setup-toggle")
+            waitForTag("plotter-setup-drawer", timeoutMs = 10_000)
+            onNodeWithTag("plotter-et-add-toggle").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithTag("plotter-et-start").performScrollTo().performTextReplacement("50")
+            onNodeWithTag("plotter-et-end").performScrollTo().performTextReplacement("100")
+            onNodeWithTag("plotter-et-add").performScrollTo().performClick()
+            onNodeWithTag("plotter-et-chip-speed_mph_50_100").performScrollTo().assertIsDisplayed()
             awaitText("50–100 mph", timeoutMs = 10_000)
 
             // Switch unit pill to km/h and add custom 80–160 km/h range (exact 80 / 18 = 4.44s)
-            click("plotter-et-kind-SPEED_KMH")
-            onNodeWithTag("plotter-et-start").performTextReplacement("80")
-            onNodeWithTag("plotter-et-end").performTextReplacement("160")
-            click("plotter-et-add")
-            onNodeWithTag("plotter-et-chip-speed_kmh_80_160").assertIsDisplayed()
+            onNodeWithTag("plotter-et-kind-SPEED_KMH").performScrollTo().performClick()
+            onNodeWithTag("plotter-et-start").performScrollTo().performTextReplacement("80")
+            onNodeWithTag("plotter-et-end").performScrollTo().performTextReplacement("160")
+            onNodeWithTag("plotter-et-add").performScrollTo().performClick()
+            onNodeWithTag("plotter-et-chip-speed_kmh_80_160").performScrollTo().assertIsDisplayed()
             awaitText("80–160 km/h", timeoutMs = 10_000)
             val barWithKmh = tagContent("plotter-et-results-bar")
             assertTrue(
@@ -303,10 +319,11 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             )
 
             // Remove the custom 80–160 km/h range and verify chip disappears
-            click("plotter-et-remove-speed_kmh_80_160")
+            onNodeWithTag("plotter-et-remove-speed_kmh_80_160").performScrollTo().performClick()
             waitUntil(timeoutMillis = 10_000) {
                 onAllNodesWithTag("plotter-et-chip-speed_kmh_80_160").fetchSemanticsNodes().isEmpty()
             }
+            click("plotter-setup-done")
         }
     }
 
@@ -342,53 +359,56 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             click("rail-sub-Plotter")
             waitForTag("plotter-chart-container", timeoutMs = 20_000)
 
-            // Isolate log A (altitude baro present) by unchecking log B
-            click("plotter-log-row-R0/b_missing_baro.csv")
+            // Select ONLY pull A (altitude baro present) directly from the Pulls panel
+            click("plotter-pulls-clear")
+            click("plotter-pull-R0/a_altitude_with_baro.csv#P1")
             waitForTag("plotter-kpi-power", timeoutMs = 15_000)
 
             val uncBaroWhp = parsePowerKpiValue()
             assertTrue(uncBaroWhp in 388.0..415.0, "Uncorrected altitude pull should be ~400 WHP, got $uncBaroWhp")
 
-            // 1-click toolbar SAE J1349 toggle -> MUST correct log A up to ~488 WHP (CF ~1.22x at 835 mbar / 32C)
-            click("plotter-toolbar-sae-toggle")
+            // Open Dyno Setup drawer -> select SAE correction -> MUST lift log A to ~488 WHP (CF ~1.22x at 835 mbar / 32C)
+            click("plotter-setup-toggle")
+            waitForTag("plotter-setup-drawer", timeoutMs = 10_000)
+            click("plotter-corr-SAE_J1349")
             awaitText("SAE J1349", timeoutMs = 10_000)
-            awaitText("835 mbar", timeoutMs = 10_000)
+            awaitText("Wheel · SAE · Imperial", timeoutMs = 10_000)
             val saeBaroWhp = parsePowerKpiValue()
             assertTrue(saeBaroWhp > uncBaroWhp + 70.0, "SAE J1349 at 835 mbar/32C must lift WHP (> ${uncBaroWhp + 70}), got $saeBaroWhp")
 
             // Wheel -> Crank conversion (20% drivetrain loss -> BHP = WHP / 0.80)
-            click("plotter-toolbar-crank-toggle")
-            awaitText("Crank (20% loss)", timeoutMs = 10_000)
+            click("plotter-basis-crank")
+            awaitText("Crank · SAE · Imperial", timeoutMs = 10_000)
             val crank20 = parsePowerKpiValue()
             assertTrue(abs(crank20 - saeBaroWhp / 0.80) < 3.0, "20% loss Crank BHP should be ${saeBaroWhp / 0.80}, got $crank20")
 
-            // Change drivetrain loss from 20% -> 15% in Dyno Setup -> BHP drops to WHP / 0.85
-            click("plotter-sidebar-DYNO_SETUP")
+            // Change drivetrain loss from 20% -> 15% -> BHP drops to WHP / 0.85
             onNodeWithTag("plotter-drivetrain-loss").performScrollTo().performTextReplacement("15")
             waitForIdle()
-            awaitText("Crank (15% loss)", timeoutMs = 10_000)
             val crank15 = parsePowerKpiValue()
             assertTrue(abs(crank15 - saeBaroWhp / 0.85) < 3.0, "15% loss Crank BHP should be ${saeBaroWhp / 0.85}, got $crank15")
 
-            // Turn Crank back off -> back to Wheel WHP, and switch to log B (missing baro) while SAE J1349 is STILL ON!
-            click("plotter-toolbar-crank-toggle")
-            click("plotter-sidebar-LOGS_AND_PULLS")
-            click("plotter-log-row-R0/b_missing_baro.csv")
-            click("plotter-log-row-R0/a_altitude_with_baro.csv")
+            // Turn Crank back off -> close drawer -> select pull B (missing baro) while SAE J1349 is STILL ON!
+            click("plotter-basis-wheel")
+            click("plotter-setup-done")
+            click("plotter-pulls-clear")
+            click("plotter-pull-R0/b_missing_baro.csv#P1")
             waitForTag("plotter-kpi-power", timeoutMs = 15_000)
 
             // With requireLoggedDataForSae = ON (default), SAE MUST be skipped on missing_baro.csv!
-            awaitText("SAE J1349 skipped (No baro/ambient in log)", timeoutMs = 10_000)
+            awaitText("SAE J1349 skipped", timeoutMs = 10_000)
             val skippedWhp = parsePowerKpiValue()
             assertTrue(skippedWhp in 388.0..415.0, "Missing-baro pull must stay uncorrected (~400 WHP), got $skippedWhp")
 
-            // Disable logged-baro gating and enter manual fallback baro 850 mbar -> SAE now applies manually!
-            click("plotter-sidebar-DYNO_SETUP")
+            // Open Dyno Setup -> disable logged-baro gating and enter manual fallback baro 850 mbar -> SAE applies manually!
+            click("plotter-setup-toggle")
+            waitForTag("plotter-setup-drawer", timeoutMs = 10_000)
             onNodeWithTag("plotter-sae-require-logged").performScrollTo().performClick()
             onNodeWithTag("plotter-fallback-baro").performScrollTo().performTextReplacement("850")
             waitForIdle()
             val manualSaeWhp = parsePowerKpiValue()
             assertTrue(manualSaeWhp > skippedWhp + 55.0, "Manual SAE fallback at 850 mbar must lift WHP, got $manualSaeWhp")
+            click("plotter-setup-done")
         }
     }
 
@@ -418,55 +438,56 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             assertTrue(traceCount >= 2, "Expected at least WHP + WTQ traces on Dyno preset, got $traceCount")
 
             val shotDir = File("build/reports/ui-verification-screenshots").apply { mkdirs() }
-            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_1440x900_dark.png"))
+            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_pulls_1440x900_dark.png"))
 
-            // 1-click toolbar toggles: Wheel <-> Crank HP and Uncorrected -> SAE J1349 -> STD -> Uncorrected
-            click("plotter-toolbar-crank-toggle")
-            assertShows("BHP")
-            click("plotter-toolbar-sae-toggle")
-            assertShows("SAE J1349")
-            click("plotter-toolbar-sae-toggle")
-            assertShows("STD J607")
-            click("plotter-toolbar-sae-toggle")
-            click("plotter-toolbar-crank-toggle")
+            // Verify collapsible left data panel collapses to 44dp strip and expands back cleanly
+            click("plotter-panel-toggle")
+            waitForTag("plotter-data-panel-collapsed", timeoutMs = 5_000)
+            click("plotter-panel-toggle")
+            waitForTag("plotter-data-panel", timeoutMs = 5_000)
 
-            // Select all good pulls to verify multi-pull overlay comparison
-            click("plotter-pulls-good")
-            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_overlay_1440x900_dark.png"))
-
-            // Switch through Boost & Spool, Fueling & AFR, Ignition & Knock presets
+            // Switch through Boost, Fueling, Ignition, and back to Dyno view tabs
             click("plotter-preset-BOOST_SPOOL")
             click("plotter-preset-FUELING_AFR")
             click("plotter-preset-IGNITION_KNOCK")
             click("plotter-preset-DYNO")
 
-            // Open Dyno Setup sidebar tab, edit Final Drive & G3 ratio, capture screenshot
-            click("plotter-sidebar-DYNO_SETUP")
+            // Open right-side 380dp Dyno Setup slide-over drawer & capture screenshot!
+            click("plotter-setup-toggle")
+            waitForTag("plotter-setup-drawer", timeoutMs = 10_000)
+            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_setup_1440x900_dark.png"))
+
+            // Toggle Crank + SAE/STD inside Dyno Setup drawer, edit Final Drive & G3, add 50–100 mph ET
+            click("plotter-basis-crank")
+            assertShows("bhp")
+            click("plotter-corr-SAE_J1349")
+            assertShows("SAE")
+            click("plotter-corr-UNCORRECTED")
+            click("plotter-basis-wheel")
+
+            onNodeWithTag("plotter-gears-edit").performScrollTo().performClick()
+            waitForIdle()
             onNodeWithTag("plotter-final-drive").performScrollTo().performTextReplacement("3.889")
             onNodeWithTag("plotter-gear-ratio-3").performScrollTo().performTextReplacement("1.300")
             waitForIdle()
-            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_dyno_setup_1440x900_dark.png"))
-            onNodeWithTag("plotter-crank-toggle").performScrollTo().performClick()
-            waitForIdle()
 
-            // Open ETs & Channels tab, add a custom 50–100 mph ET range, and filter channels
-            click("plotter-sidebar-ETS_AND_CHANNELS")
-            onNodeWithTag("plotter-et-start").performTextReplacement("50")
-            onNodeWithTag("plotter-et-end").performTextReplacement("100")
-            click("plotter-et-add")
-            onNodeWithTag("plotter-et-chip-speed_mph_50_100").assertIsDisplayed()
-            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_ets_channels_1440x900_dark.png"))
-            onNodeWithTag("plotter-channel-search").performScrollTo().performTextReplacement("nmot")
+            onNodeWithTag("plotter-et-add-toggle").performScrollTo().performClick()
             waitForIdle()
+            onNodeWithTag("plotter-et-start").performScrollTo().performTextReplacement("50")
+            onNodeWithTag("plotter-et-end").performScrollTo().performTextReplacement("100")
+            onNodeWithTag("plotter-et-add").performScrollTo().performClick()
+            onNodeWithTag("plotter-et-chip-speed_mph_50_100").performScrollTo().assertIsDisplayed()
+            click("plotter-setup-done")
 
-            // Switch back to Dyno preset and export CSV + PNG
-            click("plotter-preset-DYNO")
+            // Export Summary CSV and Chart PNG via EXPORT menu
+            click("plotter-export-menu")
             click("plotter-export-csv")
             waitUntil(timeoutMillis = 15_000) { csvOut.isFile && csvOut.length() > 20 }
             val csvText = csvOut.readText()
             assertTrue(csvText.contains("Peak_WHP"), "Exported CSV should contain Peak_WHP header: $csvText")
             assertTrue(csvText.contains("ET_50_100_mph_s"), "Exported CSV should include custom 50–100 mph ET column: $csvText")
 
+            click("plotter-export-menu")
             click("plotter-export-png")
             waitUntil(timeoutMillis = 20_000) { pngOut.isFile && pngOut.length() > 1000 }
             val pngHeader = pngOut.readBytes().take(4)
@@ -511,64 +532,73 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             click("rail-sub-Plotter")
             waitForTag("log-plotter-screen", timeoutMs = 15_000)
 
-            // Switch to Aggregate Sets mode
+            // Switch to Aggregate Sets mode via left-panel segmented pill
             click("plotter-mode-AGGREGATE_SETS")
             waitForTag("plotter-cohort-card-0", timeoutMs = 10_000)
 
-            // Rename Set A -> 2.7T Engine and attach dir27t
+            // Rename Set 0 -> 2.7T Engine and attach dir27t via Edit sources
+            click("plotter-cohort-0-rename")
             onNodeWithTag("plotter-cohort-name-0").performTextReplacement("2.7T Engine")
-            click("plotter-cohort-0-add-folder")
+            click("plotter-cohort-0-rename")
+            click("plotter-cohort-0-edit-sources")
+            onNodeWithTag("plotter-cohort-0-add-folder").performScrollTo().performClick()
+            click("plotter-cohort-0-edit-sources")
 
-            // Rename Set B -> 2.8T Engine and attach dir28t
+            // Rename Set 1 -> 2.8T Engine and attach dir28t via Edit sources
+            onNodeWithTag("plotter-cohort-1-rename").performScrollTo().performClick()
             onNodeWithTag("plotter-cohort-name-1").performScrollTo().performTextReplacement("2.8T Engine")
+            onNodeWithTag("plotter-cohort-1-rename").performScrollTo().performClick()
+            onNodeWithTag("plotter-cohort-1-edit-sources").performScrollTo().performClick()
             onNodeWithTag("plotter-cohort-1-add-folder").performScrollTo().performClick()
+            onNodeWithTag("plotter-cohort-1-edit-sources").performScrollTo().performClick()
             waitForIdle()
 
             // Wait for asynchronous cohort loading & aggregation table to render both sets
             waitForTag("plotter-aggregate-table", timeoutMs = 20_000)
             awaitText("2.7T Engine", timeoutMs = 15_000)
             awaitText("2.8T Engine", timeoutMs = 15_000)
-            awaitText("5 logs · 5 pulls", timeoutMs = 15_000)
-            assertShows("p < 0.001 (sig.)")
+            awaitText("5 logs · 5 pulls used", timeoutMs = 15_000)
+            assertShows("p < 0.001 · significant")
             assertShows("faster")
+            assertShows("Locked while comparing sets")
 
-            // Verify chart rendered mean HP/TQ traces for both cohorts
+            // Verify chart rendered mean traces across panes for both cohorts
             val meanTraceCount = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
-            assertTrue(meanTraceCount >= 4, "Expected at least 4 mean HP/TQ traces for 2 cohorts, got $meanTraceCount")
+            assertTrue(meanTraceCount >= 4, "Expected at least 4 mean traces across panes for 2 cohorts, got $meanTraceCount")
 
-            // Capture screenshot of Aggregate Sets comparison (Uncorrected)
+            // Capture screenshot of Aggregate Sets comparison
             val shotDir = File("build/reports/ui-verification-screenshots").apply { mkdirs() }
-            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_aggregate_1440x900_dark.png"))
+            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_sets_1440x900_dark.png"))
 
-            // Toggle Raw Pulls ON -> trace count jumps to include individual member pull overlays
-            onNodeWithTag("plotter-show-individual-pulls").performScrollTo().performClick()
+            // Toggle Every pull behind it ON -> trace count jumps to include individual member pull overlays
+            click("plotter-show-individual-pulls")
             waitForIdle()
             val withRawTraceCount = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
-            assertTrue(withRawTraceCount > meanTraceCount, "Raw Pulls overlay should add individual traces ($withRawTraceCount vs $meanTraceCount)")
-            onNodeWithTag("plotter-show-individual-pulls").performClick()
+            assertTrue(withRawTraceCount > meanTraceCount, "Raw pulls overlay should add individual traces ($withRawTraceCount vs $meanTraceCount)")
+            click("plotter-show-individual-pulls")
             waitForIdle()
 
-            // Toggle SAE J1349 live on the toolbar and verify logged-baro SAE coverage updates immediately
-            click("plotter-toolbar-sae-toggle")
-            awaitText("SAE J1349", timeoutMs = 10_000)
-            awaitText("5/5", timeoutMs = 10_000)
-            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_aggregate_sae_1440x900_dark.png"))
+            // Toggle SAE J1349 & Crank via Dyno Setup drawer and verify logged-baro SAE coverage updates immediately
+            click("plotter-setup-toggle")
+            waitForTag("plotter-setup-drawer", timeoutMs = 10_000)
+            click("plotter-corr-SAE_J1349")
+            awaitText("SAE data 5/5", timeoutMs = 10_000)
+            click("plotter-basis-crank")
+            awaitText("Crank · SAE · Imperial", timeoutMs = 10_000)
+            click("plotter-setup-done")
 
-            // Toggle Wheel -> Crank HP live on the toolbar
-            click("plotter-toolbar-crank-toggle")
-            awaitText("Crank", timeoutMs = 10_000)
-
-            // Switch presets in Aggregate mode
+            // Switch view tabs in Aggregate mode
             click("plotter-preset-BOOST_SPOOL")
             click("plotter-preset-FUELING_AFR")
             click("plotter-preset-IGNITION_KNOCK")
             click("plotter-preset-DYNO")
 
-            // Add a 3rd cohort via Add Set and verify card renders
+            // Add a 3rd cohort via + Add set and verify card renders
             onNodeWithTag("plotter-add-cohort").performScrollTo().performClick()
             waitForTag("plotter-cohort-card-2", timeoutMs = 10_000)
 
-            // Export Aggregate Comparison CSV and validate contents
+            // Export Aggregate Comparison CSV via EXPORT menu and validate contents
+            click("plotter-export-menu")
             click("plotter-export-csv")
             waitUntil(timeoutMillis = 15_000) { aggCsvOut.isFile && aggCsvOut.length() > 40 }
             val csvText = aggCsvOut.readText()
@@ -594,47 +624,65 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             mountApp(nav, FakeFileChooser())
 
             click("rail-sub-Plotter")
-            waitForTag("plotter-axes-bar", timeoutMs = 20_000)
             waitForTag("plotter-chart-container", timeoutMs = 20_000)
+            waitForTag("plotter-pane-header-2", timeoutMs = 15_000)
 
+            val shotDir = File("build/reports/ui-verification-screenshots").apply { mkdirs() }
             val initialTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
 
-            // 1. Open Pane 1 Left Y categorized checkbox spinner dropdown, filter by Ignition & Knock, search "dwkrz", check dwkrz_1 & dwkrz_2
-            click("plotter-axis-spinner-p0-L")
+            // 1. Open Pane 3 Right axis two-column channel picker, select Ignition & knock, expand dwkrz_1–6 cylinder family!
+            click("plotter-axis-spinner-p2-R")
             waitForTag("plotter-picker-popup", timeoutMs = 10_000)
             click("plotter-picker-cat-IGNITION_KNOCK")
-            onNodeWithTag("plotter-picker-search").performTextReplacement("dwkrz")
-            waitForIdle()
-            click("plotter-picker-item-dwkrz_1")
-            click("plotter-picker-item-dwkrz_2")
+            waitForTag("plotter-picker-fam-expand-dwkrz", timeoutMs = 10_000)
+            click("plotter-picker-fam-expand-dwkrz")
+            waitForTag("plotter-picker-item-dwkrz_1", timeoutMs = 10_000)
+
+            // Capture screenshot of open two-column Channel Picker with expanded cylinder family & sparklines!
+            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_picker_1440x900_dark.png"))
+
+            // Filter inside picker to rkrn_w_1–6 cylinder family, toggle all 6 on, and close -> edited indicator + Reset appear
+            onNodeWithTag("plotter-picker-search").performTextReplacement("rkrn")
+            waitForTag("plotter-picker-fam-rkrn_w", timeoutMs = 10_000)
+            click("plotter-picker-fam-rkrn_w")
             click("plotter-picker-done")
             waitUntil(timeoutMillis = 10_000) {
                 onAllNodesWithTag("plotter-picker-popup").fetchSemanticsNodes().isEmpty()
             }
+            waitForTag("plotter-reset-view", timeoutMs = 10_000)
 
-            val afterSpinnerTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
+            val afterPickerTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
             assertTrue(
-                afterSpinnerTraces >= initialTraces + 2,
-                "Checking dwkrz_1 & dwkrz_2 via spinner must add traces ($afterSpinnerTraces vs $initialTraces)"
+                afterPickerTraces >= initialTraces + 6,
+                "Checking rkrn_w family (6 cyls) via two-column picker must add 6 traces ($afterPickerTraces vs $initialTraces)"
             )
 
-            // 2. Add a 3rd synchronized pane via "+ Pane" and check mshfm_w via inline string-search autosuggest!
-            click("plotter-add-pane")
-            waitForTag("plotter-pane-controls-2", timeoutMs = 10_000)
-            // Cycle quick-search target to P3 L (starts at P1 L -> P1 R -> P2 L -> P2 R -> P3 L = 4 clicks)
-            repeat(4) { click("plotter-quick-target") }
-            onNodeWithTag("plotter-quick-search").performTextReplacement("mshfm")
+            // 2. Command-bar search autosuggest + live `Add to` Auto-by-unit matrix!
+            onNodeWithTag("plotter-quick-search").performTextReplacement("ms")
             waitForTag("plotter-autosuggest-popup", timeoutMs = 10_000)
+            waitForTag("plotter-target-auto", timeoutMs = 5_000)
+            waitForTag("plotter-target-p0-R", timeoutMs = 5_000)
+
+            // Capture screenshot of open Command-bar Search autosuggest + Add-to unit matrix!
+            ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_search_1440x900_dark.png"))
+
             click("plotter-autosuggest-item-mshfm_w")
             waitForIdle()
+            click("plotter-autosuggest-hide")
 
             val afterAutosuggestTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
             assertTrue(
-                afterAutosuggestTraces > afterSpinnerTraces,
-                "Checking mshfm_w via inline autosuggest must plot it on Pane 3 ($afterAutosuggestTraces vs $afterSpinnerTraces)"
+                afterAutosuggestTraces > afterPickerTraces,
+                "Checking mshfm_w via command-bar autosuggest must auto-route and plot it ($afterAutosuggestTraces vs $afterPickerTraces)"
             )
 
-            // 3. Switch X-axis via searchable X-Axis spinner to a raw logged parameter (uhfm_w MAF voltage!)
+            // Reset view restores clean 3-pane preset
+            click("plotter-reset-view")
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodesWithTag("plotter-reset-view").fetchSemanticsNodes().isEmpty()
+            }
+
+            // 3. Switch X-axis via centered Footer X-Axis spinner to a raw logged parameter (uhfm_w MAF voltage!)
             click("plotter-xaxis-spinner")
             waitForTag("plotter-xaxis-popup", timeoutMs = 10_000)
             onNodeWithTag("plotter-xaxis-search").performTextReplacement("uhfm")
@@ -644,10 +692,6 @@ class LogPlotterReplayTest : ProjectReplayTest() {
                 onAllNodesWithTag("plotter-xaxis-popup").fetchSemanticsNodes().isEmpty()
             }
             assertShows("uhfm_w")
-
-            // Capture screenshot of categorized spinner / 3-pane all-params view
-            val shotDir = File("build/reports/ui-verification-screenshots").apply { mkdirs() }
-            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_all_params_1440x900_dark.png"))
         }
     }
 
@@ -698,7 +742,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
 
     private fun SkikoComposeUiTest.parsePowerKpiValue(): Double {
         val text = tagContent("plotter-kpi-power")
-        val match = Regex("""(\d+(?:\.\d+)?)\s*(?:WHP|BHP|WkW|kW)""").find(text)
+        val match = Regex("""(\d+(?:\.\d+)?)\s*(?:whp|bhp|wkw|kw)""", RegexOption.IGNORE_CASE).find(text)
             ?: error("Could not find power value in plotter-kpi-power text: \"$text\"")
         return match.groupValues[1].toDouble()
     }

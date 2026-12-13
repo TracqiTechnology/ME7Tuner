@@ -98,10 +98,11 @@ object UniversalLogLoader {
             val arr = DoubleArray(rowCount) { r -> colLists[c][r] }
             // Keep column if at least one finite value exists
             if (arr.any { it.isFinite() }) {
+                val rawUnit = sanitizeUnit(unitsRow.getOrElse(c) { "" })
                 rawChannels += LogChannel(
                     id = chId,
                     name = baseName,
-                    unit = unitsRow.getOrElse(c) { "" },
+                    unit = rawUnit,
                     alias = aliasesRow.getOrElse(c) { "" },
                     isDerived = false,
                     values = arr,
@@ -120,8 +121,25 @@ object UniversalLogLoader {
         val canonicalMap = detectCanonicalSignals(rawChannels)
         val knockIds = detectKnockChannels(rawChannels)
 
+        // Fill in missing/abbreviated engineering units on canonical percentage/degree channels
+        // (e.g. ME7Logger .ecu files commonly omit '%' on ldtvm/rl_w and write 'DK'/'PED')
+        val pctCanonicalIds = setOfNotNull(
+            canonicalMap[CanonicalSignal.WGDC_PCT],
+            canonicalMap[CanonicalSignal.ACT_LOAD_PCT],
+            canonicalMap[CanonicalSignal.REQ_LOAD_PCT],
+            canonicalMap[CanonicalSignal.THROTTLE_PCT],
+            canonicalMap[CanonicalSignal.PEDAL_PCT],
+            canonicalMap[CanonicalSignal.ETHANOL_PCT],
+        )
+        val normalizedRawChannels = rawChannels.map { ch ->
+            if (ch.id in pctCanonicalIds && ch.unit.isBlank()) ch.copy(unit = "%")
+            else if (ch.unit.equals("DK", ignoreCase = true)) ch.copy(unit = "% DK")
+            else if (ch.unit.equals("PED", ignoreCase = true)) ch.copy(unit = "% PED")
+            else ch
+        }
+
         // Append derived channels
-        val derived = buildDerivedChannels(rawChannels, canonicalMap, knockIds, timeSec, hack5120)
+        val derived = buildDerivedChannels(normalizedRawChannels, canonicalMap, knockIds, timeSec, hack5120)
 
         return LogTable(
             id = id,
@@ -130,10 +148,16 @@ object UniversalLogLoader {
             sourceFile = file,
             kind = kind,
             timeSec = timeSec,
-            channels = rawChannels + derived,
+            channels = normalizedRawChannels + derived,
             canonicalMap = canonicalMap,
             knockChannelIds = knockIds,
         )
+    }
+
+    private fun sanitizeUnit(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return trimmed.replace('\uFFFD', '°')
     }
 
     private fun resolveTimeSeconds(timeChannel: LogChannel?, rowCount: Int): DoubleArray {

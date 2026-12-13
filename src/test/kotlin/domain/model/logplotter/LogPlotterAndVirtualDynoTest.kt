@@ -616,6 +616,61 @@ class LogPlotterAndVirtualDynoTest {
         assertTrue(mafBins.last().mean > mafBins.first().mean, "MAF g/s should rise with RPM during WOT pull")
     }
 
+    @Test
+    fun `LogChannelCatalog detects cylinder families, groups pane legend keys, routes Auto-by-unit targets, extracts sparklines, and ranks substring hits`() {
+        val me7File = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
+        assertTrue(me7File.isFile, "Missing ME7 log fixture")
+        val me7Table = UniversalLogLoader.load(me7File, "me7", "ME7")
+        val catalog = LogChannelCatalog.buildCatalog(listOf(me7Table), PlotterUnits.IMPERIAL, includeDyno = true)
+        val byId = catalog.associateBy { it.id }
+
+        // 1. Cylinder families (>= 3 indexed siblings) detected on dwkrz_1..6 and rkrn_w_1..6
+        for (cyl in 1..6) {
+            assertEquals("dwkrz", byId["dwkrz_$cyl"]?.family, "dwkrz_$cyl must belong to family dwkrz")
+            assertEquals("rkrn_w", byId["rkrn_w_$cyl"]?.family, "rkrn_w_$cyl must belong to family rkrn_w")
+        }
+        assertEquals(null, byId["zwout"]?.family, "Non-indexed single channel zwout must not have a family")
+
+        // 2. groupPaneKeys collapses >= 3 family siblings into a single key (dwkrz_1–6) while keeping singles intact
+        val grouped = LogChannelCatalog.groupPaneKeys(
+            listOf("zwout", "dwkrz_1", "dwkrz_2", "dwkrz_3", "dwkrz_4", "dwkrz_5", "dwkrz_6"),
+            byId,
+        )
+        assertEquals(2, grouped.size, "Expected zwout + collapsed dwkrz_1–6 key, got $grouped")
+        assertEquals("zwout", grouped[0].label)
+        assertEquals("dwkrz_1–6", grouped[1].label)
+        assertEquals(6, grouped[1].channelIds.size)
+
+        // Fewer than 3 family members stay individual
+        val twoOnly = LogChannelCatalog.groupPaneKeys(listOf("dwkrz_1", "dwkrz_2"), byId)
+        assertEquals(2, twoOnly.size, "Only 2 siblings should remain uncollapsed")
+
+        // 3. autoTargetAxis matches existing unit axis first, then empty right axis, then new pane
+        val presets = LogChannelCatalog.presetPaneConfigs(PlotterPreset.DYNO, listOf(me7Table), PlotterUnits.IMPERIAL, showCrank = false)
+        assertEquals(3, presets.size, "Default Dyno view should have 3 synchronized panes")
+        val wgdcTarget = LogChannelCatalog.autoTargetAxis(byId["wdkba"]!!, presets, byId) // % matches P2 right (ldtvm %)
+        assertEquals(ChannelTargetAxis.PaneAxis(1, true), wgdcTarget, "Throttle (%) should auto-route to P2 right (% axis)")
+
+        val degTarget = LogChannelCatalog.autoTargetAxis(byId["wkrmdy_w"]!!, presets, byId) // °KW matches P3 left (zwout °KW)
+        assertEquals(ChannelTargetAxis.PaneAxis(2, false), degTarget, "wkrmdy_w (°KW) should auto-route to P3 left (°KW axis)")
+
+        val gsTarget = LogChannelCatalog.autoTargetAxis(byId["mshfm_w"]!!, presets, byId) // g/s has no matching unit; P1 right is empty!
+        assertEquals(ChannelTargetAxis.PaneAxis(0, true), gsTarget, "mshfm_w (g/s) should land on first empty right axis (P1 right)")
+
+        // 4. Ranked substring search computes exact match highlight offsets
+        val ranked = LogChannelCatalog.searchRanked(catalog, "dwkr")
+        assertTrue(ranked.isNotEmpty())
+        assertEquals(0, ranked.first().symbolMatchStart, "Prefix match 'dwkr' should start at offset 0")
+        assertEquals(4, ranked.first().matchLength)
+
+        // 5. Sparkline extraction returns normalized 0..1 bins for non-flat logged waveform
+        val spark = LogChannelCatalog.computeSparkline("pvdks_w", pull = null, table = me7Table, sampleCount = 24)
+        assertNotNull(spark)
+        assertEquals(24, spark.size)
+        assertTrue(spark.all { it in 0f..1f }, "Sparkline bins must normalize into [0, 1]")
+        assertTrue((spark.maxOrNull()!! - spark.minOrNull()!!) > 0.5f, "Boost waveform sparkline must span range")
+    }
+
     private fun writeAnalyticalPullCsv(
         dir: File,
         fileName: String,

@@ -3,6 +3,7 @@ package ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +15,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -40,6 +43,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.jetbrains.skia.EncodedImageFormat
+import ui.components.tq.Plate
+import ui.components.tq.PlateVariant
 import ui.theme.MxTTheme
 import ui.theme.TqColors
 import ui.theme.TqFonts
@@ -49,6 +54,11 @@ import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.round
 
 /** A single plotted curve inside a [PlotPaneSpec]. */
 data class PlotTrace(
@@ -58,8 +68,13 @@ data class PlotTrace(
     val color: Color,
     val points: List<Pair<Double, Double>>,
     val dashed: Boolean = false,
-    val strokeWidth: Float = 2.2f,
+    val strokeWidth: Float = 2.0f,
     val useRightAxis: Boolean = false,
+    val dashIntervals: FloatArray? = null,
+    val showPeakCallout: Boolean = false,
+    val legendKeyId: String? = null,
+    val entityColor: Color? = null,
+    val isBackgroundRaw: Boolean = false,
 )
 
 /** A shaded envelope (e.g. Mean ± 1σ across a cohort of pulls) drawn softly behind traces. */
@@ -71,20 +86,45 @@ data class PlotBand(
     val useRightAxis: Boolean = false,
 )
 
-/** One synchronized chart pane (supports optional dual left + right Y-axes, confidence bands, and knock ticks). */
+/** One impulse bar along the dedicated 20dp Knock Rail at the top of the chart plate. */
+data class KnockRailSample(
+    val x: Double,
+    val magnitudeDeg: Double,
+)
+
+/**
+ * Interactive legend key sitting directly in a pane's 30dp header:
+ * displays exact trace swatch/dash, channel or family label, live cursor readout values,
+ * click-to-open-axis-picker, and quick `×` removal.
+ */
+data class PaneKeySpec(
+    val keyId: String,
+    val label: String,
+    val unit: String,
+    val lineColor: Color,
+    val dashIntervals: FloatArray? = null,
+    val isFamily: Boolean = false,
+    val channelIds: List<String>,
+    val decimals: Int = 1,
+)
+
+/** One synchronized chart pane with dual left/right Y-axes, interactive header keys, and peak callouts. */
 data class PlotPaneSpec(
     val title: String,
     val leftAxisLabel: String,
     val rightAxisLabel: String = "",
     val traces: List<PlotTrace>,
     val bands: List<PlotBand> = emptyList(),
-    /** Optional vertical reference lines on X-axis (e.g. 5252 RPM crossing on imperial Dyno). */
     val verticalReferenceX: List<Pair<Double, String>> = emptyList(),
-    /** Optional X positions where knock retard > 0° was logged. */
     val knockMarkersX: List<Double> = emptyList(),
-    /** Optional forced Y-min for left axis (e.g. 0.0 for dyno power/torque). */
     val forceLeftMinZero: Boolean = false,
     val forceRightMinZero: Boolean = false,
+    val paneIndex: Int = 0,
+    val leftKeys: List<PaneKeySpec> = emptyList(),
+    val rightKeys: List<PaneKeySpec> = emptyList(),
+    val leftAxisTint: Color? = null,
+    val rightAxisTint: Color? = null,
+    val isAggregateSets: Boolean = false,
 )
 
 /** Exposes rendered pane/trace summary to Compose UI tests. */
@@ -92,15 +132,17 @@ val MultiPaneTraceCountKey = SemanticsPropertyKey<Int>("MultiPaneTraceCount")
 private var SemanticsPropertyReceiver.multiPaneTraceCount by MultiPaneTraceCountKey
 
 /**
- * Synchronized multi-pane interactive log plotter built for high-density ECU logs and WOT pull
- * overlays:
- * - Shared X-axis across 1–3 stacked panes
- * - Dual left/right Y-axes per pane
- * - Synchronized hover crosshair + interpolated value readout bar
- * - Click-and-drag horizontal zoom across all panes (reset via callback/double-click)
- * - Automatic min/max pixel-bucket decimation for 10,000+ sample full logs (zero dropped peaks)
+ * Unified TracQi chamfered multi-pane interactive log plotter ("channels on the panes"):
+ * - Dedicated 20dp top Knock impulse rail (single pull with knock)
+ * - 1–4 stacked synchronized panes inside ONE chamfered [Plate]
+ * - Per-pane 30dp header with live-cursor channel keys (`─── Wheel power 447.0 whp`), hover `×`,
+ *   and `+ Left axis` / `+ Right axis` triggers anchored directly to each axis
+ * - Aligned left & right nice-interval Y-ticks tinted to single-channel color
+ * - Peak ring callouts on single-pull power & torque curves
+ * - Shared synchronized hover crosshair, glowing trace dots, and sliding X-value pill on the X ruler
+ * - 36dp footer with `+ Pane`, centered `X AXIS` spinner slot, and range / `Reset zoom` readout
  */
-@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun InteractiveMultiPaneChart(
     panes: List<PlotPaneSpec>,
@@ -109,40 +151,33 @@ fun InteractiveMultiPaneChart(
     zoomRange: Pair<Double, Double>?,
     onZoomChange: (Pair<Double, Double>?) -> Unit,
     modifier: Modifier = Modifier,
+    knockRailSamples: List<KnockRailSample> = emptyList(),
+    showEmptyPanes: Boolean = false,
+    canAddPane: Boolean = false,
+    onAddPane: (() -> Unit)? = null,
+    canRemovePane: Boolean = false,
+    onRemovePane: ((Int) -> Unit)? = null,
+    onOpenAxisPicker: ((paneIndex: Int, useRightAxis: Boolean) -> Unit)? = null,
+    onRemoveAxisChannels: ((paneIndex: Int, useRightAxis: Boolean, channelIds: List<String>) -> Unit)? = null,
+    xAxisFooterControl: (@Composable () -> Unit)? = null,
+    emptyMessage: String = "Nothing plotted. Check a pull or log on the left.",
+    overlayContent: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val tq = TqTheme.colors
-    val nonEmptyPanes = remember(panes) {
-        panes.filter { pane -> pane.traces.any { it.points.isNotEmpty() } }
+    val visiblePanes = remember(panes, showEmptyPanes) {
+        if (showEmptyPanes) panes
+        else panes.filter { pane -> pane.traces.any { it.points.isNotEmpty() } }
     }
-    val totalTraces = remember(nonEmptyPanes) { nonEmptyPanes.sumOf { p -> p.traces.count { it.points.isNotEmpty() } } }
-
-    if (nonEmptyPanes.isEmpty()) {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(10.dp))
-                .background(tq.plate2)
-                .border(1.dp, tq.line, RoundedCornerShape(10.dp))
-                .testTag("plotter-empty-chart"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("No traces to plot", style = MaterialTheme.typography.titleMedium, color = tq.text2)
-                Text(
-                    "Select a log or WOT pull on the left, or switch to Full Log mode.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tq.text3,
-                )
-            }
-        }
-        return
+    val totalTraces = remember(visiblePanes) {
+        visiblePanes.sumOf { p -> p.traces.count { it.points.isNotEmpty() } }
     }
+    val hasAnyPlottedData = totalTraces > 0
 
     // Shared X bounds across all panes
-    val fullXRange = remember(nonEmptyPanes) {
+    val fullXRange = remember(visiblePanes) {
         var minX = Double.POSITIVE_INFINITY
         var maxX = Double.NEGATIVE_INFINITY
-        for (pane in nonEmptyPanes) {
+        for (pane in visiblePanes) {
             for (trace in pane.traces) {
                 for ((x, y) in trace.points) {
                     if (x.isFinite() && y.isFinite()) {
@@ -166,279 +201,668 @@ fun InteractiveMultiPaneChart(
         }
     }
 
-    var hoverX by remember { mutableStateOf<Double?>(null) }
+    // Keep live cursor anchored smoothly inside activeXRange (defaults to ~55% of pull so keys read live values immediately)
+    var cursorX by remember { mutableStateOf<Double?>(null) }
+    val effectiveCursorX = remember(cursorX, activeXRange, hasAnyPlottedData) {
+        if (!hasAnyPlottedData) null
+        else {
+            val cur = cursorX
+            if (cur != null && cur in activeXRange.first..activeXRange.second) cur
+            else activeXRange.first + (activeXRange.second - activeXRange.first) * 0.55
+        }
+    }
+
     var dragStartX by remember { mutableStateOf<Double?>(null) }
     var dragCurrentX by remember { mutableStateOf<Double?>(null) }
 
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
-    val hasAnyRightAxis = remember(nonEmptyPanes) {
-        nonEmptyPanes.any { pane -> pane.traces.any { it.useRightAxis && it.points.isNotEmpty() } }
-    }
-    val leftMarginPx = with(density) { 60.dp.toPx() }
-    val rightMarginPx = with(density) { if (hasAnyRightAxis) 60.dp.toPx() else 18.dp.toPx() }
+    val axisMarginDp = 56.dp
+    val leftMarginPx = with(density) { axisMarginDp.toPx() }
+    val rightMarginPx = with(density) { axisMarginDp.toPx() }
     val topMarginPx = with(density) { 10.dp.toPx() }
-    val bottomMarginPx = with(density) { 24.dp.toPx() }
+    val bottomMarginPx = with(density) { 8.dp.toPx() }
 
-    Column(
+    val showKnockRail = knockRailSamples.isNotEmpty() && hasAnyPlottedData
+
+    Plate(
         modifier = modifier
             .fillMaxSize()
             .semantics { multiPaneTraceCount = totalTraces }
-            .testTag("plotter-chart-container"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .testTag(if (hasAnyPlottedData || showEmptyPanes) "plotter-chart-container" else "plotter-empty-chart"),
+        variant = PlateVariant.Normal,
+        contentPadding = PaddingValues(0.dp),
     ) {
-        // Synchronized cursor readout bar (shows exact interpolated values under crosshair, or hint)
-        CursorReadoutStrip(
-            panes = nonEmptyPanes,
-            hoverX = hoverX,
-            xAxisLabel = xAxisLabel,
-            xUnit = xUnit,
-            tq = tq,
-        )
-
-        // Stacked synchronized panes
-        nonEmptyPanes.forEachIndexed { paneIdx, pane ->
-            val showBottomXLabels = paneIdx == nonEmptyPanes.lastIndex
-            val paneBottomPx = if (showBottomXLabels) bottomMarginPx else with(density) { 12.dp.toPx() }
-            val leftBounds = remember(pane, activeXRange) {
-                computeYBounds(
-                    traces = pane.traces.filter { !it.useRightAxis },
-                    bands = pane.bands.filter { !it.useRightAxis },
-                    xRange = activeXRange,
-                    forceMinZero = pane.forceLeftMinZero,
-                )
-            }
-            val rightTraces = remember(pane) { pane.traces.filter { it.useRightAxis && it.points.isNotEmpty() } }
-            val rightBands = remember(pane) { pane.bands.filter { it.useRightAxis } }
-            val rightBounds = remember(rightTraces, rightBands, activeXRange, pane.forceRightMinZero) {
-                if (rightTraces.isNotEmpty()) computeYBounds(rightTraces, rightBands, activeXRange, pane.forceRightMinZero) else null
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(if (paneIdx == 0 && nonEmptyPanes.size > 1) 1.35f else 1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(tq.plate2)
-                    .border(1.dp, tq.line, RoundedCornerShape(8.dp))
-                    .padding(top = 6.dp, bottom = 4.dp),
-            ) {
-                // Pane header: title + compact legend
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = pane.title,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = tq.text,
-                        maxLines = 1,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        pane.traces.filter { it.label.isNotBlank() }.forEach { trace ->
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = if (trace.dashed) 12.dp else 8.dp, height = if (trace.dashed) 2.5.dp else 8.dp)
-                                        .clip(if (trace.dashed) RoundedCornerShape(1.dp) else CircleShape)
-                                        .background(trace.color)
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(trace.label)
-                                        if (trace.unit.isNotBlank()) append(" (${trace.unit})")
-                                        if (trace.useRightAxis) append(" ▸R")
-                                    },
-                                    fontSize = 10.sp,
-                                    color = tq.text2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                    if (pane.knockMarkersX.isNotEmpty()) {
-                        Text(
-                            text = "▲ ${pane.knockMarkersX.size} knock pts",
-                            fontSize = 10.sp,
-                            color = tq.coral,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                // Interactive plot canvas
-                var canvasWidthPx by remember { mutableStateOf(1f) }
-                val plotWidthPx = (canvasWidthPx - leftMarginPx - rightMarginPx).coerceAtLeast(1f)
-
-                fun pxToX(px: Float): Double {
-                    val frac = ((px - leftMarginPx) / plotWidthPx).coerceIn(0f, 1f).toDouble()
-                    return activeXRange.first + frac * (activeXRange.second - activeXRange.first)
-                }
-
-                Canvas(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .testTag("plotter-pane-canvas-$paneIdx")
-                        .onPointerEvent(PointerEventType.Move) { event ->
-                            val pos = event.changes.firstOrNull()?.position ?: return@onPointerEvent
-                            val xVal = pxToX(pos.x)
-                            hoverX = xVal
-                            if (dragStartX != null) {
-                                dragCurrentX = xVal
-                            }
-                        }
-                        .onPointerEvent(PointerEventType.Exit) {
-                            hoverX = null
-                        }
-                        .onPointerEvent(PointerEventType.Press) { event ->
-                            if (event.buttons.isPrimaryPressed) {
-                                val pos = event.changes.firstOrNull()?.position ?: return@onPointerEvent
-                                val xVal = pxToX(pos.x)
-                                dragStartX = xVal
-                                dragCurrentX = xVal
-                            }
-                        }
-                        .onPointerEvent(PointerEventType.Release) {
-                            val s = dragStartX
-                            val e = dragCurrentX
-                            dragStartX = null
-                            dragCurrentX = null
-                            if (s != null && e != null) {
-                                val lo = minOf(s, e)
-                                val hi = maxOf(s, e)
-                                val minSpan = (activeXRange.second - activeXRange.first) * 0.02
-                                if (hi - lo > minSpan) {
-                                    onZoomChange(lo to hi)
-                                }
-                            }
-                        }
-                ) {
-                    canvasWidthPx = size.width
-                    drawInteractivePane(
-                        pane = pane,
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // 1. Dedicated 20dp Knock Impulse Rail (single pull with knock events)
+                if (showKnockRail) {
+                    KnockImpulseRail(
+                        samples = knockRailSamples,
                         xRange = activeXRange,
-                        leftBounds = leftBounds,
-                        rightBounds = rightBounds,
-                        leftMargin = leftMarginPx,
-                        rightMargin = rightMarginPx,
-                        topMargin = topMarginPx,
-                        bottomMargin = paneBottomPx,
-                        showXLabels = showBottomXLabels,
-                        hoverX = hoverX,
-                        dragRange = if (dragStartX != null && dragCurrentX != null) {
-                            minOf(dragStartX!!, dragCurrentX!!) to maxOf(dragStartX!!, dragCurrentX!!)
-                        } else null,
+                        axisMarginDp = axisMarginDp,
+                        tq = tq,
+                    )
+                }
+
+                // 2. Synchronized Stacked Panes (with 30dp interactive header directly over each pane!)
+                if (visiblePanes.isEmpty()) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(emptyMessage, fontSize = 13.5.sp, color = tq.text2)
+                    }
+                } else {
+                    visiblePanes.forEachIndexed { idx, pane ->
+                        val hasTopDivider = idx > 0 || showKnockRail
+                        val leftAxisSpec = remember(pane, activeXRange) {
+                            computeNiceAxis(
+                                traces = pane.traces.filter { !it.useRightAxis },
+                                bands = pane.bands.filter { !it.useRightAxis },
+                                xRange = activeXRange,
+                                forceMinZero = pane.forceLeftMinZero,
+                                reservePeakHeadroom = pane.traces.any { !it.useRightAxis && it.showPeakCallout },
+                            )
+                        }
+                        val rightRawSpec = remember(pane, activeXRange) {
+                            val rTraces = pane.traces.filter { it.useRightAxis && it.points.isNotEmpty() }
+                            val rBands = pane.bands.filter { it.useRightAxis }
+                            if (rTraces.isEmpty()) null
+                            else computeNiceAxis(
+                                traces = rTraces,
+                                bands = rBands,
+                                xRange = activeXRange,
+                                forceMinZero = pane.forceRightMinZero,
+                                reservePeakHeadroom = rTraces.any { it.showPeakCallout },
+                            )
+                        }
+                        // Align Left & Right axes to identical interval count when both are active!
+                        val (alignedLeft, alignedRight) = remember(leftAxisSpec, rightRawSpec) {
+                            if (leftAxisSpec != null && rightRawSpec != null) {
+                                alignDualNiceAxes(leftAxisSpec, rightRawSpec)
+                            } else {
+                                leftAxisSpec to rightRawSpec
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .then(
+                                    if (hasTopDivider) Modifier.drawBehind {
+                                        drawLine(tq.line, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1f)
+                                    } else Modifier
+                                ),
+                        ) {
+                            // 30dp Interactive Pane Header ("channels on the panes"!)
+                            PaneHeaderBar(
+                                pane = pane,
+                                cursorX = effectiveCursorX,
+                                canRemovePane = canRemovePane && visiblePanes.size > 1,
+                                onOpenAxisPicker = onOpenAxisPicker,
+                                onRemoveAxisChannels = onRemoveAxisChannels,
+                                onRemovePane = onRemovePane,
+                                tq = tq,
+                            )
+
+                            // Interactive Plot Canvas
+                            var canvasWidthPx by remember { mutableStateOf(1f) }
+                            val plotWidthPx = (canvasWidthPx - leftMarginPx - rightMarginPx).coerceAtLeast(1f)
+
+                            fun pxToX(px: Float): Double {
+                                val frac = ((px - leftMarginPx) / plotWidthPx).coerceIn(0f, 1f).toDouble()
+                                return activeXRange.first + frac * (activeXRange.second - activeXRange.first)
+                            }
+
+                            Canvas(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .testTag("plotter-pane-canvas-${pane.paneIndex}")
+                                    .onPointerEvent(PointerEventType.Move) { event ->
+                                        val pos = event.changes.firstOrNull()?.position ?: return@onPointerEvent
+                                        val xVal = pxToX(pos.x)
+                                        cursorX = xVal
+                                        if (dragStartX != null) dragCurrentX = xVal
+                                    }
+                                    .onPointerEvent(PointerEventType.Press) { event ->
+                                        if (event.buttons.isPrimaryPressed) {
+                                            val pos = event.changes.firstOrNull()?.position ?: return@onPointerEvent
+                                            val xVal = pxToX(pos.x)
+                                            cursorX = xVal
+                                            dragStartX = xVal
+                                            dragCurrentX = xVal
+                                        }
+                                    }
+                                    .onPointerEvent(PointerEventType.Release) {
+                                        val s = dragStartX
+                                        val e = dragCurrentX
+                                        dragStartX = null
+                                        dragCurrentX = null
+                                        if (s != null && e != null) {
+                                            val lo = minOf(s, e)
+                                            val hi = maxOf(s, e)
+                                            val minSpan = (activeXRange.second - activeXRange.first) * 0.02
+                                            if (hi - lo > minSpan) onZoomChange(lo to hi)
+                                        }
+                                    }
+                            ) {
+                                canvasWidthPx = size.width
+                                drawInteractivePane(
+                                    pane = pane,
+                                    xRange = activeXRange,
+                                    leftAxis = alignedLeft,
+                                    rightAxis = alignedRight,
+                                    leftMargin = leftMarginPx,
+                                    rightMargin = rightMarginPx,
+                                    topMargin = topMarginPx,
+                                    bottomMargin = bottomMarginPx,
+                                    cursorX = effectiveCursorX,
+                                    dragRange = if (dragStartX != null && dragCurrentX != null) {
+                                        minOf(dragStartX!!, dragCurrentX!!) to maxOf(dragStartX!!, dragCurrentX!!)
+                                    } else null,
+                                    textMeasurer = textMeasurer,
+                                    tq = tq,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Shared 22dp X-Axis Tick Ruler with Sliding White Cursor Pill (`4,200 rpm`)
+                if (hasAnyPlottedData) {
+                    XAxisRulerStrip(
+                        xRange = activeXRange,
+                        cursorX = effectiveCursorX,
+                        xUnit = xUnit,
+                        leftMarginPx = leftMarginPx,
+                        rightMarginPx = rightMarginPx,
                         textMeasurer = textMeasurer,
                         tq = tq,
                     )
                 }
-            }
-        }
 
-        // Bottom X-axis caption
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Drag horizontally on any pane to zoom",
-                fontSize = 10.sp,
-                color = tq.text3,
-            )
-            Text(
-                text = if (xUnit.isNotBlank() && !xAxisLabel.equals(xUnit, ignoreCase = true)) "$xAxisLabel ($xUnit)" else xAxisLabel,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = tq.text2,
-            )
-            Text(
-                text = if (zoomRange != null) {
-                    "Zoomed: ${formatCompact(activeXRange.first)} – ${formatCompact(activeXRange.second)}"
-                } else {
-                    "Range: ${formatCompact(activeXRange.first)} – ${formatCompact(activeXRange.second)}"
-                },
-                fontSize = 10.sp,
-                color = if (zoomRange != null) tq.amber else tq.text3,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CursorReadoutStrip(
-    panes: List<PlotPaneSpec>,
-    hoverX: Double?,
-    xAxisLabel: String,
-    xUnit: String,
-    tq: TqColors,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(tq.plate1)
-            .border(1.dp, tq.line, RoundedCornerShape(8.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .testTag("plotter-cursor-strip"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (hoverX == null) {
-            Text(
-                text = "Hover over any chart to inspect synchronized values across all panes & overlaid pulls.",
-                fontSize = 11.sp,
-                color = tq.text3,
-            )
-            return
-        }
-        Text(
-            text = "$xAxisLabel: ${formatCompact(hoverX)}${if (xUnit.isNotBlank()) " $xUnit" else ""}",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = TqFonts.Mono,
-            color = tq.amber,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            for (pane in panes) {
-                for (trace in pane.traces) {
-                    if (trace.label.isBlank()) continue
-                    val v = interpolateTraceAtX(trace.points, hoverX) ?: continue
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(trace.color))
+                // 4. 36dp Chart Footer: `+ Pane` (left) · `X AXIS [ RPM ▾ ]` (center) · Range / Reset zoom (right)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (onAddPane != null) {
                         Text(
-                            text = "${trace.label}: ${formatCompact(v)}${if (trace.unit.isNotBlank()) " ${trace.unit}" else ""}",
+                            text = "+ Pane",
+                            fontSize = 11.5.sp,
+                            fontFamily = TqFonts.Mono,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (canAddPane) tq.amber else tq.text3.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .then(if (canAddPane) Modifier.clickable(onClick = onAddPane) else Modifier)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("plotter-add-pane"),
+                        )
+                    } else {
+                        Text("Drag horizontally to zoom", fontSize = 10.5.sp, color = tq.text3)
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (xAxisFooterControl != null) {
+                        xAxisFooterControl()
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "X AXIS",
+                                fontSize = 10.sp,
+                                fontFamily = TqFonts.Mono,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.6.sp,
+                                color = tq.text3,
+                            )
+                            Text(
+                                text = if (xUnit.isNotBlank() && !xAxisLabel.equals(xUnit, ignoreCase = true)) "$xAxisLabel ($xUnit)" else xAxisLabel,
+                                fontSize = 11.5.sp,
+                                fontFamily = TqFonts.Mono,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tq.text,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (zoomRange != null) {
+                        Text(
+                            text = "Reset zoom",
                             fontSize = 11.sp,
                             fontFamily = TqFonts.Mono,
-                            color = tq.text,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tq.amber,
+                            modifier = Modifier
+                                .clickable { onZoomChange(null) }
+                                .testTag("plotter-reset-zoom"),
+                        )
+                    }
+                    if (hasAnyPlottedData) {
+                        val unitPart = if (xUnit.isNotBlank()) " ${xUnit.lowercase(Locale.ROOT)}" else ""
+                        Text(
+                            text = "${formatAxisNum(activeXRange.first, 0)}–${formatAxisNum(activeXRange.second, 0)}$unitPart",
+                            fontSize = 11.sp,
+                            fontFamily = TqFonts.Mono,
+                            color = tq.text3,
                             maxLines = 1,
                         )
                     }
                 }
             }
+
+            // Empty overlay when panes exist structurally but no pulls/logs are checked
+            if (!hasAnyPlottedData && visiblePanes.isNotEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(emptyMessage, fontSize = 14.sp, color = tq.text2)
+                }
+            }
+
+            // Optional anchored Channel Picker overlay positioned right inside the chart plate!
+            overlayContent?.invoke(this)
         }
     }
 }
 
-private fun computeYBounds(
+@Composable
+private fun KnockImpulseRail(
+    samples: List<KnockRailSample>,
+    xRange: Pair<Double, Double>,
+    axisMarginDp: androidx.compose.ui.unit.Dp,
+    tq: TqColors,
+) {
+    val maxMag = remember(samples) { maxOf(6.0, samples.maxOfOrNull { abs(it.magnitudeDeg) } ?: 6.0) }
+    Row(
+        modifier = Modifier.fillMaxWidth().height(20.dp).testTag("plotter-knock-rail"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "KNOCK",
+            fontSize = 9.sp,
+            fontFamily = TqFonts.Mono,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.2.sp,
+            color = tq.coral,
+            modifier = Modifier.width(axisMarginDp).padding(start = 12.dp),
+            maxLines = 1,
+        )
+        Canvas(modifier = Modifier.weight(1f).height(12.dp)) {
+            val xSpan = (xRange.second - xRange.first).coerceAtLeast(1e-9)
+            for (s in samples) {
+                if (s.x !in xRange.first..xRange.second) continue
+                val mag = abs(s.magnitudeDeg)
+                if (mag < 0.05) continue
+                val px = ((s.x - xRange.first) / xSpan).toFloat() * size.width
+                val frac = (mag / maxMag).toFloat().coerceIn(0.15f, 1f)
+                val topY = size.height * (1f - frac)
+                drawLine(tq.coral, Offset(px, size.height), Offset(px, topY), strokeWidth = 2f)
+            }
+        }
+        Spacer(Modifier.width(axisMarginDp))
+    }
+}
+
+@Composable
+private fun PaneHeaderBar(
+    pane: PlotPaneSpec,
+    cursorX: Double?,
+    canRemovePane: Boolean,
+    onOpenAxisPicker: ((paneIndex: Int, useRightAxis: Boolean) -> Unit)?,
+    onRemoveAxisChannels: ((paneIndex: Int, useRightAxis: Boolean, channelIds: List<String>) -> Unit)?,
+    onRemovePane: ((Int) -> Unit)?,
+    tq: TqColors,
+) {
+    val pIdx = pane.paneIndex
+    val tracesByKey = remember(pane.traces) {
+        pane.traces.filter { !it.isBackgroundRaw && it.legendKeyId != null }.groupBy { it.legendKeyId!! }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .padding(start = 12.dp, end = 8.dp)
+            .testTag("plotter-pane-header-$pIdx"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = "P${pIdx + 1}",
+            fontSize = 10.5.sp,
+            fontFamily = TqFonts.Mono,
+            fontWeight = FontWeight.Bold,
+            color = tq.text3,
+            modifier = Modifier.width(22.dp),
+        )
+
+        // Left-axis live keys + dashed `+` / `+ Left axis` trigger (claims all remaining width after right keys)
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val maxVisibleL = if (pane.rightKeys.isEmpty()) 5 else 3
+            pane.leftKeys.take(maxVisibleL).forEach { key ->
+                PaneChannelKeyPill(
+                    key = key,
+                    traces = tracesByKey[key.keyId].orEmpty(),
+                    cursorX = cursorX,
+                    isAggregateSets = pane.isAggregateSets,
+                    onClick = { onOpenAxisPicker?.invoke(pIdx, false) },
+                    onRemove = if (onRemoveAxisChannels != null) ({ onRemoveAxisChannels(pIdx, false, key.channelIds) }) else null,
+                    tq = tq,
+                )
+            }
+            if (pane.leftKeys.size > maxVisibleL) {
+                DashedAddPill(
+                    label = "+${pane.leftKeys.size - maxVisibleL}",
+                    testTag = "plotter-pane-$pIdx-more-L",
+                    onClick = { onOpenAxisPicker?.invoke(pIdx, false) },
+                    tq = tq,
+                )
+            }
+            if (onOpenAxisPicker != null) {
+                DashedAddPill(
+                    label = if (pane.leftKeys.isEmpty()) "+ Left axis" else "+",
+                    testTag = "plotter-axis-spinner-p$pIdx-L",
+                    onClick = { onOpenAxisPicker(pIdx, false) },
+                    tq = tq,
+                )
+            }
+        }
+
+        // Right-axis dashed `+` / `+ Right axis` trigger + Right-axis live keys
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (onOpenAxisPicker != null) {
+                DashedAddPill(
+                    label = if (pane.rightKeys.isEmpty()) "+ Right axis" else "+",
+                    testTag = "plotter-axis-spinner-p$pIdx-R",
+                    onClick = { onOpenAxisPicker(pIdx, true) },
+                    tq = tq,
+                )
+            }
+            val maxVisibleR = if (pane.leftKeys.isEmpty()) 4 else 2
+            pane.rightKeys.take(maxVisibleR).forEach { key ->
+                PaneChannelKeyPill(
+                    key = key,
+                    traces = tracesByKey[key.keyId].orEmpty(),
+                    cursorX = cursorX,
+                    isAggregateSets = pane.isAggregateSets,
+                    onClick = { onOpenAxisPicker?.invoke(pIdx, true) },
+                    onRemove = if (onRemoveAxisChannels != null) ({ onRemoveAxisChannels(pIdx, true, key.channelIds) }) else null,
+                    tq = tq,
+                )
+            }
+            if (pane.rightKeys.size > maxVisibleR) {
+                DashedAddPill(
+                    label = "+${pane.rightKeys.size - maxVisibleR}",
+                    testTag = "plotter-pane-$pIdx-more-R",
+                    onClick = { onOpenAxisPicker?.invoke(pIdx, true) },
+                    tq = tq,
+                )
+            }
+        }
+
+        if (canRemovePane && onRemovePane != null) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable { onRemovePane(pIdx) }
+                    .testTag("plotter-remove-pane-$pIdx"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("×", fontSize = 13.sp, fontFamily = TqFonts.Mono, color = tq.text3)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun PaneChannelKeyPill(
+    key: PaneKeySpec,
+    traces: List<PlotTrace>,
+    cursorX: Double?,
+    isAggregateSets: Boolean,
+    onClick: () -> Unit,
+    onRemove: (() -> Unit)?,
+    tq: TqColors,
+) {
+    var hovered by remember { mutableStateOf(false) }
+
+    // Evaluate live cursor value(s) right inside the channel key!
+    val liveReadings: List<Pair<Color?, String>> = remember(key, traces, cursorX, isAggregateSets) {
+        if (cursorX == null || traces.isEmpty()) return@remember emptyList()
+        when {
+            key.isFamily -> {
+                val vals = traces.mapNotNull { interpolateTraceAtX(it.points, cursorX) }
+                if (vals.isEmpty()) emptyList()
+                else {
+                    val lo = vals.min()
+                    val hi = vals.max()
+                    val text = if (abs(hi - lo) < 0.05) formatAxisNum(lo, key.decimals)
+                    else "${formatAxisNum(lo, key.decimals)}–${formatAxisNum(hi, key.decimals)}"
+                    listOf(null to text)
+                }
+            }
+            traces.size == 1 -> {
+                val v = interpolateTraceAtX(traces[0].points, cursorX)
+                if (v != null) listOf(null to formatAxisNum(v, key.decimals)) else emptyList()
+            }
+            traces.size <= 3 -> {
+                traces.mapNotNull { tr ->
+                    val v = interpolateTraceAtX(tr.points, cursorX) ?: return@mapNotNull null
+                    (tr.entityColor ?: tr.color) to formatAxisNum(v, key.decimals)
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (hovered) tq.ink.copy(alpha = 0.07f) else Color.Transparent)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        // Exact line swatch (solid or dashed)
+        Canvas(modifier = Modifier.width(16.dp).height(8.dp)) {
+            val effect = key.dashIntervals?.let { PathEffect.dashPathEffect(it) }
+            drawLine(
+                color = key.lineColor,
+                start = Offset(0f, size.height / 2f),
+                end = Offset(size.width, size.height / 2f),
+                strokeWidth = if (key.isFamily) 1.5f else 2.2f,
+                pathEffect = effect,
+            )
+        }
+        Text(
+            text = key.label,
+            fontSize = 11.5.sp,
+            fontFamily = TqFonts.Mono,
+            fontWeight = FontWeight.SemiBold,
+            color = tq.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        liveReadings.forEach { (swatch, valueText) ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (swatch != null) {
+                    Box(Modifier.size(7.dp).background(swatch))
+                }
+                Text(
+                    text = valueText,
+                    fontSize = 11.5.sp,
+                    fontFamily = TqFonts.Mono,
+                    color = tq.text,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (key.unit.isNotBlank()) {
+            Text(
+                text = key.unit,
+                fontSize = 10.5.sp,
+                fontFamily = TqFonts.Mono,
+                color = tq.text3,
+                maxLines = 1,
+            )
+        }
+        if (hovered && onRemove != null) {
+            Text(
+                text = "×",
+                fontSize = 11.sp,
+                fontFamily = TqFonts.Mono,
+                fontWeight = FontWeight.Bold,
+                color = tq.text2,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(tq.plate1)
+                    .clickable(onClick = onRemove)
+                    .padding(horizontal = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashedAddPill(
+    label: String,
+    testTag: String,
+    onClick: () -> Unit,
+    tq: TqColors,
+) {
+    Box(
+        modifier = Modifier
+            .height(22.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .drawBehind {
+                drawRoundRect(
+                    color = tq.ink.copy(alpha = 0.24f),
+                    cornerRadius = CornerRadius(999f, 999f),
+                    style = Stroke(width = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f))),
+                )
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontFamily = TqFonts.Mono,
+            fontWeight = FontWeight.SemiBold,
+            color = tq.text2,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun XAxisRulerStrip(
+    xRange: Pair<Double, Double>,
+    cursorX: Double?,
+    xUnit: String,
+    leftMarginPx: Float,
+    rightMarginPx: Float,
+    textMeasurer: TextMeasurer,
+    tq: TqColors,
+) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .drawBehind {
+                drawLine(tq.line, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1f)
+            }
+            .testTag("plotter-x-ruler"),
+    ) {
+        val plotW = (size.width - leftMarginPx - rightMarginPx).coerceAtLeast(1f)
+        val xSpan = (xRange.second - xRange.first).coerceAtLeast(1e-9)
+        fun mapX(x: Double): Float = leftMarginPx + ((x - xRange.first) / xSpan).toFloat() * plotW
+
+        val tickStyle = TextStyle(color = tq.text3, fontSize = 10.5.sp, fontFamily = TqFonts.Mono)
+        val xTicks = niceTickValues(xRange.first, xRange.second, targetCount = 8)
+        for (tick in xTicks) {
+            val px = mapX(tick)
+            if (px < leftMarginPx - 1f || px > leftMarginPx + plotW + 1f) continue
+            val layout = textMeasurer.measure(formatAxisNum(tick, if (xSpan < 20.0) 1 else 0), tickStyle)
+            val tx = (px - layout.size.width / 2f).coerceIn(leftMarginPx, size.width - rightMarginPx - layout.size.width)
+            drawText(layout, topLeft = Offset(tx, 4f))
+        }
+
+        // White floating cursor pill (`4,200 rpm`) right on the X-axis ruler!
+        if (cursorX != null && cursorX in xRange.first..xRange.second) {
+            val cx = mapX(cursorX)
+            val dp = when {
+                xSpan < 15.0 -> 2
+                xSpan < 120.0 -> 1
+                else -> 0
+            }
+            val unitSuffix = if (xUnit.isNotBlank()) " ${xUnit.lowercase(Locale.ROOT)}" else ""
+            val pillText = "${formatAxisNum(cursorX, dp)}$unitSuffix"
+            val pillStyle = TextStyle(
+                color = tq.onAccent,
+                fontSize = 10.5.sp,
+                fontFamily = TqFonts.Mono,
+                fontWeight = FontWeight.Bold,
+            )
+            val layout = textMeasurer.measure(pillText, pillStyle)
+            val padX = 7f
+            val pillW = layout.size.width + padX * 2f
+            val pillH = layout.size.height + 4f
+            val left = (cx - pillW / 2f).coerceIn(leftMarginPx, (size.width - rightMarginPx - pillW).coerceAtLeast(leftMarginPx))
+            drawRoundRect(
+                color = tq.text,
+                topLeft = Offset(left, 2f),
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(pillH / 2f, pillH / 2f),
+            )
+            drawText(layout, topLeft = Offset(left + padX, 4f))
+        }
+    }
+}
+
+private data class NiceAxisSpec(
+    val min: Double,
+    val max: Double,
+    val ticks: List<Double>,
+    val decimals: Int,
+    val rawLo: Double,
+    val rawHi: Double,
+)
+
+private fun computeNiceAxis(
     traces: List<PlotTrace>,
     bands: List<PlotBand>,
     xRange: Pair<Double, Double>,
     forceMinZero: Boolean,
-): Pair<Double, Double> {
-    var minY = if (forceMinZero) 0.0 else Double.POSITIVE_INFINITY
+    reservePeakHeadroom: Boolean,
+): NiceAxisSpec? {
+    var minY = Double.POSITIVE_INFINITY
     var maxY = Double.NEGATIVE_INFINITY
     for (t in traces) {
         for ((x, y) in t.points) {
@@ -462,24 +886,83 @@ private fun computeYBounds(
             }
         }
     }
-    if (!minY.isFinite() || !maxY.isFinite()) return 0.0 to 10.0
-    if (maxY <= minY) return (minY - 1.0) to (maxY + 1.0)
-    val pad = (maxY - minY) * 0.07
-    val lo = if (forceMinZero) 0.0 else minY - pad
-    return lo to (maxY + pad)
+    if (!minY.isFinite() || !maxY.isFinite()) return null
+    if (forceMinZero && minY > 0.0) minY = 0.0
+    if (minY >= 0.0 && minY < maxY * 0.45) minY = 0.0
+    if (maxY <= 0.0 && maxY > minY * 0.45) maxY = 0.0
+    if (maxY <= minY) {
+        minY -= 1.0
+        maxY += 1.0
+    }
+    if (reservePeakHeadroom) {
+        maxY += (maxY - minY) * 0.10
+    }
+    return buildNice(minY, maxY, forceIntervals = 0)
+}
+
+private fun buildNice(lo: Double, hiIn: Double, forceIntervals: Int): NiceAxisSpec {
+    val hi = if (hiIn > lo) hiIn else lo + 1.0
+    val base = 10.0.pow(floor(log10((hi - lo) / 6.0)))
+    val mults = doubleArrayOf(1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0)
+    val maxN = if (forceIntervals > 0) forceIntervals else 5
+    var chosenSt = base
+    var chosenY0 = floor(lo / base) * base
+    var chosenY1 = ceil(hi / base) * base
+    var chosenN = ((chosenY1 - chosenY0) / base).toInt().coerceAtLeast(1)
+
+    for (m in mults) {
+        val st = m * base
+        val y0 = floor(lo / st + 1e-9) * st
+        val y1 = ceil(hi / st - 1e-9) * st
+        val n = round((y1 - y0) / st).toInt().coerceAtLeast(1)
+        if (n <= maxN) {
+            chosenSt = st
+            chosenY0 = y0
+            chosenY1 = y1
+            chosenN = n
+            break
+        }
+    }
+    if (forceIntervals > 0 && chosenN < forceIntervals) {
+        if (hi <= 0.0) chosenY0 = chosenY1 - forceIntervals * chosenSt
+        else chosenY1 = chosenY0 + forceIntervals * chosenSt
+        chosenN = forceIntervals
+    }
+    val ticks = List(chosenN + 1) { i ->
+        val v = chosenY0 + i * chosenSt
+        if (abs(v) < chosenSt * 1e-6) 0.0 else v
+    }
+    var dp = 0
+    while (dp < 4 && abs(chosenSt * 10.0.pow(dp) - round(chosenSt * 10.0.pow(dp))) > 1e-7) dp++
+    return NiceAxisSpec(chosenY0, chosenY1, ticks, dp, lo, hi)
+}
+
+private fun alignDualNiceAxes(left: NiceAxisSpec, right: NiceAxisSpec): Pair<NiceAxisSpec, NiceAxisSpec> {
+    var bestScore = Double.POSITIVE_INFINITY
+    var bestPair = left to right
+    for (n in intArrayOf(4, 5, 3, 6)) {
+        val l = buildNice(left.rawLo, left.rawHi, n)
+        val r = buildNice(right.rawLo, right.rawHi, n)
+        val score = (l.max - l.min) / (left.rawHi - left.rawLo).coerceAtLeast(1e-9) +
+            (r.max - r.min) / (right.rawHi - right.rawLo).coerceAtLeast(1e-9)
+        if (score < bestScore - 1e-9) {
+            bestScore = score
+            bestPair = l to r
+        }
+    }
+    return bestPair
 }
 
 private fun DrawScope.drawInteractivePane(
     pane: PlotPaneSpec,
     xRange: Pair<Double, Double>,
-    leftBounds: Pair<Double, Double>,
-    rightBounds: Pair<Double, Double>?,
+    leftAxis: NiceAxisSpec?,
+    rightAxis: NiceAxisSpec?,
     leftMargin: Float,
     rightMargin: Float,
     topMargin: Float,
     bottomMargin: Float,
-    showXLabels: Boolean,
-    hoverX: Double?,
+    cursorX: Double?,
     dragRange: Pair<Double, Double>?,
     textMeasurer: TextMeasurer,
     tq: TqColors,
@@ -487,126 +970,133 @@ private fun DrawScope.drawInteractivePane(
     val plotW = (size.width - leftMargin - rightMargin).coerceAtLeast(1f)
     val plotH = (size.height - topMargin - bottomMargin).coerceAtLeast(1f)
     val xSpan = (xRange.second - xRange.first).coerceAtLeast(1e-9)
-    val leftSpan = (leftBounds.second - leftBounds.first).coerceAtLeast(1e-9)
-    val rightSpan = rightBounds?.let { (it.second - it.first).coerceAtLeast(1e-9) } ?: 1.0
 
     fun mapX(x: Double): Float = leftMargin + ((x - xRange.first) / xSpan).toFloat() * plotW
-    fun mapLeftY(y: Double): Float = topMargin + plotH - ((y - leftBounds.first) / leftSpan).toFloat() * plotH
-    fun mapRightY(y: Double): Float {
-        val rb = rightBounds ?: return mapLeftY(y)
-        return topMargin + plotH - ((y - rb.first) / rightSpan).toFloat() * plotH
+    fun mapY(y: Double, axis: NiceAxisSpec): Float {
+        val span = (axis.max - axis.min).coerceAtLeast(1e-9)
+        return topMargin + plotH - ((y - axis.min) / span).toFloat() * plotH
     }
 
-    val tickStyle = TextStyle(color = tq.text3, fontSize = 10.sp, fontFamily = TqFonts.Mono)
-    val gridColor = tq.line
-    val axisColor = tq.text3.copy(alpha = 0.55f)
+    val gridColor = tq.chartGrid
+    val leftTickStyle = TextStyle(color = pane.leftAxisTint ?: tq.chartAxis, fontSize = 10.5.sp, fontFamily = TqFonts.Mono)
+    val rightTickStyle = TextStyle(color = pane.rightAxisTint ?: tq.chartAxis, fontSize = 10.5.sp, fontFamily = TqFonts.Mono)
 
-    // X grid + ticks
-    val xTicks = niceTickValues(xRange.first, xRange.second, targetCount = 7)
+    // Vertical X gridlines
+    val xTicks = niceTickValues(xRange.first, xRange.second, targetCount = 8)
     for (tick in xTicks) {
         val px = mapX(tick)
         if (px < leftMargin - 1f || px > leftMargin + plotW + 1f) continue
-        drawLine(gridColor, Offset(px, topMargin), Offset(px, topMargin + plotH), strokeWidth = 0.7f)
-        if (showXLabels) {
-            val layout = textMeasurer.measure(formatCompact(tick), tickStyle)
-            val tx = (px - layout.size.width / 2f).coerceIn(leftMargin, size.width - rightMargin - layout.size.width)
-            drawText(layout, topLeft = Offset(tx, topMargin + plotH + 4f))
+        drawLine(gridColor, Offset(px, topMargin), Offset(px, topMargin + plotH), strokeWidth = 0.8f)
+    }
+
+    // Horizontal Y gridlines (driven by Left axis, or Right if Left is empty)
+    val gridAxis = leftAxis ?: rightAxis
+    if (gridAxis != null) {
+        for (tick in gridAxis.ticks) {
+            val py = mapY(tick, gridAxis)
+            if (py < topMargin - 2f || py > topMargin + plotH + 2f) continue
+            drawLine(gridColor, Offset(leftMargin, py), Offset(leftMargin + plotW, py), strokeWidth = 0.8f)
         }
     }
 
-    // Left Y grid + ticks
-    val leftTicks = niceTickValues(leftBounds.first, leftBounds.second, targetCount = 5)
-    for (tick in leftTicks) {
-        val py = mapLeftY(tick)
-        if (py < topMargin - 1f || py > topMargin + plotH + 1f) continue
-        drawLine(gridColor, Offset(leftMargin, py), Offset(leftMargin + plotW, py), strokeWidth = 0.7f)
-        val layout = textMeasurer.measure(formatCompact(tick), tickStyle)
-        drawText(
-            layout,
-            topLeft = Offset((leftMargin - layout.size.width - 6f).coerceAtLeast(2f), py - layout.size.height / 2f),
-        )
-    }
-
-    // Optional Right Y ticks
-    if (rightBounds != null) {
-        val rightTicks = niceTickValues(rightBounds.first, rightBounds.second, targetCount = 5)
-        for (tick in rightTicks) {
-            val py = mapRightY(tick)
-            if (py < topMargin - 1f || py > topMargin + plotH + 1f) continue
-            val layout = textMeasurer.measure(formatCompact(tick), tickStyle)
+    // Left Y tick labels (tinted to trace color when single key on Left axis!)
+    if (leftAxis != null) {
+        for (tick in leftAxis.ticks) {
+            val py = mapY(tick, leftAxis)
+            if (py < topMargin - 4f || py > topMargin + plotH + 4f) continue
+            val layout = textMeasurer.measure(formatAxisNum(tick, leftAxis.decimals), leftTickStyle)
             drawText(
                 layout,
-                topLeft = Offset(leftMargin + plotW + 6f, py - layout.size.height / 2f),
+                topLeft = Offset((leftMargin - layout.size.width - 8f).coerceAtLeast(2f), (py - layout.size.height / 2f).coerceIn(0f, size.height - layout.size.height)),
             )
         }
     }
 
-    // Plot border axes
-    drawLine(axisColor, Offset(leftMargin, topMargin), Offset(leftMargin, topMargin + plotH), strokeWidth = 1f)
-    drawLine(axisColor, Offset(leftMargin, topMargin + plotH), Offset(leftMargin + plotW, topMargin + plotH), strokeWidth = 1f)
-    if (rightBounds != null) {
-        drawLine(axisColor, Offset(leftMargin + plotW, topMargin), Offset(leftMargin + plotW, topMargin + plotH), strokeWidth = 1f)
+    // Right Y tick labels (tinted to trace color when single key on Right axis!)
+    if (rightAxis != null) {
+        for (tick in rightAxis.ticks) {
+            val py = mapY(tick, rightAxis)
+            if (py < topMargin - 4f || py > topMargin + plotH + 4f) continue
+            val layout = textMeasurer.measure(formatAxisNum(tick, rightAxis.decimals), rightTickStyle)
+            drawText(
+                layout,
+                topLeft = Offset(leftMargin + plotW + 8f, (py - layout.size.height / 2f).coerceIn(0f, size.height - layout.size.height)),
+            )
+        }
     }
 
-    // Clipped plot interior
+    // Clipped interior plot
     clipRect(left = leftMargin, top = topMargin, right = leftMargin + plotW, bottom = topMargin + plotH) {
         // Optional vertical reference lines (e.g. 5252 RPM crossing on imperial Dyno)
-        val refDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+        val refDash = PathEffect.dashPathEffect(floatArrayOf(2f, 4f))
+        val refStyle = TextStyle(color = tq.text3, fontSize = 10.sp, fontFamily = TqFonts.Mono)
         for ((refX, refLabel) in pane.verticalReferenceX) {
             if (refX in xRange.first..xRange.second) {
                 val rx = mapX(refX)
-                drawLine(tq.text3.copy(alpha = 0.45f), Offset(rx, topMargin), Offset(rx, topMargin + plotH), 1f, pathEffect = refDash)
-                val layout = textMeasurer.measure(refLabel, tickStyle)
-                val labelTop = (topMargin + plotH - layout.size.height - 6f).coerceAtLeast(topMargin + 13f)
-                drawText(layout, topLeft = Offset((rx + 4f).coerceAtMost(leftMargin + plotW - layout.size.width - 2f), labelTop))
-            }
-        }
-
-        // Knock markers along top strip
-        if (pane.knockMarkersX.isNotEmpty()) {
-            val knockColor = tq.coral.copy(alpha = 0.7f)
-            for (kx in pane.knockMarkersX) {
-                if (kx in xRange.first..xRange.second) {
-                    val px = mapX(kx)
-                    drawLine(knockColor, Offset(px, topMargin), Offset(px, topMargin + 8f), strokeWidth = 1.6f)
-                }
+                drawLine(tq.ink.copy(alpha = 0.30f), Offset(rx, topMargin), Offset(rx, topMargin + plotH), 1f, pathEffect = refDash)
+                val layout = textMeasurer.measure(refLabel, refStyle)
+                val labelTop = (topMargin + plotH - layout.size.height - 4f).coerceAtLeast(topMargin + 4f)
+                drawText(layout, topLeft = Offset((rx + 5f).coerceAtMost(leftMargin + plotW - layout.size.width - 2f), labelTop))
             }
         }
 
         // Shaded ±1σ confidence bands (drawn behind traces)
         for (band in pane.bands) {
+            val axis = if (band.useRightAxis) rightAxis else leftAxis
+            if (axis == null) continue
             val nPts = minOf(band.lower.size, band.upper.size)
             if (nPts < 2) continue
-            val yMapper = if (band.useRightAxis && rightBounds != null) ::mapRightY else ::mapLeftY
             val poly = Path()
-            poly.moveTo(mapX(band.upper[0].first), yMapper(band.upper[0].second))
-            for (i in 1 until nPts) {
-                poly.lineTo(mapX(band.upper[i].first), yMapper(band.upper[i].second))
-            }
-            for (i in nPts - 1 downTo 0) {
-                poly.lineTo(mapX(band.lower[i].first), yMapper(band.lower[i].second))
-            }
+            poly.moveTo(mapX(band.upper[0].first), mapY(band.upper[0].second, axis))
+            for (i in 1 until nPts) poly.lineTo(mapX(band.upper[i].first), mapY(band.upper[i].second, axis))
+            for (i in nPts - 1 downTo 0) poly.lineTo(mapX(band.lower[i].first), mapY(band.lower[i].second, axis))
             poly.close()
             drawPath(poly, color = band.color.copy(alpha = 0.16f))
         }
 
-        // Traces (decimated to pixel buckets when dense so 20k+ row logs render smoothly with zero dropped peaks)
+        // Traces (background raw pulls first, primary traces on top)
         val bucketCount = (plotW / 1.5f).toInt().coerceIn(200, 1400)
-        for (trace in pane.traces) {
-            if (trace.points.isEmpty()) continue
+        val orderedTraces = pane.traces.sortedBy { if (it.isBackgroundRaw) 0 else 1 }
+        for (trace in orderedTraces) {
+            val axis = if (trace.useRightAxis) rightAxis else leftAxis
+            if (axis == null || trace.points.isEmpty()) continue
             val visible = trace.points.filter { (x, y) ->
                 x.isFinite() && y.isFinite() && x >= xRange.first - xSpan * 0.02 && x <= xRange.second + xSpan * 0.02
             }
             if (visible.size < 2) continue
             val drawn = decimateMinMax(visible, bucketCount)
             val path = Path()
-            val yMapper = if (trace.useRightAxis && rightBounds != null) ::mapRightY else ::mapLeftY
-            path.moveTo(mapX(drawn[0].first), yMapper(drawn[0].second))
+            path.moveTo(mapX(drawn[0].first), mapY(drawn[0].second, axis))
             for (i in 1 until drawn.size) {
-                path.lineTo(mapX(drawn[i].first), yMapper(drawn[i].second))
+                path.lineTo(mapX(drawn[i].first), mapY(drawn[i].second, axis))
             }
-            val dash = if (trace.dashed) PathEffect.dashPathEffect(floatArrayOf(12f, 8f)) else null
-            drawPath(path, trace.color, style = Stroke(width = trace.strokeWidth, pathEffect = dash))
+            val effect = when {
+                trace.dashIntervals != null -> PathEffect.dashPathEffect(trace.dashIntervals)
+                trace.dashed -> PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+                else -> null
+            }
+            drawPath(path, trace.color, style = Stroke(width = trace.strokeWidth, pathEffect = effect))
+
+            // Peak ring marker + numeric callout on single-pull Power & Torque curves!
+            if (trace.showPeakCallout && !trace.isBackgroundRaw) {
+                val peak = visible.maxByOrNull { it.second }
+                if (peak != null && peak.first in xRange.first..xRange.second) {
+                    val px = mapX(peak.first)
+                    val py = mapY(peak.second, axis)
+                    drawCircle(tq.plate2, radius = 4.5f, center = Offset(px, py))
+                    drawCircle(trace.color, radius = 4.5f, center = Offset(px, py), style = Stroke(width = 2f))
+                    val calloutStyle = TextStyle(
+                        color = trace.color,
+                        fontSize = 10.5.sp,
+                        fontFamily = TqFonts.Mono,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val layout = textMeasurer.measure(formatAxisNum(peak.second, 1), calloutStyle)
+                    val lx = (px - layout.size.width / 2f).coerceIn(leftMargin + 2f, leftMargin + plotW - layout.size.width - 2f)
+                    val ly = (py - layout.size.height - 7f).coerceAtLeast(topMargin + 2f)
+                    drawText(layout, topLeft = Offset(lx, ly))
+                }
+            }
         }
 
         // Drag-zoom selection band
@@ -614,7 +1104,7 @@ private fun DrawScope.drawInteractivePane(
             val x0 = mapX(dragRange.first)
             val x1 = mapX(dragRange.second)
             drawRect(
-                color = tq.violet.copy(alpha = 0.22f),
+                color = tq.violet.copy(alpha = 0.20f),
                 topLeft = Offset(x0, topMargin),
                 size = Size((x1 - x0).coerceAtLeast(1f), plotH),
             )
@@ -622,22 +1112,21 @@ private fun DrawScope.drawInteractivePane(
             drawLine(tq.violet, Offset(x1, topMargin), Offset(x1, topMargin + plotH), strokeWidth = 1.2f)
         }
 
-        // Synchronized hover crosshair + dot markers
-        if (hoverX != null && hoverX in xRange.first..xRange.second) {
-            val hx = mapX(hoverX)
+        // Synchronized cursor crosshair + trace dots
+        if (cursorX != null && cursorX in xRange.first..xRange.second) {
+            val hx = mapX(cursorX)
             drawLine(
-                color = tq.amber.copy(alpha = 0.75f),
+                color = tq.text.copy(alpha = 0.36f),
                 start = Offset(hx, topMargin),
                 end = Offset(hx, topMargin + plotH),
-                strokeWidth = 1.2f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)),
+                strokeWidth = 1f,
             )
             for (trace in pane.traces) {
-                if (trace.label.isBlank()) continue
-                val hy = interpolateTraceAtX(trace.points, hoverX) ?: continue
-                val yMapper = if (trace.useRightAxis && rightBounds != null) ::mapRightY else ::mapLeftY
-                val py = yMapper(hy)
-                drawCircle(tq.bg, radius = 5f, center = Offset(hx, py))
+                if (trace.isBackgroundRaw || trace.label.isBlank()) continue
+                val axis = (if (trace.useRightAxis) rightAxis else leftAxis) ?: continue
+                val hy = interpolateTraceAtX(trace.points, cursorX) ?: continue
+                val py = mapY(hy, axis)
+                drawCircle(tq.plate2, radius = 5f, center = Offset(hx, py))
                 drawCircle(trace.color, radius = 3.5f, center = Offset(hx, py))
             }
         }
@@ -696,24 +1185,18 @@ internal fun interpolateTraceAtX(points: List<Pair<Double, Double>>, targetX: Do
             bestVal = if (abs(x0 - targetX) <= abs(x1 - targetX)) y0 else y1
         }
     }
-    // Only snap to nearest point if within 2% of total X span
     val xMin = points.minOf { it.first }
     val xMax = points.maxOf { it.first }
     val tol = ((xMax - xMin) * 0.02).coerceAtLeast(1e-6)
     return if (bestDist <= tol) bestVal else null
 }
 
-private fun formatCompact(v: Double): String {
-    if (!v.isFinite()) return ""
+private fun formatAxisNum(v: Double, decimals: Int): String {
+    if (!v.isFinite()) return "–"
     val clean = if (abs(v) < 1e-9) 0.0 else v
-    val a = abs(clean)
-    val pattern = when {
-        a >= 1000.0 -> "0"
-        a >= 100.0 -> "0.#"
-        a >= 10.0 -> "0.#"
-        else -> "0.##"
-    }
-    return DecimalFormat(pattern, DecimalFormatSymbols(Locale.US)).format(clean)
+    val pattern = if (decimals <= 0) "#,##0" else "#,##0." + "0".repeat(decimals.coerceAtMost(4))
+    val formatted = DecimalFormat(pattern, DecimalFormatSymbols(Locale.US)).format(abs(clean))
+    return if (clean < 0.0 && formatted != "0" && !formatted.all { it == '0' || it == '.' }) "−$formatted" else formatted
 }
 
 /** Renders the current plotter panes off-screen into a crisp PNG file for sharing / dyno sheets. */
