@@ -1053,7 +1053,11 @@ private fun SinglePullKpiStrip(
         pull.metrics.customEtsSec[spec.id]?.let { spec to it }
     }
     val knockVal = pull.metrics.maxKnockRetardDeg
-    val knockStr = if (knockVal != null) "-${fmt1(knockVal)}°" else "—"
+    val knockStr = when {
+        knockVal == null -> "—"
+        knockVal < 0.05 -> "0.0°"
+        else -> "-${fmt1(knockVal)}°"
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("plotter-kpi-strip")) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1170,7 +1174,7 @@ private fun MultiPullComparisonStrip(
                 !isImp && p.metrics.peakBoostMbar != null -> "${fmt0(p.metrics.peakBoostMbar)}"
                 else -> "—"
             }
-            val knockStr = p.metrics.maxKnockRetardDeg?.let { "-${fmt1(it)}°" } ?: "—"
+            val knockStr = p.metrics.maxKnockRetardDeg?.let { if (it < 0.05) "0.0°" else "-${fmt1(it)}°" } ?: "—"
 
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(modifier = Modifier.weight(1.4f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

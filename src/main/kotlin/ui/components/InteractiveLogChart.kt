@@ -240,7 +240,7 @@ fun InteractiveMultiPaneChart(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        pane.traces.forEach { trace ->
+                        pane.traces.filter { it.label.isNotBlank() }.forEach { trace ->
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Box(
                                     modifier = Modifier
@@ -414,6 +414,7 @@ private fun CursorReadoutStrip(
         ) {
             for (pane in panes) {
                 for (trace in pane.traces) {
+                    if (trace.label.isBlank()) continue
                     val v = interpolateTraceAtX(trace.points, hoverX) ?: continue
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.size(7.dp).clip(CircleShape).background(trace.color))
@@ -632,6 +633,7 @@ private fun DrawScope.drawInteractivePane(
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 4f)),
             )
             for (trace in pane.traces) {
+                if (trace.label.isBlank()) continue
                 val hy = interpolateTraceAtX(trace.points, hoverX) ?: continue
                 val yMapper = if (trace.useRightAxis && rightBounds != null) ::mapRightY else ::mapLeftY
                 val py = yMapper(hy)
