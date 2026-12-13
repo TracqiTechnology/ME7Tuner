@@ -552,6 +552,70 @@ class LogPlotterAndVirtualDynoTest {
         assertEquals(3655.0 - 1013.25, noBaroHalved.channel(DerivedChannelIds.REL_BOOST_MBAR)!!.values[0], 1.0)
     }
 
+    @Test
+    fun `LogChannelCatalog exposes ALL logged parameters categorized and ranked without truncation on ME7 and 205-column MED17 logs`() {
+        val me7File = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
+        val med17File = File("example/med17/logs/2023-05-19_21.08.33_log.csv")
+        assertTrue(me7File.isFile, "Missing ME7 log fixture")
+        assertTrue(med17File.isFile, "Missing MED17 DS1 log fixture")
+
+        // 1. ME7Logger (70 raw cols): EVERY raw numeric column must appear in catalog with sensible categories
+        val me7Table = UniversalLogLoader.load(me7File, "me7", "ME7")
+        val me7RawIds = me7Table.channels.filterNot { it.isDerived }.map { it.id }.toSet()
+        val me7Catalog = LogChannelCatalog.buildCatalog(listOf(me7Table), PlotterUnits.IMPERIAL, includeDyno = true)
+        val me7CatIds = me7Catalog.map { it.id }.toSet()
+        assertTrue(me7RawIds.all { it in me7CatIds }, "Every raw ME7 logged column must be in catalog")
+        assertTrue(DerivedChannelIds.DYNO_WHP in me7CatIds, "Virtual Dyno WHP must be selectable")
+
+        val byId = me7Catalog.associateBy { it.id }
+        assertEquals(LogChannelCategory.BOOST_PRESSURE, byId["pvdks_w"]?.category)
+        assertEquals(LogChannelCategory.BOOST_PRESSURE, byId["ldtvm"]?.category)
+        assertEquals(LogChannelCategory.LOAD_AIRFLOW, byId["mshfm_w"]?.category)
+        assertEquals(LogChannelCategory.LOAD_AIRFLOW, byId["rl_w"]?.category)
+        assertEquals(LogChannelCategory.FUELING_LAMBDA, byId["ti_b1"]?.category)
+        assertEquals(LogChannelCategory.FUELING_LAMBDA, byId["fr_w"]?.category)
+        assertEquals(LogChannelCategory.IGNITION_KNOCK, byId["zwout"]?.category)
+        assertEquals(LogChannelCategory.IGNITION_KNOCK, byId["dwkrz_1"]?.category)
+        assertEquals(LogChannelCategory.IGNITION_KNOCK, byId["rkrn_w_1"]?.category)
+        assertEquals(LogChannelCategory.TEMPERATURES, byId["tans"]?.category)
+        assertEquals(LogChannelCategory.TEMPERATURES, byId["tmot"]?.category)
+        assertEquals(LogChannelCategory.TORQUE, byId["mifa_w"]?.category)
+        assertEquals(LogChannelCategory.THROTTLE_CAMS, byId["wdkba"]?.category)
+        assertEquals(LogChannelCategory.ENGINE_SPEED, byId["nmot"]?.category)
+        assertEquals(LogChannelCategory.FLAGS_DIAG, byId["wub"]?.category)
+
+        // Ranked search puts exact symbol match #1 and matches aliases/categories
+        val nmotHits = LogChannelCatalog.search(me7Catalog, "nmot")
+        assertEquals("nmot", nmotHits.first().id)
+        val knockHits = LogChannelCatalog.search(me7Catalog, "dwkrz")
+        assertEquals(6, knockHits.size, "Expected all 6 knock retard cylinders dwkrz_1..6")
+        val catFiltered = LogChannelCatalog.search(me7Catalog, "", LogChannelCategory.TEMPERATURES)
+        assertTrue(catFiltered.isNotEmpty() && catFiltered.all { it.category == LogChannelCategory.TEMPERATURES })
+
+        // 2. MED17 DS1 (205 cols): NO 80-channel truncation — every numeric column (including late columns like Oil_p, VehV_vWhlRrR) must be reachable!
+        val med17Table = UniversalLogLoader.load(med17File, "med17", "MED17")
+        val med17RawIds = med17Table.channels.filterNot { it.isDerived }.map { it.id }.toSet()
+        assertTrue(med17RawIds.size > 150, "Expected >150 numeric columns in MED17 DS1 fixture, got ${med17RawIds.size}")
+        val med17Catalog = LogChannelCatalog.buildCatalog(listOf(med17Table), PlotterUnits.METRIC, includeDyno = true)
+        val med17CatIds = med17Catalog.map { it.id }.toSet()
+        assertTrue(med17RawIds.all { it in med17CatIds }, "Every raw MED17 logged column (>150 cols) must be in catalog without truncation")
+        assertTrue(
+            LogChannelCatalog.search(med17Catalog, "VehV_vWhlRrR").isNotEmpty(),
+            "Last wheel speed channel in 205-column MED17 log must be searchable"
+        )
+        assertTrue(
+            LogChannelCatalog.search(med17Catalog, "tvldste_w").any { it.category == LogChannelCategory.BOOST_PRESSURE },
+            "MED17 WGDC tvldste_w must classify under BOOST_PRESSURE"
+        )
+
+        // 3. Arbitrary channel RPM aggregation works on ANY raw ME7 channel (e.g. mshfm_w, ldtvm)
+        val pulls = VirtualDynoCalculator.segmentAndAnalyzePulls(me7Table, VehicleDynoProfile.B5_S4)
+        assertTrue(pulls.isNotEmpty())
+        val mafBins = AggregateSetAnalyzer.aggregateChannelByRpm(pulls, mapOf(me7Table.id to me7Table), "mshfm_w")
+        assertTrue(mafBins.size > 10, "Expected RPM-binned mshfm_w aggregate curve, got ${mafBins.size} bins")
+        assertTrue(mafBins.last().mean > mafBins.first().mean, "MAF g/s should rise with RPM during WOT pull")
+    }
+
     private fun writeAnalyticalPullCsv(
         dir: File,
         fileName: String,

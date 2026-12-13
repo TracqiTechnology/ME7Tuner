@@ -3,7 +3,9 @@ package ui.screens.plotter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,12 +33,6 @@ import ui.theme.TqFonts
 import ui.theme.TqTheme
 import java.io.File
 import java.util.Locale
-
-internal data class CustomChannelSlot(
-    val channelId: String,
-    val paneIndex: Int,
-    val useRightAxis: Boolean,
-)
 
 internal data class ExternalLogSource(
     val id: String,
@@ -572,7 +568,7 @@ internal fun DynoSetupSidebar(
 
 /**
  * Sidebar tab for managing Arbitrary Custom ET Speed/RPM Ranges (e.g. 60–90 mph), Pull Filters,
- * and Custom Channel pane assignment.
+ * and a categorized parameter browser synchronized with the unified Plot Axes spinners.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -582,12 +578,12 @@ internal fun EtsAndChannelsSidebar(
     onRemoveEtRange: (String) -> Unit,
     pullFilter: PullFilterConfig,
     onPullFilterChange: (PullFilterConfig) -> Unit,
-    channels: List<LogChannel>,
+    catalog: List<PlotParameterDescriptor>,
     search: String,
     onSearchChange: (String) -> Unit,
-    customSlots: List<CustomChannelSlot>,
-    onToggleSlot: (String, Int, Boolean) -> Unit,
-    onClearCustom: () -> Unit,
+    paneConfigs: List<PlotPaneConfig>,
+    onToggleChannel: (paneIndex: Int, useRightAxis: Boolean, channelId: String) -> Unit,
+    onClearAllChannels: () -> Unit,
 ) {
     val tq = TqTheme.colors
 
@@ -682,6 +678,7 @@ internal fun EtsAndChannelsSidebar(
             label = "Min RPM Span",
             value = fmt0(pullFilter.minRpmSpan),
             modifier = Modifier.weight(1f),
+            testTag = "plotter-min-rpm-span",
             onCommit = { v -> if (v in 200.0..6000.0) onPullFilterChange(pullFilter.copy(minRpmSpan = v)) },
         )
     }
@@ -706,78 +703,137 @@ internal fun EtsAndChannelsSidebar(
 
     HorizontalDivider(color = tq.line)
 
+    // Categorized Parameter Browser (synced with the top Axes & Parameter spinners!)
+    val totalSelected = remember(paneConfigs) { paneConfigs.sumOf { it.totalSelected } }
+    var targetPane by remember { mutableStateOf(0) }
+    var targetRight by remember { mutableStateOf(false) }
+    var activeCategory by remember { mutableStateOf<LogChannelCategory?>(null) }
+
+    LaunchedEffect(paneConfigs.size) {
+        if (targetPane >= paneConfigs.size) targetPane = (paneConfigs.size - 1).coerceAtLeast(0)
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Kicker("Channels (${channels.size})")
-        if (customSlots.isNotEmpty()) {
-            MiniTextAction("Clear (${customSlots.size})", onClearCustom, "plotter-clear-channels")
+        Kicker("All Parameters (${catalog.size})")
+        if (totalSelected > 0) {
+            MiniTextAction("Clear ($totalSelected)", onClearAllChannels, "plotter-clear-channels")
+        }
+    }
+
+    // Target pane/axis selector for sidebar checkboxes
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        paneConfigs.forEachIndexed { pIdx, _ ->
+            CompactPill(
+                label = "P${pIdx + 1} L",
+                selected = targetPane == pIdx && !targetRight,
+                accent = tq.lime,
+                onClick = { targetPane = pIdx; targetRight = false },
+            )
+            CompactPill(
+                label = "P${pIdx + 1} R",
+                selected = targetPane == pIdx && targetRight,
+                accent = tq.violet,
+                onClick = { targetPane = pIdx; targetRight = true },
+            )
         }
     }
 
     OutlinedTextField(
         value = search,
         onValueChange = onSearchChange,
-        placeholder = { Text("Search signals (nmot, zwout, pvdks…)", fontSize = 11.sp) },
+        placeholder = { Text("Search all ${catalog.size} signals (nmot, zwout, pvdks…)", fontSize = 10.5.sp) },
         singleLine = true,
         textStyle = MaterialTheme.typography.bodySmall,
         modifier = Modifier.fillMaxWidth().testTag("plotter-channel-search"),
     )
 
-    val filtered = remember(channels, search) {
-        val q = search.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) channels
-        else channels.filter { ch ->
-            ch.name.lowercase(Locale.ROOT).contains(q) ||
-                ch.alias.lowercase(Locale.ROOT).contains(q) ||
-                ch.unit.lowercase(Locale.ROOT).contains(q)
+    // Category filter chips
+    val catCounts = remember(catalog) {
+        LogChannelCategory.entries.mapNotNull { cat ->
+            val cnt = catalog.count { it.category == cat }
+            if (cnt > 0) cat to cnt else null
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        CompactPill("All", activeCategory == null, tq.amber) { activeCategory = null }
+        catCounts.forEach { (cat, cnt) ->
+            CompactPill("${cat.shortLabel} ($cnt)", activeCategory == cat, tq.violet) {
+                activeCategory = if (activeCategory == cat) null else cat
+            }
         }
     }
 
-    filtered.take(80).forEach { ch ->
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .background(tq.plate2.copy(alpha = 0.7f))
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val targetSelected = remember(paneConfigs, targetPane, targetRight) {
+        val p = paneConfigs.getOrNull(targetPane)
+        if (p == null) emptySet()
+        else (if (targetRight) p.rightChannelIds else p.leftChannelIds).toSet()
+    }
+    val filtered = remember(catalog, search, activeCategory) {
+        LogChannelCatalog.search(catalog, search, activeCategory)
+    }
+    val targetAccent = if (targetRight) tq.violet else tq.lime
+
+    if (search.trim().isNotEmpty() || activeCategory != null) {
+        filtered.forEach { desc ->
+            ParameterCheckboxRow(
+                descriptor = desc,
+                checked = desc.id in targetSelected,
+                accent = targetAccent,
+                showCategoryBadge = activeCategory == null,
+                testTag = "plotter-sidebar-param-${desc.id}",
+                onToggle = { onToggleChannel(targetPane, targetRight, desc.id) },
+                tq = tq,
+            )
+        }
+    } else {
+        // Group by category with collapsible headers (all channels reachable — zero truncation!)
+        var expandedCats by remember { mutableStateOf(setOf(LogChannelCategory.DYNO_AND_CALC, LogChannelCategory.BOOST_PRESSURE)) }
+        val grouped = remember(filtered) { filtered.groupBy { it.category } }
+        LogChannelCategory.entries.forEach { cat ->
+            val items = grouped[cat].orEmpty()
+            if (items.isEmpty()) return@forEach
+            val isOpen = cat in expandedCats
+            val selInCat = items.count { it.id in targetSelected }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(tq.plate2)
+                    .clickable { expandedCats = if (isOpen) expandedCats - cat else expandedCats + cat }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 Text(
-                    text = ch.name,
-                    fontSize = 11.sp,
-                    fontFamily = TqFonts.Mono,
-                    fontWeight = FontWeight.Medium,
-                    color = if (ch.isDerived) tq.amber else tq.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    text = "${if (isOpen) "▾" else "▸"} ${cat.label}",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tq.text2,
                 )
-                if (ch.unit.isNotBlank()) {
-                    Text(ch.unit, fontSize = 10.sp, color = tq.text3)
-                }
+                Text(
+                    text = if (selInCat > 0) "$selInCat/${items.size}" else "${items.size}",
+                    fontSize = 9.5.sp,
+                    fontFamily = TqFonts.Mono,
+                    color = if (selInCat > 0) targetAccent else tq.text3,
+                )
             }
-            if (ch.alias.isNotBlank() && !ch.alias.equals(ch.name, ignoreCase = true)) {
-                Text(ch.alias, fontSize = 10.sp, color = tq.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(
-                    Triple(0, false, "P1 L"),
-                    Triple(0, true, "P1 R"),
-                    Triple(1, false, "P2 L"),
-                    Triple(1, true, "P2 R"),
-                    Triple(2, false, "P3 L"),
-                ).forEach { (paneIdx, right, lbl) ->
-                    val active = CustomChannelSlot(ch.id, paneIdx, right) in customSlots
-                    CompactPill(
-                        label = lbl,
-                        selected = active,
-                        accent = if (right) tq.violet else tq.lime,
-                        testTag = "plotter-slot-${ch.id}-$paneIdx-${if (right) "R" else "L"}",
-                        onClick = { onToggleSlot(ch.id, paneIdx, right) },
+            if (isOpen) {
+                items.forEach { desc ->
+                    ParameterCheckboxRow(
+                        descriptor = desc,
+                        checked = desc.id in targetSelected,
+                        accent = targetAccent,
+                        showCategoryBadge = false,
+                        testTag = "plotter-sidebar-param-${desc.id}",
+                        onToggle = { onToggleChannel(targetPane, targetRight, desc.id) },
+                        tq = tq,
                     )
                 }
             }

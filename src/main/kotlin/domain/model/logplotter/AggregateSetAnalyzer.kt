@@ -275,6 +275,71 @@ object AggregateSetAnalyzer {
         return bins
     }
 
+    /** One RPM bin for an arbitrary aggregated parameter (mean ± 1σ across a cohort's pulls). */
+    data class AggregateChannelBin(
+        val rpm: Double,
+        val mean: Double,
+        val std: Double,
+        val pullCount: Int,
+    )
+
+    /**
+     * Resolves per-sample Y values along [pull] for ANY channel ID — Virtual Dyno curves
+     * (`DYNO_WHP`, `DYNO_WTQ_*`, `DYNO_CRANK_*`, `DYNO_ACCEL_G`), derived channels, or raw CSV columns.
+     */
+    fun pullChannelArray(pull: PlotterWotPull, table: LogTable?, channelId: String): DoubleArray? = when (channelId) {
+        DerivedChannelIds.DYNO_WHP -> pull.dyno.whp
+        DerivedChannelIds.DYNO_WKW -> DoubleArray(pull.dyno.whp.size) { pull.dyno.whp[it] * VehicleDynoProfile.HP_TO_KW }
+        DerivedChannelIds.DYNO_WTQ_LBFT -> pull.dyno.wtqLbFt
+        DerivedChannelIds.DYNO_WTQ_NM -> pull.dyno.wtqNm
+        DerivedChannelIds.DYNO_CRANK_HP -> pull.dyno.crankHp
+        DerivedChannelIds.DYNO_CRANK_KW -> DoubleArray(pull.dyno.crankHp.size) { pull.dyno.crankHp[it] * VehicleDynoProfile.HP_TO_KW }
+        DerivedChannelIds.DYNO_CRANK_TQ_LBFT -> pull.dyno.crankTqLbFt
+        DerivedChannelIds.DYNO_CRANK_TQ_NM -> pull.dyno.crankTqNm
+        DerivedChannelIds.DYNO_ACCEL_G -> pull.dyno.accelG
+        else -> table?.channel(channelId)?.let { ch ->
+            DoubleArray(pull.dyno.rowIndices.size) { k -> ch.values[pull.dyno.rowIndices[k]] }
+        }
+    }
+
+    /**
+     * Resamples ANY logged, derived, or Virtual Dyno parameter [channelId] across all [pulls] in a
+     * cohort onto the uniform 50 RPM grid and returns `(rpm, mean, stdDev)` bins.
+     */
+    fun aggregateChannelByRpm(
+        pulls: List<PlotterWotPull>,
+        tablesById: Map<String, LogTable>,
+        channelId: String,
+    ): List<AggregateChannelBin> {
+        if (pulls.isEmpty()) return emptyList()
+        val series = pulls.mapNotNull { p ->
+            val ys = pullChannelArray(p, tablesById[p.logId], channelId) ?: return@mapNotNull null
+            if (ys.size < 2 || ys.none { it.isFinite() }) return@mapNotNull null
+            p.dyno.rpm to ys
+        }
+        if (series.isEmpty()) return emptyList()
+
+        val minRpm = ceil(pulls.minOf { it.rpmStart } / RPM_GRID_STEP) * RPM_GRID_STEP
+        val maxRpm = floor(pulls.maxOf { it.rpmEnd } / RPM_GRID_STEP) * RPM_GRID_STEP
+        if (maxRpm <= minRpm) return emptyList()
+
+        val minPullsPerBin = if (series.size >= 3) 2 else 1
+        val out = mutableListOf<AggregateChannelBin>()
+        var r = minRpm
+        while (r <= maxRpm + 1e-6) {
+            val vals = ArrayList<Double>(series.size)
+            for ((rpms, ys) in series) {
+                VirtualDynoCalculator.interpolateAt(rpms, ys, r)?.takeIf { it.isFinite() }?.let { vals += it }
+            }
+            if (vals.size >= minPullsPerBin) {
+                val (m, s) = meanAndStd(vals)
+                out += AggregateChannelBin(rpm = r, mean = m, std = s, pullCount = vals.size)
+            }
+            r += RPM_GRID_STEP
+        }
+        return out
+    }
+
     internal fun summarize(values: List<Double>): MetricSummaryStats? {
         val finite = values.filter { it.isFinite() }
         if (finite.isEmpty()) return null

@@ -119,9 +119,9 @@ fun LogPlotterScreen(
 
     // View controls
     var sidebarTab by remember { mutableStateOf(SidebarTab.LOGS_AND_PULLS) }
-    var preset by remember { mutableStateOf(PlotterPreset.DYNO) }
+    var preset by remember { mutableStateOf<PlotterPreset?>(PlotterPreset.DYNO) }
     var plotMode by remember { mutableStateOf(PlotMode.WOT_PULLS) }
-    var xAxis by remember { mutableStateOf(PlotterXAxis.RPM) }
+    var xAxisSelection by remember { mutableStateOf<PlotterXAxisSelection>(PlotterXAxisSelection.Standard(PlotterXAxis.RPM)) }
     var units by remember { mutableStateOf(PlotterUnits.IMPERIAL) }
     var zoomRange by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
@@ -131,8 +131,10 @@ fun LogPlotterScreen(
     var pullFilter by remember { mutableStateOf(PullFilterConfig()) }
     var etRanges by remember { mutableStateOf(EtRangeSpec.DEFAULTS) }
 
-    // Custom channel slots
-    var customSlots by remember { mutableStateOf<List<CustomChannelSlot>>(emptyList()) }
+    // Unified multi-pane channel selection (every preset & custom parameter flows through this!)
+    var paneConfigs by remember(car.id) { mutableStateOf<List<PlotPaneConfig>>(emptyList()) }
+    var userCustomizedPanes by remember(car.id) { mutableStateOf(false) }
+    var nextPaneId by remember(car.id) { mutableStateOf(2) }
     var channelSearch by remember { mutableStateOf("") }
 
     // Aggregate Sets (Cohorts) state — default splits revisions across Set A & Set B when >= 2 revisions exist
@@ -304,53 +306,128 @@ fun LogPlotterScreen(
         }
     }
 
-    val availableChannels = remember(loadedTables) {
-        val seen = LinkedHashMap<String, LogChannel>()
-        for (t in loadedTables) {
-            for (ch in t.channels) {
-                if (ch.id !in seen) seen[ch.id] = ch
+    val allCohortTables = remember(cohortTablesById) { cohortTablesById.values.flatten() }
+    val allCohortTablesById = remember(allCohortTables) { allCohortTables.associateBy { it.id } }
+    val effectiveTables = if (plotMode == PlotMode.AGGREGATE_SETS) allCohortTables else loadedTables
+
+    val parameterCatalog = remember(effectiveTables, units, plotMode) {
+        LogChannelCatalog.buildCatalog(
+            tables = effectiveTables,
+            units = units,
+            includeDyno = plotMode != PlotMode.FULL_LOG,
+        )
+    }
+    val catalogById = remember(parameterCatalog) { parameterCatalog.associateBy { it.id } }
+
+    // Populate / adapt unified paneConfigs cleanly when logs load, preset changes, or Imperial/Crank toggles
+    LaunchedEffect(effectiveTables, units, dynoProfile.showCrankEstimate, plotMode) {
+        val currentPreset = preset
+        if (paneConfigs.isEmpty() || (!userCustomizedPanes && currentPreset != null)) {
+            if (effectiveTables.isNotEmpty()) {
+                val desiredPreset = if (plotMode == PlotMode.FULL_LOG && currentPreset == PlotterPreset.DYNO) {
+                    PlotterPreset.BOOST_SPOOL
+                } else {
+                    currentPreset ?: PlotterPreset.DYNO
+                }
+                paneConfigs = LogChannelCatalog.presetPaneConfigs(
+                    preset = desiredPreset,
+                    tables = effectiveTables,
+                    units = units,
+                    showCrank = dynoProfile.showCrankEstimate,
+                )
             }
+        } else {
+            val adapted = LogChannelCatalog.adaptPaneIdsForDisplaySettings(paneConfigs, units, dynoProfile.showCrankEstimate)
+            val cleaned = if (plotMode == PlotMode.FULL_LOG) {
+                val dynoIds = LogChannelCatalog.virtualDynoDescriptors(PlotterUnits.IMPERIAL).map { it.id }.toSet() +
+                    LogChannelCatalog.virtualDynoDescriptors(PlotterUnits.METRIC).map { it.id }.toSet()
+                val stripped = adapted.map { p ->
+                    p.copy(
+                        leftChannelIds = p.leftChannelIds.filterNot { it in dynoIds },
+                        rightChannelIds = p.rightChannelIds.filterNot { it in dynoIds },
+                    )
+                }
+                if (stripped.all { it.totalSelected == 0 } && effectiveTables.isNotEmpty()) {
+                    LogChannelCatalog.presetPaneConfigs(PlotterPreset.BOOST_SPOOL, effectiveTables, units, dynoProfile.showCrankEstimate)
+                } else stripped
+            } else adapted
+            if (cleaned != paneConfigs) paneConfigs = cleaned
         }
-        seen.values.toList()
     }
 
-    // Build synchronized PlotPaneSpecs for the active mode
+    fun togglePaneChannel(paneIdx: Int, useRightAxis: Boolean, channelId: String) {
+        val base = if (paneConfigs.isEmpty()) listOf(PlotPaneConfig(0), PlotPaneConfig(1)) else paneConfigs
+        if (paneIdx !in base.indices) return
+        paneConfigs = base.mapIndexed { idx, p ->
+            if (idx != paneIdx) p
+            else if (useRightAxis) {
+                val next = if (channelId in p.rightChannelIds) p.rightChannelIds - channelId else p.rightChannelIds + channelId
+                p.copy(rightChannelIds = next)
+            } else {
+                val next = if (channelId in p.leftChannelIds) p.leftChannelIds - channelId else p.leftChannelIds + channelId
+                p.copy(leftChannelIds = next)
+            }
+        }
+        userCustomizedPanes = true
+        preset = null
+    }
+
+    fun setPaneAxisChannels(paneIdx: Int, useRightAxis: Boolean, channelIds: List<String>) {
+        val base = if (paneConfigs.isEmpty()) listOf(PlotPaneConfig(0), PlotPaneConfig(1)) else paneConfigs
+        if (paneIdx !in base.indices) return
+        val distinctIds = channelIds.distinct()
+        paneConfigs = base.mapIndexed { idx, p ->
+            if (idx != paneIdx) p
+            else if (useRightAxis) p.copy(rightChannelIds = distinctIds)
+            else p.copy(leftChannelIds = distinctIds)
+        }
+        userCustomizedPanes = true
+        preset = null
+    }
+
+    // Build synchronized PlotPaneSpecs for the active mode from unified paneConfigs
     val panes = remember(
-        preset, plotMode, xAxis, units, dynoProfile.showCrankEstimate,
-        activePulls, loadedTables, tablesById, customSlots,
-        nonEmptyCohortResults, showStdBands, showIndividualPullsInSets, tq
+        paneConfigs, plotMode, xAxisSelection, units, dynoProfile.showCrankEstimate,
+        activePulls, loadedTables, tablesById,
+        nonEmptyCohortResults, allCohortTablesById, showStdBands, showIndividualPullsInSets, catalogById, tq
     ) {
         if (plotMode == PlotMode.AGGREGATE_SETS) {
-            buildAggregatePlotPanes(
-                preset = preset,
+            buildUnifiedAggregatePlotPanes(
+                paneConfigs = paneConfigs,
                 units = units,
-                showCrank = dynoProfile.showCrankEstimate,
                 cohorts = nonEmptyCohortResults,
+                tablesById = allCohortTablesById,
+                catalogById = catalogById,
                 showStdBands = showStdBands,
                 showIndividualPulls = showIndividualPullsInSets,
                 palette = tq.chart,
             )
         } else {
-            buildPlotPanes(
-                preset = preset,
+            buildUnifiedPlotPanes(
+                paneConfigs = paneConfigs,
                 plotMode = plotMode,
-                xAxis = xAxis,
+                xAxisSelection = xAxisSelection,
                 units = units,
-                showCrank = dynoProfile.showCrankEstimate,
                 pulls = activePulls,
                 tables = loadedTables,
                 tablesById = tablesById,
-                customSlots = customSlots,
+                catalogById = catalogById,
                 palette = tq.chart,
             )
         }
     }
 
-    val effectiveXAxis = if (plotMode == PlotMode.AGGREGATE_SETS) PlotterXAxis.RPM else xAxis
-    val xUnit = when (effectiveXAxis) {
-        PlotterXAxis.RPM -> "RPM"
-        PlotterXAxis.PULL_TIME, PlotterXAxis.TIME -> "s"
-        PlotterXAxis.SPEED -> units.speedLabel
+    val effectiveXAxisSelection = if (plotMode == PlotMode.AGGREGATE_SETS) {
+        PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
+    } else xAxisSelection
+    val effectiveXLabel = effectiveXAxisSelection.chartAxisName
+    val xUnit = when (effectiveXAxisSelection) {
+        is PlotterXAxisSelection.Standard -> when (effectiveXAxisSelection.axis) {
+            PlotterXAxis.RPM -> "RPM"
+            PlotterXAxis.PULL_TIME, PlotterXAxis.TIME -> "s"
+            PlotterXAxis.SPEED -> units.speedLabel
+        }
+        is PlotterXAxisSelection.Channel -> effectiveXAxisSelection.unit
     }
 
     Row(
@@ -545,20 +622,16 @@ fun LogPlotterScreen(
                         },
                         pullFilter = pullFilter,
                         onPullFilterChange = { pullFilter = it; zoomRange = null },
-                        channels = availableChannels,
+                        catalog = parameterCatalog,
                         search = channelSearch,
                         onSearchChange = { channelSearch = it },
-                        customSlots = customSlots,
-                        onToggleSlot = { chId, paneIdx, rightAxis ->
-                            val target = CustomChannelSlot(chId, paneIdx, rightAxis)
-                            customSlots = if (target in customSlots) {
-                                customSlots - target
-                            } else {
-                                customSlots.filterNot { it.channelId == chId && it.paneIndex == paneIdx } + target
-                            }
-                            preset = PlotterPreset.CUSTOM
+                        paneConfigs = paneConfigs.ifEmpty { listOf(PlotPaneConfig(0), PlotPaneConfig(1)) },
+                        onToggleChannel = { pIdx, right, chId -> togglePaneChannel(pIdx, right, chId) },
+                        onClearAllChannels = {
+                            paneConfigs = paneConfigs.map { it.copy(leftChannelIds = emptyList(), rightChannelIds = emptyList()) }
+                            userCustomizedPanes = true
+                            preset = null
                         },
-                        onClearCustom = { customSlots = emptyList() },
                     )
                 }
             }
@@ -591,10 +664,9 @@ fun LogPlotterScreen(
                             plotMode = m
                             if (m == PlotMode.AGGREGATE_SETS) {
                                 sidebarTab = SidebarTab.SETS
-                                xAxis = PlotterXAxis.RPM
-                                if (preset == PlotterPreset.CUSTOM) preset = PlotterPreset.DYNO
-                            } else if (m == PlotMode.FULL_LOG && xAxis == PlotterXAxis.PULL_TIME) {
-                                xAxis = PlotterXAxis.TIME
+                                xAxisSelection = PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
+                            } else if (m == PlotMode.FULL_LOG && xAxisSelection == PlotterXAxisSelection.Standard(PlotterXAxis.PULL_TIME)) {
+                                xAxisSelection = PlotterXAxisSelection.Standard(PlotterXAxis.TIME)
                             }
                             zoomRange = null
                         },
@@ -603,9 +675,13 @@ fun LogPlotterScreen(
 
                 Spacer(Modifier.width(4.dp))
 
-                // View presets
-                PlotterPreset.entries.forEach { p ->
-                    if (plotMode == PlotMode.AGGREGATE_SETS && p == PlotterPreset.CUSTOM) return@forEach
+                // Quick starter presets (populate the multi-select channel spinners below so any parameter can be added/removed freely)
+                listOf(
+                    PlotterPreset.DYNO,
+                    PlotterPreset.BOOST_SPOOL,
+                    PlotterPreset.FUELING_AFR,
+                    PlotterPreset.IGNITION_KNOCK,
+                ).forEach { p ->
                     CompactPill(
                         label = p.label,
                         selected = preset == p,
@@ -613,9 +689,13 @@ fun LogPlotterScreen(
                         testTag = "plotter-preset-${p.name}",
                         onClick = {
                             preset = p
+                            userCustomizedPanes = false
                             if (p == PlotterPreset.DYNO && plotMode == PlotMode.FULL_LOG) {
                                 plotMode = PlotMode.WOT_PULLS
-                                xAxis = PlotterXAxis.RPM
+                                xAxisSelection = PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
+                            }
+                            if (effectiveTables.isNotEmpty()) {
+                                paneConfigs = LogChannelCatalog.presetPaneConfigs(p, effectiveTables, units, dynoProfile.showCrankEstimate)
                             }
                             zoomRange = null
                         },
@@ -648,22 +728,6 @@ fun LogPlotterScreen(
                         dynoProfile = dynoProfile.copy(correctionStandard = next)
                     },
                 )
-
-                // X-Axis selector (hidden in Aggregate Sets since sets always align on RPM)
-                if (plotMode != PlotMode.AGGREGATE_SETS) {
-                    PlotterXAxis.entries.forEach { axis ->
-                        val enabled = !(plotMode == PlotMode.FULL_LOG && axis == PlotterXAxis.PULL_TIME)
-                        if (enabled) {
-                            CompactPill(
-                                label = "X: ${axis.label}",
-                                selected = xAxis == axis,
-                                accent = tq.lime,
-                                testTag = "plotter-xaxis-${axis.name}",
-                                onClick = { xAxis = axis; zoomRange = null },
-                            )
-                        }
-                    }
-                }
 
                 // Unit system toggle
                 CompactPill(
@@ -719,10 +783,11 @@ fun LogPlotterScreen(
                     enabled = panes.any { pane -> pane.traces.any { it.points.isNotEmpty() } },
                     testTag = "plotter-export-png",
                     onClick = {
-                        val dest = fileChooser.save("Export Plot PNG", "${car.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}_${preset.name.lowercase(Locale.ROOT)}.png")
+                        val presetSlug = (preset?.name ?: "custom").lowercase(Locale.ROOT)
+                        val dest = fileChooser.save("Export Plot PNG", "${car.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}_$presetSlug.png")
                         if (dest != null) {
                             scope.launch {
-                                val title = "${car.name} — ${if (plotMode == PlotMode.AGGREGATE_SETS) "Aggregate Comparison" else preset.label}"
+                                val title = "${car.name} — ${if (plotMode == PlotMode.AGGREGATE_SETS) "Aggregate Comparison" else (preset?.label ?: "Custom Parameters")}"
                                 val subtitle = if (plotMode == PlotMode.AGGREGATE_SETS) {
                                     nonEmptyCohortResults.joinToString("  |  ") { c ->
                                         val p = if (units == PlotterUnits.IMPERIAL) "${fmt1(c.peakWhp?.mean ?: 0.0)} WHP" else "${fmt1((c.peakWhp?.mean ?: 0.0) * VehicleDynoProfile.HP_TO_KW)} WkW"
@@ -736,7 +801,7 @@ fun LogPlotterScreen(
                                 }
                                 val err = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        exportPlotterPng(dest, title, subtitle, panes, effectiveXAxis.label, xUnit, zoomRange)
+                                        exportPlotterPng(dest, title, subtitle, panes, effectiveXLabel, xUnit, zoomRange)
                                     }.exceptionOrNull()?.message
                                 }
                                 statusNotice = err?.let { "PNG export failed: $it" } ?: "Saved chart image to ${dest.name}"
@@ -745,6 +810,33 @@ fun LogPlotterScreen(
                     },
                 )
             }
+
+            // Categorized Checkbox Spinner Dropdowns + X-Axis Spinner + Live String-Search Autosuggest
+            PlotAxesBar(
+                catalog = parameterCatalog,
+                xAxisSelection = xAxisSelection,
+                allowPullTimeX = plotMode == PlotMode.WOT_PULLS,
+                forceRpmX = plotMode == PlotMode.AGGREGATE_SETS,
+                onXAxisChange = { sel -> xAxisSelection = sel; zoomRange = null },
+                paneConfigs = paneConfigs.ifEmpty { listOf(PlotPaneConfig(0), PlotPaneConfig(1)) },
+                onToggleChannel = { pIdx, right, chId -> togglePaneChannel(pIdx, right, chId) },
+                onSetAxisChannels = { pIdx, right, ids -> setPaneAxisChannels(pIdx, right, ids) },
+                onAddPane = {
+                    val base = paneConfigs.ifEmpty { listOf(PlotPaneConfig(0), PlotPaneConfig(1)) }
+                    if (base.size < 4) {
+                        paneConfigs = base + PlotPaneConfig(paneId = nextPaneId++)
+                        userCustomizedPanes = true
+                        preset = null
+                    }
+                },
+                onRemovePane = { idx ->
+                    if (paneConfigs.size > 1 && idx in paneConfigs.indices) {
+                        paneConfigs = paneConfigs.filterIndexed { i, _ -> i != idx }
+                        userCustomizedPanes = true
+                        preset = null
+                    }
+                },
+            )
 
             statusNotice?.let { msg ->
                 Row(
@@ -812,7 +904,7 @@ fun LogPlotterScreen(
             // Synchronized Multi-Pane Chart (with shaded ±1σ bands in Aggregate Sets mode)
             InteractiveMultiPaneChart(
                 panes = panes,
-                xAxisLabel = effectiveXAxis.label,
+                xAxisLabel = effectiveXLabel,
                 xUnit = xUnit,
                 zoomRange = zoomRange,
                 onZoomChange = { zoomRange = it },
@@ -1352,238 +1444,197 @@ private fun AggregateComparisonStrip(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Plot Pane Builders (Aggregate Cohorts & Individual Pulls / Full Log)
+// Unified Multi-Pane Plot Builders (supports EVERY logged, derived & dyno parameter)
 // ─────────────────────────────────────────────────────────────────────────────
 
-private fun buildAggregatePlotPanes(
-    preset: PlotterPreset,
+private val DYNO_POWER_OR_TORQUE_IDS = setOf(
+    DerivedChannelIds.DYNO_WHP, DerivedChannelIds.DYNO_WKW,
+    DerivedChannelIds.DYNO_WTQ_LBFT, DerivedChannelIds.DYNO_WTQ_NM,
+    DerivedChannelIds.DYNO_CRANK_HP, DerivedChannelIds.DYNO_CRANK_KW,
+    DerivedChannelIds.DYNO_CRANK_TQ_LBFT, DerivedChannelIds.DYNO_CRANK_TQ_NM,
+)
+
+private val DYNO_TORQUE_IDS = setOf(
+    DerivedChannelIds.DYNO_WTQ_LBFT, DerivedChannelIds.DYNO_WTQ_NM,
+    DerivedChannelIds.DYNO_CRANK_TQ_LBFT, DerivedChannelIds.DYNO_CRANK_TQ_NM,
+)
+
+private val IMPERIAL_POWER_IDS = setOf(DerivedChannelIds.DYNO_WHP, DerivedChannelIds.DYNO_CRANK_HP)
+
+private fun buildPaneTitleAndAxes(
+    paneIdx: Int,
+    config: PlotPaneConfig,
+    catalogById: Map<String, PlotParameterDescriptor>,
+    suffix: String = "",
+): Triple<String, String, String> {
+    fun nameOf(id: String): String = catalogById[id]?.shortLabel ?: id
+    fun unitOf(id: String): String = catalogById[id]?.unit.orEmpty()
+
+    val leftNames = config.leftChannelIds.map(::nameOf)
+    val rightNames = config.rightChannelIds.map(::nameOf)
+
+    val titleBody = buildString {
+        if (leftNames.isNotEmpty()) {
+            append(if (leftNames.size <= 3) leftNames.joinToString(", ") else "${leftNames.take(2).joinToString(", ")} +${leftNames.size - 2}")
+        }
+        if (rightNames.isNotEmpty()) {
+            if (isNotEmpty()) append("  ·  ")
+            append(if (rightNames.size <= 2) rightNames.joinToString(", ") else "${rightNames.take(2).joinToString(", ")} +${rightNames.size - 2}")
+        }
+        if (isEmpty()) append("Pane ${paneIdx + 1}")
+        if (suffix.isNotEmpty()) append(" ($suffix)")
+    }
+
+    val leftUnit = config.leftChannelIds.map(::unitOf).filter { it.isNotBlank() }.distinct().joinToString(" / ").ifBlank { "Value" }
+    val rightUnit = config.rightChannelIds.map(::unitOf).filter { it.isNotBlank() }.distinct().joinToString(" / ")
+    return Triple(titleBody, leftUnit, rightUnit)
+}
+
+private fun buildUnifiedAggregatePlotPanes(
+    paneConfigs: List<PlotPaneConfig>,
     units: PlotterUnits,
-    showCrank: Boolean,
     cohorts: List<AggregatedCohortResult>,
+    tablesById: Map<String, LogTable>,
+    catalogById: Map<String, PlotParameterDescriptor>,
     showStdBands: Boolean,
     showIndividualPulls: Boolean,
     palette: List<Color>,
 ): List<PlotPaneSpec> {
-    if (cohorts.isEmpty()) return emptyList()
+    if (cohorts.isEmpty() || paneConfigs.isEmpty()) return emptyList()
     val isImp = units == PlotterUnits.IMPERIAL
-    val pScale = if (isImp) 1.0 else VehicleDynoProfile.HP_TO_KW
-    val pwrUnit = if (showCrank) units.crankPowerLabel else units.wheelPowerLabel
 
-    return when (preset) {
-        PlotterPreset.DYNO, PlotterPreset.CUSTOM -> {
-            val dynoTraces = mutableListOf<PlotTrace>()
-            val dynoBands = mutableListOf<PlotBand>()
-            val auxTraces = mutableListOf<PlotTrace>()
-            val auxBands = mutableListOf<PlotBand>()
+    return paneConfigs.mapIndexedNotNull { paneIdx, cfg ->
+        if (cfg.totalSelected == 0) return@mapIndexedNotNull null
+        val traces = mutableListOf<PlotTrace>()
+        val bands = mutableListOf<PlotBand>()
+
+        val channelSlots = cfg.leftChannelIds.map { it to false } + cfg.rightChannelIds.map { it to true }
+
+        channelSlots.forEachIndexed { chIdx, (chId, isRight) ->
+            val desc = catalogById[chId]
+            val chLabel = desc?.shortLabel ?: chId
+            val chUnit = desc?.unit.orEmpty()
+            val isTorque = chId in DYNO_TORQUE_IDS
+            val isPrimaryChannelOnAxis = (if (isRight) cfg.rightChannelIds.indexOf(chId) else cfg.leftChannelIds.indexOf(chId)) == 0
+            val forceZeroBand = chId in DYNO_POWER_OR_TORQUE_IDS || chId == DerivedChannelIds.MAX_KNOCK_DEG
 
             cohorts.forEach { cohort ->
-                val color = palette[cohort.colorIndex % palette.size]
-                val bins = cohort.rpmBins
+                val baseColor = if (cohorts.size == 1) {
+                    palette[chIdx % palette.size]
+                } else {
+                    palette[cohort.colorIndex % palette.size]
+                }
+                val color = if (cohorts.size > 1 && (isRight || !isPrimaryChannelOnAxis)) baseColor.copy(alpha = 0.78f) else baseColor
+
+                // Optional faint raw individual pulls behind the primary left channel of each cohort
+                if (showIndividualPulls && !isRight && isPrimaryChannelOnAxis) {
+                    cohort.pulls.take(25).forEachIndexed { pIdx, pull ->
+                        val ys = AggregateSetAnalyzer.pullChannelArray(pull, tablesById[pull.logId], chId) ?: return@forEachIndexed
+                        val pts = pull.dyno.rpm.indices.mapNotNull { i ->
+                            val x = pull.dyno.rpm[i]
+                            val y = ys.getOrNull(i) ?: Double.NaN
+                            if (x.isFinite() && y.isFinite()) x to y else null
+                        }.sortedBy { it.first }
+                        if (pts.size >= 2) {
+                            traces += PlotTrace(
+                                id = "${cohort.cohortId}-raw-$chId-$pIdx",
+                                label = "",
+                                color = baseColor.copy(alpha = 0.18f),
+                                points = pts,
+                                strokeWidth = 1.0f,
+                                useRightAxis = false,
+                            )
+                        }
+                    }
+                }
+
+                val bins = AggregateSetAnalyzer.aggregateChannelByRpm(cohort.pulls, tablesById, chId)
                 if (bins.size < 2) return@forEach
 
-                // Optional faint individual pulls behind cohort mean
-                if (showIndividualPulls) {
-                    cohort.pulls.take(25).forEachIndexed { pIdx, pull ->
-                        val src = if (showCrank) pull.dyno.crankHp else pull.dyno.whp
-                        val pts = pull.dyno.rpm.indices.map { i -> pull.dyno.rpm[i] to (src[i] * pScale) }
-                        dynoTraces += PlotTrace(
-                            id = "${cohort.cohortId}-raw-$pIdx",
-                            label = "",
-                            color = color.copy(alpha = 0.18f),
-                            points = pts.sortedBy { it.first },
-                            strokeWidth = 1.0f,
-                        )
-                    }
+                val meanPts = bins.map { it.rpm to it.mean }
+                if (showStdBands && cohort.pullCount >= 2 && isPrimaryChannelOnAxis && !isRight) {
+                    val loPts = bins.map { b -> b.rpm to if (forceZeroBand) (b.mean - b.std).coerceAtLeast(0.0) else (b.mean - b.std) }
+                    val hiPts = bins.map { b -> b.rpm to (b.mean + b.std) }
+                    bands += PlotBand("${cohort.cohortId}-$chId-band", baseColor, loPts, hiPts, useRightAxis = false)
                 }
 
-                val pwrMeanPts = bins.map { b -> b.rpm to ((if (showCrank) b.crankHpMean else b.whpMean) * pScale) }
-                val tqMeanPts = bins.map { b ->
-                    val v = if (isImp) {
-                        if (showCrank) b.crankTqLbFtMean else b.wtqLbFtMean
-                    } else {
-                        if (showCrank) b.crankTqNmMean else b.wtqNmMean
-                    }
-                    b.rpm to v
-                }
-
-                if (showStdBands && cohort.pullCount >= 2) {
-                    val pwrLo = bins.map { b ->
-                        val m = (if (showCrank) b.crankHpMean else b.whpMean) * pScale
-                        val s = (if (showCrank) b.crankHpStd else b.whpStd) * pScale
-                        b.rpm to (m - s).coerceAtLeast(0.0)
-                    }
-                    val pwrHi = bins.map { b ->
-                        val m = (if (showCrank) b.crankHpMean else b.whpMean) * pScale
-                        val s = (if (showCrank) b.crankHpStd else b.whpStd) * pScale
-                        b.rpm to (m + s)
-                    }
-                    dynoBands += PlotBand("${cohort.cohortId}-pwr-band", color, pwrLo, pwrHi, useRightAxis = false)
-                }
-
-                dynoTraces += PlotTrace(
-                    id = "${cohort.cohortId}-pwr-mean",
-                    label = "${cohort.name} $pwrUnit (n=${cohort.pullCount})",
-                    unit = pwrUnit,
+                val labelPrefix = if (cohorts.size > 1) "${cohort.name} " else ""
+                val nSuffix = if (isPrimaryChannelOnAxis && !isRight) " (n=${cohort.pullCount})" else ""
+                traces += PlotTrace(
+                    id = "${cohort.cohortId}-$paneIdx-$chId-${if (isRight) "R" else "L"}",
+                    label = "$labelPrefix$chLabel$nSuffix",
+                    unit = chUnit,
                     color = color,
-                    points = pwrMeanPts,
-                    strokeWidth = 2.8f,
-                    useRightAxis = false,
+                    points = meanPts,
+                    dashed = isRight || isTorque || (cohorts.size > 1 && !isPrimaryChannelOnAxis),
+                    strokeWidth = if (isPrimaryChannelOnAxis && !isRight) 2.6f else 1.9f,
+                    useRightAxis = isRight,
                 )
-                dynoTraces += PlotTrace(
-                    id = "${cohort.cohortId}-tq-mean",
-                    label = "${cohort.name} TQ",
-                    unit = units.torqueLabel,
-                    color = color.copy(alpha = 0.78f),
-                    points = tqMeanPts,
-                    dashed = true,
-                    strokeWidth = 2.0f,
-                    useRightAxis = !isImp,
-                )
-
-                val boostPts = bins.mapNotNull { b ->
-                    val v = if (isImp) b.boostPsiMean else b.boostMbarMean
-                    if (v != null) b.rpm to v else null
-                }
-                if (boostPts.size >= 2) {
-                    if (showStdBands && cohort.pullCount >= 2) {
-                        val bLo = bins.mapNotNull { b ->
-                            val m = if (isImp) b.boostPsiMean else b.boostMbarMean
-                            val s = if (isImp) b.boostPsiStd else b.boostMbarStd
-                            if (m != null && s != null) b.rpm to (m - s) else null
-                        }
-                        val bHi = bins.mapNotNull { b ->
-                            val m = if (isImp) b.boostPsiMean else b.boostMbarMean
-                            val s = if (isImp) b.boostPsiStd else b.boostMbarStd
-                            if (m != null && s != null) b.rpm to (m + s) else null
-                        }
-                        if (bLo.size >= 2) auxBands += PlotBand("${cohort.cohortId}-boost-band", color, bLo, bHi, useRightAxis = false)
-                    }
-                    auxTraces += PlotTrace(
-                        id = "${cohort.cohortId}-boost-mean",
-                        label = "${cohort.name} Boost",
-                        unit = units.boostLabel,
-                        color = color,
-                        points = boostPts,
-                        strokeWidth = 2.4f,
-                    )
-                }
-                val timPts = bins.mapNotNull { b -> b.timingDegMean?.let { b.rpm to it } }
-                if (timPts.size >= 2) {
-                    auxTraces += PlotTrace(
-                        id = "${cohort.cohortId}-tim-mean",
-                        label = "${cohort.name} Timing",
-                        unit = "°",
-                        color = color.copy(alpha = 0.72f),
-                        points = timPts,
-                        dashed = true,
-                        strokeWidth = 1.8f,
-                        useRightAxis = true,
-                    )
-                }
             }
-
-            val refLines = if (isImp) listOf(5252.0 to "5252 RPM") else emptyList()
-            val p1 = PlotPaneSpec(
-                title = "Aggregate Virtual Dyno — Mean${if (showStdBands) " ± 1σ" else ""} ${if (showCrank) "Crank" else "Wheel"} Power & Torque",
-                leftAxisLabel = if (isImp) "$pwrUnit / ${units.torqueLabel}" else pwrUnit,
-                rightAxisLabel = if (!isImp) units.torqueLabel else "",
-                traces = dynoTraces,
-                bands = dynoBands,
-                verticalReferenceX = refLines,
-                forceLeftMinZero = true,
-                forceRightMinZero = !isImp,
-            )
-            val p2 = PlotPaneSpec(
-                title = "Aggregate Boost & Ignition Timing (Mean)",
-                leftAxisLabel = units.boostLabel,
-                rightAxisLabel = "°BTDC",
-                traces = auxTraces,
-                bands = auxBands,
-            )
-            listOfNotNull(p1, p2.takeIf { it.traces.isNotEmpty() })
         }
 
-        PlotterPreset.BOOST_SPOOL -> {
-            val traces = mutableListOf<PlotTrace>()
-            val bands = mutableListOf<PlotBand>()
-            cohorts.forEach { cohort ->
-                val color = palette[cohort.colorIndex % palette.size]
-                val pts = cohort.rpmBins.mapNotNull { b -> (if (isImp) b.boostPsiMean else b.boostMbarMean)?.let { b.rpm to it } }
-                if (pts.size >= 2) {
-                    traces += PlotTrace("${cohort.cohortId}-boost", "${cohort.name} Boost (n=${cohort.pullCount})", units.boostLabel, color, pts, strokeWidth = 2.6f)
-                    if (showStdBands && cohort.pullCount >= 2) {
-                        val lo = cohort.rpmBins.mapNotNull { b ->
-                            val m = if (isImp) b.boostPsiMean else b.boostMbarMean
-                            val s = if (isImp) b.boostPsiStd else b.boostMbarStd
-                            if (m != null && s != null) b.rpm to (m - s) else null
-                        }
-                        val hi = cohort.rpmBins.mapNotNull { b ->
-                            val m = if (isImp) b.boostPsiMean else b.boostMbarMean
-                            val s = if (isImp) b.boostPsiStd else b.boostMbarStd
-                            if (m != null && s != null) b.rpm to (m + s) else null
-                        }
-                        if (lo.size >= 2) bands += PlotBand("${cohort.cohortId}-b-band", color, lo, hi)
-                    }
-                }
-            }
-            listOf(PlotPaneSpec("Aggregate Boost Pressure (Mean ± 1σ)", units.boostLabel, traces = traces, bands = bands))
-        }
+        if (traces.isEmpty()) return@mapIndexedNotNull null
+        val (title, leftUnit, rightUnit) = buildPaneTitleAndAxes(
+            paneIdx = paneIdx,
+            config = cfg,
+            catalogById = catalogById,
+            suffix = if (showStdBands) "Mean ± 1σ" else "Mean",
+        )
+        val hasImpPower = isImp && cfg.leftChannelIds.any { it in IMPERIAL_POWER_IDS }
+        val forceLeftZero = cfg.leftChannelIds.isNotEmpty() && cfg.leftChannelIds.all { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.MAX_KNOCK_DEG }
+        val forceRightZero = cfg.rightChannelIds.isNotEmpty() && cfg.rightChannelIds.all { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.MAX_KNOCK_DEG }
 
-        PlotterPreset.FUELING_AFR -> {
-            val traces = cohorts.mapNotNull { cohort ->
-                val color = palette[cohort.colorIndex % palette.size]
-                val pts = cohort.rpmBins.mapNotNull { b -> b.afrMean?.let { b.rpm to it } }
-                if (pts.size >= 2) PlotTrace("${cohort.cohortId}-afr", "${cohort.name} AFR (n=${cohort.pullCount})", "AFR", color, pts, strokeWidth = 2.5f) else null
-            }
-            listOf(PlotPaneSpec("Aggregate WOT AFR (Mean)", "AFR", traces = traces))
-        }
-
-        PlotterPreset.IGNITION_KNOCK -> {
-            val timTraces = cohorts.mapNotNull { cohort ->
-                val color = palette[cohort.colorIndex % palette.size]
-                val pts = cohort.rpmBins.mapNotNull { b -> b.timingDegMean?.let { b.rpm to it } }
-                if (pts.size >= 2) PlotTrace("${cohort.cohortId}-tim", "${cohort.name} Timing", "°", color, pts, strokeWidth = 2.5f) else null
-            }
-            val knockTraces = cohorts.mapNotNull { cohort ->
-                val color = palette[cohort.colorIndex % palette.size]
-                val pts = cohort.rpmBins.mapNotNull { b -> b.knockDegMean?.let { b.rpm to it } }
-                if (pts.size >= 2) PlotTrace("${cohort.cohortId}-kr", "${cohort.name} Max Knock", "°KW", color, pts, strokeWidth = 2.4f) else null
-            }
-            listOf(
-                PlotPaneSpec("Aggregate Ignition Timing (Mean)", "°BTDC", traces = timTraces),
-                PlotPaneSpec("Aggregate Knock Retard (Mean)", "°KW", traces = knockTraces, forceLeftMinZero = true),
-            )
-        }
+        PlotPaneSpec(
+            title = title,
+            leftAxisLabel = leftUnit,
+            rightAxisLabel = rightUnit,
+            traces = traces,
+            bands = bands,
+            verticalReferenceX = if (hasImpPower) listOf(5252.0 to "5252 RPM") else emptyList(),
+            forceLeftMinZero = forceLeftZero,
+            forceRightMinZero = forceRightZero,
+        )
     }
 }
 
-private fun buildPlotPanes(
-    preset: PlotterPreset,
+private fun buildUnifiedPlotPanes(
+    paneConfigs: List<PlotPaneConfig>,
     plotMode: PlotMode,
-    xAxis: PlotterXAxis,
+    xAxisSelection: PlotterXAxisSelection,
     units: PlotterUnits,
-    showCrank: Boolean,
     pulls: List<PlotterWotPull>,
     tables: List<LogTable>,
     tablesById: Map<String, LogTable>,
-    customSlots: List<CustomChannelSlot>,
+    catalogById: Map<String, PlotParameterDescriptor>,
     palette: List<Color>,
 ): List<PlotPaneSpec> {
+    if (paneConfigs.isEmpty()) return emptyList()
     val isImp = units == PlotterUnits.IMPERIAL
 
-    fun xValuesForPull(pull: PlotterWotPull, table: LogTable): DoubleArray = when (xAxis) {
-        PlotterXAxis.RPM -> pull.dyno.rpm
-        PlotterXAxis.PULL_TIME -> pull.dyno.pullTimeSec
-        PlotterXAxis.TIME -> DoubleArray(pull.dyno.rowIndices.size) { k -> table.timeSec[pull.dyno.rowIndices[k]] }
-        PlotterXAxis.SPEED -> DoubleArray(pull.dyno.speedKmh.size) { k ->
-            if (isImp) pull.dyno.speedKmh[k] * VehicleDynoProfile.KMH_TO_MPH else pull.dyno.speedKmh[k]
-        }
+    val shouldSortX = when (xAxisSelection) {
+        is PlotterXAxisSelection.Standard -> xAxisSelection.axis == PlotterXAxis.RPM || xAxisSelection.axis == PlotterXAxis.SPEED
+        is PlotterXAxisSelection.Channel -> !xAxisSelection.channelId.contains("time", ignoreCase = true)
     }
 
-    fun xValuesForFullTable(table: LogTable): DoubleArray = when (xAxis) {
-        PlotterXAxis.RPM -> table.canonical(CanonicalSignal.RPM)?.values ?: table.timeSec
-        PlotterXAxis.PULL_TIME, PlotterXAxis.TIME -> table.timeSec
-        PlotterXAxis.SPEED -> table.channel(if (isImp) DerivedChannelIds.SPEED_MPH else DerivedChannelIds.SPEED_KMH)?.values ?: table.timeSec
+    fun xValuesForPull(pull: PlotterWotPull, table: LogTable): DoubleArray = when (xAxisSelection) {
+        is PlotterXAxisSelection.Standard -> when (xAxisSelection.axis) {
+            PlotterXAxis.RPM -> pull.dyno.rpm
+            PlotterXAxis.PULL_TIME -> pull.dyno.pullTimeSec
+            PlotterXAxis.TIME -> DoubleArray(pull.dyno.rowIndices.size) { k -> table.timeSec[pull.dyno.rowIndices[k]] }
+            PlotterXAxis.SPEED -> DoubleArray(pull.dyno.speedKmh.size) { k ->
+                if (isImp) pull.dyno.speedKmh[k] * VehicleDynoProfile.KMH_TO_MPH else pull.dyno.speedKmh[k]
+            }
+        }
+        is PlotterXAxisSelection.Channel -> AggregateSetAnalyzer.pullChannelArray(pull, table, xAxisSelection.channelId) ?: pull.dyno.rpm
+    }
+
+    fun xValuesForFullTable(table: LogTable): DoubleArray = when (xAxisSelection) {
+        is PlotterXAxisSelection.Standard -> when (xAxisSelection.axis) {
+            PlotterXAxis.RPM -> table.canonical(CanonicalSignal.RPM)?.values ?: table.timeSec
+            PlotterXAxis.PULL_TIME, PlotterXAxis.TIME -> table.timeSec
+            PlotterXAxis.SPEED -> table.channel(if (isImp) DerivedChannelIds.SPEED_MPH else DerivedChannelIds.SPEED_KMH)?.values ?: table.timeSec
+        }
+        is PlotterXAxisSelection.Channel -> table.channel(xAxisSelection.channelId)?.values ?: table.timeSec
     }
 
     fun pairPoints(xs: DoubleArray, ys: DoubleArray): List<Pair<Double, Double>> {
@@ -1594,14 +1645,7 @@ private fun buildPlotPanes(
             val y = ys[i]
             if (x.isFinite() && y.isFinite()) out.add(x to y)
         }
-        return if (xAxis == PlotterXAxis.RPM || xAxis == PlotterXAxis.SPEED) out.sortedBy { it.first } else out
-    }
-
-    fun pullChannelPoints(pull: PlotterWotPull, table: LogTable, channelId: String): List<Pair<Double, Double>> {
-        val ch = table.channel(channelId) ?: return emptyList()
-        val xs = xValuesForPull(pull, table)
-        val ys = DoubleArray(pull.dyno.rowIndices.size) { k -> ch.values[pull.dyno.rowIndices[k]] }
-        return pairPoints(xs, ys)
+        return if (shouldSortX) out.sortedBy { it.first } else out
     }
 
     fun pullKnockX(pull: PlotterWotPull, table: LogTable): List<Double> {
@@ -1615,216 +1659,83 @@ private fun buildPlotPanes(
         return out
     }
 
-    if (preset == PlotterPreset.DYNO) {
-        val dynoTraces = mutableListOf<PlotTrace>()
-        val secondaryTraces = mutableListOf<PlotTrace>()
-        val knockXs = mutableListOf<Double>()
+    val allKnockXs = if (plotMode == PlotMode.WOT_PULLS) {
+        pulls.flatMap { p -> tablesById[p.logId]?.let { pullKnockX(p, it) }.orEmpty() }
+    } else emptyList()
 
-        pulls.forEachIndexed { idx, pull ->
-            val table = tablesById[pull.logId] ?: return@forEachIndexed
-            val baseColor = palette[idx % palette.size]
-            val xs = xValuesForPull(pull, table)
-            val prefix = if (pulls.size > 1) "${pull.shortLabel} " else ""
+    return paneConfigs.mapIndexedNotNull { paneIdx, cfg ->
+        if (cfg.totalSelected == 0) return@mapIndexedNotNull null
+        val traces = mutableListOf<PlotTrace>()
+        val channelSlots = cfg.leftChannelIds.map { it to false } + cfg.rightChannelIds.map { it to true }
 
-            val pwrArr = if (isImp) {
-                if (showCrank) pull.dyno.crankHp else pull.dyno.whp
-            } else {
-                val src = if (showCrank) pull.dyno.crankHp else pull.dyno.whp
-                DoubleArray(src.size) { src[it] * VehicleDynoProfile.HP_TO_KW }
-            }
-            val tqArr = if (isImp) {
-                if (showCrank) pull.dyno.crankTqLbFt else pull.dyno.wtqLbFt
-            } else {
-                if (showCrank) pull.dyno.crankTqNm else pull.dyno.wtqNm
-            }
-            val pwrUnit = if (showCrank) units.crankPowerLabel else units.wheelPowerLabel
+        channelSlots.forEachIndexed { chIdx, (chId, isRight) ->
+            val desc = catalogById[chId]
+            val chName = desc?.shortLabel ?: chId
+            val chUnit = desc?.unit.orEmpty()
+            val isTorque = chId in DYNO_TORQUE_IDS
+            val isPrimary = (if (isRight) cfg.rightChannelIds.indexOf(chId) else cfg.leftChannelIds.indexOf(chId)) == 0
 
-            dynoTraces += PlotTrace(
-                id = "${pull.pullId}-pwr",
-                label = "${prefix}${if (showCrank) "Crank " else ""}$pwrUnit",
-                unit = pwrUnit,
-                color = baseColor,
-                points = pairPoints(xs, pwrArr),
-                dashed = false,
-                strokeWidth = 2.6f,
-                useRightAxis = false,
-            )
-            dynoTraces += PlotTrace(
-                id = "${pull.pullId}-tq",
-                label = "${prefix}${if (showCrank) "Crank " else ""}TQ",
-                unit = units.torqueLabel,
-                color = if (pulls.size == 1) palette[2 % palette.size] else baseColor.copy(alpha = 0.78f),
-                points = pairPoints(xs, tqArr),
-                dashed = true,
-                strokeWidth = 2.1f,
-                useRightAxis = !isImp,
-            )
+            if (plotMode == PlotMode.WOT_PULLS) {
+                pulls.forEachIndexed { pIdx, pull ->
+                    val table = tablesById[pull.logId] ?: return@forEachIndexed
+                    val ys = AggregateSetAnalyzer.pullChannelArray(pull, table, chId) ?: return@forEachIndexed
+                    val pts = pairPoints(xValuesForPull(pull, table), ys)
+                    if (pts.isEmpty()) return@forEachIndexed
 
-            val boostId = if (isImp) DerivedChannelIds.REL_BOOST_PSI else DerivedChannelIds.REL_BOOST_MBAR
-            val boostPts = pullChannelPoints(pull, table, boostId)
-            if (boostPts.isNotEmpty()) {
-                secondaryTraces += PlotTrace("${pull.pullId}-boost", "${prefix}Boost", units.boostLabel, baseColor, boostPts)
-            }
-            table.canonical(CanonicalSignal.TIMING_DEG)?.let { timCh ->
-                val timPts = pullChannelPoints(pull, table, timCh.id)
-                if (timPts.isNotEmpty()) {
-                    secondaryTraces += PlotTrace(
-                        id = "${pull.pullId}-tim",
-                        label = "${prefix}Timing",
-                        unit = "°",
-                        color = if (pulls.size == 1) palette[1 % palette.size] else baseColor.copy(alpha = 0.65f),
-                        points = timPts,
-                        dashed = true,
-                        strokeWidth = 1.7f,
-                        useRightAxis = true,
-                    )
-                }
-            }
-            knockXs += pullKnockX(pull, table)
-        }
-
-        val refLines = if (isImp && xAxis == PlotterXAxis.RPM) listOf(5252.0 to "5252 RPM") else emptyList()
-        val pane1 = PlotPaneSpec(
-            title = if (showCrank) "Virtual Dyno — Estimated Crank Power & Torque" else "Virtual Dyno — Wheel Power & Torque",
-            leftAxisLabel = if (isImp) "${units.wheelPowerLabel} / ${units.torqueLabel}" else units.wheelPowerLabel,
-            rightAxisLabel = if (!isImp) units.torqueLabel else "",
-            traces = dynoTraces,
-            verticalReferenceX = refLines,
-            knockMarkersX = knockXs,
-            forceLeftMinZero = true,
-            forceRightMinZero = !isImp,
-        )
-        val pane2 = PlotPaneSpec(
-            title = "Boost & Ignition Timing",
-            leftAxisLabel = units.boostLabel,
-            rightAxisLabel = "°BTDC",
-            traces = secondaryTraces,
-            knockMarkersX = knockXs,
-        )
-        return listOfNotNull(pane1, pane2.takeIf { it.traces.isNotEmpty() })
-    }
-
-    fun buildChannelTraces(
-        channelResolver: (LogTable) -> LogChannel?,
-        shortName: String,
-        unitOverride: String? = null,
-        colorIndexOffset: Int = 0,
-        dashed: Boolean = false,
-        useRightAxis: Boolean = false,
-    ): List<PlotTrace> {
-        val out = mutableListOf<PlotTrace>()
-        if (plotMode == PlotMode.WOT_PULLS) {
-            pulls.forEachIndexed { idx, pull ->
-                val table = tablesById[pull.logId] ?: return@forEachIndexed
-                val ch = channelResolver(table) ?: return@forEachIndexed
-                val pts = pullChannelPoints(pull, table, ch.id)
-                if (pts.isNotEmpty()) {
-                    val col = if (pulls.size == 1) palette[colorIndexOffset % palette.size] else palette[idx % palette.size]
+                    val baseColor = if (pulls.size == 1) palette[chIdx % palette.size] else palette[pIdx % palette.size]
+                    val col = if (pulls.size > 1 && (isRight || !isPrimary)) baseColor.copy(alpha = 0.76f) else baseColor
                     val prefix = if (pulls.size > 1) "${pull.shortLabel} " else ""
-                    out += PlotTrace("${pull.pullId}-${ch.id}-$colorIndexOffset", "$prefix$shortName", unitOverride ?: ch.unit, col, pts, dashed, useRightAxis = useRightAxis)
-                }
-            }
-        } else {
-            tables.forEachIndexed { idx, table ->
-                val ch = channelResolver(table) ?: return@forEachIndexed
-                val xs = xValuesForFullTable(table)
-                val pts = pairPoints(xs, ch.values)
-                if (pts.isNotEmpty()) {
-                    val col = if (tables.size == 1) palette[colorIndexOffset % palette.size] else palette[idx % palette.size]
-                    val prefix = if (tables.size > 1) "${table.label} " else ""
-                    out += PlotTrace("${table.id}-${ch.id}-$colorIndexOffset", "$prefix$shortName", unitOverride ?: ch.unit, col, pts, dashed, useRightAxis = useRightAxis)
-                }
-            }
-        }
-        return out
-    }
-
-    return when (preset) {
-        PlotterPreset.BOOST_SPOOL -> {
-            val actBoostId = if (isImp) DerivedChannelIds.REL_BOOST_PSI else DerivedChannelIds.REL_BOOST_MBAR
-            val reqBoostId = if (isImp) DerivedChannelIds.REQ_BOOST_PSI else DerivedChannelIds.REQ_BOOST_MBAR
-            listOf(
-                PlotPaneSpec(
-                    title = "Boost Pressure (Actual vs Requested)",
-                    leftAxisLabel = units.boostLabel,
-                    traces = buildChannelTraces({ it.channel(actBoostId) }, "Boost Act", units.boostLabel, 0, dashed = false) +
-                        buildChannelTraces({ it.channel(reqBoostId) }, "Boost Req", units.boostLabel, 2, dashed = true),
-                ),
-                PlotPaneSpec(
-                    title = "Wastegate Duty & Cylinder Load",
-                    leftAxisLabel = "WGDC %",
-                    rightAxisLabel = "Load %",
-                    traces = buildChannelTraces({ it.canonical(CanonicalSignal.WGDC_PCT) }, "WGDC", "%", 1, dashed = false, useRightAxis = false) +
-                        buildChannelTraces({ it.canonical(CanonicalSignal.ACT_LOAD_PCT) }, "Load Act", "%", 0, dashed = false, useRightAxis = true) +
-                        buildChannelTraces({ it.canonical(CanonicalSignal.REQ_LOAD_PCT) }, "Load Req", "%", 5, dashed = true, useRightAxis = true),
-                ),
-            )
-        }
-
-        PlotterPreset.FUELING_AFR -> listOf(
-            PlotPaneSpec(
-                title = "Air / Fuel Ratio (Actual vs Requested)",
-                leftAxisLabel = "AFR",
-                traces = buildChannelTraces({ it.channel(DerivedChannelIds.AFR_ACTUAL) }, "AFR Act", "AFR", 0, dashed = false) +
-                    buildChannelTraces({ it.channel(DerivedChannelIds.AFR_REQUESTED) }, "AFR Req", "AFR", 2, dashed = true),
-            ),
-            PlotPaneSpec(
-                title = "Fuel Trims & Airflow / Duty",
-                leftAxisLabel = "Trim",
-                rightAxisLabel = "MAF / IDC",
-                traces = buildChannelTraces({ it.canonical(CanonicalSignal.STFT_FACTOR) }, "STFT", "", 1, dashed = false, useRightAxis = false) +
-                    buildChannelTraces({ it.canonical(CanonicalSignal.LTFT_FACTOR) }, "LTFT", "", 5, dashed = true, useRightAxis = false) +
-                    buildChannelTraces({ it.channel(DerivedChannelIds.IDC_PCT) ?: it.canonical(CanonicalSignal.MAF_GS) ?: it.canonical(CanonicalSignal.RAIL_PRESSURE) }, "Fuel/Air", null, 0, dashed = false, useRightAxis = true),
-            ),
-        )
-
-        PlotterPreset.IGNITION_KNOCK -> {
-            val iatId = if (isImp) DerivedChannelIds.IAT_F else DerivedChannelIds.IAT_C
-            listOf(
-                PlotPaneSpec(
-                    title = "Ignition Timing & Intake Air Temp",
-                    leftAxisLabel = "°BTDC",
-                    rightAxisLabel = units.tempLabel,
-                    traces = buildChannelTraces({ it.canonical(CanonicalSignal.TIMING_DEG) }, "Timing", "°", 0, dashed = false, useRightAxis = false) +
-                        buildChannelTraces({ it.channel(iatId) }, "IAT", units.tempLabel, 2, dashed = true, useRightAxis = true),
-                ),
-                PlotPaneSpec(
-                    title = "Knock Retard (Peak Across Cylinders)",
-                    leftAxisLabel = "°KW Retard",
-                    traces = buildChannelTraces({ it.channel(DerivedChannelIds.MAX_KNOCK_DEG) }, "Max Knock", "°KW", 4, dashed = false),
-                    forceLeftMinZero = true,
-                ),
-            )
-        }
-
-        PlotterPreset.CUSTOM -> {
-            val grouped = customSlots.groupBy { it.paneIndex }.toSortedMap()
-            if (grouped.isEmpty()) {
-                listOf(
-                    PlotPaneSpec(
-                        title = "Custom Plot — Pick channels in the ETs & Ch tab on the left",
-                        leftAxisLabel = units.boostLabel,
-                        traces = buildChannelTraces({ it.channel(if (isImp) DerivedChannelIds.REL_BOOST_PSI else DerivedChannelIds.REL_BOOST_MBAR) }, "Boost Act", units.boostLabel, 0),
+                    traces += PlotTrace(
+                        id = "${pull.pullId}-$paneIdx-$chId-${if (isRight) "R" else "L"}",
+                        label = "$prefix$chName",
+                        unit = chUnit.ifBlank { table.channel(chId)?.unit.orEmpty() },
+                        color = col,
+                        points = pts,
+                        dashed = isRight || isTorque || (pulls.size > 1 && !isPrimary),
+                        strokeWidth = if (isPrimary && !isRight) 2.5f else 1.9f,
+                        useRightAxis = isRight,
                     )
-                )
+                }
             } else {
-                grouped.map { (paneIdx, slots) ->
-                    val traces = slots.flatMapIndexed { sIdx, slot ->
-                        buildChannelTraces(
-                            channelResolver = { it.channel(slot.channelId) },
-                            shortName = tables.firstNotNullOfOrNull { it.channel(slot.channelId)?.name } ?: slot.channelId,
-                            colorIndexOffset = sIdx,
-                            dashed = slot.useRightAxis,
-                            useRightAxis = slot.useRightAxis,
-                        )
-                    }
-                    val leftUnits = slots.filterNot { it.useRightAxis }.mapNotNull { s -> tables.firstNotNullOfOrNull { it.channel(s.channelId)?.unit } }.filter { it.isNotBlank() }.distinct().joinToString(" / ")
-                    val rightUnits = slots.filter { it.useRightAxis }.mapNotNull { s -> tables.firstNotNullOfOrNull { it.channel(s.channelId)?.unit } }.filter { it.isNotBlank() }.distinct().joinToString(" / ")
-                    PlotPaneSpec("Pane ${paneIdx + 1}", leftUnits.ifBlank { "Value" }, rightUnits, traces)
+                tables.forEachIndexed { tIdx, table ->
+                    val ch = table.channel(chId) ?: return@forEachIndexed
+                    val pts = pairPoints(xValuesForFullTable(table), ch.values)
+                    if (pts.isEmpty()) return@forEachIndexed
+
+                    val baseColor = if (tables.size == 1) palette[chIdx % palette.size] else palette[tIdx % palette.size]
+                    val col = if (tables.size > 1 && (isRight || !isPrimary)) baseColor.copy(alpha = 0.76f) else baseColor
+                    val prefix = if (tables.size > 1) "${table.label} " else ""
+                    traces += PlotTrace(
+                        id = "${table.id}-$paneIdx-$chId-${if (isRight) "R" else "L"}",
+                        label = "$prefix$chName",
+                        unit = chUnit.ifBlank { ch.unit },
+                        color = col,
+                        points = pts,
+                        dashed = isRight || (tables.size > 1 && !isPrimary),
+                        strokeWidth = if (isPrimary && !isRight) 2.2f else 1.7f,
+                        useRightAxis = isRight,
+                    )
                 }
             }
         }
 
-        PlotterPreset.DYNO -> emptyList()
+        if (traces.isEmpty()) return@mapIndexedNotNull null
+        val (title, leftUnit, rightUnit) = buildPaneTitleAndAxes(paneIdx, cfg, catalogById)
+        val isRpmX = xAxisSelection == PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
+        val hasImpPower = isImp && isRpmX && cfg.leftChannelIds.any { it in IMPERIAL_POWER_IDS }
+        val forceLeftZero = cfg.leftChannelIds.isNotEmpty() && cfg.leftChannelIds.all { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.MAX_KNOCK_DEG }
+        val forceRightZero = cfg.rightChannelIds.isNotEmpty() && cfg.rightChannelIds.all { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.MAX_KNOCK_DEG }
+        val showKnockMarkers = cfg.leftChannelIds.any { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.REL_BOOST_PSI || it == DerivedChannelIds.REL_BOOST_MBAR }
+
+        PlotPaneSpec(
+            title = title,
+            leftAxisLabel = leftUnit,
+            rightAxisLabel = rightUnit,
+            traces = traces,
+            verticalReferenceX = if (hasImpPower) listOf(5252.0 to "5252 RPM") else emptyList(),
+            knockMarkersX = if (showKnockMarkers) allKnockXs else emptyList(),
+            forceLeftMinZero = forceLeftZero,
+            forceRightMinZero = forceRightZero,
+        )
     }
 }

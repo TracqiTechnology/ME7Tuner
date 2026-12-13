@@ -579,6 +579,78 @@ class LogPlotterReplayTest : ProjectReplayTest() {
         }
     }
 
+    @Test
+    fun `Categorized checkbox spinners, string-search autosuggest, X-axis channel picker, and extra panes plot ALL logged ME7 and 205-col MED17 parameters`() {
+        val me7Fixture = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
+        val med17Fixture = File("example/med17/logs/2023-05-19_21.08.33_log.csv")
+        assertTrue(me7Fixture.isFile && med17Fixture.isFile)
+
+        val root = tempDir("mxt-plotter-all-params")
+        val car = openBlankS4Car(root, "All-Params Tester")
+        ProjectAccess.logs().importOne(car, 0, me7Fixture)
+
+        val nav = NavigationState()
+        runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
+            mountApp(nav, FakeFileChooser())
+
+            click("rail-sub-Plotter")
+            waitForTag("plotter-axes-bar", timeoutMs = 20_000)
+            waitForTag("plotter-chart-container", timeoutMs = 20_000)
+
+            val initialTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
+
+            // 1. Open Pane 1 Left Y categorized checkbox spinner dropdown, filter by Ignition & Knock, search "dwkrz", check dwkrz_1 & dwkrz_2
+            click("plotter-axis-spinner-p0-L")
+            waitForTag("plotter-picker-popup", timeoutMs = 10_000)
+            click("plotter-picker-cat-IGNITION_KNOCK")
+            onNodeWithTag("plotter-picker-search").performTextReplacement("dwkrz")
+            waitForIdle()
+            click("plotter-picker-item-dwkrz_1")
+            click("plotter-picker-item-dwkrz_2")
+            click("plotter-picker-done")
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodesWithTag("plotter-picker-popup").fetchSemanticsNodes().isEmpty()
+            }
+
+            val afterSpinnerTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
+            assertTrue(
+                afterSpinnerTraces >= initialTraces + 2,
+                "Checking dwkrz_1 & dwkrz_2 via spinner must add traces ($afterSpinnerTraces vs $initialTraces)"
+            )
+
+            // 2. Add a 3rd synchronized pane via "+ Pane" and check mshfm_w via inline string-search autosuggest!
+            click("plotter-add-pane")
+            waitForTag("plotter-pane-controls-2", timeoutMs = 10_000)
+            // Cycle quick-search target to P3 L (starts at P1 L -> P1 R -> P2 L -> P2 R -> P3 L = 4 clicks)
+            repeat(4) { click("plotter-quick-target") }
+            onNodeWithTag("plotter-quick-search").performTextReplacement("mshfm")
+            waitForTag("plotter-autosuggest-popup", timeoutMs = 10_000)
+            click("plotter-autosuggest-item-mshfm_w")
+            waitForIdle()
+
+            val afterAutosuggestTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
+            assertTrue(
+                afterAutosuggestTraces > afterSpinnerTraces,
+                "Checking mshfm_w via inline autosuggest must plot it on Pane 3 ($afterAutosuggestTraces vs $afterSpinnerTraces)"
+            )
+
+            // 3. Switch X-axis via searchable X-Axis spinner to a raw logged parameter (uhfm_w MAF voltage!)
+            click("plotter-xaxis-spinner")
+            waitForTag("plotter-xaxis-popup", timeoutMs = 10_000)
+            onNodeWithTag("plotter-xaxis-search").performTextReplacement("uhfm")
+            waitForIdle()
+            click("plotter-xaxis-ch-uhfm_w")
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodesWithTag("plotter-xaxis-popup").fetchSemanticsNodes().isEmpty()
+            }
+            assertShows("uhfm_w")
+
+            // Capture screenshot of categorized spinner / 3-pane all-params view
+            val shotDir = File("build/reports/ui-verification-screenshots").apply { mkdirs() }
+            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_all_params_1440x900_dark.png"))
+        }
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private fun openBlankS4Car(root: File, customerName: String, importStockRev: Boolean = true): data.project.Car {
