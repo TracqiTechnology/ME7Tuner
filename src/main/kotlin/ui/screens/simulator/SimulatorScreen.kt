@@ -756,7 +756,12 @@ private fun BoostAndLoadTab(cmp: BinComparisonResult) {
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            ChartCard("Wastegate Duty & KFLDIMX Limit (%)", Modifier.weight(1f).testTag("sim-chart-wgdc")) {
+            val wgdcTitle = if (cmp.plant.turbo.isExternalBoostControl) {
+                "Wastegate Duty (0% — External/Fixed Boost) & KFLDIMX (%)"
+            } else {
+                "Wastegate Duty & KFLDIMX Limit (%)"
+            }
+            ChartCard(wgdcTitle, Modifier.weight(1f).testTag("sim-chart-wgdc")) {
                 LineChart(
                     series = listOf(
                         ChartSeries("Base WGDC", base.map { it.rpm to it.wgdcPct }, Color(0xFF64B5F6), dashed = true),

@@ -514,7 +514,10 @@ object ClosedLoopEngineSimulator {
         val wgdc: Double
         val imxLimit: Double
         if (plant.turbo.isExternalBoostControl) {
-            imxLimit = 0.0
+            val rawImx = calibration.kfldimxAt(rpm, relSetpointMbar, plsol)
+            val imxAmb = calibration.imxAmbOffsetAt(rpm, iat)
+            imxLimit = rawImx?.takeIf { it.isFinite() && it > 0.0 }
+                ?.let { (it + imxAmb).coerceIn(0.0, maxWgdcPct) } ?: 0.0
             nextLditv = 0.0
             wgdc = 0.0
         } else {

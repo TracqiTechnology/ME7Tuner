@@ -110,10 +110,22 @@ fun LineChart(
             ) {
                 series.forEach { s ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Canvas(modifier = Modifier.size(12.dp)) {
-                            drawCircle(s.color, radius = 5f)
+                        Canvas(modifier = Modifier.width(18.dp).height(10.dp)) {
+                            val cy = size.height / 2f
+                            if (s.showLine) {
+                                val dash = if (s.dashed) PathEffect.dashPathEffect(floatArrayOf(6f, 4f)) else null
+                                drawLine(
+                                    color = s.color,
+                                    start = Offset(0f, cy),
+                                    end = Offset(size.width, cy),
+                                    strokeWidth = s.strokeWidth.coerceIn(2f, 3.2f),
+                                    pathEffect = dash
+                                )
+                            } else {
+                                drawCircle(s.color, radius = 4f, center = Offset(size.width / 2f, cy))
+                            }
                         }
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(s.name, fontSize = 11.sp, color = MaterialTheme.colorScheme.onBackground)
                     }
                 }
@@ -238,8 +250,10 @@ private fun DrawScope.drawChartArea(
         style = Stroke(1f)
     )
 
-    // Series
-    for (series in seriesList) {
+    // Series: draw solid lines first and dashed reference/base lines on top so overlapping
+    // Base vs Candidate traces remain clearly distinguishable instead of hidden under a solid line.
+    val drawOrder = seriesList.filterNot { it.dashed } + seriesList.filter { it.dashed }
+    for (series in drawOrder) {
         val sorted = series.points.filter { it.first.isFinite() && it.second.isFinite() }.sortedBy { it.first }
         if (sorted.isEmpty()) continue
 
