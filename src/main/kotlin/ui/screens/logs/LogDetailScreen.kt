@@ -188,9 +188,10 @@ fun LogDetailScreen(car: Car, logId: String, nav: NavigationState) {
                 Text("This log is no longer in ${car.name}'s folders.", style = ProjectType.body(), color = c.text2, modifier = Modifier.testTag("log-detail-missing"))
                 return@Column
             }
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(log.name, style = ProjectType.h1().copy(fontFamily = ProjectType.mono().fontFamily), color = c.text, modifier = Modifier.testTag("log-detail-title"))
                 Text(logLine(log), style = ProjectType.mono(), color = c.text2, modifier = Modifier.testTag("log-detail-sub"))
+                LinkText("Plot log & estimate HP/TQ →", { nav.navigateToPlotter(log.id) }, Modifier.testTag("log-detail-plot"))
             }
 
             val rows = linkedRows(car, customer?.name, log)

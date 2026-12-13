@@ -35,13 +35,16 @@ import java.io.File
  */
 class FakeFileChooser(
     openAnswers: List<File> = emptyList(),
-    saveAnswers: List<File> = emptyList()
+    saveAnswers: List<File> = emptyList(),
+    directoryAnswers: List<File> = emptyList(),
 ) : FileChooser {
     private val opens = ArrayDeque(openAnswers)
     private val saves = ArrayDeque(saveAnswers)
+    private val directories = ArrayDeque(directoryAnswers)
     val openTitles = mutableListOf<String>()
     val saveTitles = mutableListOf<String>()
     val saveSuggestions = mutableListOf<String?>()
+    val directoryTitles = mutableListOf<String>()
 
     private val multiples = ArrayDeque<List<File>>()
 
@@ -50,6 +53,7 @@ class FakeFileChooser(
     /** The answer to the next multi-select dialog ("Import logs into R0"): every file the user ticks. */
     fun queueOpenMultiple(files: List<File>) = multiples.addLast(files)
     fun queueSave(file: File) = saves.addLast(file)
+    fun queueDirectory(dir: File) = directories.addLast(dir)
 
     override fun open(title: String, filter: ((String) -> Boolean)?): File {
         openTitles += title
@@ -74,6 +78,12 @@ class FakeFileChooser(
         saveTitles += title
         saveSuggestions += suggestedName
         return saves.removeFirstOrNull() ?: error("Unexpected save dialog \"$title\": no answer queued")
+    }
+
+    override fun openDirectory(title: String, initialDirectory: File?): File {
+        if (directories.isEmpty()) return open(title)
+        directoryTitles += title
+        return directories.removeFirst()
     }
 }
 

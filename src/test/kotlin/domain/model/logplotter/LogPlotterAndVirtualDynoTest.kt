@@ -1,0 +1,555 @@
+package domain.model.logplotter
+
+import org.junit.jupiter.api.io.TempDir
+import ui.components.decimateMinMax
+import ui.components.interpolateTraceAtX
+import java.io.File
+import java.nio.file.Path
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class LogPlotterAndVirtualDynoTest {
+
+    @Test
+    fun `tire size parser handles metric, inch, mm, and rejects garbage`() {
+        // 225/45R17 = 17*25.4 + 2*225*0.45 = 431.8 + 202.5 = 634.3 mm
+        assertEquals(634.3, VehicleDynoProfile.parseTireDiameterMm("225/45R17")!!, 0.05)
+        // 235/35R19 = 19*25.4 + 2*235*0.35 = 482.6 + 164.5 = 647.1 mm
+        assertEquals(647.1, VehicleDynoProfile.parseTireDiameterMm("235/35R19")!!, 0.05)
+        assertEquals(647.1, VehicleDynoProfile.parseTireDiameterMm("235/35-19")!!, 0.05)
+        assertEquals(635.0, VehicleDynoProfile.parseTireDiameterMm("25.0 in")!!, 0.05)
+        assertEquals(640.0, VehicleDynoProfile.parseTireDiameterMm("640 mm")!!, 0.05)
+        assertNull(VehicleDynoProfile.parseTireDiameterMm("not-a-tire"))
+        assertNull(VehicleDynoProfile.parseTireDiameterMm(""))
+    }
+
+    @Test
+    fun `localQuadraticSmoothAndDerivative recovers exact derivative on uneven jittery timestamps`() {
+        // y(t) = 3.5*t^2 + 12.0*t + 5.0  =>  dy/dt = 7.0*t + 12.0
+        val n = 40
+        val t = DoubleArray(n)
+        var acc = 0.0
+        for (i in 0 until n) {
+            t[i] = acc
+            // Deliberately uneven intervals (0.04s .. 0.09s) mimicking ME7Logger jitter
+            acc += 0.04 + ((i * 7) % 5) * 0.012
+        }
+        val y = DoubleArray(n) { i -> 3.5 * t[i] * t[i] + 12.0 * t[i] + 5.0 }
+
+        val (smooth, deriv) = VirtualDynoCalculator.localQuadraticSmoothAndDerivative(t, y, halfWindow = 3)
+        for (i in 3 until n - 3) {
+            val expectedY = 3.5 * t[i] * t[i] + 12.0 * t[i] + 5.0
+            val expectedD = 7.0 * t[i] + 12.0
+            assertEquals(expectedY, smooth[i], 1e-6, "Smoothed value drifted at idx=$i")
+            assertEquals(expectedD, deriv[i], 1e-5, "Derivative drifted at idx=$i")
+        }
+    }
+
+    @Test
+    fun `VirtualDyno recovers exact analytical 400 WHP and crosses HP and lb-ft at 5252 RPM`(@TempDir tempDir: Path) {
+        val profile = VehicleDynoProfile.B5_S4.copy(
+            ambientTempC = 25.0,
+            baroMbar = 1000.0,
+            useLoggedAtmosphere = false,
+            correctionStandard = DynoCorrectionStandard.UNCORRECTED,
+            speedSource = DynoSpeedSource.RPM_AND_GEARING,
+            smoothingLevel = 2,
+            roadGradePct = 0.0,
+        )
+        val gear = 3
+        val ratio = profile.totalRatioForGear(gear)!!
+        val circM = PI * (profile.tireDiameterMm / 1000.0)
+        val totalMass = profile.totalMassKg
+        val effMass = totalMass * profile.rotatingInertiaFactor
+        val airDensity = (profile.baroMbar * 100.0) / (287.058 * (profile.ambientTempC + 273.15))
+        val aeroK = 0.5 * airDensity * profile.dragCoefficientCd * profile.frontalAreaM2
+        val rollF = profile.rollingResistanceCrr * totalMass * 9.80665
+
+        // Integrate constant 400.0 WHP road-load ODE forward at 20 Hz from 2500 RPM to 7000 RPM
+        val targetWhp = 400.0
+        val targetWatts = targetWhp * 745.699872
+        val dt = 0.05
+        var v = (2500.0 / (60.0 * ratio)) * circM
+        val csv = File(tempDir.toFile(), "analytical_400whp.csv")
+        val sb = StringBuilder()
+        sb.appendLine("TimeStamp,nmot,wdkba,pvdks_w,plsol,pus_w,gangi,zwout,dwkrz_1,lamsoni_w,lamsbg_w,mshfm_w")
+        sb.appendLine("sec,rpm,%,mbar,mbar,mbar,gear,deg,deg,lambda,lambda,g/s")
+        var t = 0.0
+        for (step in 0 until 220) {
+            val rpm = (v / circM) * 60.0 * ratio
+            if (rpm > 7000.0) break
+            sb.appendLine(
+                String.format(
+                    java.util.Locale.ROOT,
+                    "%.3f,%.1f,99.6,2450.0,2450.0,1000.0,3,14.0,0.0,0.82,0.82,360.0",
+                    t, rpm
+                )
+            )
+            // RK4 step for exact ODE velocity progression
+            fun accel(vel: Double): Double {
+                val fWheel = targetWatts / vel.coerceAtLeast(1.0)
+                return (fWheel - aeroK * vel * vel - rollF) / effMass
+            }
+            val k1 = accel(v)
+            val k2 = accel(v + 0.5 * dt * k1)
+            val k3 = accel(v + 0.5 * dt * k2)
+            val k4 = accel(v + dt * k3)
+            v += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            t += dt
+        }
+        csv.writeText(sb.toString())
+
+        val table = UniversalLogLoader.load(csv, id = "analytical", label = "400 WHP ODE")
+        val pulls = VirtualDynoCalculator.segmentAndAnalyzePulls(table, profile)
+        assertEquals(1, pulls.size, "Expected 1 WOT pull")
+        val pull = pulls.single()
+
+        // Interior samples must match 400.0 WHP within 1.5%
+        val dyno = pull.dyno
+        val interiorWhp = (4 until dyno.whp.size - 4).map { dyno.whp[it] }
+        val medianWhp = interiorWhp.sorted()[interiorWhp.size / 2]
+        assertTrue(abs(medianWhp - targetWhp) < 4.0, "Expected ~400 WHP, got $medianWhp")
+        assertTrue(abs(dyno.peakWhp - targetWhp) < 6.0, "Expected peak ~400 WHP, got ${dyno.peakWhp}")
+
+        // Verify exact 5252 RPM crossing: WHP == WTQ (lb-ft) at 5252 RPM!
+        val hpAt5252 = VirtualDynoCalculator.interpolateAt(dyno.rpm, dyno.whp, 5252.0)!!
+        val tqAt5252 = VirtualDynoCalculator.interpolateAt(dyno.rpm, dyno.wtqLbFt, 5252.0)!!
+        assertEquals(hpAt5252, tqAt5252, 0.25, "WHP and WTQ (lb-ft) must cross at 5252 RPM")
+
+        // Verify FATS (4200 -> 6500 RPM) and 3k-6k RPM timers are finite and reasonable
+        assertNotNull(pull.metrics.fatsSec)
+        assertTrue(pull.metrics.fatsSec!! in 1.5..6.0, "Unexpected FATS time: ${pull.metrics.fatsSec}")
+        assertNotNull(pull.metrics.rpm3kTo6kSec)
+    }
+
+    @Test
+    fun `atmospheric correction factors behave physically for SAE J1349, STD J607, and Uncorrected`() {
+        assertEquals(1.0, VirtualDynoCalculator.atmosphericCorrectionFactor(DynoCorrectionStandard.UNCORRECTED, 830.0, 40.0))
+        val stdDaySae = VirtualDynoCalculator.atmosphericCorrectionFactor(DynoCorrectionStandard.SAE_J1349, 1000.0, 25.0)
+        assertTrue(stdDaySae in 0.98..1.02, "SAE J1349 near standard day should be ~1.00, got $stdDaySae")
+        val hotAltitudeSae = VirtualDynoCalculator.atmosphericCorrectionFactor(DynoCorrectionStandard.SAE_J1349, 840.0, 35.0)
+        assertTrue(hotAltitudeSae > 1.15, "Hot high altitude should correct upward (>1.15), got $hotAltitudeSae")
+        val coldSeaLevelStd = VirtualDynoCalculator.atmosphericCorrectionFactor(DynoCorrectionStandard.STD_J607, 1030.0, 0.0)
+        assertTrue(coldSeaLevelStd < 0.99, "Cold high pressure should correct downward (<0.99), got $coldSeaLevelStd")
+    }
+
+    @Test
+    fun `segments multiple pulls across gears, filters by gear, compares deltas, and exports CSV`(@TempDir tempDir: Path) {
+        val profile = VehicleDynoProfile.B5_S4.copy(
+            correctionStandard = DynoCorrectionStandard.UNCORRECTED,
+            smoothingLevel = 2,
+        )
+        fun writePullCsv(name: String, whpTarget: Double, gear: Int, includeSecondGearPull: Boolean): File {
+            val f = File(tempDir.toFile(), name)
+            val sb = StringBuilder()
+            sb.appendLine("TimeStamp,nmot,wdkba,pvdks_w,pus_w,gangi,zwout,dwkrz_1,lamsoni_w")
+            sb.appendLine("sec,rpm,%,mbar,mbar,gear,deg,deg,lambda")
+            var t = 0.0
+            fun emitPull(g: Int, targetHp: Double) {
+                val ratio = profile.totalRatioForGear(g)!!
+                val circM = PI * (profile.tireDiameterMm / 1000.0)
+                val effMass = profile.totalMassKg * profile.rotatingInertiaFactor
+                val watts = targetHp * 745.699872
+                var v = (2600.0 / (60.0 * ratio)) * circM
+                for (step in 0 until 120) {
+                    val rpm = (v / circM) * 60.0 * ratio
+                    if (rpm > 6800.0) break
+                    sb.appendLine(String.format(java.util.Locale.ROOT, "%.3f,%.1f,99.5,2400.0,1000.0,%d,13.5,-1.5,0.81", t, rpm, g))
+                    val a = (watts / v.coerceAtLeast(1.0)) / effMass
+                    v += a * 0.05
+                    t += 0.05
+                }
+                // Lift-off cooldown gap
+                repeat(10) {
+                    sb.appendLine(String.format(java.util.Locale.ROOT, "%.3f,3000.0,8.0,600.0,1000.0,%d,22.0,0.0,1.00", t, g))
+                    t += 0.05
+                }
+            }
+            if (includeSecondGearPull) emitPull(2, whpTarget)
+            emitPull(gear, whpTarget)
+            f.writeText(sb.toString())
+            return f
+        }
+
+        val baseFile = writePullCsv("r1_base.csv", 350.0, gear = 3, includeSecondGearPull = true)
+        val tunedFile = writePullCsv("r2_tuned.csv", 420.0, gear = 3, includeSecondGearPull = false)
+
+        val baseTable = UniversalLogLoader.load(baseFile, id = "R1/base", label = "R1 · base", revision = 1)
+        val tunedTable = UniversalLogLoader.load(tunedFile, id = "R2/tuned", label = "R2 · tuned", revision = 2)
+
+        // Base file has 2 pulls (G2 + G3); gear filter = 3 keeps only G3
+        val allBasePulls = VirtualDynoCalculator.segmentAndAnalyzePulls(baseTable, profile)
+        assertEquals(2, allBasePulls.size)
+        val g3BasePulls = VirtualDynoCalculator.segmentAndAnalyzePulls(baseTable, profile, PullFilterConfig(gearFilter = 3))
+        assertEquals(1, g3BasePulls.size)
+        assertEquals(3, g3BasePulls.single().gear)
+
+        val g3TunedPulls = VirtualDynoCalculator.segmentAndAnalyzePulls(tunedTable, profile, PullFilterConfig(gearFilter = 3))
+        assertEquals(1, g3TunedPulls.size)
+
+        val delta = VirtualDynoCalculator.comparePulls(g3BasePulls.single(), g3TunedPulls.single())!!
+        assertTrue(delta.peakWhpDelta > 45.0, "Tuned pull should show strong positive WHP gain, got ${delta.peakWhpDelta}")
+        assertTrue(delta.fatsDeltaSec != null && delta.fatsDeltaSec!! < -0.2, "Tuned pull should have faster FATS, got ${delta.fatsDeltaSec}")
+
+        // CSV summary export
+        val csvOut = VirtualDynoCalculator.formatPullsSummaryCsv(listOf(g3BasePulls.single(), g3TunedPulls.single()), PlotterUnits.IMPERIAL)
+        assertTrue(csvOut.contains("Peak_WHP"))
+        assertTrue(csvOut.contains("R1 · P1 (G3)"))
+        assertTrue(csvOut.contains("R2 · P1 (G3)"))
+    }
+
+    @Test
+    fun `UniversalLogLoader loads real ME7Logger fixture and European semicolon decimal-comma CSV`(@TempDir tempDir: Path) {
+        val realMe7 = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
+        assertTrue(realMe7.isFile, "Expected bundled ME7 fixture log")
+        val table = UniversalLogLoader.load(realMe7, id = "R0/typical", label = "R0 · typical", revision = 0)
+        assertTrue(table.rowCount > 1000, "Expected >1000 rows in real ME7 log, got ${table.rowCount}")
+        assertNotNull(table.canonical(CanonicalSignal.RPM))
+        assertNotNull(table.canonical(CanonicalSignal.THROTTLE_PCT))
+        assertNotNull(table.channel(DerivedChannelIds.REL_BOOST_PSI))
+        assertNotNull(table.channel(DerivedChannelIds.MAX_KNOCK_DEG))
+        assertNotNull(table.channel(DerivedChannelIds.AIRFLOW_HP))
+
+        val pulls = VirtualDynoCalculator.segmentAndAnalyzePulls(table, VehicleDynoProfile.B5_S4)
+        assertTrue(pulls.isNotEmpty(), "Expected real WOT pull(s) detected in bundled ME7 log")
+        assertTrue(pulls.any { it.dyno.peakWhp in 150.0..950.0 }, "Expected realistic WHP range, got ${pulls.map { it.dyno.peakWhp }}")
+
+        // European semicolon + decimal-comma CSV (e.g. Swedish Excel / ME7 export)
+        val euroCsv = File(tempDir.toFile(), "euro_log.csv")
+        euroCsv.writeText(
+            "TimeStamp;nmot;wdkba;pvdks_w;pus_w;tans\r\n" +
+                "sec;rpm;%;mbar;mbar;°C\r\n" +
+                "0,00;2500,5;99,2;2150,4;1000,0;32,5\r\n" +
+                "0,10;2750,0;99,6;2250,8;1000,0;33,0\r\n",
+            Charsets.ISO_8859_1,
+        )
+        val euroTable = UniversalLogLoader.load(euroCsv, id = "euro", label = "euro")
+        assertEquals(2, euroTable.rowCount)
+        assertEquals(2500.5, euroTable.canonical(CanonicalSignal.RPM)!!.values[0], 1e-6)
+        assertEquals(32.5, euroTable.channel(DerivedChannelIds.IAT_C)!!.values[0], 1e-6)
+    }
+
+    @Test
+    fun `decimateMinMax preserves sharp spike and interpolateTraceAtX interpolates accurately`() {
+        val pts = (0 until 20_000).map { i ->
+            val y = if (i == 12_345) 999.0 else if (i == 7_777) -42.0 else 10.0
+            i.toDouble() to y
+        }
+        val decimated = decimateMinMax(pts, maxBuckets = 400)
+        assertTrue(decimated.size <= 802)
+        assertEquals(999.0, decimated.maxOf { it.second }, 1e-9, "Decimation must preserve peak spike")
+        assertEquals(-42.0, decimated.minOf { it.second }, 1e-9, "Decimation must preserve trough")
+
+        val line = listOf(1000.0 to 100.0, 2000.0 to 200.0, 3000.0 to 400.0)
+        assertEquals(150.0, interpolateTraceAtX(line, 1500.0)!!, 1e-6)
+        assertEquals(300.0, interpolateTraceAtX(line, 2500.0)!!, 1e-6)
+    }
+
+    @Test
+    fun `individual gear ratios and final drive ratios compute exact overall ratios including dual-FD DQ500`() {
+        val s4 = VehicleDynoProfile.B5_S4
+        assertEquals(1.231 * 4.111, s4.totalRatioForGear(3)!!, 1e-6)
+        assertEquals(4.111, s4.finalDriveForGear(3), 1e-6)
+
+        val tallFd = s4.copy(finalDriveRatio = 3.889)
+        assertEquals(1.231 * 3.889, tallFd.totalRatioForGear(3)!!, 1e-6)
+
+        val customG3 = s4.copy(gearRatios = s4.gearRatios + (3 to 1.320))
+        assertEquals(1.320 * 4.111, customG3.totalRatioForGear(3)!!, 1e-6)
+
+        // RS3 8V DQ500 dual final drive: FD1=4.769 for gears 1,4,5; FD2=3.444 for gears 2,3,6,7
+        val rs3 = VehicleDynoProfile.RS3_8V
+        assertEquals(4.769, rs3.finalDriveForGear(1), 1e-6)
+        assertEquals(4.769, rs3.finalDriveForGear(4), 1e-6)
+        assertEquals(3.444, rs3.finalDriveForGear(2), 1e-6)
+        assertEquals(3.444, rs3.finalDriveForGear(3), 1e-6)
+        assertEquals(rs3.gearRatios[3]!! * 3.444, rs3.totalRatioForGear(3)!!, 1e-6)
+        assertEquals(rs3.gearRatios[4]!! * 4.769, rs3.totalRatioForGear(4)!!, 1e-6)
+    }
+
+    @Test
+    fun `SAE J1349 gating applies only when log carries baro data unless manual fallback is enabled`(@TempDir tempDir: Path) {
+        val baseProfile = VehicleDynoProfile.B5_S4.copy(
+            correctionStandard = DynoCorrectionStandard.SAE_J1349,
+            requireLoggedDataForSae = true,
+            useLoggedAtmosphere = true,
+            speedSource = DynoSpeedSource.RPM_AND_GEARING,
+            smoothingLevel = 2,
+            drivetrainLossPct = 20.0,
+        )
+
+        val withBaroCsv = writeAnalyticalPullCsv(
+            dir = tempDir.toFile(),
+            fileName = "altitude_with_baro.csv",
+            profile = baseProfile,
+            targetWhp = 400.0,
+            baroMbar = 835.0,
+            ambientTempC = 32.0,
+            includeAtmosphereColumns = true,
+        )
+        val noBaroCsv = writeAnalyticalPullCsv(
+            dir = tempDir.toFile(),
+            fileName = "missing_baro.csv",
+            profile = baseProfile,
+            targetWhp = 400.0,
+            baroMbar = baseProfile.baroMbar,
+            ambientTempC = baseProfile.ambientTempC,
+            includeAtmosphereColumns = false,
+        )
+
+        val withBaroTable = UniversalLogLoader.load(withBaroCsv, id = "with_baro", label = "Altitude Baro")
+        val withBaroPull = VirtualDynoCalculator.segmentAndAnalyzePulls(withBaroTable, baseProfile).single()
+        assertEquals(SaeDataAvailability.LOGGED_BARO_AND_AMBIENT, withBaroPull.dyno.saeAvailability)
+        assertTrue(withBaroPull.dyno.correctionApplied, "SAE should apply when log has valid baro + ambient")
+        assertTrue(withBaroPull.dyno.correctionFactor > 1.18, "Expected altitude SAE CF > 1.18, got ${withBaroPull.dyno.correctionFactor}")
+        assertTrue(withBaroPull.dyno.peakWhp > 460.0, "Expected SAE-corrected WHP > 460, got ${withBaroPull.dyno.peakWhp}")
+
+        // Verify Wheel <-> Crank conversion with 20% drivetrain loss (crank = wheel / 0.80)
+        assertEquals(withBaroPull.dyno.peakWhp / 0.80, withBaroPull.dyno.peakCrankHp, 0.2)
+        assertEquals(withBaroPull.dyno.peakWtqLbFt / 0.80, withBaroPull.dyno.peakCrankTqLbFt, 0.2)
+
+        // When log lacks baro & requireLoggedDataForSae = true, SAE must NOT be applied
+        val noBaroTable = UniversalLogLoader.load(noBaroCsv, id = "no_baro", label = "No Baro")
+        val gatedPull = VirtualDynoCalculator.segmentAndAnalyzePulls(noBaroTable, baseProfile).single()
+        assertEquals(SaeDataAvailability.MISSING_LOG_DATA, gatedPull.dyno.saeAvailability)
+        assertFalse(gatedPull.dyno.correctionApplied, "SAE must be skipped when baro is absent and gating is enabled")
+        assertEquals(1.0, gatedPull.dyno.correctionFactor, 1e-6)
+        assertTrue(abs(gatedPull.dyno.peakWhp - 400.0) < 8.0, "Uncorrected fallback should remain ~400 WHP, got ${gatedPull.dyno.peakWhp}")
+
+        // When user explicitly disables gating (manual fallback), SAE applies using profile baro/ambient
+        val manualProfile = baseProfile.copy(requireLoggedDataForSae = false, baroMbar = 850.0, ambientTempC = 30.0)
+        val manualPull = VirtualDynoCalculator.segmentAndAnalyzePulls(noBaroTable, manualProfile).single()
+        assertTrue(manualPull.dyno.correctionApplied, "Manual SAE fallback should apply when gating is disabled")
+        assertTrue(manualPull.dyno.correctionFactor > 1.15, "Manual fallback CF should be > 1.15, got ${manualPull.dyno.correctionFactor}")
+    }
+
+    @Test
+    fun `arbitrary custom ET speed and RPM ranges work in single gear and across a WOT gear shift`(@TempDir tempDir: Path) {
+        val profile = VehicleDynoProfile.B5_S4.copy(
+            correctionStandard = DynoCorrectionStandard.UNCORRECTED,
+            speedSource = DynoSpeedSource.LOGGED_SPEED,
+            smoothingLevel = 2,
+        )
+        val customRanges = listOf(
+            EtRangeSpec.FATS,
+            EtRangeSpec.MPH_60_90,
+            EtRangeSpec.MPH_60_130,
+            EtRangeSpec.create(EtRangeKind.SPEED_MPH, 50.0, 110.0),
+            EtRangeSpec.create(EtRangeKind.SPEED_KMH, 80.0, 160.0),
+            EtRangeSpec.create(EtRangeKind.RPM, 3500.0, 6500.0),
+        )
+
+        // Build a continuous 3rd -> brief shift -> 4th gear WOT acceleration log covering 40 -> 138 mph!
+        val shiftCsv = File(tempDir.toFile(), "multi_gear_60_130.csv")
+        val sb = StringBuilder()
+        sb.appendLine("TimeStamp,nmot,wdkba,pvdks_w,plsol,pus_w,gangi,vfil_w")
+        sb.appendLine("sec,rpm,%,mbar,mbar,mbar,gear,km/h")
+        val circM = PI * (profile.tireDiameterMm / 1000.0)
+        val r3 = profile.totalRatioForGear(3)!!
+        val r4 = profile.totalRatioForGear(4)!!
+        var t = 0.0
+        var vKmh = 72.0 // ~45 mph
+        // 3rd gear acceleration: 72 -> 162 km/h (~101 mph) at constant 18 km/h/s
+        while (vKmh <= 162.0) {
+            val vMs = vKmh / 3.6
+            val rpm = (vMs / circM) * 60.0 * r3
+            sb.appendLine(String.format(java.util.Locale.ROOT, "%.3f,%.1f,99.5,2450.0,2450.0,1000.0,3,%.2f", t, rpm, vKmh))
+            vKmh += 18.0 * 0.05
+            t += 0.05
+        }
+        // Brief 0.25s gear shift lift (throttle drops, speed stays flat)
+        repeat(5) {
+            val vMs = vKmh / 3.6
+            val rpm = (vMs / circM) * 60.0 * r4
+            sb.appendLine(String.format(java.util.Locale.ROOT, "%.3f,%.1f,12.0,900.0,900.0,1000.0,4,%.2f", t, rpm, vKmh))
+            t += 0.05
+        }
+        // 4th gear acceleration: 162 -> 225 km/h (~140 mph) at 12 km/h/s
+        while (vKmh <= 225.0) {
+            val vMs = vKmh / 3.6
+            val rpm = (vMs / circM) * 60.0 * r4
+            sb.appendLine(String.format(java.util.Locale.ROOT, "%.3f,%.1f,99.5,2450.0,2450.0,1000.0,4,%.2f", t, rpm, vKmh))
+            vKmh += 12.0 * 0.05
+            t += 0.05
+        }
+        shiftCsv.writeText(sb.toString())
+
+        val table = UniversalLogLoader.load(shiftCsv, id = "shift", label = "Multi-gear")
+        val pulls = VirtualDynoCalculator.segmentAndAnalyzePulls(table, profile, PullFilterConfig(), customRanges)
+        assertTrue(pulls.isNotEmpty(), "Expected segmented pulls from multi-gear log")
+        val g3Pull = pulls.first { it.gear == 3 }
+
+        // 60 -> 90 mph = 30 mph = 48.2803 km/h at 18 km/h/s => exact ET = 2.682 s
+        val et60to90 = g3Pull.metrics.customEtsSec[EtRangeSpec.MPH_60_90.id]
+        assertNotNull(et60to90, "Expected 60–90 mph ET to be calculated")
+        assertEquals(48.2803 / 18.0, et60to90, 0.08, "60–90 mph ET mismatch")
+
+        // 80 -> 160 km/h = 80 km/h at 18 km/h/s => exact ET = 4.444 s
+        val et80to160 = g3Pull.metrics.customEtsSec["speed_kmh_80_160"]
+        assertNotNull(et80to160, "Expected 80–160 km/h ET to be calculated")
+        assertEquals(80.0 / 18.0, et80to160, 0.08, "80–160 km/h ET mismatch")
+
+        // 60 -> 130 mph spans 3rd gear + 0.25s shift + 4th gear via multi-gear VSS continuation!
+        val et60to130 = g3Pull.metrics.customEtsSec[EtRangeSpec.MPH_60_130.id]
+        assertNotNull(et60to130, "Expected 60–130 mph ET to continue seamlessly across 3->4 shift")
+        assertTrue(et60to130 in 6.5..9.0, "Expected realistic multi-gear 60–130 mph ET (~7.8s), got $et60to130")
+
+        // 50 -> 110 mph also spans the shift
+        val et50to110 = g3Pull.metrics.customEtsSec["speed_mph_50_110"]
+        assertNotNull(et50to110, "Expected custom 50–110 mph ET across shift")
+        assertTrue(et50to110 > et60to90 && et50to110 < et60to130)
+
+        // Custom RPM range 3500-6500 RPM
+        assertNotNull(g3Pull.metrics.customEtsSec["rpm_3500_6500"], "Expected 3500–6500 RPM ET")
+    }
+
+    @Test
+    fun `AggregateSetAnalyzer compares multi-log 2_7T vs 2_8T folders with mean bands, custom ETs, Welch p-value, and SAE toggle`(@TempDir tempDir: Path) {
+        val dir27t = File(tempDir.toFile(), "2_7t_logs").apply { mkdirs() }
+        val dir28t = File(tempDir.toFile(), "2_8t_logs").apply { mkdirs() }
+        // Hidden file and logs.json must be ignored by folder scanner
+        File(dir27t, ".DS_Store.csv").writeText("ignored")
+        File(dir27t, "logs.json").writeText("{}")
+
+        val baseProfile = VehicleDynoProfile.B5_S4.copy(
+            correctionStandard = DynoCorrectionStandard.UNCORRECTED,
+            requireLoggedDataForSae = true,
+            useLoggedAtmosphere = true,
+            speedSource = DynoSpeedSource.RPM_AND_GEARING,
+            smoothingLevel = 2,
+            drivetrainLossPct = 20.0,
+        )
+
+        // 6 logs for 2.7T (~410..430 WHP @ sea level 1010 mbar, 20°C)
+        val hp27t = listOf(410.0, 415.0, 420.0, 422.0, 425.0, 428.0)
+        hp27t.forEachIndexed { i, hp ->
+            writeAnalyticalPullCsv(dir27t, "log_27t_$i.csv", baseProfile, hp, baroMbar = 1010.0, ambientTempC = 20.0, includeAtmosphereColumns = true)
+        }
+
+        // 6 logs for 2.8T (~480..505 WHP @ high altitude 845 mbar, 30°C — already faster uncorrected, even higher with SAE!)
+        val hp28t = listOf(480.0, 486.0, 490.0, 494.0, 498.0, 504.0)
+        hp28t.forEachIndexed { i, hp ->
+            writeAnalyticalPullCsv(dir28t, "log_28t_$i.csv", baseProfile, hp, baroMbar = 845.0, ambientTempC = 30.0, includeAtmosphereColumns = true)
+        }
+
+        val scanned27t = AggregateSetAnalyzer.scanLogFilesInFolder(dir27t)
+        val scanned28t = AggregateSetAnalyzer.scanLogFilesInFolder(dir28t)
+        assertEquals(6, scanned27t.size, "Scanner should find all 6 2.7T logs and skip hidden/logs.json")
+        assertEquals(6, scanned28t.size)
+
+        val tables27t = scanned27t.map { UniversalLogLoader.load(it, it.name, it.name) }
+        val tables28t = scanned28t.map { UniversalLogLoader.load(it, it.name, it.name) }
+        val etRanges = listOf(EtRangeSpec.FATS, EtRangeSpec.MPH_60_90)
+
+        // 1. Uncorrected comparison
+        val agg27tUnc = AggregateSetAnalyzer.aggregateCohort("27t", "2.7T Engine", 0, tables27t, baseProfile, PullFilterConfig(), etRanges)
+        val agg28tUnc = AggregateSetAnalyzer.aggregateCohort("28t", "2.8T Engine", 1, tables28t, baseProfile, PullFilterConfig(), etRanges)
+
+        assertEquals(6, agg27tUnc.logCount)
+        assertEquals(6, agg27tUnc.pullCount)
+        assertEquals(0, agg27tUnc.saeAppliedCount)
+        assertTrue(agg27tUnc.rpmBins.size > 30, "Expected dense 50-RPM binned mean curve")
+        assertTrue(agg27tUnc.peakWhp!!.mean in 412.0..428.0, "Unexpected 2.7T mean WHP: ${agg27tUnc.peakWhp.mean}")
+        assertTrue(agg28tUnc.peakWhp!!.mean in 482.0..504.0, "Unexpected 2.8T mean WHP: ${agg28tUnc.peakWhp.mean}")
+        assertTrue(agg27tUnc.peakWhp.stdDev > 2.0, "Expected non-zero pull-to-pull stdDev across 6 logs")
+
+        val deltaUnc = AggregateSetAnalyzer.compareCohorts(agg27tUnc, agg28tUnc, etRanges)
+        assertTrue(deltaUnc.peakWhpMeanDelta!! > 60.0, "Expected >60 WHP mean gain, got ${deltaUnc.peakWhpMeanDelta}")
+        assertTrue(deltaUnc.whpWelchPValue!! < 0.001, "Expected highly significant Welch p < 0.001, got ${deltaUnc.whpWelchPValue}")
+        val etDelta = deltaUnc.etDeltas[EtRangeSpec.MPH_60_90.id]
+        assertNotNull(etDelta, "Expected 60–90 mph ET comparison")
+        assertTrue(etDelta.deltaSec < -0.25, "2.8T must be faster 60–90 mph (negative delta), got ${etDelta.deltaSec}")
+        assertTrue(etDelta.welchPValue!! < 0.001, "Expected significant 60–90 mph ET p < 0.001, got ${etDelta.welchPValue}")
+
+        // 2. Live toggle to SAE J1349 (2.8T logged at 845 mbar altitude jumps significantly vs sea-level 2.7T)
+        val saeProfile = baseProfile.copy(correctionStandard = DynoCorrectionStandard.SAE_J1349)
+        val agg27tSae = AggregateSetAnalyzer.aggregateCohort("27t", "2.7T Engine", 0, tables27t, saeProfile, PullFilterConfig(), etRanges)
+        val agg28tSae = AggregateSetAnalyzer.aggregateCohort("28t", "2.8T Engine", 1, tables28t, saeProfile, PullFilterConfig(), etRanges)
+
+        assertEquals(6, agg27tSae.saeAppliedCount)
+        assertEquals(6, agg28tSae.saeAppliedCount)
+        assertTrue(agg28tSae.peakWhp!!.mean > agg28tUnc.peakWhp.mean + 70.0, "SAE J1349 at 845 mbar / 30°C must lift 2.8T mean WHP substantially")
+        assertTrue(abs(agg27tSae.peakWhp!!.mean - agg27tUnc.peakWhp.mean) < 20.0, "Sea-level 2.7T SAE correction should stay close to uncorrected")
+
+        // 3. Aggregate CSV export
+        val aggCsv = AggregateSetAnalyzer.formatAggregateCsv(listOf(agg27tSae, agg28tSae), etRanges, PlotterUnits.IMPERIAL)
+        assertTrue(aggCsv.contains("2.7T Engine"))
+        assertTrue(aggCsv.contains("2.8T Engine"))
+        assertTrue(aggCsv.contains("Mean_WHP"))
+        assertTrue(aggCsv.contains("Mean_Crank_HP"))
+        assertTrue(aggCsv.contains("ET_60_90_mph_Mean_s"))
+    }
+
+    private fun writeAnalyticalPullCsv(
+        dir: File,
+        fileName: String,
+        profile: VehicleDynoProfile,
+        targetWhp: Double,
+        baroMbar: Double,
+        ambientTempC: Double,
+        includeAtmosphereColumns: Boolean,
+        gear: Int = 3,
+    ): File {
+        val ratio = profile.totalRatioForGear(gear)!!
+        val circM = PI * (profile.tireDiameterMm / 1000.0)
+        val totalMass = profile.totalMassKg
+        val effMass = totalMass * profile.rotatingInertiaFactor
+        val airDensity = (baroMbar * 100.0) / (287.058 * (ambientTempC + 273.15))
+        val aeroK = 0.5 * airDensity * profile.dragCoefficientCd * profile.frontalAreaM2
+        val rollF = profile.rollingResistanceCrr * totalMass * 9.80665
+        val targetWatts = targetWhp * 745.699872
+        val dt = 0.05
+        var v = (2500.0 / (60.0 * ratio)) * circM
+
+        val csv = File(dir, fileName)
+        val sb = StringBuilder()
+        if (includeAtmosphereColumns) {
+            sb.appendLine("TimeStamp,nmot,wdkba,pvdks_w,plsol,pus_w,tumg_w,gangi,vfil_w,zwout,dwkrz_1,lamsoni_w")
+            sb.appendLine("sec,rpm,%,mbar,mbar,mbar,C,gear,km/h,deg,deg,lambda")
+        } else {
+            sb.appendLine("TimeStamp,nmot,wdkba,pvdks_w,plsol,gangi,vfil_w,zwout,dwkrz_1,lamsoni_w")
+            sb.appendLine("sec,rpm,%,mbar,mbar,gear,km/h,deg,deg,lambda")
+        }
+        var t = 0.0
+        for (step in 0 until 240) {
+            val rpm = (v / circM) * 60.0 * ratio
+            if (rpm > 7100.0) break
+            val kmh = v * 3.6
+            if (includeAtmosphereColumns) {
+                sb.appendLine(
+                    String.format(
+                        java.util.Locale.ROOT,
+                        "%.3f,%.1f,99.6,2450.0,2450.0,%.1f,%.1f,%d,%.2f,14.0,0.0,0.82",
+                        t, rpm, baroMbar, ambientTempC, gear, kmh
+                    )
+                )
+            } else {
+                sb.appendLine(
+                    String.format(
+                        java.util.Locale.ROOT,
+                        "%.3f,%.1f,99.6,2450.0,2450.0,%d,%.2f,14.0,0.0,0.82",
+                        t, rpm, gear, kmh
+                    )
+                )
+            }
+            fun accel(vel: Double): Double {
+                val fWheel = targetWatts / vel.coerceAtLeast(1.0)
+                return (fWheel - aeroK * vel * vel - rollF) / effMass
+            }
+            val k1 = accel(v)
+            val k2 = accel(v + 0.5 * dt * k1)
+            val k3 = accel(v + 0.5 * dt * k2)
+            val k4 = accel(v + dt * k3)
+            v += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            t += dt
+        }
+        csv.writeText(sb.toString())
+        return csv
+    }
+}

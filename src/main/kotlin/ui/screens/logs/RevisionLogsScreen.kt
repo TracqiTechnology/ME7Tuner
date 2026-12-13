@@ -93,7 +93,10 @@ fun RevisionLogsScreen(car: Car, revision: Int, nav: NavigationState) {
                                 Text(log.name, style = ProjectType.mono(), color = c.text)
                                 Text(logLine(log), style = ProjectType.small(), color = c.text2)
                             }
-                            LinkText("Details", { nav.openCarSection(CarSection.LogDetail(log.id)) }, Modifier.testTag("revision-log-detail-${log.id}"))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                LinkText("Plot", { nav.navigateToPlotter(log.id) }, Modifier.testTag("revision-log-plot-${log.id}"))
+                                LinkText("Details", { nav.openCarSection(CarSection.LogDetail(log.id)) }, Modifier.testTag("revision-log-detail-${log.id}"))
+                            }
                         }
                     }
                 }

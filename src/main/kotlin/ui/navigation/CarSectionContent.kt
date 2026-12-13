@@ -19,6 +19,7 @@ import ui.screens.logger.LoggerScreen
 import ui.screens.logs.LogDetailScreen
 import ui.screens.logs.RevisionLogsScreen
 import ui.screens.optimizer.OptimizerScreen
+import ui.screens.plotter.LogPlotterScreen
 import ui.screens.projects.RevisionsScreen
 import ui.screens.simulator.SimulatorScreen
 
@@ -38,6 +39,7 @@ fun CarSectionContent(section: CarSection, car: Car, nav: NavigationState) {
     when (section) {
         CarSection.Revisions -> RevisionsScreen(nav)
         CarSection.Logger -> LoggerScreen(ecuPlatform = car.family)
+        is CarSection.Plotter -> LogPlotterScreen(car, section.initialLogId)
         CarSection.Calibration ->
             if (isConfigured) {
                 AutoApplyProfile(navState = nav, onlyWhenRecorded = true)

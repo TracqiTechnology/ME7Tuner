@@ -156,6 +156,7 @@ private fun RailCar(car: Car, open: Boolean, onClick: () -> Unit) {
 private fun CarRailItem.section(): CarSection = when (this) {
     CarRailItem.REVISIONS -> CarSection.Revisions
     CarRailItem.LOGGER -> CarSection.Logger
+    CarRailItem.PLOTTER -> CarSection.Plotter()
     CarRailItem.CALIBRATION -> CarSection.Calibration
     CarRailItem.OPTIMIZER -> CarSection.Optimizer
     CarRailItem.SIMULATE -> CarSection.Simulate

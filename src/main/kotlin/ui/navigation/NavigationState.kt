@@ -18,6 +18,7 @@ enum class CarRailItem(
 ) {
     REVISIONS("Revisions"),
     LOGGER("Logger"),
+    PLOTTER("Plotter"),
     CALIBRATION("Calibration"),
     OPTIMIZER("Optimizer"),
     SIMULATE("Simulate", StabilityLevel.BETA),
@@ -40,6 +41,7 @@ sealed interface CarSection {
 
     data object Revisions : CarSection { override val railItem = CarRailItem.REVISIONS }
     data object Logger : CarSection { override val railItem = CarRailItem.LOGGER }
+    data class Plotter(val initialLogId: String? = null) : CarSection { override val railItem = CarRailItem.PLOTTER }
     data object Calibration : CarSection { override val railItem = CarRailItem.CALIBRATION }
     data object Optimizer : CarSection { override val railItem = CarRailItem.OPTIMIZER }
     data object Simulate : CarSection { override val railItem = CarRailItem.SIMULATE }
@@ -167,6 +169,8 @@ class NavigationState {
     }
 
     fun navigateToSimulate() = openCarSection(CarSection.Simulate)
+
+    fun navigateToPlotter(initialLogId: String? = null) = openCarSection(CarSection.Plotter(initialLogId))
 
     fun navigateToOptimizer() = openCarSection(CarSection.Optimizer)
 
