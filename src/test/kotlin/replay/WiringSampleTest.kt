@@ -2,7 +2,9 @@ package replay
 
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Tag
+import org.opentest4j.TestAbortedException
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
@@ -29,10 +31,15 @@ class WiringSampleTest {
     fun `sampled maps of every BIN edit, show and restore through the real wiring`() {
         val pairs = BinSweepPairs.inScope
         assertTrue(pairs.any { it.isKp }, "no KP pair in scope")
-        val failures = pairs.mapNotNull { pair ->
+        val outcomes = pairs.mapNotNull { pair ->
             runCatching { onPair(pair) { session(pair, it) } }.exceptionOrNull()?.let { pair to it }
         }
-        println("WIRING: ${pairs.size} pairs, ${failures.size} failed")
+        // A pair whose fixture is not installed (e.g. private MED17 data) is skipped, not failed.
+        // In strict mode ReplayFixtures.require throws an AssertionError instead, which still fails here.
+        val (skipped, failures) = outcomes.partition { (_, cause) -> cause is TestAbortedException }
+        skipped.forEach { (pair, cause) -> println("WIRING: skipped $pair: ${cause.message}") }
+        assumeTrue(skipped.size < pairs.size, "no pair in scope has its fixtures installed")
+        println("WIRING: ${pairs.size} pairs, ${skipped.size} skipped, ${failures.size} failed")
         if (failures.isNotEmpty()) {
             throw AssertionError(
                 "${failures.size} of ${pairs.size} pairs failed:\n" +

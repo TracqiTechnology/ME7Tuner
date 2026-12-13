@@ -29,6 +29,7 @@ import data.project.CurrentProject
 import domain.model.logplotter.VehicleDynoProfile
 import org.junit.jupiter.api.Tag
 import support.GlobalTestStateSnapshot
+import support.PrivateTestData
 import ui.components.LocalFileChooser
 import ui.components.MultiPaneTraceCountKey
 import ui.navigation.CarSection
@@ -612,8 +613,9 @@ class LogPlotterReplayTest : ProjectReplayTest() {
     @Test
     fun `Categorized checkbox spinners, string-search autosuggest, X-axis channel picker, and extra panes plot ALL logged ME7 and 205-col MED17 parameters`() {
         val me7Fixture = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
-        val med17Fixture = File("example/med17/logs/2023-05-19_21.08.33_log.csv")
-        assertTrue(me7Fixture.isFile && med17Fixture.isFile)
+        assertTrue(me7Fixture.isFile, "Missing ME7 log fixture")
+        // The MED17 log is private (me7-internal): skipped when not installed, fails when CI requires it.
+        val med17Fixture = PrivateTestData.file("example/med17/logs/2023-05-19_21.08.33_log.csv")
 
         val root = tempDir("mxt-plotter-all-params")
         val car = openBlankS4Car(root, "All-Params Tester")

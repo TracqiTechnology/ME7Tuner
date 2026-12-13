@@ -62,7 +62,17 @@ class LoggerMockReplayTest : ReplayTestBase() {
         return File.createTempFile("mxt-w12-", suffix).also { temps += it; source.copyTo(it, overwrite = true) }
     }
 
-    private fun logOf(c: LogCase) = tempCopy(File(PROJECT_ROOT, "example/me7/logs/me7/${c.file}"), ".csv")
+    /** True once [file] holds a names row, [samples] data rows, and a last row with every column. */
+    private fun exportIsComplete(file: File, samples: Int): Boolean {
+        if (!file.isFile || file.length() == 0L) return false
+        val lines = runCatching { file.readLines(Charsets.ISO_8859_1) }.getOrNull() ?: return false
+        val namesRow = lines.indexOfFirst { it.startsWith("TIME") || it.startsWith("TimeStamp") }
+        if (namesRow < 0) return false
+        val data = lines.drop(namesRow + 3).filter { it.isNotBlank() }
+        return data.size == samples && data.last().split(",").size == lines[namesRow].split(",").size
+    }
+
+    private fun logOf(c: LogCase) =tempCopy(File(PROJECT_ROOT, "example/me7/logs/me7/${c.file}"), ".csv")
 
     @kotlin.test.AfterTest
     fun cleanTemps() { temps.forEach { it.deleteRecursively() }; temps.clear() }
@@ -138,7 +148,9 @@ class LoggerMockReplayTest : ReplayTestBase() {
                 }
                 replay(log, ecu, c)
                 click("Export CSV")
-                waitUntil(timeoutMillis = 15_000) { exported.isFile && exported.length() > 0 }
+                // The export writes the file in place on a background thread: wait for it to be complete,
+                // not merely non-empty, or a slow disk (seen on Windows) hands us a half-written last row.
+                waitUntil(timeoutMillis = 15_000) { exportIsComplete(exported, c.samples) }
             }
             val lines = exported.readLines(Charsets.ISO_8859_1)
             assertTrue("; Samples: ${c.samples}" in lines, "Samples header of ${exported.name}: ${lines.take(5)}")

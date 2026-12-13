@@ -1,6 +1,7 @@
 package domain.model.logplotter
 
 import org.junit.jupiter.api.io.TempDir
+import support.PrivateTestData
 import ui.components.decimateMinMax
 import ui.components.interpolateTraceAtX
 import java.io.File
@@ -555,9 +556,7 @@ class LogPlotterAndVirtualDynoTest {
     @Test
     fun `LogChannelCatalog exposes ALL logged parameters categorized and ranked without truncation on ME7 and 205-column MED17 logs`() {
         val me7File = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
-        val med17File = File("example/med17/logs/2023-05-19_21.08.33_log.csv")
         assertTrue(me7File.isFile, "Missing ME7 log fixture")
-        assertTrue(med17File.isFile, "Missing MED17 DS1 log fixture")
 
         // 1. ME7Logger (70 raw cols): EVERY raw numeric column must appear in catalog with sensible categories
         val me7Table = UniversalLogLoader.load(me7File, "me7", "ME7")
@@ -593,6 +592,8 @@ class LogPlotterAndVirtualDynoTest {
         assertTrue(catFiltered.isNotEmpty() && catFiltered.all { it.category == LogChannelCategory.TEMPERATURES })
 
         // 2. MED17 DS1 (205 cols): NO 80-channel truncation — every numeric column (including late columns like Oil_p, VehV_vWhlRrR) must be reachable!
+        // The MED17 log is private (me7-internal): skipped when not installed, fails when CI requires it.
+        val med17File = PrivateTestData.file("example/med17/logs/2023-05-19_21.08.33_log.csv")
         val med17Table = UniversalLogLoader.load(med17File, "med17", "MED17")
         val med17RawIds = med17Table.channels.filterNot { it.isDerived }.map { it.id }.toSet()
         assertTrue(med17RawIds.size > 150, "Expected >150 numeric columns in MED17 DS1 fixture, got ${med17RawIds.size}")
