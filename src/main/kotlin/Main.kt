@@ -46,6 +46,21 @@ import kotlin.math.abs
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
+    // Headless MCP / CLI entrypoints — exit before any AWT/Swing/Compose/Skiko initialization
+    if (args.any { it == "--mcp" }) {
+        System.setProperty("java.awt.headless", "true")
+        val storeArg = args.firstOrNull { it.startsWith("--store=") }?.substringAfter("=")
+        val storeDir = if (!storeArg.isNullOrBlank()) File(storeArg) else ProjectStore.appDataDir()
+        agent.MxTMcpServer.runProcessStdio(agent.MxTAgentEngine(storeDir))
+        exitProcess(0)
+    }
+    if (args.any { it == "--cli" }) {
+        System.setProperty("java.awt.headless", "true")
+        val remaining = args.filterNot { it == "--cli" }.toTypedArray()
+        cli.main(remaining)
+        exitProcess(0)
+    }
+
     val smokeTest = args.any { it == "--smoke-test" }
     val smokeOut = args.firstOrNull { it.startsWith("--smoke-out=") }?.substringAfter("=")
 

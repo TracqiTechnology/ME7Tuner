@@ -1,0 +1,172 @@
+# MxT Agent & MCP Guide
+
+TracQi MxT exposes its full headless ECU calibration, Virtual Dyno, aggregate cohort comparison, and 50 Hz closed-loop engine simulation stack through two shared entrypoints backed by the same `MxTAgentEngine`:
+
+1. **Model Context Protocol (MCP) server** over stdio JSON-RPC 2.0 (`MxT --mcp` / `bin/mxt-mcp` / `./gradlew -q mcp`) — connect Claude Desktop, Cursor, Antigravity (`agy`), VS Code, or any MCP client directly to MxT.
+2. **Upgraded Headless CLI & REPL** (`MxT --cli` / `bin/mxtcli` / `./gradlew -q cli`) — scriptable one-shot commands, interactive REPL, `--json` output, and direct access to every MCP tool.
+
+---
+
+## Safety Guarantees (Draft-Only Writes)
+
+Every agent write passes through the exact same safety rails as the MxT desktop UI:
+
+- **Base and flashed revisions are immutable.** Any write attempt against `R0`, a finished revision, a flashed ("on the car") revision, or a standalone BIN file is refused with `draft_required` unless an editable draft is open (via `mxt_project(action="create_draft")`).
+- **Dry-run preview before mutation.** Every calibrator (`mxt_calibrate_me7`, `mxt_calibrate_med17`, `mxt_optimize`) and raw map writer (`mxt_write_map`) defaults to read-only calculation (`apply_to_draft=false`) or supports `dry_run=true`, running full `BinWriter.checkBatch` encoding + round-trip verification without touching disk.
+- **Atomic shared-axis sibling resampling.** Modifying a shared load or RPM axis (e.g. `KFMIOP` load axis shared with `KFZWOP`, `KFZWOP2`, `KFMDS`) automatically uses `SharedAxisBatch` so sibling maps are resampled and written together in one verified batch.
+- **Clean stdio framing.** In `--mcp` mode, `System.out` is redirected to `System.err` before any parser runs so XDF/BIN diagnostic notices never corrupt JSON-RPC 2.0 frames.
+
+---
+
+## Quick Setup
+
+### Option A: Packaged MxT App (Fastest Startup, Recommended)
+
+After installing MxT, point your MCP client at the installed executable with `--mcp`:
+
+- **macOS:** `/Applications/MxT.app/Contents/MacOS/MxT`
+- **Windows:** `C:\Program Files\MxT\MxT.exe`
+- **Linux:** `/opt/mxt/bin/MxT`
+
+Optional flag: `--store=/custom/path/to/mxt-store` overrides the default local project store (`~/.mxt` / OS app data directory).
+
+### Option B: From a Source Checkout
+
+Use the repository wrapper script `bin/mxt-mcp` (or `./gradlew -q --console=plain mcp`):
+
+```bash
+chmod +x bin/mxt-mcp
+```
+
+### Claude Desktop (`claude_desktop_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "mxt": {
+      "command": "/Applications/MxT.app/Contents/MacOS/MxT",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+### Cursor (`.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "mxt": {
+      "command": "/path/to/MxT/bin/mxt-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+### Antigravity (`~/.gemini/antigravity/mcp_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "mxt": {
+      "command": "/path/to/MxT/bin/mxt-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+### VS Code (`.vscode/mcp.json`)
+
+```json
+{
+  "servers": {
+    "mxt": {
+      "type": "stdio",
+      "command": "/path/to/MxT/bin/mxt-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+### Bundled ECU Tuner Skill
+
+Copy [`documentation/skills/mxt-ecu-tuner/SKILL.md`](skills/mxt-ecu-tuner/SKILL.md) into your agent's skills directory (e.g. `~/.gemini/antigravity/skills/mxt-ecu-tuner/SKILL.md` or `.claude/skills/mxt-ecu-tuner/SKILL.md`) to give your agent Bosch Funktionsrahmen-grounded ME7 & MED17 workflow discipline out of the box.
+
+---
+
+## MCP Surface Reference
+
+### 13 Tools
+
+| Tool | Purpose |
+|------|---------|
+| `mxt_status` | Inspect active session: open car, revision, draft state, ECU family, loaded maps, loaded logs, staged map previews. |
+| `mxt_project` | Manage local MxT cars, revisions, and drafts (`list_cars`, `open_car`, `create_draft`, `diff_draft`, `finish_draft`, `discard_draft`). |
+| `mxt_load_ecu` | Load a standalone BIN + definition (`.xdf`, `.kp`, `.a2l`, or WinOLS `.csv`) directly without modifying the project store. |
+| `mxt_inspect_map` | List maps (`list`), dump full table/axes (`get`), read nearest cell (`cell`), bilinear interpolate (`lookup`), or dump axis breakpoints (`axis`). |
+| `mxt_logs` | Load single log files, folders, or the active revision's stored logs (auto-detecting ME7Logger, DS1/SimosTools MED17, and Zeitronix wideband logs), inspect channels, or run mechanical-limit + safety checks (`limits`). |
+| `mxt_dyno` | Run Virtual Dyno + WOT pull detection with custom vehicle physics (tire size `245/40R18`, weight, `Cd`, frontal area, `Crr`, grade, individual gear ratios + final drive, wheel↔crank loss, SAE J1349 / STD J607 gated on logged baro) and arbitrary ET ranges (e.g. `60-90 mph`, `100-200 km/h`, `4200-6500 rpm`). |
+| `mxt_aggregate_sets` | Compare 2+ multi-log cohorts (e.g. 2.7T vs 2.8T, or Tune A vs Tune B) with Mean ± 1σ power/torque/boost/ET curves, Welch's t-test p-values, and optional SAE J1349 / STD J607 normalization. |
+| `mxt_calibrate_me7` | Run ME7 calibrators: `krkte`, `mlhfm` (closed-loop & open-loop w/ Zeitronix + polynomial fit), `plsol`, `kfmiop`, `kfmirl`, `kfzw`, `kfzwop`, `kfvpdksd`, `wdkugdn`, `ldrpid`, `map_5120`, `fkkvs`, `protection`. Supports `dry_run` and `apply_to_draft`. |
+| `mxt_calibrate_med17` | Run MED17 calibrators: `fuel_trim` (closed-loop + WOT wideband + bulk RKW apply), `dual_injection` (PFI/GDI scaling, rail droop check, reverse PFI split → `PFI_SPLIT_WARM`), `kfmiop`, `kfmirl`, `kfzw`, `kfzwop`, `plsol`. Supports `dry_run` and `apply_to_draft`. |
+| `mxt_optimize` | Run the 6-phase boost & load optimizer (`WOT detection → pressure error → KFLDRL → KFLDIMX → KFPBRK/KFURL/KFPRG → mechanical limits & chain diagnosis`). Supports `dry_run` and `apply_to_draft`. |
+| `mxt_simulate` | Run the **50 Hz closed-loop plant simulator** (`mode="plant"`, comparing Base vs Draft BIN calibrated to a real pull log), the **4-link static chain** (`mode="static"`), or the **PID boost transient simulator** (`mode="pid"`). |
+| `mxt_write_map` | Write explicit `z_values`, `x_axis`, `y_axis`, or individual `cell_edits` to the open draft BIN (or stage a calculated preview). Enforces draft-only safety, shared-axis sibling resampling, and `BinWriter` round-trip verification. |
+| `mxt_export` | Export any loaded or calculated map to CSV, or export an aggregate cohort comparison CSV. |
+
+### 4 Live Resources
+
+| URI | Description |
+|-----|-------------|
+| `mxt://cars` | All customers, cars, revisions, and active drafts in the local MxT store. |
+| `mxt://session/status` | Live snapshot of the currently loaded car, BIN, definition, draft, and logs. |
+| `mxt://session/maps` | Compact index of all parsed map definitions and dimensions in the loaded ECU. |
+| `mxt://session/draft-diff` | Byte-level diff summary between the currently open draft BIN and its parent revision. |
+
+### 3 Built-In Prompts
+
+- `tune-me7-workflow` — Structured Bosch ME7.1/ME7.5 log audit, fueling/load/boost/timing calibration order, and 50 Hz plant simulation verification.
+- `tune-med17-workflow` — Structured MED17.1/17.1.6 (EA855 EVO RS3/TTRS) DS1 fuel trim, dual-injection rail-droop, load scaling, and knock review.
+- `compare-log-cohorts` — Multi-log cohort A/B benchmark workflow with SAE J1349 gating, custom ET splits, and Welch's t-test significance checks.
+
+---
+
+## Headless CLI Usage
+
+All legacy `MxTCli` commands remain 100% backwards-compatible, and new commands expose the full `MxTAgentEngine` directly:
+
+```bash
+# Start MCP server directly
+bin/mxt-mcp
+# or:
+./gradlew -q --console=plain mcp
+# or via packaged app:
+/Applications/MxT.app/Contents/MacOS/MxT --mcp
+
+# Interactive CLI REPL
+bin/mxtcli
+# or via packaged app:
+/Applications/MxT.app/Contents/MacOS/MxT --cli
+
+# One-shot CLI examples
+bin/mxtcli load-ecu example/me7/xdf/8D0907551M.xdf example/me7/bin/8D0907551M.bin
+bin/mxtcli dyno example/me7/logs/me7/log_typical_20190105_094614.csv --preset B5_S4 --et 60-90mph --json
+bin/mxtcli aggregate --set "2.7T=/path/to/27t_logs" --set "2.8T=/path/to/28t_logs" --sae SAE_J1349 --et 60-90mph --json
+bin/mxtcli tool mxt_status '{}'
+```
+
+### New CLI Commands
+
+- `project <action> [--key value ...]` — Calls `mxt_project` (e.g. `project list_cars --json`).
+- `draft create|diff|finish|discard [...]` — Shorthand for draft lifecycle management.
+- `dyno [path] [--preset B5_S4|RS3_8V|...] [--gear 3] [--sae UNCORRECTED|SAE_J1349|STD_J607] [--power WHEEL|CRANK] [--et 60-90mph] [--json]`
+- `aggregate --set "Name=/path" --set "Name2=/path2" [--sae ...] [--et ...] [--json]`
+- `calibrate-me7 <step> [--key value ...] [--dry-run] [--apply]`
+- `calibrate-med17 <step> [--key value ...] [--dry-run] [--apply]`
+- `plant-sim [--gear 3] [--ambient-mbar 1013] [--ambient-c 20] [--json]`
+- `write-map <name> [--dry-run] [--json]`
+- `tool <mcp_tool_name> '<json_args>'` — Invoke any of the 13 MCP tools directly from the shell or REPL.
+- `mcp` — Switch into stdio JSON-RPC 2.0 MCP server mode.

@@ -637,6 +637,15 @@ The generator handles two conversion types from A2L rational function coefficien
 
 For technical details on the A2L parsing pipeline and conversion formulas, see [A2L → ECU Pipeline](technical/a2l-ecu-pipeline.md).
 
+## AI Agent MCP Server & Headless CLI
+
+MxT includes a zero-dependency **Model Context Protocol (MCP)** server over stdio JSON-RPC 2.0 and an upgraded headless CLI sharing the same `MxTAgentEngine` — giving Claude Desktop, Cursor, Antigravity, VS Code, or scripts direct access to local project cars/drafts, ME7 & MED17 calibrators, the Virtual Dyno, multi-log Aggregate Sets, and the 50 Hz closed-loop plant simulator with draft-only write safety and `BinWriter` round-trip validation.
+
+- **Launch MCP server:** `MxT --mcp` (packaged app), `bin/mxt-mcp`, or `./gradlew -q --console=plain mcp`
+- **Launch headless CLI/REPL:** `MxT --cli`, `bin/mxtcli`, or `./gradlew -q cli`
+- **Setup guide & tool reference:** [Agent & MCP Guide](documentation/agent-mcp-guide.md)
+- **Bundled Bosch-FR tuning skill:** [mxt-ecu-tuner/SKILL.md](documentation/skills/mxt-ecu-tuner/SKILL.md)
+
 ---
 
 *MxT is free software. It comes with no warranty. If you send 25 psi into a motor that can handle 15 psi because you didn't read the output, that's between you and your engine builder.*

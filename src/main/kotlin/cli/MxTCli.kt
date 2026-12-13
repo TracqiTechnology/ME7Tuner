@@ -1,5 +1,8 @@
 package cli
 
+import agent.AgentJson
+import agent.MxTAgentEngine
+import agent.MxTMcpServer
 import data.contract.Me7LogFileContract
 import data.parser.bin.BinParser
 import data.parser.me7log.Me7LogParser
@@ -15,6 +18,7 @@ import domain.model.plsol.Plsol
 import domain.model.simulator.Me7Simulator
 import domain.model.simulator.MechanicalLimitDetector
 import domain.model.simulator.PidSimulator
+import kotlinx.serialization.json.*
 import java.io.*
 import java.util.regex.Pattern
 
@@ -33,6 +37,7 @@ import java.util.regex.Pattern
 
 // ── State ────────────────────────────────────────────────────────────
 
+private var agentEngine: MxTAgentEngine = MxTAgentEngine()
 private var mapList: List<Pair<TableDefinition, Map3d>> = emptyList()
 private val correctedMaps: MutableMap<String, Map3d> = linkedMapOf()
 private var logData: Map<Me7LogFileContract.Header, List<Double>>? = null
@@ -40,6 +45,12 @@ private var logDir: File? = null
 private var binFile: File? = null
 private var xdfFile: File? = null
 private var outputJson = false
+
+private fun syncLegacyFromEngine() {
+    mapList = agentEngine.mapList
+    binFile = agentEngine.activeBinFile
+    xdfFile = agentEngine.definitionFile
+}
 
 // ── Entry Point ──────────────────────────────────────────────────────
 
@@ -49,6 +60,24 @@ fun main(args: Array<String>) {
         dispatch(args)
     } else {
         repl()
+    }
+}
+
+/**
+ * Programmatic headless CLI entrypoint backed by an explicit [MxTAgentEngine] instance.
+ * Preserves full compatibility with all legacy commands while exposing project/draft,
+ * Virtual Dyno, aggregate cohort, ME7/MED17 calibrators, plant simulation, and MCP tool parity.
+ */
+fun runCli(args: Array<String>, engine: MxTAgentEngine = MxTAgentEngine()) {
+    java.util.Locale.setDefault(java.util.Locale.ENGLISH)
+    agentEngine = engine
+    syncLegacyFromEngine()
+    correctedMaps.clear()
+    logData = null
+    logDir = null
+    outputJson = false
+    if (args.isNotEmpty()) {
+        dispatch(args)
     }
 }
 
@@ -120,6 +149,18 @@ private fun dispatch(args: Array<String>) {
             "pid-sim"    -> cmdPidSim(cleanArgs, cmdJson)
             "batch"      -> cmdBatch(cleanArgs)
             "what-if"    -> cmdWhatIf(cleanArgs, cmdJson)
+            // ── Shared MxTAgentEngine & MCP parity commands ─────────
+            "mcp"             -> MxTMcpServer.runProcessStdio(agentEngine)
+            "status"          -> printAgentJson(agentEngine.status(), cmdJson)
+            "project"         -> cmdAgentProject(cleanArgs, cmdJson)
+            "draft"           -> cmdAgentDraft(cleanArgs, cmdJson)
+            "dyno"            -> cmdAgentDyno(cleanArgs, cmdJson)
+            "aggregate"       -> cmdAgentAggregate(cleanArgs, cmdJson)
+            "calibrate-me7"   -> cmdAgentCalibrate(cleanArgs, isMed17 = false, cmdJson)
+            "calibrate-med17" -> cmdAgentCalibrate(cleanArgs, isMed17 = true, cmdJson)
+            "plant-sim"       -> cmdAgentPlantSim(cleanArgs, cmdJson)
+            "write-map"       -> cmdAgentWriteMap(cleanArgs, cmdJson)
+            "tool"            -> cmdAgentTool(cleanArgs, cmdJson)
             "help"       -> cmdHelp()
             else         -> {
                 if (cmdJson) println("""{"error":${jsonStr("Unknown command: ${cleanArgs[0]}")}}""")
@@ -136,26 +177,26 @@ private fun dispatch(args: Array<String>) {
 
 private fun cmdLoadEcu(args: Array<String>) {
     if (args.size < 3) {
-        println("Usage: load-ecu <xdf-file> <bin-file>"); return
+        println("Usage: load-ecu <definition.(xdf|kp|a2l|csv)> <bin-file>"); return
     }
-    val xdf = File(args[1])
+    val defFile = File(args[1])
     val bin = File(args[2])
 
-    if (!xdf.exists()) { println("XDF file not found: ${args[1]}"); return }
+    if (!defFile.exists()) { println("Definition file not found: ${args[1]}"); return }
     if (!bin.exists()) { println("BIN file not found: ${args[2]}"); return }
 
-    print("Parsing XDF... "); System.out.flush()
-    val (_, tableDefs) = FileInputStream(xdf).use { XdfParser.parseToList(it) }
-    println("${tableDefs.size} table definitions")
-
-    print("Parsing BIN... "); System.out.flush()
-    val parsed = FileInputStream(bin).use { BinParser.parseToList(it, tableDefs) }
-    println("${parsed.size} maps loaded")
-
-    mapList = parsed
+    print("Parsing ${defFile.extension.uppercase()} & BIN... "); System.out.flush()
+    val res = agentEngine.loadEcu(buildJsonObject {
+        put("definition_path", defFile.absolutePath)
+        put("bin_path", bin.absolutePath)
+    })
+    if (res["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+        println("Failed: ${res["error"]?.jsonPrimitive?.contentOrNull}")
+        return
+    }
+    syncLegacyFromEngine()
     correctedMaps.clear()
-    binFile = bin
-    xdfFile = xdf
+    println("${agentEngine.tableDefs.size} table definitions, ${mapList.size} maps loaded (${agentEngine.platform.name})")
 
     // Show key maps for optimizer
     val keyMaps = listOf("KFLDRL", "KFLDIMX", "KFPBRK", "KFMIOP", "KFMIRL", "MLHFM", "KFURL")
@@ -208,6 +249,13 @@ private fun cmdLoadLogs(args: Array<String>) {
     println("\rLoaded ${rows} data rows from ${dir.name} (type: ${logType.name})          ")
     logData = data
     logDir = dir
+    runCatching {
+        agentEngine.logs(buildJsonObject {
+            put("action", "load")
+            put("directory", dir.absolutePath)
+            put("replace", true)
+        })
+    }
 
     // Show column availability
     val available = data.filter { (k, v) ->
@@ -1372,6 +1420,26 @@ private fun cmdHelp() {
     println("  summary                              Session overview")
     println("  export <map-name> <file.csv>         Export map to CSV")
     println("  set-format <text|json>               Set output format (default: text)")
+    println()
+    println("Agent / MCP Parity Commands:")
+    println("  mcp                                  Start stdio JSON-RPC 2.0 MCP server")
+    println("  status                               Show active car, revision, draft, maps & logs")
+    println("  project <action> [--key val ...]     Manage local MxT customers, cars & revisions")
+    println("  draft <create|diff|finish|discard>   Manage safe draft BIN lifecycle")
+    println("  dyno [file|dir] [--preset B5_S4] [--gear 3] [--sae UNCORRECTED|SAE_J1349|STD_J607]")
+    println("       [--power WHEEL|CRANK] [--et 60-90mph]")
+    println("                                       Run Virtual Dyno + WOT pull + custom ET analysis")
+    println("  aggregate --set Name=/path --set Name2=/path2 [--sae ...] [--et ...]")
+    println("                                       Compare multi-log cohorts (Mean ± σ + Welch p-value)")
+    println("  calibrate-me7 <step> [--key val ...] [--dry-run] [--apply]")
+    println("                                       ME7 calibrators (krkte, mlhfm, kfmiop, kfmirl, kfzw, ...)")
+    println("  calibrate-med17 <step> [--key val ...] [--dry-run] [--apply]")
+    println("                                       MED17 calibrators (fuel_trim, dual_injection, ...)")
+    println("  plant-sim [--start-rpm n] [--end-rpm n] [--baro 1013] [--iat 20]")
+    println("                                       Run 50 Hz closed-loop plant simulator (Base vs Draft)")
+    println("  write-map <name> [--dry-run] [--confirm-shared-axes]")
+    println("                                       Commit staged map proposal to open draft BIN")
+    println("  tool <mcp_tool_name> '<json>'        Invoke any MCP tool directly by name")
     println("  help                                 This message")
     println("  quit / exit                          Exit REPL")
     println()
@@ -1759,3 +1827,279 @@ private fun fmtVal(v: Double): String = when {
 private fun fmtKgH(v: Double): String = if (v.isNaN()) "N/A" else "%.2f kg/h".format(java.util.Locale.ROOT, v)
 
 private fun fmtPct(v: Double): String = if (v.isNaN()) "N/A" else "%+.1f%%".format(java.util.Locale.ROOT, v)
+
+// ── Shared MxTAgentEngine & MCP Parity Command Handlers ──────────────
+
+private fun printAgentJson(obj: JsonObject, compactJson: Boolean) {
+    val formatter = if (compactJson) AgentJson.compact else AgentJson.pretty
+    println(formatter.encodeToString(JsonObject.serializer(), obj))
+}
+
+/**
+ * Parses `--flag-name value` and boolean `--flag-name` options into a [JsonObject]
+ * (converting hyphens to underscores, auto-coercing booleans and numbers).
+ */
+private fun parseFlagsToJson(args: Array<String>, startIndex: Int): JsonObject = buildJsonObject {
+    var i = startIndex
+    while (i < args.size) {
+        val tok = args[i]
+        if (tok.startsWith("--")) {
+            val key = tok.removePrefix("--").replace('-', '_')
+            val next = args.getOrNull(i + 1)
+            if (next == null || (next.startsWith("--") && next.toDoubleOrNull() == null)) {
+                put(key, true)
+                i += 1
+            } else {
+                when {
+                    next.equals("true", ignoreCase = true) -> put(key, true)
+                    next.equals("false", ignoreCase = true) -> put(key, false)
+                    next.toIntOrNull() != null -> put(key, next.toInt())
+                    next.toDoubleOrNull() != null -> put(key, next.toDouble())
+                    else -> put(key, next)
+                }
+                i += 2
+            }
+        } else {
+            i += 1
+        }
+    }
+}
+
+private fun cmdAgentProject(args: Array<String>, json: Boolean) {
+    if (args.size < 2) {
+        println("Usage: project <list_customers|list_cars|create_customer|create_car|open_car|list_revisions|open_revision|create_draft|diff_draft|finish_draft|discard_draft|import_logs> [--key value ...]")
+        return
+    }
+    val flags = parseFlagsToJson(args, 2)
+    val payload = buildJsonObject {
+        put("action", args[1])
+        flags.forEach { (k, v) -> put(k, v) }
+    }
+    val res = agentEngine.project(payload)
+    syncLegacyFromEngine()
+    printAgentJson(res, json)
+}
+
+private fun cmdAgentDraft(args: Array<String>, json: Boolean) {
+    if (args.size < 2) {
+        println("Usage: draft <create|diff|finish|discard> [--from-revision N] [--name label]")
+        return
+    }
+    val action = when (args[1].lowercase()) {
+        "create" -> "create_draft"
+        "diff" -> "diff_draft"
+        "finish" -> "finish_draft"
+        "discard" -> "discard_draft"
+        else -> args[1]
+    }
+    val flags = parseFlagsToJson(args, 2)
+    val payload = buildJsonObject {
+        put("action", action)
+        flags.forEach { (k, v) -> put(k, v) }
+    }
+    val res = agentEngine.project(payload)
+    syncLegacyFromEngine()
+    printAgentJson(res, json)
+}
+
+private fun parseEtSpec(raw: String): JsonObject? {
+    // Supports "60-90mph", "100-200kph", "4200-6500rpm"
+    val m = Regex("""^\s*([0-9.]+)\s*[-–to]+\s*([0-9.]+)\s*(mph|kph|km/h|kmh|rpm)?\s*$""", RegexOption.IGNORE_CASE)
+        .matchEntire(raw) ?: return null
+    val start = m.groupValues[1].toDoubleOrNull() ?: return null
+    val end = m.groupValues[2].toDoubleOrNull() ?: return null
+    val unitRaw = m.groupValues[3].lowercase()
+    val unit = when (unitRaw) {
+        "rpm" -> "RPM"
+        "kph", "km/h", "kmh" -> "KPH"
+        else -> "MPH"
+    }
+    return buildJsonObject {
+        put("label", raw.trim())
+        put("start", start)
+        put("end", end)
+        put("unit", unit)
+    }
+}
+
+private fun cmdAgentDyno(args: Array<String>, json: Boolean) {
+    val paths = mutableListOf<String>()
+    val etRanges = mutableListOf<JsonObject>()
+    val extras = mutableMapOf<String, JsonElement>()
+
+    var i = 1
+    while (i < args.size) {
+        val tok = args[i]
+        when {
+            tok == "--et" && i + 1 < args.size -> {
+                parseEtSpec(args[i + 1])?.let { etRanges += it }
+                i += 2
+            }
+            tok == "--preset" && i + 1 < args.size -> {
+                extras["vehicle_preset"] = JsonPrimitive(args[i + 1]); i += 2
+            }
+            tok == "--gear" && i + 1 < args.size -> {
+                args[i + 1].toIntOrNull()?.let { extras["default_gear"] = JsonPrimitive(it) }; i += 2
+            }
+            tok == "--sae" && i + 1 < args.size -> {
+                extras["correction_standard"] = JsonPrimitive(args[i + 1]); i += 2
+            }
+            tok == "--power" && i + 1 < args.size -> {
+                extras["power_basis"] = JsonPrimitive(args[i + 1]); i += 2
+            }
+            tok.startsWith("--") -> {
+                val key = tok.removePrefix("--").replace('-', '_')
+                val next = args.getOrNull(i + 1)
+                if (next == null || (next.startsWith("--") && next.toDoubleOrNull() == null)) {
+                    extras[key] = JsonPrimitive(true); i += 1
+                } else {
+                    extras[key] = next.toIntOrNull()?.let { JsonPrimitive(it) }
+                        ?: next.toDoubleOrNull()?.let { JsonPrimitive(it) }
+                        ?: JsonPrimitive(next)
+                    i += 2
+                }
+            }
+            else -> {
+                paths += tok; i += 1
+            }
+        }
+    }
+
+    if (paths.isNotEmpty()) {
+        val dir = paths.singleOrNull()?.let { File(it) }?.takeIf { it.isDirectory }
+        agentEngine.logs(buildJsonObject {
+            put("action", "load")
+            if (dir != null) put("directory", dir.absolutePath)
+            else putJsonArray("paths") { paths.forEach { add(it) } }
+            put("replace", true)
+        })
+    }
+
+    val payload = buildJsonObject {
+        extras.forEach { (k, v) -> put(k, v) }
+        if (etRanges.isNotEmpty()) put("et_ranges", JsonArray(etRanges))
+    }
+    printAgentJson(agentEngine.dyno(payload), json)
+}
+
+private fun cmdAgentAggregate(args: Array<String>, json: Boolean) {
+    val sets = mutableListOf<JsonObject>()
+    val etRanges = mutableListOf<JsonObject>()
+    val extras = mutableMapOf<String, JsonElement>()
+
+    var i = 1
+    while (i < args.size) {
+        val tok = args[i]
+        when {
+            tok == "--set" && i + 1 < args.size -> {
+                val spec = args[i + 1]
+                val idx = spec.indexOf('=')
+                if (idx > 0) {
+                    val name = spec.substring(0, idx).trim()
+                    val path = spec.substring(idx + 1).trim()
+                    val f = File(path)
+                    sets += buildJsonObject {
+                        put("name", name)
+                        if (f.isDirectory) putJsonArray("folders") { add(f.absolutePath) }
+                        else putJsonArray("files") { add(f.absolutePath) }
+                    }
+                }
+                i += 2
+            }
+            tok == "--preset" && i + 1 < args.size -> {
+                extras["vehicle_preset"] = JsonPrimitive(args[i + 1]); i += 2
+            }
+            tok == "--et" && i + 1 < args.size -> {
+                parseEtSpec(args[i + 1])?.let { etRanges += it }; i += 2
+            }
+            tok == "--preset" && i + 1 < args.size -> {
+                extras["vehicle_preset"] = JsonPrimitive(args[i + 1]); i += 2
+            }
+            tok == "--gear" && i + 1 < args.size -> {
+                args[i + 1].toIntOrNull()?.let { extras["default_gear"] = JsonPrimitive(it) }; i += 2
+            }
+            tok == "--sae" && i + 1 < args.size -> {
+                extras["correction_standard"] = JsonPrimitive(args[i + 1]); i += 2
+            }
+            tok == "--power" && i + 1 < args.size -> {
+                extras["power_basis"] = JsonPrimitive(args[i + 1]); i += 2
+            }
+            tok.startsWith("--") -> {
+                val key = tok.removePrefix("--").replace('-', '_')
+                val next = args.getOrNull(i + 1)
+                if (next == null || (next.startsWith("--") && next.toDoubleOrNull() == null)) {
+                    extras[key] = JsonPrimitive(true); i += 1
+                } else {
+                    extras[key] = next.toIntOrNull()?.let { JsonPrimitive(it) }
+                        ?: next.toDoubleOrNull()?.let { JsonPrimitive(it) }
+                        ?: JsonPrimitive(next)
+                    i += 2
+                }
+            }
+            else -> i += 1
+        }
+    }
+
+    val payload = buildJsonObject {
+        put("cohorts", JsonArray(sets))
+        extras.forEach { (k, v) -> put(k, v) }
+        if (etRanges.isNotEmpty()) put("et_ranges", JsonArray(etRanges))
+    }
+    printAgentJson(agentEngine.aggregateSets(payload), json)
+}
+
+private fun cmdAgentCalibrate(args: Array<String>, isMed17: Boolean, json: Boolean) {
+    if (args.size < 2) {
+        val kind = if (isMed17) "calibrate-med17" else "calibrate-me7"
+        println("Usage: $kind <calculator> [--key value ...] [--dry-run] [--apply]")
+        return
+    }
+    val flags = parseFlagsToJson(args, 2)
+    val payload = buildJsonObject {
+        put("calculator", args[1])
+        flags.forEach { (k, v) ->
+            if (k == "apply") put("apply_to_draft", v) else put(k, v)
+        }
+    }
+    val res = agentEngine.callTool(if (isMed17) "mxt_calibrate_med17" else "mxt_calibrate_me7", payload)
+    syncLegacyFromEngine()
+    printAgentJson(res, json)
+}
+
+private fun cmdAgentPlantSim(args: Array<String>, json: Boolean) {
+    val flags = parseFlagsToJson(args, 1)
+    val payload = buildJsonObject {
+        put("mode", "plant")
+        flags.forEach { (k, v) -> put(k, v) }
+    }
+    printAgentJson(agentEngine.simulate(payload), json)
+}
+
+private fun cmdAgentWriteMap(args: Array<String>, json: Boolean) {
+    if (args.size < 2) {
+        println("Usage: write-map <map-name> [--dry-run] [--confirm-shared-axes]")
+        return
+    }
+    val flags = parseFlagsToJson(args, 2)
+    val payload = buildJsonObject {
+        put("map_name", args[1])
+        put("use_pending_proposal", true)
+        flags.forEach { (k, v) -> put(k, v) }
+    }
+    val res = agentEngine.writeMap(payload)
+    syncLegacyFromEngine()
+    printAgentJson(res, json)
+}
+
+private fun cmdAgentTool(args: Array<String>, json: Boolean) {
+    if (args.size < 2) {
+        println("Usage: tool <mcp_tool_name> ['{\"arg\": ...}']")
+        return
+    }
+    val toolName = args[1]
+    val rawJson = if (args.size >= 3) args.drop(2).joinToString(" ") else "{}"
+    val parsed = AgentJson.compact.parseToJsonElement(rawJson).jsonObject
+    val res = agentEngine.callTool(toolName, parsed)
+    syncLegacyFromEngine()
+    printAgentJson(res, json)
+}

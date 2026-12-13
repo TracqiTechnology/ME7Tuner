@@ -110,7 +110,7 @@ object AfrLogParser {
         return map
     }
 
-    private fun parseFile(file: File): Map<String, List<Double>> {
+    internal fun parseFile(file: File): Map<String, List<Double>> {
         var timeColumnIndex = -1
         var rpmColumnIndex = -1
         var tpsColumnIndex = -1

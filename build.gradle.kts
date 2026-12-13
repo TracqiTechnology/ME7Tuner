@@ -411,6 +411,22 @@ tasks.register<JavaExec>("cli") {
     )
 }
 
+tasks.register<JavaExec>("mcp") {
+    group = "application"
+    description = "Run the TracQi MxT stdio JSON-RPC 2.0 MCP server (use ./gradlew -q --console=plain mcp)"
+    mainClass.set("agent.MxTMcpMainKt")
+    classpath = sourceSets["main"].runtimeClasspath
+    workingDir = projectDir
+    standardInput = System.`in`
+    systemProperty("java.awt.headless", "true")
+    jvmArgs = listOf(
+        "--add-opens", "java.base/java.lang=ALL-UNNAMED",
+        "--add-opens", "java.base/java.nio=ALL-UNNAMED",
+        "--add-opens", "java.base/java.io=ALL-UNNAMED",
+        "--add-opens", "java.base/java.util=ALL-UNNAMED"
+    )
+}
+
 val generatedVersionResources = layout.buildDirectory.dir("generated/versionResources")
 sourceSets.main {
     resources.srcDir(generatedVersionResources)

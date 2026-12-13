@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# TracQi MxT MCP server — stdio JSON-RPC 2.0 server for AI coding/tuning agents.
+#
+# Usage:
+#   bin/mxt-mcp                        # uses default ~/.mxt project store
+#   bin/mxt-mcp --store=/path/to/store # uses custom project store
+#
+# Tip: set MXT_BIN=/Applications/MxT.app/Contents/MacOS/MxT for instant startup
+#      without Gradle overhead.
+
+set -euo pipefail
+
+if [ -n "${MXT_BIN:-}" ] && [ -x "$MXT_BIN" ]; then
+    exec "$MXT_BIN" --mcp "$@"
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+cd "$PROJECT_DIR"
+
+if [ $# -eq 0 ]; then
+    exec ./gradlew -q --console=plain --no-daemon mcp
+else
+    exec ./gradlew -q --console=plain --no-daemon mcp --args="$(printf '%q ' "$@")"
+fi
