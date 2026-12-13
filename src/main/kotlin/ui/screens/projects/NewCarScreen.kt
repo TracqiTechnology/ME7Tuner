@@ -280,7 +280,7 @@ fun NewCarScreen(navState: NavigationState) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TqOutlineButton("Cancel", onClick = { navState.navigateToCustomerHome() }, modifier = Modifier.testTag("new-car-cancel"))
                 TqPrimaryButton(
-                    if (bin == null && canCreate) "Create & open Logger" else "Create car",
+                    "Create",
                     enabled = canCreate, modifier = Modifier.testTag("new-car-create"),
                     onClick = {
                         val chosenFamily = family ?: return@TqPrimaryButton
