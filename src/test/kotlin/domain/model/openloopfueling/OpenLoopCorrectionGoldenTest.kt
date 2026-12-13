@@ -370,9 +370,11 @@ class OpenLoopCorrectionGoldenTest {
         // Write corrected MLHFM
         BinWriter.write(tempBinFile, mlhfmDef, corrected)
 
-        // Verify: only the MLHFM address range was modified
+        // Verify: only the MLHFM address range (plus auto-updated ME7 checksum slots) was modified
         val diff = BinaryDiffHelper.diff(stockBinCopy, tempBinFile)
-        val expectedRanges = BinaryDiffHelper.expectedWriteRanges(mlhfmDef)
+        val expectedRanges = BinaryDiffHelper.expectedWriteRanges(mlhfmDef) +
+            domain.model.me7.Me7Checksum.checksumByteRanges(tempBinFile.readBytes())
+                .map { it.first.toLong()..it.last.toLong() }
 
         for ((changeAddr, changeLen) in diff.changedRanges) {
             val changeRange = changeAddr until changeAddr + changeLen

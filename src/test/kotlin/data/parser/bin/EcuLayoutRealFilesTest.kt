@@ -75,7 +75,8 @@ class EcuLayoutRealFilesTest {
         val after = file.readBytes()
         val z = def.zAxis
         val zEnd = z.address + maxOf(z.rowCount, 1) * maxOf(z.columnCount, 1) * (z.sizeBits / 8)
-        val outside = original.indices.filter { original[it] != after[it] && it !in z.address until zEnd }
+        val allowed = listOf(z.address until zEnd) + domain.model.me7.Me7Checksum.checksumByteRanges(after)
+        val outside = original.indices.filter { original[it] != after[it] && allowed.none { r -> it in r } }
         assertTrue(outside.isEmpty(), "'$title' edit changed bytes outside its values: ${outside.take(8).map { "0x" + it.toString(16) }}")
 
         val reopened = parse(after, defs).first { (d, _) -> d.tableName == title && (description == null || d.tableDescription == description) }.second

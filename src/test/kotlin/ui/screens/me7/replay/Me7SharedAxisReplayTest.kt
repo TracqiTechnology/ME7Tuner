@@ -157,6 +157,7 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
             add(KFZWOP2_Z until KFZWOP2_Z + 176)
             add(KFMDS_Z until KFMDS_Z + 352)
             if (allowKfmiopZ) add(KFMIOP_Z until KFMIOP_Z + 352)
+            addAll(domain.model.me7.Me7Checksum.checksumByteRanges(after))
         }
         val illegal = stock.indices.filter { i -> stock[i] != after[i] && allowed.none { i in it } }
         assertTrue(
@@ -361,7 +362,7 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
             KFZWOP2_Z until KFZWOP2_Z + 176,
             KFMDS_Z until KFMDS_Z + 352,
             KFMIOP_Z until KFMIOP_Z + 352
-        )
+        ) + domain.model.me7.Me7Checksum.checksumByteRanges(after)
         val illegal = forward.indices.filter { i -> forward[i] != after[i] && allowed.none { i in it } }
         assertTrue(illegal.isEmpty(), "unexpected bytes changed: " + illegal.take(8).joinToString { "0x${it.toString(16)}" })
     }

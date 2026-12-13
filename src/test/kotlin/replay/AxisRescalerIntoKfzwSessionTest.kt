@@ -269,7 +269,11 @@ class AxisRescalerIntoKfzwSessionTest {
     }
 
     private fun assertBin(what: String, expected: ByteArray, session: ReplaySession) {
-        firstDifferentOffset(expected, session.bytes())?.let { fail("$what: $it") }
+        val expectedWithChecksum = when (val outcome = domain.model.me7.Me7Checksum.autoFixIfSupported(expected)) {
+            is domain.model.me7.Me7Checksum.AutoFixOutcome.Updated -> outcome.result.bytes
+            else -> expected
+        }
+        firstDifferentOffset(expectedWithChecksum, session.bytes())?.let { fail("$what: $it") }
     }
 
     /** What the screen must show for a BIN image: the KFZW as hand-decoded from the bytes. */

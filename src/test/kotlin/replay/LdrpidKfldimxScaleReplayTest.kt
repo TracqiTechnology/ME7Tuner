@@ -175,7 +175,8 @@ class LdrpidKfldimxScaleReplayTest {
                 }
                 val changed = stock.indices.filter { stock[it] != written[it] }
                 val allowed = listOf(pair.platform.imxX until pair.platform.imxX + 2 * IMX_COLS,
-                    pair.platform.imxZ until pair.platform.imxZ + 2 * IMX_COLS * ROWS)
+                    pair.platform.imxZ until pair.platform.imxZ + 2 * IMX_COLS * ROWS) +
+                    domain.model.me7.Me7Checksum.checksumByteRanges(written)
                 assertTrue(
                     changed.all { at -> allowed.any { at in it } },
                     "KFLDIMX write changed bytes outside its x axis and z: ${changed.filter { at -> allowed.none { at in it } }.take(8)}"
