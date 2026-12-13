@@ -80,7 +80,11 @@ internal object LoggerHolder {
 }
 
 @Composable
-fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: LoggerManager? = null) {
+fun LoggerScreen(
+    ecuPlatform: EcuPlatform = EcuPlatform.ME7,
+    loggerManager: LoggerManager? = null,
+    onOpenPlotter: ((String) -> Unit)? = null,
+) {
     val scope = rememberCoroutineScope()
     val car by CurrentProject.car.collectAsState()
     val injectedLogger = loggerManager ?: LocalLoggerManager.current
@@ -353,6 +357,7 @@ fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: Logg
                 pullSamples = pullSamples,
                 recordingTarget = if (recordingPhase == LoggerRecorder.Phase.IDLE) null else frozenTarget?.revision,
                 onRetry = { watch?.retry() },
+                onPlotSaved = onOpenPlotter,
             )
         }
 

@@ -534,6 +534,7 @@ internal fun DynoSetupSidebar(
             label = "Fallback ${units.tempLabel}",
             value = fmt0(tempDisp),
             modifier = Modifier.weight(1f),
+            testTag = "plotter-fallback-temp",
             onCommit = { v ->
                 val cVal = if (isImp) (v - 32.0) * 5.0 / 9.0 else v
                 if (cVal in -30.0..60.0) onProfileChange(profile.copy(ambientTempC = cVal))
@@ -543,6 +544,7 @@ internal fun DynoSetupSidebar(
             label = "Fallback Baro",
             value = fmt0(profile.baroMbar),
             modifier = Modifier.weight(1f),
+            testTag = "plotter-fallback-baro",
             onCommit = { v -> if (v in 650.0..1150.0) onProfileChange(profile.copy(baroMbar = v)) },
         )
     }
@@ -608,7 +610,7 @@ internal fun EtsAndChannelsSidebar(
                     Icons.Default.Close,
                     contentDescription = "Remove ${spec.label}",
                     tint = tq.text3,
-                    modifier = Modifier.size(12.dp).clickable { onRemoveEtRange(spec.id) },
+                    modifier = Modifier.size(12.dp).testTag("plotter-et-remove-${spec.id}").clickable { onRemoveEtRange(spec.id) },
                 )
             }
         }

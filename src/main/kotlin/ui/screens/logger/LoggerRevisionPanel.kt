@@ -105,6 +105,7 @@ fun LoggerRevisionPanel(
     /** The revision the running recording is frozen to; null while nothing records. */
     recordingTarget: Int?,
     onRetry: () -> Unit,
+    onPlotSaved: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val c = projectColors()
@@ -144,6 +145,13 @@ fun LoggerRevisionPanel(
                 Text(text, style = ProjectType.body(), color = c.text, modifier = Modifier.testTag("logger-state"))
                 if (save is RecordingSave.Failed && status != LoggerStatus.LOGGING) {
                     TqOutlineButton("Retry", onRetry, modifier = Modifier.testTag("logger-retry-save"))
+                }
+                if (save is RecordingSave.Saved && status != LoggerStatus.LOGGING && onPlotSaved != null) {
+                    TqOutlineButton(
+                        "Plot in Dyno →",
+                        onClick = { onPlotSaved("R${save.revision}/${save.fileName}") },
+                        modifier = Modifier.testTag("logger-plot-saved"),
+                    )
                 }
             }
 

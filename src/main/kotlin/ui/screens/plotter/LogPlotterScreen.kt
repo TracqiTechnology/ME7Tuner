@@ -937,7 +937,7 @@ private fun LogsAndPullsSidebar(
     }
 
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        CompactPill("All G", pullFilter.gearFilter == null, tq.violet) {
+        CompactPill("All G", pullFilter.gearFilter == null, tq.violet, "plotter-gear-filter-all") {
             onPullFilterChange(pullFilter.copy(gearFilter = null))
         }
         listOf(2, 3, 4, 5).forEach { g ->
@@ -1062,7 +1062,7 @@ private fun SinglePullKpiStrip(
                 value = "${fmt1(primaryPwr)} $primaryPwrUnit",
                 sub = "@ ${fmt0(pull.dyno.peakWhpRpm)} RPM · $saeNote",
                 accent = tq.amber,
-                modifier = Modifier.weight(1.1f),
+                modifier = Modifier.weight(1.1f).testTag("plotter-kpi-power"),
             )
             KpiCard(
                 label = if (showCrank) "Peak Crank TQ" else "Peak Wheel TQ",

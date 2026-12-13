@@ -2,16 +2,24 @@ package replay
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import androidx.compose.ui.graphics.toAwtImage
+import data.logger.MockLoggerProcess
 import data.logs.ProjectAccess
 import data.model.EcuPlatform
 import data.project.CarDefinitions
@@ -24,10 +32,14 @@ import ui.components.MultiPaneTraceCountKey
 import ui.navigation.CarSection
 import ui.navigation.MxTApp
 import ui.navigation.NavigationState
+import ui.screens.logger.LocalLoggerManager
+import ui.screens.logger.LoggerHolder
 import ui.theme.MxTTheme
 import java.io.File
+import java.util.Locale
 import javax.imageio.ImageIO
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -35,8 +47,14 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 
 /**
- * End-to-end Compose UI replay tests for the Log Plotter, Virtual Dyno, Arbitrary ET Calculator,
- * and Aggregate Sets (cohort) comparison view.
+ * Comprehensive end-to-end Compose UI replay tests for:
+ *  1. Logger live recording → WOT pull detection → save into R0 → 1-click "Plot in Dyno →"
+ *  2. WOT pull detection & filtering (cruise exclusion, G2/G3/G4 segmentation, gear & Good-only filters, overlay deltas)
+ *  3. Virtual Dyno live physics recalculation (curb weight, drag Cd, tire size, final drive, individual gear ratio, Imperial/Metric)
+ *  4. Arbitrary ET speed & RPM ranges (60–90 mph, 60–130 mph across shift, add custom 50–100 mph & 80–160 km/h, remove)
+ *  5. SAE J1349 logged-data gating (skips when baro missing, applies when logged, manual override) & Wheel ↔ Crank loss %
+ *  6. Real ME7Logger fixture workflow (presets, gearing, custom ETs, CSV & PNG export, RevisionLogs → Plot)
+ *  7. Aggregate Sets multi-log cohort comparison (2.7T vs 2.8T folders, ±1σ bands, Raw Pulls, ETs, Welch p, SAE & Crank toggles, CSV)
  */
 @OptIn(ExperimentalTestApi::class)
 @Tag("replay")
@@ -47,23 +65,21 @@ class LogPlotterReplayTest : ProjectReplayTest() {
 
     @BeforeTest
     fun captureGlobalState() {
+        LoggerHolder.clear()
         globalState = GlobalTestStateSnapshot.capture()
     }
 
     @AfterTest
     fun restoreGlobalState() {
+        LoggerHolder.clear()
         globalState.restore()
     }
 
     @Test
-    fun `Log Plotter loads real ME7 logs, edits dyno gearing and custom ETs, toggles Crank and SAE, and exports CSV and PNG`() {
-        val logFixture = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
-        assertTrue(logFixture.isFile, "Expected bundled ME7 log fixture")
-
-        val root = tempDir("mxt-plotter")
+    fun `Logger records live WOT pull, detects pull in Logger, saves to R0, and jumps 1-click into Plotter Virtual Dyno`() {
+        val root = tempDir("mxt-logger-to-plotter")
         val store = firstStart(File(root, "store"))
-        val customer = store.addCustomer("Plotter Tester")
-        // Create a car WITHOUT an XDF/working BIN to verify Plotter works before calibration setup
+        val customer = store.addCustomer("Logger Dyno Shop")
         val car = store.createCarWithoutBin(
             customerId = customer.id,
             name = "2000 Audi S4",
@@ -75,9 +91,315 @@ class LogPlotterReplayTest : ProjectReplayTest() {
         )
         val stockBin = File("example/me7/bin/8D0907551M-0002.bin")
         store.importRevision(car.id, stockBin, name = "Stock", flashedOn = null, onTheCar = true)
-        val refreshedCar = store.cars.value.first { it.id == car.id }
-        ProjectAccess.logs().importOne(refreshedCar, 0, logFixture)
         CurrentProject.openCar(car.id)
+
+        // Build a 3-row-header ME7Logger CSV containing a realistic 430 WHP 3rd-gear WOT pull
+        val replayLog = writeMe7LoggerPullCsv(
+            dir = root,
+            name = "live_wot_pull.csv",
+            targetWhp = 430.0,
+            baroMbar = 1005.0,
+            ambientC = 20.0,
+            gear = 3,
+        )
+        val ecuFile = File("example/me7/ME7_06A906012AE.ecu")
+        assertTrue(ecuFile.isFile, "Expected bundled ME7 .ecu fixture")
+
+        val mockLogger = MockLoggerProcess(replayDelayMs = 2L)
+        val nav = NavigationState()
+        runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
+            setContent {
+                MxTTheme {
+                    CompositionLocalProvider(
+                        LocalFileChooser provides FakeFileChooser(),
+                        LocalLoggerManager provides mockLogger,
+                    ) {
+                        MxTApp(nav)
+                    }
+                }
+            }
+            waitForIdle()
+
+            // Open Logger from left rail
+            click("rail-sub-Logger")
+            waitForTag("logger-state", timeoutMs = 15_000)
+
+            // Configure mock replay & record live pull
+            onNode(hasSetTextAction() and hasText("ME7Logger.exe")).performScrollTo().performTextReplacement("C:\\ME7Logger\\ME7Logger.exe")
+            onNode(hasSetTextAction() and hasText(".ecu File")).performScrollTo().performTextReplacement(ecuFile.absolutePath)
+            onNode(hasSetTextAction() and hasText(".cfg File")).performScrollTo().performTextReplacement(replayLog.absolutePath)
+            waitForIdle()
+            onNodeWithText("Connect").performScrollTo().performClick()
+            awaitText("Connected", timeoutMs = 15_000)
+            onNodeWithText("Start Logging").performScrollTo().performClick()
+
+            // Wait for recording to complete, detect the WOT pull inside Logger, and save into R0
+            awaitText("Saved to R0 as mxt_log_", timeoutMs = 30_000)
+            waitForTag("logger-pull-1", timeoutMs = 15_000)
+            waitForTag("logger-plot-saved", timeoutMs = 10_000)
+
+            // 1-click "Plot in Dyno →" opens Plotter straight onto the recorded log!
+            click("logger-plot-saved")
+            waitForTag("plotter-kpi-power", timeoutMs = 20_000)
+            waitForTag("plotter-et-results-bar", timeoutMs = 15_000)
+
+            val recordedWhp = parsePowerKpiValue()
+            assertTrue(recordedWhp in 395.0..465.0, "Expected recorded live pull ~430 WHP in Plotter, got $recordedWhp")
+            assertShows("60–90 mph")
+        }
+    }
+
+    @Test
+    fun `WOT detection and pull filtering ignore cruise, segment G2-G3-G4 pulls, filter by gear and Good-only, and compute overlay deltas`() {
+        val root = tempDir("mxt-plotter-wot")
+        val car = openBlankS4Car(root, "WOT Tester")
+        val multiPullCsv = writeMultiPullWithCruiseCsv(root, "multi_gear_cruise_and_pulls.csv")
+        ProjectAccess.logs().importOne(car, 0, multiPullCsv)
+
+        val nav = NavigationState()
+        runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
+            mountApp(nav, FakeFileChooser())
+
+            click("rail-sub-Plotter")
+            waitForTag("plotter-chart-container", timeoutMs = 20_000)
+
+            // Cruise section MUST be ignored; exactly 3 pulls (short G2 + good G3 + good G4) detected
+            awaitText("WOT Pulls (3)", timeoutMs = 15_000)
+            assertShows("G2")
+            assertShows("G3")
+            assertShows("G4")
+
+            // Gear filter G3 keeps only the 3rd-gear pull
+            click("plotter-gear-filter-3")
+            awaitText("WOT Pulls (1)", timeoutMs = 10_000)
+
+            // Gear filter G4 keeps only the 4th-gear pull
+            click("plotter-gear-filter-4")
+            awaitText("WOT Pulls (1)", timeoutMs = 10_000)
+
+            // Clear gear filter -> back to all 3 pulls
+            click("plotter-gear-filter-all")
+            awaitText("WOT Pulls (3)", timeoutMs = 10_000)
+
+            // Good-only filter drops the short G2 pull, keeping G3 + G4
+            click("plotter-good-only")
+            awaitText("WOT Pulls (2)", timeoutMs = 10_000)
+
+            // Select both good pulls to verify multi-pull overlay comparison & positive delta
+            click("plotter-pulls-good")
+            awaitText("Pull Overlay (2)", timeoutMs = 10_000)
+            awaitText("Baseline", timeoutMs = 10_000)
+            assertShows("WHP")
+        }
+    }
+
+    @Test
+    fun `Virtual Dyno recalculates live for curb weight, drag Cd, tire size, final drive, individual gear ratio, and Imperial-Metric switch`() {
+        val root = tempDir("mxt-plotter-dyno-physics")
+        val car = openBlankS4Car(root, "Dyno Physics Tester")
+        // Omit vfil_w so RPM + Gearing drives speed and every tire/gear/FD edit changes WHP directly!
+        val csv = writeConstantWhpPullCsv(
+            dir = root,
+            name = "analytical_400whp_rpm_only.csv",
+            targetWhp = 400.0,
+            baroMbar = 1000.0,
+            ambientC = 20.0,
+            includeVss = false,
+            includeAtmosphere = true,
+        )
+        ProjectAccess.logs().importOne(car, 0, csv)
+
+        val nav = NavigationState()
+        runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
+            mountApp(nav, FakeFileChooser())
+
+            click("rail-sub-Plotter")
+            waitForTag("plotter-kpi-power", timeoutMs = 20_000)
+
+            val baseWhp = parsePowerKpiValue()
+            assertTrue(baseWhp in 388.0..415.0, "Baseline analytical 400 WHP pull should read ~400 WHP, got $baseWhp")
+
+            // Open Dyno Setup tab
+            click("plotter-sidebar-DYNO_SETUP")
+
+            // 1. Increase Curb Weight (3594 -> 4300 lb) -> required acceleration force & WHP MUST jump up
+            onNodeWithTag("plotter-curb-weight").performScrollTo().performTextReplacement("4300")
+            waitForIdle()
+            val heavierWhp = parsePowerKpiValue()
+            assertTrue(heavierWhp > baseWhp + 50.0, "Heavier curb weight must raise WHP (> ${baseWhp + 50}), got $heavierWhp")
+
+            // 2. Increase Drag Cd (0.31 -> 0.60) -> aerodynamic drag power & WHP MUST jump up further
+            onNodeWithTag("plotter-drag-cd").performScrollTo().performTextReplacement("0.60")
+            waitForIdle()
+            val highDragWhp = parsePowerKpiValue()
+            assertTrue(highDragWhp > heavierWhp + 15.0, "Higher drag Cd must raise WHP (> ${heavierWhp + 15}), got $highDragWhp")
+
+            // 3. Larger Tire Size (225/45R17 -> 255/40R19 = 686.6 mm) -> higher road speed per RPM -> WHP jumps
+            onNodeWithTag("plotter-tire-size").performScrollTo().performTextReplacement("255/40R19")
+            waitForIdle()
+            awaitText("27.0 in", timeoutMs = 10_000)
+            val bigTireWhp = parsePowerKpiValue()
+            assertTrue(bigTireWhp > highDragWhp + 40.0, "Larger tire diameter must raise WHP (> ${highDragWhp + 40}), got $bigTireWhp")
+
+            // 4. Taller Final Drive (4.111 -> 3.500) + taller G3 (1.231 -> 1.100) -> overall ratio updates & WHP jumps
+            onNodeWithTag("plotter-final-drive").performScrollTo().performTextReplacement("3.500")
+            onNodeWithTag("plotter-gear-ratio-3").performScrollTo().performTextReplacement("1.100")
+            waitForIdle()
+            awaitText("G3 overall ratio: 1.100 × 3.500 = 3.850:1", timeoutMs = 10_000)
+            val tallGearWhp = parsePowerKpiValue()
+            assertTrue(tallGearWhp > bigTireWhp + 100.0, "Taller final drive & G3 ratio must raise WHP, got $tallGearWhp")
+
+            // 5. Imperial <-> Metric switch converts WHP/lb-ft -> WkW/Nm cleanly
+            click("plotter-units-toggle")
+            awaitText("WkW", timeoutMs = 10_000)
+            assertShows("Nm")
+            click("plotter-units-toggle")
+            awaitText("WHP", timeoutMs = 10_000)
+        }
+    }
+
+    @Test
+    fun `Arbitrary ET speed and RPM ranges compute exact times in UI including multi-gear shift continuation, add, and remove`() {
+        val root = tempDir("mxt-plotter-ets")
+        val car = openBlankS4Car(root, "ET Range Tester")
+        val shiftCsv = writeMultiGearShiftCsv(root, "shift_3_to_4_60_130.csv")
+        ProjectAccess.logs().importOne(car, 0, shiftCsv)
+
+        val nav = NavigationState()
+        runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
+            mountApp(nav, FakeFileChooser())
+
+            click("rail-sub-Plotter")
+            waitForTag("plotter-et-results-bar", timeoutMs = 20_000)
+
+            // Default 60–90 mph (30 mph @ 18 km/h/s = 2.68s) and multi-gear 60–130 mph (~7.8s across shift!) must render
+            assertShows("60–90 mph")
+            assertShows("60–130 mph")
+            val barText = tagContent("plotter-et-results-bar")
+            assertTrue(
+                Regex("""60–90 mph\s+2\.6[0-9]|60–90 mph\s+2\.7[0-5]""").containsMatchIn(barText),
+                "Expected ~2.68s 60–90 mph ET in bar, got: $barText"
+            )
+
+            // Add custom 50–100 mph range
+            click("plotter-sidebar-ETS_AND_CHANNELS")
+            onNodeWithTag("plotter-et-start").performTextReplacement("50")
+            onNodeWithTag("plotter-et-end").performTextReplacement("100")
+            click("plotter-et-add")
+            onNodeWithTag("plotter-et-chip-speed_mph_50_100").assertIsDisplayed()
+            awaitText("50–100 mph", timeoutMs = 10_000)
+
+            // Switch unit pill to km/h and add custom 80–160 km/h range (exact 80 / 18 = 4.44s)
+            click("plotter-et-kind-SPEED_KMH")
+            onNodeWithTag("plotter-et-start").performTextReplacement("80")
+            onNodeWithTag("plotter-et-end").performTextReplacement("160")
+            click("plotter-et-add")
+            onNodeWithTag("plotter-et-chip-speed_kmh_80_160").assertIsDisplayed()
+            awaitText("80–160 km/h", timeoutMs = 10_000)
+            val barWithKmh = tagContent("plotter-et-results-bar")
+            assertTrue(
+                Regex("""80–160 km/h\s+4\.4[0-9]|80–160 km/h\s+4\.5[0-5]""").containsMatchIn(barWithKmh),
+                "Expected ~4.44s 80–160 km/h ET in bar, got: $barWithKmh"
+            )
+
+            // Remove the custom 80–160 km/h range and verify chip disappears
+            click("plotter-et-remove-speed_kmh_80_160")
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodesWithTag("plotter-et-chip-speed_kmh_80_160").fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun `SAE J1349 logged-data gating and Wheel-to-Crank conversion work live in UI with and without baro data`() {
+        val root = tempDir("mxt-plotter-sae-crank")
+        val car = openBlankS4Car(root, "SAE & Crank Tester")
+        val withBaroCsv = writeConstantWhpPullCsv(
+            dir = root,
+            name = "a_altitude_with_baro.csv",
+            targetWhp = 400.0,
+            baroMbar = 835.0,
+            ambientC = 32.0,
+            includeVss = false,
+            includeAtmosphere = true,
+        )
+        val noBaroCsv = writeConstantWhpPullCsv(
+            dir = root,
+            name = "b_missing_baro.csv",
+            targetWhp = 400.0,
+            baroMbar = 1013.25,
+            ambientC = 20.0,
+            includeVss = false,
+            includeAtmosphere = false,
+        )
+        ProjectAccess.logs().importOne(car, 0, withBaroCsv)
+        ProjectAccess.logs().importOne(car, 0, noBaroCsv)
+
+        val nav = NavigationState()
+        runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
+            mountApp(nav, FakeFileChooser())
+
+            click("rail-sub-Plotter")
+            waitForTag("plotter-chart-container", timeoutMs = 20_000)
+
+            // Isolate log A (altitude baro present) by unchecking log B
+            click("plotter-log-row-R0/b_missing_baro.csv")
+            waitForTag("plotter-kpi-power", timeoutMs = 15_000)
+
+            val uncBaroWhp = parsePowerKpiValue()
+            assertTrue(uncBaroWhp in 388.0..415.0, "Uncorrected altitude pull should be ~400 WHP, got $uncBaroWhp")
+
+            // 1-click toolbar SAE J1349 toggle -> MUST correct log A up to ~488 WHP (CF ~1.22x at 835 mbar / 32C)
+            click("plotter-toolbar-sae-toggle")
+            awaitText("SAE J1349", timeoutMs = 10_000)
+            awaitText("835 mbar", timeoutMs = 10_000)
+            val saeBaroWhp = parsePowerKpiValue()
+            assertTrue(saeBaroWhp > uncBaroWhp + 70.0, "SAE J1349 at 835 mbar/32C must lift WHP (> ${uncBaroWhp + 70}), got $saeBaroWhp")
+
+            // Wheel -> Crank conversion (20% drivetrain loss -> BHP = WHP / 0.80)
+            click("plotter-toolbar-crank-toggle")
+            awaitText("Crank (20% loss)", timeoutMs = 10_000)
+            val crank20 = parsePowerKpiValue()
+            assertTrue(abs(crank20 - saeBaroWhp / 0.80) < 3.0, "20% loss Crank BHP should be ${saeBaroWhp / 0.80}, got $crank20")
+
+            // Change drivetrain loss from 20% -> 15% in Dyno Setup -> BHP drops to WHP / 0.85
+            click("plotter-sidebar-DYNO_SETUP")
+            onNodeWithTag("plotter-drivetrain-loss").performScrollTo().performTextReplacement("15")
+            waitForIdle()
+            awaitText("Crank (15% loss)", timeoutMs = 10_000)
+            val crank15 = parsePowerKpiValue()
+            assertTrue(abs(crank15 - saeBaroWhp / 0.85) < 3.0, "15% loss Crank BHP should be ${saeBaroWhp / 0.85}, got $crank15")
+
+            // Turn Crank back off -> back to Wheel WHP, and switch to log B (missing baro) while SAE J1349 is STILL ON!
+            click("plotter-toolbar-crank-toggle")
+            click("plotter-sidebar-LOGS_AND_PULLS")
+            click("plotter-log-row-R0/b_missing_baro.csv")
+            click("plotter-log-row-R0/a_altitude_with_baro.csv")
+            waitForTag("plotter-kpi-power", timeoutMs = 15_000)
+
+            // With requireLoggedDataForSae = ON (default), SAE MUST be skipped on missing_baro.csv!
+            awaitText("SAE J1349 skipped (No baro/ambient in log)", timeoutMs = 10_000)
+            val skippedWhp = parsePowerKpiValue()
+            assertTrue(skippedWhp in 388.0..415.0, "Missing-baro pull must stay uncorrected (~400 WHP), got $skippedWhp")
+
+            // Disable logged-baro gating and enter manual fallback baro 850 mbar -> SAE now applies manually!
+            click("plotter-sidebar-DYNO_SETUP")
+            onNodeWithTag("plotter-sae-require-logged").performScrollTo().performClick()
+            onNodeWithTag("plotter-fallback-baro").performScrollTo().performTextReplacement("850")
+            waitForIdle()
+            val manualSaeWhp = parsePowerKpiValue()
+            assertTrue(manualSaeWhp > skippedWhp + 55.0, "Manual SAE fallback at 850 mbar must lift WHP, got $manualSaeWhp")
+        }
+    }
+
+    @Test
+    fun `Log Plotter loads real ME7 logs, edits dyno gearing and custom ETs, toggles Crank and SAE, and exports CSV and PNG`() {
+        val logFixture = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
+        assertTrue(logFixture.isFile, "Expected bundled ME7 log fixture")
+
+        val root = tempDir("mxt-plotter")
+        val car = openBlankS4Car(root, "Plotter Tester")
+        ProjectAccess.logs().importOne(car, 0, logFixture)
 
         val csvOut = File(root, "exported_pulls.csv")
         val pngOut = File(root, "exported_dyno.png")
@@ -85,25 +407,16 @@ class LogPlotterReplayTest : ProjectReplayTest() {
 
         val nav = NavigationState()
         runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
-            setContent {
-                MxTTheme {
-                    CompositionLocalProvider(LocalFileChooser provides chooser) {
-                        MxTApp(nav)
-                    }
-                }
-            }
-            waitForIdle()
+            mountApp(nav, chooser)
 
             // Navigate via left rail "Plotter"
             click("rail-sub-Plotter")
             waitForTag("plotter-chart-container", timeoutMs = 20_000)
 
-            // Dyno preset rendered WHP + WTQ traces
             val dynoNode = onNodeWithTag("plotter-chart-container").fetchSemanticsNode()
             val traceCount = dynoNode.config[MultiPaneTraceCountKey]
             assertTrue(traceCount >= 2, "Expected at least WHP + WTQ traces on Dyno preset, got $traceCount")
 
-            // Capture screenshot of default Log Plotter view for visual verification
             val shotDir = File("build/reports/ui-verification-screenshots").apply { mkdirs() }
             ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_1440x900_dark.png"))
 
@@ -126,10 +439,6 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             click("plotter-preset-FUELING_AFR")
             click("plotter-preset-IGNITION_KNOCK")
             click("plotter-preset-DYNO")
-
-            // Toggle Imperial <-> Metric and back
-            click("plotter-units-toggle")
-            click("plotter-units-toggle")
 
             // Open Dyno Setup sidebar tab, edit Final Drive & G3 ratio, capture screenshot
             click("plotter-sidebar-DYNO_SETUP")
@@ -175,20 +484,9 @@ class LogPlotterReplayTest : ProjectReplayTest() {
     }
 
     @Test
-    fun `Aggregate Sets compares 2_7T and 2_8T multi-log folders with shaded bands, custom ETs, SAE toggle, and CSV export`() {
+    fun `Aggregate Sets compares 2_7T and 2_8T multi-log folders with shaded bands, raw pulls toggle, custom ETs, SAE toggle, Crank toggle, presets, and CSV export`() {
         val root = tempDir("mxt-plotter-agg")
-        val store = firstStart(File(root, "store"))
-        val customer = store.addCustomer("Aggregate Tester")
-        val car = store.createCarWithoutBin(
-            customerId = customer.id,
-            name = "2000 Audi S4",
-            family = EcuPlatform.ME7,
-            workingBin = null,
-            definitions = CarDefinitions(),
-            profileName = null,
-            partNumber = "8D0907551M",
-        )
-        CurrentProject.openCar(car.id)
+        openBlankS4Car(root, "Aggregate Tester", importStockRev = false)
 
         // Generate 5 synthetic logs per engine cohort (2.7T @ ~420 WHP sea level vs 2.8T @ ~495 WHP @ 900 mbar)
         val dir27t = File(root, "logs_2_7t").apply { mkdirs() }
@@ -208,14 +506,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
 
         val nav = NavigationState()
         runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
-            setContent {
-                MxTTheme {
-                    CompositionLocalProvider(LocalFileChooser provides chooser) {
-                        MxTApp(nav)
-                    }
-                }
-            }
-            waitForIdle()
+            mountApp(nav, chooser)
 
             click("rail-sub-Plotter")
             waitForTag("log-plotter-screen", timeoutMs = 15_000)
@@ -238,14 +529,24 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             awaitText("2.7T Engine", timeoutMs = 15_000)
             awaitText("2.8T Engine", timeoutMs = 15_000)
             awaitText("5 logs · 5 pulls", timeoutMs = 15_000)
+            assertShows("p < 0.001 (sig.)")
+            assertShows("faster")
 
             // Verify chart rendered mean HP/TQ traces for both cohorts
-            val traceCount = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
-            assertTrue(traceCount >= 4, "Expected at least 4 mean HP/TQ traces for 2 cohorts, got $traceCount")
+            val meanTraceCount = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
+            assertTrue(meanTraceCount >= 4, "Expected at least 4 mean HP/TQ traces for 2 cohorts, got $meanTraceCount")
 
             // Capture screenshot of Aggregate Sets comparison (Uncorrected)
             val shotDir = File("build/reports/ui-verification-screenshots").apply { mkdirs() }
             ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_aggregate_1440x900_dark.png"))
+
+            // Toggle Raw Pulls ON -> trace count jumps to include individual member pull overlays
+            onNodeWithTag("plotter-show-individual-pulls").performScrollTo().performClick()
+            waitForIdle()
+            val withRawTraceCount = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
+            assertTrue(withRawTraceCount > meanTraceCount, "Raw Pulls overlay should add individual traces ($withRawTraceCount vs $meanTraceCount)")
+            onNodeWithTag("plotter-show-individual-pulls").performClick()
+            waitForIdle()
 
             // Toggle SAE J1349 live on the toolbar and verify logged-baro SAE coverage updates immediately
             click("plotter-toolbar-sae-toggle")
@@ -257,6 +558,16 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             click("plotter-toolbar-crank-toggle")
             awaitText("Crank", timeoutMs = 10_000)
 
+            // Switch presets in Aggregate mode
+            click("plotter-preset-BOOST_SPOOL")
+            click("plotter-preset-FUELING_AFR")
+            click("plotter-preset-IGNITION_KNOCK")
+            click("plotter-preset-DYNO")
+
+            // Add a 3rd cohort via Add Set and verify card renders
+            onNodeWithTag("plotter-add-cohort").performScrollTo().performClick()
+            waitForTag("plotter-cohort-card-2", timeoutMs = 10_000)
+
             // Export Aggregate Comparison CSV and validate contents
             click("plotter-export-csv")
             waitUntil(timeoutMillis = 15_000) { aggCsvOut.isFile && aggCsvOut.length() > 40 }
@@ -266,6 +577,237 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             assertTrue(csvText.contains("Mean_WHP"), "Aggregate CSV should contain Mean_WHP: $csvText")
             assertTrue(csvText.contains("ET_60_90_mph_Mean_s"), "Aggregate CSV should contain 60–90 mph ET stats: $csvText")
         }
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private fun openBlankS4Car(root: File, customerName: String, importStockRev: Boolean = true): data.project.Car {
+        val store = firstStart(File(root, "store"))
+        val customer = store.addCustomer(customerName)
+        val car = store.createCarWithoutBin(
+            customerId = customer.id,
+            name = "2000 Audi S4",
+            family = EcuPlatform.ME7,
+            workingBin = null,
+            definitions = CarDefinitions(),
+            profileName = null,
+            partNumber = "8D0907551M",
+        )
+        if (importStockRev) {
+            val stockBin = File("example/me7/bin/8D0907551M-0002.bin")
+            store.importRevision(car.id, stockBin, name = "Stock", flashedOn = null, onTheCar = true)
+        }
+        val refreshed = store.cars.value.first { it.id == car.id }
+        CurrentProject.openCar(refreshed.id)
+        return refreshed
+    }
+
+    private fun SkikoComposeUiTest.mountApp(nav: NavigationState, chooser: FakeFileChooser) {
+        setContent {
+            MxTTheme {
+                CompositionLocalProvider(LocalFileChooser provides chooser) {
+                    MxTApp(nav)
+                }
+            }
+        }
+        waitForIdle()
+    }
+
+    private fun SkikoComposeUiTest.tagContent(tag: String): String {
+        val node = onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
+        val out = mutableListOf<String>()
+        fun walk(n: androidx.compose.ui.semantics.SemanticsNode) {
+            n.config.getOrNull(SemanticsProperties.Text)?.forEach { out += it.text }
+            n.children.forEach(::walk)
+        }
+        walk(node)
+        return out.joinToString(" ")
+    }
+
+    private fun SkikoComposeUiTest.parsePowerKpiValue(): Double {
+        val text = tagContent("plotter-kpi-power")
+        val match = Regex("""(\d+(?:\.\d+)?)\s*(?:WHP|BHP|WkW|kW)""").find(text)
+            ?: error("Could not find power value in plotter-kpi-power text: \"$text\"")
+        return match.groupValues[1].toDouble()
+    }
+
+    private fun writeMe7LoggerPullCsv(
+        dir: File,
+        name: String,
+        targetWhp: Double,
+        baroMbar: Double,
+        ambientC: Double,
+        gear: Int,
+    ): File {
+        val profile = VehicleDynoProfile.B5_S4
+        val ratio = profile.totalRatioForGear(gear)!!
+        val circM = PI * (profile.tireDiameterMm / 1000.0)
+        val effMass = profile.totalMassKg * profile.rotatingInertiaFactor
+        val airDensity = (baroMbar * 100.0) / (287.058 * (ambientC + 273.15))
+        val aeroK = 0.5 * airDensity * profile.dragCoefficientCd * profile.frontalAreaM2
+        val rollF = profile.rollingResistanceCrr * profile.totalMassKg * 9.80665
+        var v = (2400.0 / (60.0 * ratio)) * circM
+        var t = 0.0
+        val sb = StringBuilder()
+        sb.appendLine("Logfile created by ME7-Logger v1.20")
+        sb.appendLine("PartNumber  = 8D0907551M")
+        sb.appendLine("TimeStamp,nmot,wdkba,rl_w,pvdks_w,plsol_w,pus_w,tumg_w,gangi,vfil_w,zwout,dwkrz_1,ldtvm,tmot")
+        sb.appendLine("sec,rpm,%,%,mbar,mbar,mbar,C,gear,km/h,deg,deg,%,C")
+        sb.appendLine("\"TIME\",\"EngineSpeed\",\"ThrottleAngle\",\"Load\",\"BoostActual\",\"BoostRequested\",\"Baro\",\"Ambient\",\"Gear\",\"Speed\",\"Timing\",\"Knock1\",\"WGDC\",\"Coolant\"")
+        for (step in 0 until 240) {
+            val rpm = (v / circM) * 60.0 * ratio
+            if (rpm > 6900.0) break
+            val spool = ((rpm - 2100.0) / 1700.0).coerceIn(0.38, 1.0)
+            val norm = (rpm - 6200.0) / 2600.0
+            val whpAtRpm = targetWhp * spool * (1.0 - 0.14 * norm * norm).coerceAtLeast(0.45)
+            val watts = whpAtRpm * 745.699872
+            sb.appendLine(
+                String.format(
+                    Locale.ROOT,
+                    "%.3f,%.1f,99.6,185.0,2450.0,2450.0,%.1f,%.1f,%d,%.2f,14.5,0.0,78.0,90.0",
+                    t, rpm, baroMbar, ambientC, gear, v * 3.6
+                )
+            )
+            val a = (watts / v.coerceAtLeast(1.0) - aeroK * v * v - rollF) / effMass
+            v += a * 0.05
+            t += 0.05
+        }
+        return File(dir, name).apply { writeText(sb.toString()) }
+    }
+
+    private fun writeMultiPullWithCruiseCsv(dir: File, name: String): File {
+        val profile = VehicleDynoProfile.B5_S4
+        val circM = PI * (profile.tireDiameterMm / 1000.0)
+        val effMass = profile.totalMassKg * profile.rotatingInertiaFactor
+        val sb = StringBuilder()
+        sb.appendLine("TimeStamp,nmot,wdkba,pvdks_w,plsol,pus_w,gangi,vfil_w,zwout,dwkrz_1,lamsoni_w")
+        sb.appendLine("sec,rpm,%,mbar,mbar,mbar,gear,km/h,deg,deg,lambda")
+        var t = 0.0
+
+        // 1. Steady cruise (wdkba = 28%) — MUST produce zero WOT pulls
+        repeat(40) {
+            sb.appendLine(String.format(Locale.ROOT, "%.3f,2800.0,28.0,950.0,950.0,1000.0,4,95.0,28.0,0.0,1.00", t))
+            t += 0.05
+        }
+
+        fun emitPull(gear: Int, startRpm: Double, endRpm: Double, whp: Double) {
+            val ratio = profile.totalRatioForGear(gear)!!
+            val watts = whp * 745.699872
+            var v = (startRpm / (60.0 * ratio)) * circM
+            for (step in 0 until 220) {
+                val rpm = (v / circM) * 60.0 * ratio
+                if (rpm > endRpm) break
+                sb.appendLine(String.format(Locale.ROOT, "%.3f,%.1f,99.5,2450.0,2450.0,1000.0,%d,%.2f,13.5,0.0,0.82", t, rpm, gear, v * 3.6))
+                val a = (watts / v.coerceAtLeast(1.0)) / effMass
+                v += a * 0.05
+                t += 0.05
+            }
+            repeat(12) {
+                sb.appendLine(String.format(Locale.ROOT, "%.3f,2600.0,10.0,650.0,650.0,1000.0,%d,60.0,22.0,0.0,1.00", t, gear))
+                t += 0.05
+            }
+        }
+
+        // 2. Short partial G2 pull (3000 -> 4300 RPM: classified SHORT/INCOMPLETE)
+        emitPull(gear = 2, startRpm = 3000.0, endRpm = 4300.0, whp = 360.0)
+        // 3. Full GOOD G3 pull (~400 WHP)
+        emitPull(gear = 3, startRpm = 2500.0, endRpm = 7000.0, whp = 400.0)
+        // 4. Full GOOD G4 pull (~445 WHP)
+        emitPull(gear = 4, startRpm = 2600.0, endRpm = 6900.0, whp = 445.0)
+
+        return File(dir, name).apply { writeText(sb.toString()) }
+    }
+
+    private fun writeConstantWhpPullCsv(
+        dir: File,
+        name: String,
+        targetWhp: Double,
+        baroMbar: Double,
+        ambientC: Double,
+        includeVss: Boolean,
+        includeAtmosphere: Boolean,
+    ): File {
+        val profile = VehicleDynoProfile.B5_S4
+        val ratio = profile.totalRatioForGear(3)!!
+        val circM = PI * (profile.tireDiameterMm / 1000.0)
+        val effMass = profile.totalMassKg * profile.rotatingInertiaFactor
+        val airDensity = (baroMbar * 100.0) / (287.058 * (ambientC + 273.15))
+        val aeroK = 0.5 * airDensity * profile.dragCoefficientCd * profile.frontalAreaM2
+        val rollF = profile.rollingResistanceCrr * profile.totalMassKg * 9.80665
+        val targetWatts = targetWhp * 745.699872
+        val dt = 0.05
+        var v = (2500.0 / (60.0 * ratio)) * circM
+        var t = 0.0
+
+        val cols = mutableListOf("TimeStamp", "nmot", "wdkba", "pvdks_w", "plsol", "gangi", "zwout", "dwkrz_1", "lamsoni_w")
+        val units = mutableListOf("sec", "rpm", "%", "mbar", "mbar", "gear", "deg", "deg", "lambda")
+        if (includeAtmosphere) {
+            cols += listOf("pus_w", "tumg_w")
+            units += listOf("mbar", "C")
+        }
+        if (includeVss) {
+            cols += "vfil_w"
+            units += "km/h"
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine(cols.joinToString(","))
+        sb.appendLine(units.joinToString(","))
+        for (step in 0 until 240) {
+            val rpm = (v / circM) * 60.0 * ratio
+            if (rpm > 7000.0) break
+            val vals = mutableListOf(
+                String.format(Locale.ROOT, "%.3f", t),
+                String.format(Locale.ROOT, "%.1f", rpm),
+                "99.6", "2450.0", "2450.0", "3", "14.0", "0.0", "0.82",
+            )
+            if (includeAtmosphere) {
+                vals += String.format(Locale.ROOT, "%.1f", baroMbar)
+                vals += String.format(Locale.ROOT, "%.1f", ambientC)
+            }
+            if (includeVss) {
+                vals += String.format(Locale.ROOT, "%.2f", v * 3.6)
+            }
+            sb.appendLine(vals.joinToString(","))
+            fun accel(vel: Double): Double = (targetWatts / vel.coerceAtLeast(1.0) - aeroK * vel * vel - rollF) / effMass
+            val k1 = accel(v)
+            val k2 = accel(v + 0.5 * dt * k1)
+            val k3 = accel(v + 0.5 * dt * k2)
+            val k4 = accel(v + dt * k3)
+            v += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            t += dt
+        }
+        return File(dir, name).apply { writeText(sb.toString()) }
+    }
+
+    private fun writeMultiGearShiftCsv(dir: File, name: String): File {
+        val profile = VehicleDynoProfile.B5_S4
+        val circM = PI * (profile.tireDiameterMm / 1000.0)
+        val r3 = profile.totalRatioForGear(3)!!
+        val r4 = profile.totalRatioForGear(4)!!
+        val sb = StringBuilder()
+        sb.appendLine("TimeStamp,nmot,wdkba,pvdks_w,plsol,pus_w,gangi,vfil_w,zwout,dwkrz_1")
+        sb.appendLine("sec,rpm,%,mbar,mbar,mbar,gear,km/h,deg,deg")
+        var t = 0.0
+        var vKmh = 72.0
+        while (vKmh <= 162.0) {
+            val rpm = ((vKmh / 3.6) / circM) * 60.0 * r3
+            sb.appendLine(String.format(Locale.ROOT, "%.3f,%.1f,99.5,2450.0,2450.0,1000.0,3,%.2f,14.0,0.0", t, rpm, vKmh))
+            vKmh += 18.0 * 0.05
+            t += 0.05
+        }
+        repeat(5) {
+            val rpm = ((vKmh / 3.6) / circM) * 60.0 * r4
+            sb.appendLine(String.format(Locale.ROOT, "%.3f,%.1f,12.0,900.0,900.0,1000.0,4,%.2f,22.0,0.0", t, rpm, vKmh))
+            t += 0.05
+        }
+        while (vKmh <= 225.0) {
+            val rpm = ((vKmh / 3.6) / circM) * 60.0 * r4
+            sb.appendLine(String.format(Locale.ROOT, "%.3f,%.1f,99.5,2450.0,2450.0,1000.0,4,%.2f,14.0,0.0", t, rpm, vKmh))
+            vKmh += 12.0 * 0.05
+            t += 0.05
+        }
+        return File(dir, name).apply { writeText(sb.toString()) }
     }
 
     private fun writeSyntheticPull(dir: File, name: String, targetWhp: Double, baroMbar: Double, ambientC: Double) {
@@ -291,7 +833,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             val watts = whpAtRpm * 745.699872
             sb.appendLine(
                 String.format(
-                    java.util.Locale.ROOT,
+                    Locale.ROOT,
                     "%.3f,%.1f,99.6,2450.0,2450.0,%.1f,%.1f,3,%.2f,14.0,0.0,0.82",
                     t, rpm, baroMbar, ambientC, v * 3.6
                 )

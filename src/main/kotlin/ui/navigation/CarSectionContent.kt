@@ -38,7 +38,10 @@ fun CarSectionContent(section: CarSection, car: Car, nav: NavigationState) {
 
     when (section) {
         CarSection.Revisions -> RevisionsScreen(nav)
-        CarSection.Logger -> LoggerScreen(ecuPlatform = car.family)
+        CarSection.Logger -> LoggerScreen(
+            ecuPlatform = car.family,
+            onOpenPlotter = { logId -> nav.openCarSection(CarSection.Plotter(logId)) },
+        )
         is CarSection.Plotter -> LogPlotterScreen(car, section.initialLogId)
         CarSection.Calibration ->
             if (isConfigured) {
