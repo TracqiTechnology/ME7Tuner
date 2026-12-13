@@ -193,7 +193,7 @@ object ClosedLoopEngineSimulator {
         val candRes = simulatePull(plant, candidate, conditions, referenceBase = base)
         val changes = base.diffAgainst(candidate)
         val knockAudit = plant.knock.auditKfzwTable(base, candidate)
-        val highlights = buildHighlights(baseRes, candRes, changes, knockAudit)
+        val highlights = buildHighlights(baseRes, candRes, candidate, changes, knockAudit)
         return BinComparisonResult(
             plant = plant,
             baseResult = baseRes,
@@ -793,12 +793,21 @@ object ClosedLoopEngineSimulator {
     private fun buildHighlights(
         base: PullSimulationResult,
         cand: PullSimulationResult,
+        candidate: EcuCalibrationSnapshot,
         changes: List<MapChangeSummary>,
         knockAudit: List<KnockRiskAssessment>
     ): List<String> {
         val out = mutableListOf<String>()
         val bm = base.metrics
         val cm = cand.metrics
+
+        val candKfldrlZeroed = candidate.kfldrl?.let { map ->
+            val maxCell = map.zAxis.flatMap { row -> row.asList() }.filter { it.isFinite() }.maxOrNull()
+            maxCell != null && maxCell <= 1.0
+        } ?: false
+        if (candKfldrlZeroed) {
+            out += "Candidate BIN has KFLDRL set to 0% — boost runs on wastegate spring pressure (0% commanded WGDC)."
+        }
 
         if (changes.isEmpty()) {
             out += "Base and Candidate BINs have identical mapped calibration tables."

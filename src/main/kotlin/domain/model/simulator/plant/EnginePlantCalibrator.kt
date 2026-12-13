@@ -27,19 +27,47 @@ object EnginePlantCalibrator {
 
     /**
      * Fit all physical sub-models from [samples] recorded on [baseCalibration].
+     *
+     * When [samples] have no active WGDC variation (e.g. a spring-pressure-only tune where
+     * `KFLDRL` was zeroed), [supplementalTurboSamples] from earlier N75-active logs of the same
+     * car may be supplied to identify the physical turbocharger's `boost = f(RPM, WGDC)` slope
+     * without affecting the base revision's fueling, VE, dyno, or knock calibration.
      */
     fun calibrate(
         samples: List<EngineLogSample>,
-        baseCalibration: EcuCalibrationSnapshot
+        baseCalibration: EcuCalibrationSnapshot,
+        supplementalTurboSamples: List<EngineLogSample> = emptyList(),
+        supplementalTurboSourceNote: String? = null
     ): EnginePlantModel {
         val warnings = mutableListOf<String>()
+        val notes = mutableListOf<String>()
         val pulls = PlantLogLoader.segmentWotPulls(samples)
         val wotSamples = samples.filter { it.isWot }
 
         val refBaro = medianOrNull(samples.map { it.baroMbar }.filter { it.isFinite() && it in 600.0..1150.0 }) ?: 1013.0
         val refIat = medianOrNull(samples.map { it.iatC }.filter { it.isFinite() && it in -20.0..110.0 }) ?: 25.0
 
-        val turbo = fitTurboPlant(samples, wotSamples, pulls, refBaro, refIat, warnings)
+        val turboAll = if (supplementalTurboSamples.isNotEmpty()) samples + supplementalTurboSamples else samples
+        val turboWot = if (supplementalTurboSamples.isNotEmpty()) wotSamples + supplementalTurboSamples.filter { it.isWot } else wotSamples
+        val turboPulls = if (supplementalTurboSamples.isNotEmpty()) pulls + PlantLogLoader.segmentWotPulls(supplementalTurboSamples) else pulls
+        val baseKfldrlZeroed = baseCalibration.kfldrl?.let { map ->
+            val maxCell = map.zAxis.flatMap { row -> row.asList() }.filter { it.isFinite() }.maxOrNull()
+            maxCell != null && maxCell <= 1.0
+        } ?: false
+
+        val turbo = fitTurboPlant(
+            allSamples = turboAll,
+            wotSamples = turboWot,
+            pulls = turboPulls,
+            refBaro = refBaro,
+            refIat = refIat,
+            baseKfldrlZeroed = baseKfldrlZeroed,
+            warnings = warnings,
+            notes = notes
+        )
+        if (supplementalTurboSamples.isNotEmpty() && !turbo.isExternalBoostControl && !supplementalTurboSourceNote.isNullOrBlank()) {
+            notes += supplementalTurboSourceNote
+        }
         val airflow = fitAirflowPlant(wotSamples, samples, baseCalibration, warnings)
         val fueling = fitFuelingPlant(samples, baseCalibration.platform, warnings)
         val dyno = fitDynoPlant(pulls, wotSamples, baseCalibration, warnings)
@@ -81,7 +109,8 @@ object EnginePlantCalibrator {
             refBaroMbar = refBaro,
             refIatC = refIat,
             dominantGear = dyno.calibratedGear,
-            warnings = warnings
+            warnings = warnings,
+            notes = notes
         )
 
         return EnginePlantModel(
@@ -104,7 +133,9 @@ object EnginePlantCalibrator {
         pulls: List<LoggedWotPull>,
         refBaro: Double,
         refIat: Double,
-        warnings: MutableList<String>
+        baseKfldrlZeroed: Boolean,
+        warnings: MutableList<String>,
+        notes: MutableList<String>
     ): TurboPlantModel {
         // Use positive-boost WOT & high-load samples with valid WGDC + MAP
         val boostPts = (if (wotSamples.size >= 20) wotSamples else allSamples).filter { s ->
@@ -144,16 +175,23 @@ object EnginePlantCalibrator {
             }
         }
 
-        // Detect external / manual boost controller (or spring-only / disabled N75):
-        // car builds strong boost (> 600 mbar rel) while logged WGDC stays essentially flat near 0-15%.
+        // Detect external / manual boost controller vs a spring-pressure-only base tune (zeroed KFLDRL):
+        // If logged WGDC stays flat near 0-15% under boost AND KFLDRL was NOT intentionally zeroed,
+        // treat as external/manual boost control. When KFLDRL IS zeroed on the base BIN, keep N75
+        // simulation active so enabling KFLDRL on a candidate BIN responds realistically.
         val wgdcValues = boostPts.map { it.wgdcPct }
         val wgdcMin = wgdcValues.minOrNull() ?: 0.0
         val wgdcMax = wgdcValues.maxOrNull() ?: 0.0
         val overallMaxRel = boostPts.maxOfOrNull { (it.actualMapMbar - it.baroMbar).coerceAtLeast(0.0) } ?: 0.0
-        val isExternalBoost = overallMaxRel > 600.0 && wgdcMax <= 15.0 && (wgdcMax - wgdcMin) < 5.0
+        val flatLowWgdc = overallMaxRel > 600.0 && wgdcMax <= 15.0 && (wgdcMax - wgdcMin) < 5.0
+        val isSpringOnlyZeroKfldrl = flatLowWgdc && baseKfldrlZeroed
+        val isExternalBoost = flatLowWgdc && !baseKfldrlZeroed
         if (isExternalBoost) {
             warnings += "Logged WGDC stayed near ${String.format(Locale.ROOT, "%.0f", wgdcMax)}% under boost — " +
                 "calibrated as external/fixed boost control (KFLDRL/KFLDIMX edits will not change boost)."
+        } else if (isSpringOnlyZeroKfldrl) {
+            notes += "Base BIN has KFLDRL zeroed (0% WGDC logged) — spring boost calibrated from logs; " +
+                "using prior WGDC slope for N75-enabled candidates."
         }
 
         val priorCrack = 420.0
@@ -183,6 +221,11 @@ object EnginePlantCalibrator {
                 var sp = 0.0
                 var suu = 0.0
                 var sup = 0.0
+                var lowW = 0.0
+                var lowP = 0.0
+                var highW = 0.0
+                var highU = 0.0
+                var highP = 0.0
                 var localMaxBoost = 0.0
 
                 for (s in boostPts) {
@@ -207,6 +250,14 @@ object EnginePlantCalibrator {
                     sp += w * pRelSs
                     suu += w * u * u
                     sup += w * u * pRelSs
+                    if (u <= 5.0) {
+                        lowW += w
+                        lowP += w * pRelSs
+                    } else if (u >= 25.0) {
+                        highW += w
+                        highU += w * u
+                        highP += w * pRelSs
+                    }
                     if (dist <= 600.0 && rawRel > localMaxBoost) localMaxBoost = rawRel
                 }
 
@@ -214,10 +265,32 @@ object EnginePlantCalibrator {
                     observed[idx] = true
                     val uBar = su / sw
                     val pBar = sp / sw
+                    val spoolFloor = ((rpmBin - 1500.0) / 1400.0).coerceIn(0.25, 1.0)
                     if (isExternalBoost) {
                         p0Arr[idx] = pBar.coerceIn(0.0, 4200.0)
                         kuArr[idx] = 0.0
                         pMaxArr[idx] = max(localMaxBoost * 1.15, pBar * 1.10).coerceIn(1200.0, 4500.0)
+                    } else if (isSpringOnlyZeroKfldrl) {
+                        val p0 = pBar.coerceIn(0.0, 4200.0)
+                        val ku = (priorGain * 0.70 * spoolFloor).coerceIn(4.0, 20.0)
+                        p0Arr[idx] = p0
+                        kuArr[idx] = ku
+                        pMaxArr[idx] = max(localMaxBoost * 1.35, p0 + ku * 95.0).coerceIn(1200.0, 4500.0)
+                    } else if (lowW >= 0.8) {
+                        // Direct 0%-WGDC spring pressure observations exist in this RPM bin (e.g., from a
+                        // zeroed-KFLDRL baseline or high-RPM PID taper): preserve the measured spring boost
+                        // instead of artificially clamping p0 down, and fit ku directly to active-WGDC points.
+                        val p0 = (lowP / lowW).coerceIn(0.0, 4200.0)
+                        val ku = if (highW >= 0.8) {
+                            val hU = (highU / highW).coerceAtLeast(15.0)
+                            val hP = highP / highW
+                            ((hP - p0) / hU).coerceIn(3.5 * spoolFloor, 35.0)
+                        } else {
+                            (priorGain * 0.65 * spoolFloor).coerceIn(4.0, 20.0)
+                        }
+                        p0Arr[idx] = p0
+                        kuArr[idx] = ku
+                        pMaxArr[idx] = max(localMaxBoost * 1.40, p0 + ku * 95.0).coerceIn(1200.0, 4500.0)
                     } else {
                         val varU = (suu / sw) - uBar * uBar
                         val covUP = (sup / sw) - uBar * pBar
@@ -225,7 +298,6 @@ object EnginePlantCalibrator {
                         // Ridge-regularized slope toward priorGain so narrow WGDC clusters never invert or explode
                         val ridgeLambda = 80.0
                         val rawGain = (covUP + ridgeLambda * priorGain / max(sw, 1.0)) / (varU + ridgeLambda / max(sw, 1.0))
-                        val spoolFloor = ((rpmBin - 1500.0) / 1400.0).coerceIn(0.25, 1.0)
                         val ku = rawGain.coerceIn(5.0 * spoolFloor, 35.0)
 
                         // Anchor intercept to pass through the observed centroid (uBar, pBar).

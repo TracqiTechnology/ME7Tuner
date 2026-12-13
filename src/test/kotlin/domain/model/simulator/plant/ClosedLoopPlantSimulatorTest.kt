@@ -454,4 +454,85 @@ class ClosedLoopPlantSimulatorTest {
             "Expected monotonic Stock < Stage 1 < Stage 2 < Stage 3 HP: $stockHp < $stg1Hp < $stg2Hp < $stg3Hp"
         )
     }
+
+    @Test
+    fun `zeroed KFLDRL base tune supplemented with active WGDC logs preserves spring boost and models N75-enabled candidate`() {
+        val baseBin = File("example/me7/bin/8D0907551M-0002.bin")
+        val baseXdf = File("example/me7/xdf/8D0907551M-20190711.xdf")
+        val defs = baseXdf.inputStream().use { data.parser.xdf.XdfParser.parseToList(it).second }
+        val stockSnap = EcuCalibrationSnapshot.fromBin(baseBin, defs, EcuPlatform.ME7, "N75 Active Candidate")
+
+        // Base tune has KFLDRL zeroed out (deliberate wastegate-spring-only tune)
+        val zeroKfldrl = stockSnap.kfldrl!!.let { m ->
+            domain.math.map.Map3d(
+                m.xAxis.copyOf(),
+                m.yAxis.copyOf(),
+                Array(m.zAxis.size) { r -> Array(m.zAxis[r].size) { 0.0 } }
+            )
+        }
+        val springBaseSnap = stockSnap.copy(label = "Spring-Only Base", kfldrl = zeroKfldrl)
+
+        // Base logs ran 0% WGDC making ~2550 mbar relative boost (wastegate spring pressure)
+        val springBaseSamples = (0 until 60).map { i ->
+            val rpm = 2400.0 + i * 65.0
+            val spool = ((rpm - 2000.0) / 2200.0).coerceIn(0.25, 1.0)
+            val relBoost = 2550.0 * spool
+            EngineLogSample(
+                timeSec = i * 0.05, rpm = rpm, throttlePct = 100.0, baroMbar = 1000.0, iatC = 25.0,
+                requestedLoadPct = 320.0 * spool, actualLoadPct = 300.0 * spool,
+                requestedMapMbar = 1000.0 + relBoost + 200.0, actualMapMbar = 1000.0 + relBoost,
+                wgdcPct = 0.0, gear = 3, sourceFile = "spring_base.csv"
+            )
+        }
+
+        // Earlier same-car logs ran 60-90% WGDC making ~3050 mbar relative boost
+        val activeWgdcSamples = (0 until 60).map { i ->
+            val rpm = 2400.0 + i * 65.0
+            val spool = ((rpm - 2000.0) / 1800.0).coerceIn(0.35, 1.0)
+            val wgdc = if (rpm < 4200.0) 90.0 else 65.0
+            val relBoost = 3050.0 * spool
+            EngineLogSample(
+                timeSec = i * 0.05, rpm = rpm, throttlePct = 100.0, baroMbar = 1000.0, iatC = 25.0,
+                requestedLoadPct = 350.0 * spool, actualLoadPct = 340.0 * spool,
+                requestedMapMbar = 1000.0 + relBoost, actualMapMbar = 1000.0 + relBoost,
+                wgdcPct = wgdc, gear = 3, sourceFile = "earlier_active_n75.csv"
+            )
+        }
+
+        val plant = EnginePlantCalibrator.calibrate(
+            samples = springBaseSamples,
+            baseCalibration = springBaseSnap,
+            supplementalTurboSamples = activeWgdcSamples,
+            supplementalTurboSourceNote = "Turbo WGDC response calibrated from R309, R298."
+        )
+        assertTrue(!plant.turbo.isExternalBoostControl, "Supplemented zero-KFLDRL tune must not be flagged external boost")
+        assertTrue(plant.summary.notes.any { it.contains("R309, R298") })
+
+        // Compare spring-only base vs N75-enabled high-boost candidate (5120-style uncapped LDRXN/KFLDHBN/KFMIRL)
+        val highLoadCand = stockSnap.copy(
+            ldrxn = stockSnap.ldrxn?.let { m ->
+                domain.math.map.Map3d(m.xAxis.copyOf(), m.yAxis.copyOf(), Array(m.zAxis.size) { Array(m.zAxis[0].size) { 360.0 } })
+            },
+            kfldhbn = stockSnap.kfldhbn?.let { m ->
+                domain.math.map.Map3d(m.xAxis.copyOf(), m.yAxis.copyOf(), Array(m.zAxis.size) { Array(m.zAxis[0].size) { 4.8 } })
+            },
+            kfmirl = null,
+            kfmiop = null
+        )
+        val cmp = ClosedLoopEngineSimulator.compareBins(plant, springBaseSnap, highLoadCand)
+        assertEquals(0.0, cmp.baseResult.steps.maxOf { it.wgdcPct }, 1e-6, "Zeroed KFLDRL base must command 0% WGDC")
+        assertTrue(
+            cmp.baseResult.metrics.peakBoostMbar > 2350.0,
+            "Base spring boost must stay near ~2550 mbar, got ${cmp.baseResult.metrics.peakBoostMbar}"
+        )
+        assertTrue(
+            cmp.candidateResult.steps.maxOf { it.wgdcPct } > 30.0,
+            "N75-enabled candidate must command real WGDC (>30%), got ${cmp.candidateResult.steps.maxOf { it.wgdcPct }}"
+        )
+        assertTrue(
+            cmp.candidateResult.metrics.peakBoostMbar > cmp.baseResult.metrics.peakBoostMbar + 150.0,
+            "N75-enabled candidate must build meaningfully more boost than 0% WGDC base: " +
+                "${cmp.baseResult.metrics.peakBoostMbar} -> ${cmp.candidateResult.metrics.peakBoostMbar}"
+        )
+    }
 }

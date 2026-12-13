@@ -102,6 +102,73 @@ object PlantLogLoader {
     }
 
     /**
+     * Ultra-fast streaming probe to check whether [file] contains any active wastegate duty cycle
+     * (`ldtvm` / `ldtvm_w` / `tvldste_w`) above [thresholdPct] without allocating full samples.
+     */
+    fun hasActiveWgdc(file: File, thresholdPct: Double = 20.0): Boolean {
+        if (!file.isFile) return false
+        return try {
+            val delimiter = detectCsvDelimiter(file)
+            file.bufferedReader(Charsets.ISO_8859_1).use { reader ->
+                var wgIdx = -1
+                var headerFound = false
+                var skipUnits = 0
+                var line = reader.readLine()
+                while (line != null) {
+                    if (!headerFound) {
+                        val trimmed = line.trim().removePrefix("\uFEFF")
+                        val lower = trimmed.lowercase(Locale.ROOT)
+                        if (lower.startsWith("timestamp") || lower.startsWith("time,") || lower.startsWith("time;") ||
+                            lower.contains("nmot") || lower.contains("ldtvm") || lower.contains("tvldste")
+                        ) {
+                            val cols = trimmed.split(delimiter)
+                            for (i in cols.indices) {
+                                val c = cols[i].trim().removeSurrounding("\"").lowercase(Locale.ROOT)
+                                val paren = extractDs1SignalName(c)?.lowercase(Locale.ROOT)
+                                if (c == "ldtvm" || c == "ldtvm_w" || c == "tvldste_w" || c == "wgdc" ||
+                                    paren == "ldtvm" || paren == "ldtvm_w" || paren == "tvldste_w"
+                                ) {
+                                    wgIdx = i
+                                    break
+                                }
+                            }
+                            if (wgIdx < 0) return false
+                            headerFound = true
+                            // ME7Logger has 2 metadata lines after TimeStamp header (units + aliases); skip non-numeric rows cleanly.
+                            skipUnits = 2
+                        }
+                    } else if (skipUnits > 0 && !line.trimStart().firstOrNull().let { it != null && (it.isDigit() || it == '-') }) {
+                        skipUnits--
+                    } else {
+                        // Extract only the wgIdx-th delimited token without splitting the entire 86-column line
+                        var col = 0
+                        var start = 0
+                        val n = line.length
+                        var i = 0
+                        while (i <= n) {
+                            if (i == n || line[i] == delimiter) {
+                                if (col == wgIdx) {
+                                    val token = line.substring(start, i).trim().removeSurrounding("\"")
+                                    val v = parseLogDouble(token, delimiter)
+                                    if (v != null && v.isFinite() && v > thresholdPct && v <= 105.0) return true
+                                    break
+                                }
+                                col++
+                                start = i + 1
+                            }
+                            i++
+                        }
+                    }
+                    line = reader.readLine()
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Segments continuous WOT acceleration pulls from [samples].
      * Each pull requires at least [minSamples] contiguous WOT points spanning >= [minRpmSpan] RPM
      * with positive net acceleration.

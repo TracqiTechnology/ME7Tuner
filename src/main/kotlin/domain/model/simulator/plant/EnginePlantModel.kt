@@ -46,7 +46,8 @@ data class PlantCalibrationSummary(
     val refBaroMbar: Double,
     val refIatC: Double,
     val dominantGear: Int,
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    val notes: List<String> = emptyList()
 ) {
     /** Qualitative confidence rating based on sample count and turbo/load residuals. */
     val confidenceLabel: String

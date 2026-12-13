@@ -299,7 +299,53 @@ fun SimulatorScreen() {
                     emptyList()
                 }
 
-                val plant = EnginePlantCalibrator.calibrate(samples, baseSnap)
+                // If the base revision's logs ran 0% WGDC (e.g. a wastegate-spring tune with KFLDRL zeroed),
+                // automatically scan prior same-ECU revisions of this car for active N75 WGDC logs so the
+                // turbo boost-vs-WGDC curve is still calibrated from the car's real history.
+                var supplementalTurboSamples: List<EngineLogSample> = emptyList()
+                var supplementalTurboNote: String? = null
+                if (toolLogs != null && !toolLogs.customised && samples.isNotEmpty()) {
+                    val baseWotWgdc = samples.filter { it.isWot && it.wgdcPct.isFinite() }.map { it.wgdcPct }
+                    val wgMin = baseWotWgdc.minOrNull() ?: 0.0
+                    val wgMax = baseWotWgdc.maxOrNull() ?: 0.0
+                    if (baseWotWgdc.isNotEmpty() && wgMax <= 15.0 && (wgMax - wgMin) < 5.0) {
+                        val priorRevs = toolLogs.available.entries
+                            .filter { (rev, list) -> rev != baseRevNumber && list.isNotEmpty() }
+                            .sortedWith(
+                                compareByDescending<Map.Entry<Int, List<StoredLog>>> { baseRevNumber != null && it.key < baseRevNumber }
+                                    .thenByDescending { it.key }
+                            )
+                        val collected = mutableListOf<EngineLogSample>()
+                        val usedRevs = mutableListOf<Int>()
+                        var activeWotCount = 0
+                        for ((rev, logs) in priorRevs) {
+                            val sameEcuLogs = logs.filterNot { LogVerdicts.otherEcu(toolLogs.car, it.facts) }
+                            val activeFiles = sameEcuLogs.map { it.file }.filter { PlantLogLoader.hasActiveWgdc(it) }
+                            if (activeFiles.isEmpty()) continue
+                            val loaded = PlantLogLoader.loadFiles(activeFiles.take(4), platform, hack5120Fallback = hack5120)
+                            val wotWithWgdc = loaded.count { it.isWot && it.wgdcPct.isFinite() && it.wgdcPct > 20.0 }
+                            if (wotWithWgdc >= 12) {
+                                collected += loaded
+                                usedRevs += rev
+                                activeWotCount += wotWithWgdc
+                            }
+                            if (activeWotCount >= 220 || usedRevs.size >= 4) break
+                        }
+                        if (collected.isNotEmpty()) {
+                            supplementalTurboSamples = collected
+                            val revText = usedRevs.joinToString(", ") { "R$it" }
+                            val baseLabel = baseRevNumber?.let { "R$it" } ?: "base"
+                            supplementalTurboNote = "Turbo WGDC response calibrated from $revText ($baseLabel logs ran 0% WGDC)."
+                        }
+                    }
+                }
+
+                val plant = EnginePlantCalibrator.calibrate(
+                    samples = samples,
+                    baseCalibration = baseSnap,
+                    supplementalTurboSamples = supplementalTurboSamples,
+                    supplementalTurboSourceNote = supplementalTurboNote
+                )
                 val defaultCond = ClosedLoopEngineSimulator.defaultConditionsFor(plant)
                 val baroVal = baroText.parseDecimalOrNull()?.takeIf { it in 650.0..1120.0 } ?: defaultCond.baroMbar
                 val iatVal = iatText.parseDecimalOrNull()?.takeIf { it in -20.0..110.0 } ?: defaultCond.iatC
@@ -661,7 +707,8 @@ fun SimulatorScreen() {
 
         // ── Highlights / Warnings ────────────────────────────────────────
         val plantWarnings = cmp.plant.summary.warnings
-        if (cmp.highlights.isNotEmpty() || plantWarnings.isNotEmpty()) {
+        val plantNotes = cmp.plant.summary.notes
+        if (cmp.highlights.isNotEmpty() || plantWarnings.isNotEmpty() || plantNotes.isNotEmpty()) {
             Surface(
                 color = c.plate,
                 shape = RoundedCornerShape(10.dp),
@@ -671,6 +718,9 @@ fun SimulatorScreen() {
                     Kicker("SIMULATION SUMMARY")
                     for (warn in plantWarnings) {
                         Text("⚠ $warn", style = ProjectType.body(), color = tq.amber)
+                    }
+                    for (note in plantNotes) {
+                        Text("• $note", style = ProjectType.body(), color = Color(0xFF64B5F6))
                     }
                     for (line in cmp.highlights) {
                         val warnColor = when {
