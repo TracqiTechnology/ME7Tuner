@@ -85,7 +85,7 @@ class HostileFileParserFuzzTest {
         val tableDef = TableDefinition("EU_TABLE", "European decimal comma test", null, null, zAxis)
         val targetMap = Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(-48.0, 27.0)))
         BinWriter.write(bin, tableDef, targetMap)
-        val decoded = BinParser.parseToList(bin.inputStream(), listOf(tableDef)).single().second
+        val decoded = bin.inputStream().use { BinParser.parseToList(it, listOf(tableDef)) }.single().second
         assertEquals(-48.0, decoded.zAxis[0][0], 1e-9)
         assertEquals(27.0, decoded.zAxis[0][1], 1e-9)
     }
@@ -103,7 +103,7 @@ class HostileFileParserFuzzTest {
         val tableDef = TableDefinition("SCI_VAR_E", "", null, null, zAxis)
         val target = Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(3.0, 4.5))) // raw 0 and raw 100
         BinWriter.write(bin, tableDef, target)
-        val decoded = BinParser.parseToList(bin.inputStream(), listOf(tableDef)).single().second
+        val decoded = bin.inputStream().use { BinParser.parseToList(it, listOf(tableDef)) }.single().second
         assertEquals(3.0, decoded.zAxis[0][0], 1e-6)
         assertEquals(4.5, decoded.zAxis[0][1], 1e-6)
 
@@ -222,7 +222,7 @@ class HostileFileParserFuzzTest {
         val patchFile = File(tempDir, "patch.xdf")
         XdfPatchWriter.write(patchFile, listOf(table to delta), originalXdfTitle = "R&D <404E> -- \"test\"")
 
-        val (_, reparsed) = XdfParser.parseToList(patchFile.inputStream())
+        val (_, reparsed) = patchFile.inputStream().use { XdfParser.parseToList(it) }
         assertEquals(1, reparsed.size)
         val out = reparsed.single()
         assertEquals("KF<A>&\"B\"--TEST (Optimizer Corrected)", out.tableName)

@@ -353,9 +353,13 @@ class NewTuningWorkflowsReplayTest : ProjectReplayTest() {
             openTab("Dual Injection")
             safeClickText("Split Calculator")
             importOnTool(chooser, listOf(log1))
+            // Wait for background DS1 parse to finish (pfi-log-status first shows "Loading...",
+            // then inserts the rail diagnostics & logged-curve cards above the reverse calculator).
             waitUntil(timeoutMillis = 60_000L) {
-                onAllNodesWithTag("pfi-log-status", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                onAllNodesWithTag("pfi-log-status", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    tagText("pfi-log-status").contains("Loaded")
             }
+            waitForIdle()
             safeReplace("pfi-krkte-port", "0.032")
             safeReplace("pfi-krkte-direct", "0.015")
             safeClick("pfi-reverse-toggle")

@@ -130,7 +130,10 @@ fun KfvpdksdScreen() {
 
     // Collect log parser results
     LaunchedEffect(Unit) {
-        KfvpdksdLogParser.logs.collect { log -> lastLog = log }
+        KfvpdksdLogParser.logs.collect { log ->
+            lastLog = log
+            isLoading = false
+        }
     }
 
     var filterBaseSpringWgdc by remember { mutableStateOf(false) }
@@ -344,6 +347,9 @@ fun KfvpdksdScreen() {
                     logFilePath = "No Directory Selected"
                     isLoading = false
                 }, onStart = { label ->
+                    // Clear stale suggestion while the new log selection parses so the table and Write
+                    // button never reflect an earlier selection during background loading.
+                    lastLog = null
                     logFilePath = label
                     isLoading = true
                     logProblem = null
@@ -382,7 +388,7 @@ fun KfvpdksdScreen() {
                     onFilterBaseSpringWgdc = { filterBaseSpringWgdc = it },
                     smoothRamp = smoothRamp,
                     onSmoothRamp = { smoothRamp = it },
-                    canWrite = binLoaded && kfvpdksdConfigured && outputMap != null && kfvpdksdResult != null,
+                    canWrite = !isLoading && binLoaded && kfvpdksdConfigured && outputMap != null && kfvpdksdResult != null,
                     writeTarget = writeTarget,
                     writeStatus = writeStatus,
                     onSelectMap = { showMapPicker = true },

@@ -249,14 +249,28 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
         val nav = NavigationState()
         run(nav) {
             onUi { nav.openCarSection(CarSection.Logger) }
-            assertTrue(folder.setWritable(false), "the log folder of R0 can be made read-only")
+            val isWindows = System.getProperty("os.name").lowercase(java.util.Locale.ROOT).contains("win")
+            if (isWindows) {
+                // On Windows NTFS, File.setWritable(false) on a directory is a kernel no-op; replace
+                // the empty log folder with a regular file so saveRecording fails cleanly, then restore
+                // the directory before pressing Retry.
+                assertTrue(folder.delete(), "the empty log folder of R0 can be removed to simulate an unwritable path")
+                folder.writeText("blocked")
+            } else {
+                assertTrue(folder.setWritable(false), "the log folder of R0 can be made read-only")
+            }
             try {
                 record(withBothBoostChannels, 40)
                 awaitTag("logger-state", "Couldn't save to R0: ")
                 assertEquals(0, ProjectAccess.logs().list(car.id, 0).size, "nothing was stored")
                 assertTrue(tagExists("logger-retry-save"), "a failed save offers Retry")
             } finally {
-                folder.setWritable(true)
+                if (isWindows) {
+                    folder.delete()
+                    folder.mkdirs()
+                } else {
+                    folder.setWritable(true)
+                }
             }
             onNodeWithTag("logger-retry-save").performClick()
             awaitTag("logger-state", "Saved to R0 as mxt_log_")

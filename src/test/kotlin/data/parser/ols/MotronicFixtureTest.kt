@@ -56,7 +56,7 @@ class MotronicFixtureTest {
 
     @Test
     fun `XDF defines MLHFM as the 256 row curve with its offset`() {
-        val mlhfm = XdfParser.parseToList(XDF_FILE.inputStream()).second.single { it.tableName == "MLHFM" }
+        val mlhfm = XDF_FILE.inputStream().use { XdfParser.parseToList(it) }.second.single { it.tableName == "MLHFM" }
         assertEquals(0x7554, mlhfm.zAxis.address)
         assertEquals(256, mlhfm.zAxis.rowCount)
         assertEquals("0.125 * X - 200", mlhfm.zAxis.equation)
@@ -73,13 +73,13 @@ class MotronicFixtureTest {
      */
     @Test
     fun `XDF defines only MLHFM, the one record the KP names`() {
-        val titles = XdfParser.parseToList(XDF_FILE.inputStream()).second.map { it.tableName }
+        val titles = XDF_FILE.inputStream().use { XdfParser.parseToList(it) }.second.map { it.tableName }
         assertEquals(listOf("MLHFM"), titles)
     }
 
     @Test
     fun `no two XDF definitions read the same bytes`() {
-        val defs = XdfParser.parseToList(XDF_FILE.inputStream()).second
+        val defs = XDF_FILE.inputStream().use { XdfParser.parseToList(it) }.second
         fun ranges(d: data.parser.xdf.TableDefinition): List<IntRange> {
             fun range(address: Int, count: Int, bits: Int) = address until address + maxOf(count, 1) * maxOf(bits / 8, 1)
             val z = d.zAxis

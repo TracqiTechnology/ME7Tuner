@@ -29,7 +29,7 @@ class KpInverse2dStorageTest {
         val definition = KpDefinitionAdapter.toTableDefinitions(KpHintParser.parseFileDefinitions(KP))
             .single { it.tableName == "KFZW" }
 
-        val z = BinParser.parseToList(BIN.inputStream(), listOf(definition)).single().second.zAxis
+        val z = BIN.inputStream().use { BinParser.parseToList(it, listOf(definition)) }.single().second.zAxis
 
         assertEquals(16, z.size, "rpm rows")
         assertEquals(grad(0x22, 0x22, 0x1a, 0x14, 0x11, 0x0a, 0x00, 0x00, 0xf2, 0xf2, 0xf2, 0xf2), z[0].toList(), "row 0")

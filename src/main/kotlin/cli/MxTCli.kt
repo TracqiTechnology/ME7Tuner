@@ -145,11 +145,11 @@ private fun cmdLoadEcu(args: Array<String>) {
     if (!bin.exists()) { println("BIN file not found: ${args[2]}"); return }
 
     print("Parsing XDF... "); System.out.flush()
-    val (_, tableDefs) = XdfParser.parseToList(FileInputStream(xdf))
+    val (_, tableDefs) = FileInputStream(xdf).use { XdfParser.parseToList(it) }
     println("${tableDefs.size} table definitions")
 
     print("Parsing BIN... "); System.out.flush()
-    val parsed = BinParser.parseToList(FileInputStream(bin), tableDefs)
+    val parsed = FileInputStream(bin).use { BinParser.parseToList(it, tableDefs) }
     println("${parsed.size} maps loaded")
 
     mapList = parsed

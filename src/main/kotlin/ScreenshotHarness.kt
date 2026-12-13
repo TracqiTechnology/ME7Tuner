@@ -1074,6 +1074,30 @@ private fun waitFor(timeoutMs: Long = 10_000, condition: () -> Boolean): Boolean
     return condition()
 }
 
+private fun deleteFileWindowsSafe(file: File): Boolean {
+    if (!file.exists()) return true
+    file.setWritable(true)
+    repeat(30) { attempt ->
+        try {
+            if (java.nio.file.Files.deleteIfExists(file.toPath()) || !file.exists()) return true
+        } catch (_: Exception) {
+            // Windows holds handles briefly while background parsers unwind; retry.
+        }
+        if (attempt == 2) System.gc()
+        Thread.sleep(200)
+    }
+    file.delete()
+    return !file.exists()
+}
+
+private fun deleteTreeWindowsSafe(root: File) {
+    if (!root.exists()) return
+    root.walkBottomUp().forEach { f ->
+        f.setWritable(true)
+        deleteFileWindowsSafe(f)
+    }
+}
+
 /**
  * Puts [files] into the logs of the open car's default revision (the one its tools read), first emptying that
  * folder unless [replace] is false, and fails on a file the car refuses: the tools then read them with no dialog.
@@ -1081,9 +1105,13 @@ private fun waitFor(timeoutMs: Long = 10_000, condition: () -> Boolean): Boolean
 private fun useLogs(files: List<File>, replace: Boolean = true) {
     val car = CurrentProject.car.value ?: error("A car must be open")
     val revision = ProjectAccess.defaultRevision(car)?.number ?: error("The car has no revision")
-    if (replace) projectStore.revisionLogDir(car.id, revision).listFiles()?.forEach { it.delete() }
+    if (replace) {
+        projectStore.revisionLogDir(car.id, revision).listFiles()?.forEach { deleteFileWindowsSafe(it) }
+    }
     ProjectAccess.logs().import(car, revision, files).forEach {
-        check(it is data.logs.ImportResult.Imported) { "The car ${car.name} (${car.family}) did not take a log for its screenshots: $it" }
+        check(it is data.logs.ImportResult.Imported || (it is data.logs.ImportResult.AlreadyIn && it.revision == revision)) {
+            "The car ${car.name} (${car.family}) did not take a log for its screenshots: $it"
+        }
     }
 }
 
@@ -1106,7 +1134,7 @@ private fun openDraft(): DraftCar {
 
 /** A store of its own under `mxt.appDataDir`, with customer "You" and "Customer B". */
 private fun initProjectStore() {
-    val root = ProjectStore.appDataDir().also { it.deleteRecursively() }
+    val root = ProjectStore.appDataDir().also { deleteTreeWindowsSafe(it) }
     projectStore = ProjectStore(root)
     CurrentProject.useStore(projectStore)
     projectStore.addCustomer(ProjectMigration.CUSTOMER_NAME)
