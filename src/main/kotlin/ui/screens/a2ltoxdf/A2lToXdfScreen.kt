@@ -25,14 +25,18 @@ fun A2lToXdfScreen() {
     val fileChooser = LocalFileChooser.current
 
     val a2lFile        by A2lFilePreferences.file.collectAsState()
-    val tableDefs      by A2lCalibrationParser.tableDefinitions.collectAsState()
+    val defsWithSource by A2lCalibrationParser.definitionsWithSource.collectAsState()
     val charCount      by A2lCalibrationParser.characteristicCount.collectAsState()
     val a2lParseError  by A2lCalibrationParser.parseError.collectAsState()
+
+    val isParsing = a2lFile.exists() && a2lFile.isFile &&
+        defsWithSource.file != null && defsWithSource.file != a2lFile
+    val tableDefs = if (isParsing) emptyList() else defsWithSource.definitions
 
     var statusMessage  by remember { mutableStateOf<StatusMessage?>(null) }
     var isGenerating   by remember { mutableStateOf(false) }
 
-    val a2lLoaded = a2lFile.exists() && a2lFile.isFile && tableDefs.isNotEmpty()
+    val a2lLoaded = a2lFile.exists() && a2lFile.isFile && !isParsing && tableDefs.isNotEmpty()
 
     Column(
         modifier = Modifier
@@ -79,6 +83,18 @@ fun A2lToXdfScreen() {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error
                     )
+                } else if (isParsing) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Parsing ${a2lFile.name}…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

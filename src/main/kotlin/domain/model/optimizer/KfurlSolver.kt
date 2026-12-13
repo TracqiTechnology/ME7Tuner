@@ -90,7 +90,7 @@ object KfurlSolver {
                 val simPssol = Plsol.pssol(
                     entry.barometricPressure,
                     entry.requestedMap,
-                    20.0, 96.0,
+                    entry.intakeAirTemp, 96.0,
                     kfurl,
                     entry.requestedLoad
                 )
@@ -136,10 +136,20 @@ object KfurlSolver {
             return SolverResult(0.106, Double.MAX_VALUE, 0.0, emptyList(), null)
         }
 
-        val scalar = solveScalar(wotEntries, searchRange, steps)
+        // In raw 5120-hack ME7 logs (baro halved to ~380-550 hPa), ECU-space KFURL is ~0.21 %/hPa —
+        // expand the default upper bound so 5120 calibrations don't clip at 0.200.
+        val effectiveRange = if (searchRange == 0.050..0.200 &&
+            wotEntries.map { it.barometricPressure }.filter { it.isFinite() && it > 0.0 }.let { bs ->
+                bs.isNotEmpty() && bs.average() in 380.0..560.0
+            }
+        ) {
+            0.050..0.350
+        } else searchRange
+
+        val scalar = solveScalar(wotEntries, effectiveRange, steps)
 
         // Also solve per-RPM if we have enough data
-        val perRpmResult = solvePerRpm(wotEntries, searchRange, steps)
+        val perRpmResult = solvePerRpm(wotEntries, effectiveRange, steps)
 
         return SolverResult(
             optimalKfurl = scalar.optimalKfurl,
@@ -207,7 +217,7 @@ object KfurlSolver {
                 for (entry in binEntries) {
                     val simPssol = Plsol.pssol(
                         entry.barometricPressure, entry.requestedMap,
-                        20.0, 96.0, kfurl, entry.requestedLoad
+                        entry.intakeAirTemp, 96.0, kfurl, entry.requestedLoad
                     )
                     val err = simPssol - entry.requestedMap
                     sqError += err * err
@@ -226,7 +236,7 @@ object KfurlSolver {
             for (entry in binEntries) {
                 val simPssol = Plsol.pssol(
                     entry.barometricPressure, entry.requestedMap,
-                    20.0, 96.0, scalarResult.optimalKfurl, entry.requestedLoad
+                    entry.intakeAirTemp, 96.0, scalarResult.optimalKfurl, entry.requestedLoad
                 )
                 val err = simPssol - entry.requestedMap
                 totalScalarSqError += err * err

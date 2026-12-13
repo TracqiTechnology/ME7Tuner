@@ -261,20 +261,13 @@ class OpenLoopReplayE2ETest {
             }
         }
 
-        // FEATURE UI (scope addition), after the core checks. The real log has no
-        // rkukg_w channel: the screen must say the transient filter is not applied,
-        // never silently guess.
+        // The Logs tab keeps the action bar clean without inline sample-quality filter clutter.
         onNodeWithTag("ol-tab-0").performClick()
-        waitUntil(timeoutMillis = AWAIT_MS) {
-            onAllNodesWithTag("ol-filter-report-rkukg_w").fetchSemanticsNodes().isNotEmpty()
-        }
-        run {
-            val text = onNodeWithTag("ol-filter-report-rkukg_w")
-                .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
-                .joinToString { it.text }
-            assertTrue(text.endsWith("not applied: channel missing"),
-                "transient filter report should say the channel is missing, got: $text")
-        }
+        waitForIdle()
+        assertTrue(
+            onAllNodesWithTag("ol-filter-report-rkukg_w").fetchSemanticsNodes().isEmpty(),
+            "inline transient filter report should not clutter the Logs tab"
+        )
 
         // The filter dialog, typed and applied by test tag: the typed values land in
         // the preferences the correction reads.

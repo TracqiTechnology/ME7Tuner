@@ -3,16 +3,21 @@ package domain.model.injector
 /**
  * Injector specification data for scaling calculations.
  *
- * @param flowRateCcPerMin Static flow rate at reference pressure (cc/min)
- * @param fuelPressureBar Reference fuel pressure (bar), typically 3.0 or 4.0
+ * @param flowRateCcPerMin Static flow rate at [fuelPressureBar] datasheet rating pressure (cc/min)
+ * @param fuelPressureBar Datasheet rating pressure (bar, gauge), typically 3.0 or 4.0
  * @param deadTimeMs Dead time at 14.0V (ms)
  * @param deadTimeVoltageTable Optional: voltage (V) → dead time (ms) pairs for TVUB
+ * @param operatingPressureBar Optional: actual operating fuel-rail pressure (bar, gauge). When null,
+ *   both old and new injectors are assumed to run at the same unchanged rail pressure (so [fuelPressureBar]
+ *   acts purely as each injector's datasheet rating pressure). Set explicitly when upgrading an FPR
+ *   (e.g. 3 bar → 4 bar rail) so Bernoulli scales actual flow `Q_actual = Q_rated × √(P_op / P_rated)` cleanly.
  */
 data class InjectorSpec(
     val flowRateCcPerMin: Double,
     val fuelPressureBar: Double = 3.0,
     val deadTimeMs: Double = 0.0,
-    val deadTimeVoltageTable: Map<Double, Double> = emptyMap()
+    val deadTimeVoltageTable: Map<Double, Double> = emptyMap(),
+    val operatingPressureBar: Double? = null
 )
 
 /**

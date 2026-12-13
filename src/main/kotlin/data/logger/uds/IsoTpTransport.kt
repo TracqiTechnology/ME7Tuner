@@ -45,7 +45,9 @@ class IsoTpTransport(
         return when (pciType) {
             PCI_SINGLE_FRAME -> {
                 val length = frame.data[0].toInt() and 0x0F
-                if (length == 0 || length > 7) throw IsoTpException("Invalid SF length: $length")
+                if (length == 0 || length > 7 || frame.data.size < 1 + length) {
+                    throw IsoTpException("Invalid SF length: $length (frame size ${frame.data.size})")
+                }
                 frame.data.copyOfRange(1, 1 + length)
             }
             PCI_FIRST_FRAME -> {
@@ -66,6 +68,32 @@ class IsoTpTransport(
 
     // ── Multi Frame TX ───────────────────────────────────────────────────
 
+    private suspend fun awaitFlowControl(): CanFrame {
+        var waitCount = 0
+        while (true) {
+            val fc = canTransport.receiveFrame(1000)
+                ?: throw IsoTpException("No Flow Control received")
+            if (fc.data.isEmpty() || (fc.data[0].toInt() and 0xF0) shr 4 != PCI_FLOW_CONTROL) {
+                throw IsoTpException("Expected Flow Control, got PCI type: ${if (fc.data.isNotEmpty()) (fc.data[0].toInt() and 0xF0) shr 4 else -1}")
+            }
+            val fcFlag = fc.data[0].toInt() and 0x0F
+            when (fcFlag) {
+                FC_CONTINUE -> {
+                    blockSize = if (fc.data.size > 1) fc.data[1].toInt() and 0xFF else 0
+                    separationTimeMs = if (fc.data.size > 2) parseSeparationTime(fc.data[2]) else 10
+                    return fc
+                }
+                FC_WAIT -> {
+                    waitCount++
+                    if (waitCount > 10) throw IsoTpException("ECU exceeded maximum FC_WAIT frames")
+                    // ISO 15765-2: wait for subsequent FC_CONTINUE frame from receiver
+                }
+                FC_OVERFLOW -> throw IsoTpException("ECU indicated overflow")
+                else -> throw IsoTpException("Unknown Flow Control flag: $fcFlag")
+            }
+        }
+    }
+
     private suspend fun sendMultiFrame(data: ByteArray) {
         if (data.size > ProtocolConstants.ISOTP_MAX_MESSAGE) {
             throw IsoTpException("Message too large: ${data.size} bytes (max ${ProtocolConstants.ISOTP_MAX_MESSAGE})")
@@ -79,23 +107,8 @@ class IsoTpTransport(
         data.copyInto(ffData, 2, 0, firstChunkSize)
         canTransport.sendFrame(txId, ffData)
 
-        // Wait for Flow Control
-        val fc = canTransport.receiveFrame(1000)
-            ?: throw IsoTpException("No Flow Control received")
-
-        if (fc.data.isEmpty() || (fc.data[0].toInt() and 0xF0) shr 4 != PCI_FLOW_CONTROL) {
-            throw IsoTpException("Expected Flow Control, got PCI type: ${if (fc.data.isNotEmpty()) (fc.data[0].toInt() and 0xF0) shr 4 else -1}")
-        }
-
-        val fcFlag = fc.data[0].toInt() and 0x0F
-        if (fcFlag == FC_OVERFLOW) throw IsoTpException("ECU indicated overflow")
-        if (fcFlag == FC_WAIT) {
-            // Wait and retry — simplified: just delay
-            delay(100)
-        }
-
-        blockSize = if (fc.data.size > 1) fc.data[1].toInt() and 0xFF else 0
-        separationTimeMs = if (fc.data.size > 2) parseSeparationTime(fc.data[2]) else 10
+        // Wait for Flow Control (handling FC_WAIT / FC_OVERFLOW per ISO 15765-2)
+        awaitFlowControl()
 
         // Send Consecutive Frames
         var offset = firstChunkSize
@@ -119,9 +132,7 @@ class IsoTpTransport(
 
             // Respect block size (0 = no limit)
             if (blockSize > 0 && blockCount >= blockSize && offset < data.size) {
-                // Wait for next FC
-                val nextFc = canTransport.receiveFrame(1000)
-                    ?: throw IsoTpException("No Flow Control for next block")
+                awaitFlowControl()
                 blockCount = 0
             }
         }
@@ -130,12 +141,21 @@ class IsoTpTransport(
     // ── Multi Frame RX ───────────────────────────────────────────────────
 
     private suspend fun receiveMultiFrame(firstFrame: CanFrame, timeout: Long): ByteArray {
+        if (firstFrame.data.size < 2) {
+            throw IsoTpException("Truncated ISO-TP First Frame (${firstFrame.data.size} bytes)")
+        }
         // Parse total length from FF
         val totalLength = ((firstFrame.data[0].toInt() and 0x0F) shl 8) or
                 (firstFrame.data[1].toInt() and 0xFF)
+        if (totalLength <= 0 || totalLength > ProtocolConstants.ISOTP_MAX_MESSAGE) {
+            throw IsoTpException("Invalid ISO-TP multi-frame length: $totalLength")
+        }
 
         val result = ByteArray(totalLength)
         val firstChunkSize = minOf(totalLength, 6)
+        if (firstFrame.data.size < 2 + firstChunkSize) {
+            throw IsoTpException("Truncated ISO-TP First Frame payload (need ${2 + firstChunkSize}, got ${firstFrame.data.size})")
+        }
         firstFrame.data.copyInto(result, 0, 2, 2 + firstChunkSize)
 
         // Send Flow Control (continue, BS=0, STmin=10ms)
@@ -165,6 +185,9 @@ class IsoTpTransport(
             }
 
             val chunkSize = minOf(totalLength - offset, 7)
+            if (cf.data.size < 1 + chunkSize) {
+                throw IsoTpException("Truncated ISO-TP CF payload (need ${1 + chunkSize}, got ${cf.data.size})")
+            }
             cf.data.copyInto(result, offset, 1, 1 + chunkSize)
             offset += chunkSize
             expectedSeq = (expectedSeq + 1) and 0x0F

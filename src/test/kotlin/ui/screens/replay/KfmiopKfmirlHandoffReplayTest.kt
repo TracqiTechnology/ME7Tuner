@@ -373,7 +373,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
                 onNodeWithTag(yCellTag).performClick(); waitForIdle()
                 onNodeWithTag(yCellTag).performClick(); waitForIdle()
                 val editor = onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag(yCellTag)))
-                editor.performTextReplacement("%.2f".format(originalY0 + 24.0))
+                editor.performTextReplacement("%.2f".format(java.util.Locale.ROOT, originalY0 + 24.0))
                 editor.performKeyInput { pressKey(Key.Enter) }
                 waitForIdle()
                 mainClock.advanceTimeBy(300)

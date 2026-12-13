@@ -102,15 +102,17 @@ class WdkugdnCamTest {
     }
 
     @Test
-    fun `a log without the configured cam column is refused, naming the file, the column and where it is set`() {
+    fun `a log without the configured cam column is excluded while logs carrying it are included`() {
         val ok = log("wnwsrm_w", rows = listOf(listOf("0.0", "4000", "95", "20")))
         val without = log("wnwi_w", rows = listOf(listOf("0.0", "4000", "95", "10")))
         val parsed = WdkugdnLogParser.parse(listOf(ok, without))
-        assertEquals(listOf(ok.name), parsed.logs.map { it.name }, "the file that has the column is still read")
+        assertEquals(listOf(ok.name), parsed.logs.map { it.name }, "the file that has the column is included")
+        assertEquals(listOf(without.name), parsed.excluded, "the file without wnwsrm_w is excluded")
         assertEquals(mapOf(without.name to listOf(Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER)), parsed.lacking)
-        val reason = parsed.refusal!!
-        assertTrue(without.name in reason && "wnwsrm_w" in reason && "Setup → Log Headers" in reason, reason)
-        assertTrue(ok.name !in reason, reason)
+        assertNull(parsed.refusal, "excluding non-cam logs must not refuse WDKUGDN")
+        val note = parsed.excludedNote()!!
+        assertTrue(without.name in note && "wnwsrm_w" in note && "Setup → Log Headers" in note, note)
+        assertTrue(ok.name !in note, note)
     }
 
     @Test

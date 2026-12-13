@@ -30,10 +30,10 @@ class Med17PlsolScreenTest : Med17ScreenTestBase() {
             ui.screens.plsol.PlsolScreen()
         }
 
-        // MED17-specific label for KFURL (exact text from semantics tree)
+        // MED17-specific BGRLSOL label for KFURL (exact text from semantics tree)
         assertTrue(
-            onAllNodesWithText("fupsrl_w", substring = true).fetchSemanticsNodes().isNotEmpty(),
-            "MED17-specific fupsrl_w label should be visible"
+            onAllNodesWithText("fupsrls_w", substring = true).fetchSemanticsNodes().isNotEmpty(),
+            "MED17-specific fupsrls_w label should be visible"
         )
     }
 

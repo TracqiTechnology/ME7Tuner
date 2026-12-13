@@ -4,11 +4,13 @@ import data.contract.Me7LogFileContract
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 data class LogLoadProgress(val loaded: Int, val total: Int)
 
 object ClosedLoopLogParser {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val generation = AtomicLong(0L)
 
     private val _logs = MutableSharedFlow<Map<Me7LogFileContract.Header, List<Double>>>(extraBufferCapacity = 1)
     val logs: SharedFlow<Map<Me7LogFileContract.Header, List<Double>>> = _logs.asSharedFlow()
@@ -26,13 +28,15 @@ object ClosedLoopLogParser {
 
     /** As [loadDirectory] for exactly [files] (a revision's chosen logs); [source] names them in a failure message. */
     fun loadFiles(files: List<File>, source: String, onFailure: (String) -> Unit = {}, holder: String = "it") {
+        val gen = generation.incrementAndGet()
         scope.launch {
             try {
                 _progress.value = LogLoadProgress(0, 0)
                 val parser = Me7LogParser()
                 val logMap = parser.parseLogFiles(Me7LogParser.LogType.CLOSED_LOOP, files) { loaded, total ->
-                    _progress.value = LogLoadProgress(loaded, total)
+                    if (gen == generation.get()) _progress.value = LogLoadProgress(loaded, total)
                 }
+                if (gen != generation.get()) return@launch
                 if (logMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
                     _logs.emit(emptyMap())
                     onFailure(noDataReason(source, holder, files.isEmpty(), parser.filesWithoutColumns))
@@ -40,13 +44,21 @@ object ClosedLoopLogParser {
                     _logs.emit(logMap)
                 }
             } catch (e: Exception) {
+                if (gen != generation.get()) return@launch
                 e.printStackTrace()
                 _logs.emit(emptyMap())
                 onFailure("No usable log data in $source: ${e.message ?: e.javaClass.simpleName}")
             } finally {
-                _progress.value = null
+                if (gen == generation.get()) _progress.value = null
             }
         }
+    }
+
+    /** Forgets the logs read so far: nothing is chosen any more, so no earlier logs stand in for them. */
+    fun clear() {
+        generation.incrementAndGet()
+        _progress.value = null
+        scope.launch { _logs.emit(emptyMap()) }
     }
 
     private fun noDataReason(source: String, holder: String, noFiles: Boolean, lacking: Map<String, List<Me7LogFileContract.Header>>): String {

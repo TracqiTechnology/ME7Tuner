@@ -12,6 +12,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -20,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ui.theme.GridColor
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 import androidx.compose.foundation.background
 import ui.theme.TqTheme
 import ui.theme.TqFonts
@@ -60,9 +64,11 @@ fun ScatterPlot(
     }
 
     val density = LocalDensity.current
-    val leftMarginPx = with(density) { 50.dp.toPx() }
-    val bottomMarginPx = with(density) { 30.dp.toPx() }
-    val rightMarginPx = with(density) { 16.dp.toPx() }
+    val leftMarginDp = 50.dp
+    val rightMarginDp = 16.dp
+    val leftMarginPx = with(density) { leftMarginDp.toPx() }
+    val bottomMarginPx = with(density) { 22.dp.toPx() }
+    val rightMarginPx = with(density) { rightMarginDp.toPx() }
     val topMarginPx = with(density) { 8.dp.toPx() }
     val textMeasurer = rememberTextMeasurer()
 
@@ -93,13 +99,47 @@ fun ScatterPlot(
             }
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            Canvas(modifier = Modifier.fillMaxSize().background(TqTheme.colors.plate2)) {
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth().background(tq.plate2),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Dedicated left strip for rotated Y-axis label so it can never overlap tick numbers
+            if (yAxisLabel.isNotEmpty()) {
+                Box(
+                    modifier = Modifier.padding(start = 4.dp, end = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = yAxisLabel,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(
+                                    constraints.copy(minWidth = 0, maxWidth = constraints.maxHeight, minHeight = 0)
+                                )
+                                layout(placeable.height, placeable.width) {
+                                    placeable.place(
+                                        x = -(placeable.width - placeable.height) / 2,
+                                        y = (placeable.width - placeable.height) / 2
+                                    )
+                                }
+                            }
+                            .graphicsLayer { rotationZ = -90f }
+                    )
+                }
+            }
+
+            Canvas(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 val chartW = size.width - leftMarginPx - rightMarginPx
                 val chartH = size.height - topMarginPx - bottomMarginPx
+                if (chartW <= 0f || chartH <= 0f) return@Canvas
                 val xRange = bounds.xMax - bounds.xMin
                 val yRange = bounds.yMax - bounds.yMin
-                val formatter = DecimalFormat("#.##")
+                if (!xRange.isFinite() || !yRange.isFinite() || xRange <= 0.0 || yRange <= 0.0) return@Canvas
+                val formatter = DecimalFormat("#.##", DecimalFormatSymbols(Locale.ROOT))
                 val tickLabelStyle = TextStyle(color = tq.chartAxis, fontFamily = TqFonts.Mono, fontSize = 10.sp)
 
                 fun mapX(x: Double) = (leftMarginPx + (x - bounds.xMin) / xRange * chartW).toFloat()
@@ -111,18 +151,20 @@ fun ScatterPlot(
 
                 for (tick in xTicks) {
                     val x = mapX(tick)
+                    val clean = if (tick == 0.0) 0.0 else tick
                     drawLine(tq.chartGrid, Offset(x, topMarginPx), Offset(x, topMarginPx + chartH), strokeWidth = 0.5f)
                     drawLine(tq.chartGrid, Offset(x, topMarginPx + chartH), Offset(x, topMarginPx + chartH + 5f), strokeWidth = 1f)
-                    val tickText = textMeasurer.measure(formatter.format(tick), tickLabelStyle)
-                    drawText(tickText, topLeft = Offset(x - tickText.size.width / 2f, topMarginPx + chartH + 2f))
+                    val tickText = textMeasurer.measure(formatter.format(clean), tickLabelStyle)
+                    drawText(tickText, topLeft = Offset(x - tickText.size.width / 2f, topMarginPx + chartH + 4f))
                 }
 
                 for (tick in yTicks) {
                     val y = mapY(tick)
+                    val clean = if (tick == 0.0) 0.0 else tick
                     drawLine(tq.chartGrid, Offset(leftMarginPx, y), Offset(leftMarginPx + chartW, y), strokeWidth = 0.5f)
                     drawLine(tq.chartGrid, Offset(leftMarginPx - 5f, y), Offset(leftMarginPx, y), strokeWidth = 1f)
-                    val tickText = textMeasurer.measure(formatter.format(tick), tickLabelStyle)
-                    drawText(tickText, topLeft = Offset(leftMarginPx - tickText.size.width - 4f, y - tickText.size.height / 2f))
+                    val tickText = textMeasurer.measure(formatter.format(clean), tickLabelStyle)
+                    drawText(tickText, topLeft = Offset(leftMarginPx - tickText.size.width - 6f, y - tickText.size.height / 2f))
                 }
 
                 drawRect(
@@ -156,22 +198,27 @@ fun ScatterPlot(
                     }
                 }
             }
+        }
 
-            if (yAxisLabel.isNotEmpty()) {
-                Text(
-                    text = yAxisLabel,
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp)
-                )
-            }
-
-            if (xAxisLabel.isNotEmpty()) {
+        // Dedicated bottom strip for X-axis label so it can never overlap tick numbers
+        if (xAxisLabel.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tq.plate2)
+                    .padding(
+                        start = leftMarginDp + if (yAxisLabel.isNotEmpty()) 18.dp else 0.dp,
+                        end = rightMarginDp,
+                        top = 1.dp,
+                        bottom = 3.dp
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
                     text = xAxisLabel,
                     fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    maxLines = 1,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
             }
         }

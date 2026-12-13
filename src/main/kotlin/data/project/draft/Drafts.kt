@@ -1,6 +1,7 @@
 package data.project.draft
 
 import data.preferences.bin.BinFilePreferences
+import data.project.ProjectStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,7 +55,12 @@ object Drafts {
     private val folderLock = ReentrantLock()
 
     @Serializable
-    private data class DraftJson(val number: Int, val parent: Int, val createdAt: String)
+    private data class DraftJson(
+        val number: Int,
+        val parent: Int,
+        val createdAt: String,
+        val definitionId: String? = null,
+    )
 
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
 
@@ -126,7 +132,7 @@ object Drafts {
             is DraftState.Unreadable -> WriteTarget.Refused(s.reason)
             is DraftState.Lost -> WriteTarget.Refused(s.reason)
             DraftState.None -> WriteTarget.Refused(
-                "Create a draft from R${latest(car)?.number ?: 0} to write"
+                "Create a draft from R${baseRevision(car)?.number ?: 0} to write"
             )
             is DraftState.Open ->
                 if (sameFile(bin, s.draft.binFile)) WriteTarget.ToDraft(s.draft)
@@ -134,8 +140,15 @@ object Drafts {
         }
     }
 
-    /** The revision a new draft would start from. */
+    /** The newest registered revision of [car]. */
     fun latest(car: DraftCar): DraftRevision? = projects.value.revisions(car.id).maxByOrNull { it.number }
+
+    /** The revision a new draft starts from: the active revision when set, else the newest revision. */
+    fun baseRevision(car: DraftCar): DraftRevision? {
+        val revisions = projects.value.revisions(car.id)
+        val active = projects.value.activeRevision(car.id)
+        return active?.let { n -> revisions.firstOrNull { it.number == n } } ?: revisions.maxByOrNull { it.number }
+    }
 
     fun draftOf(car: DraftCar): Draft? = (stateOf(car) as? DraftState.Open)?.draft
 
@@ -161,7 +174,7 @@ object Drafts {
         }
         return when (val c = classify(car, jsonFile, text, parsed)) {
             Found.Finished, Found.Ended -> DraftState.None
-            is Found.Live -> DraftState.Open(Draft(car.id, c.number, parsed.parent, c.bin, createdAt))
+            is Found.Live -> DraftState.Open(Draft(car.id, c.number, parsed.parent, c.bin, createdAt, parsed.definitionId))
             Found.Lost -> DraftState.Lost(
                 "Draft R${parsed.number} was lost: its BIN is missing. Creating a draft removes it."
             )
@@ -196,7 +209,9 @@ object Drafts {
         if (bin.isFile) {
             val revisions = projects.value.revisions(car.id)
             // Finish crashed after registering the revision: the folder is a leftover, not a draft.
-            if (isRegisteredCopy(revisions, parsed.parent, bin)) return Found.Finished
+            // Only a revision numbered at or above the draft's own number could be what Finish registered;
+            // an older sibling revision (r.number < parsed.number) already existed before this draft began.
+            if (isRegisteredCopy(revisions, parsed.parent, parsed.number, bin)) return Found.Finished
             // Still there after the list read: the draft as it is. A Finish that removed it since is decided
             // below, from draft.json.
             if (bin.isFile) {
@@ -228,11 +243,11 @@ object Drafts {
      */
     private fun readText(file: File): String = String(Files.readAllBytes(file.toPath()), Charsets.UTF_8)
 
-    /** True when a revision whose parent is [parent] holds exactly the bytes of [bin]. */
-    private fun isRegisteredCopy(revisions: List<DraftRevision>, parent: Int, bin: File): Boolean =
+    /** True when a revision numbered >= [minNumber] whose parent is [parent] holds exactly the bytes of [bin]. */
+    private fun isRegisteredCopy(revisions: List<DraftRevision>, parent: Int, minNumber: Int, bin: File): Boolean =
         try {
             revisions.any { r ->
-                r.parent == parent && r.binFile.isFile && r.binFile.length() == bin.length() &&
+                r.number >= minNumber && r.parent == parent && r.binFile.isFile && r.binFile.length() == bin.length() &&
                     Files.readAllBytes(r.binFile.toPath()).contentEquals(Files.readAllBytes(bin.toPath()))
             }
         } catch (e: java.io.IOException) {
@@ -264,8 +279,8 @@ object Drafts {
         }
     }
 
-    /** Starts the draft from the latest finished revision. Refused (and nothing changed) if a draft exists. */
-    fun create(car: DraftCar): Draft {
+    /** Starts the draft from [fromParent] (default: the active revision, else latest finished). Refused if a draft exists. */
+    fun create(car: DraftCar, fromParent: Int? = null): Draft {
         recover(car)
         when (val s = stateOf(car)) {
             is DraftState.Open -> throw DraftRefused("R${s.draft.number} is already the draft of this car; continue it or finish it first")
@@ -273,10 +288,12 @@ object Drafts {
             is DraftState.Lost, DraftState.None -> Unit
         }
         val revisions = projects.value.revisions(car.id)
-        val parent = revisions.maxByOrNull { it.number }
+        val parent = (if (fromParent != null) revisions.firstOrNull { it.number == fromParent } else baseRevision(car))
             ?: throw DraftRefused("This car has no revision to start a draft from")
         if (!parent.binFile.isFile) throw DraftRefused("R${parent.number}'s BIN is missing: ${parent.binFile.name}")
-        val number = parent.number + 1
+        val number = (revisions.maxOfOrNull { it.number } ?: -1) + 1
+        val definitionId = projects.value.definitionIdForRevision(car.id, parent.number)
+            ?: projects.value.activeDefinitionId(car.id)
         val dir = File(car.dir, DRAFT_DIR)
         val bin = File(dir, "R$number.bin")
         val createdAt = Instant.now()
@@ -293,22 +310,25 @@ object Drafts {
                 // Bytes only: the store keeps revision BINs read-only, and the draft must be writable.
                 Files.copy(parent.binFile.toPath(), bin.toPath())
                 bin.setWritable(true)
-                writeJson(dir, DraftJson(number, parent.number, createdAt.toString()))
+                writeJson(dir, DraftJson(number, parent.number, createdAt.toString(), definitionId))
             } catch (e: Exception) {
                 dir.deleteRecursively()
                 throw DraftRefused("Could not create the draft: ${e.message ?: e.javaClass.simpleName}")
             }
         }
+        projects.value.applyDefinition(car.id, definitionId)
         projects.value.setWorkingBin(car.id, bin)
         pointOpenBinAt(car, bin)
         refresh()
-        return Draft(car.id, number, parent.number, bin, createdAt)
+        return Draft(car.id, number, parent.number, bin, createdAt, definitionId)
     }
 
     /** Continue: makes the draft the BIN that is open. */
     fun open(car: DraftCar): Draft? {
         recover(car)
         val draft = draftOf(car) ?: return null
+        val targetDefId = draft.definitionId ?: projects.value.definitionIdForRevision(car.id, draft.parent)
+        projects.value.applyDefinition(car.id, targetDefId)
         projects.value.setWorkingBin(car.id, draft.binFile)
         pointOpenBinAt(car, draft.binFile)
         refresh()
@@ -336,6 +356,7 @@ object Drafts {
         // The draft BIN was copied into the revision; move the open file onto it first, so nothing re-reads
         // the draft BIN (a handle on it makes the delete below fail on Windows). View-only now.
         projects.value.setWorkingBin(car.id, registered.binFile)
+        projects.value.setActiveRevision(car.id, registered.number)
         pointOpenBinAt(car, registered.binFile)
         removeDraftDir(File(car.dir, DRAFT_DIR))
         projects.value.changed()
@@ -425,8 +446,13 @@ object Drafts {
 
     private fun writeJson(dir: File, value: DraftJson) {
         val tmp = File(dir, "$DRAFT_JSON.tmp")
-        tmp.writeText(json.encodeToString(value))
-        Files.move(tmp.toPath(), File(dir, DRAFT_JSON).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        try {
+            tmp.writeText(json.encodeToString(value), Charsets.UTF_8)
+            ProjectStore.moveOver(tmp, File(dir, DRAFT_JSON))
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
     }
 
     private fun sameFile(a: File, b: File): Boolean =

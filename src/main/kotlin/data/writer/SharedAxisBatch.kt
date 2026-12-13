@@ -102,7 +102,10 @@ object SharedAxisBatch {
                     }
                 }
             ) continue
-            if (current.zAxis.isEmpty() || current.xAxis.isEmpty()) {
+            if (current.zAxis.isEmpty() ||
+                (newX != null && current.xAxis.isEmpty()) ||
+                (newY != null && current.yAxis.isEmpty())
+            ) {
                 System.err.println(
                     "WARNING: shared-axis sibling '${def.tableName}' could not be parsed " +
                         "from this BIN — skipping resample"
@@ -118,12 +121,28 @@ object SharedAxisBatch {
             // rule, not a property of every map on the axis; 551M KFZWMS stores
             // -95.25), and an axis whose breakpoints did not move is not resampled.
             fun lookup(oldAxis: Array<Double>, values: List<Double>, point: Double): Double {
+                val descending = oldAxis.size >= 2 && oldAxis.first() > oldAxis.last()
+                if (descending) {
+                    if (point >= oldAxis.first()) return values.first()
+                    if (point <= oldAxis.last()) return values.last()
+                    val upper = oldAxis.indexOfFirst { it <= point }
+                    if (upper <= 0) return values.first()
+                    if (oldAxis[upper] == point) return values[upper]
+                    val lower = upper - 1
+                    val denom = oldAxis[upper] - oldAxis[lower]
+                    if (denom == 0.0) return values[lower]
+                    val t = (point - oldAxis[lower]) / denom
+                    return values[lower] + t * (values[upper] - values[lower])
+                }
                 if (point <= oldAxis.first()) return values.first()
                 if (point >= oldAxis.last()) return values.last()
                 val upper = oldAxis.indexOfFirst { it >= point }
+                if (upper <= 0) return values.first()
                 if (oldAxis[upper] == point) return values[upper]
                 val lower = upper - 1
-                val t = (point - oldAxis[lower]) / (oldAxis[upper] - oldAxis[lower])
+                val denom = oldAxis[upper] - oldAxis[lower]
+                if (denom == 0.0) return values[lower]
+                val t = (point - oldAxis[lower]) / denom
                 return values[lower] + t * (values[upper] - values[lower])
             }
             val xResampled = if (newX == null) current.zAxis else {

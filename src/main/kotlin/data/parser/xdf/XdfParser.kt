@@ -86,23 +86,7 @@ object XdfParser {
                     try {
                         _parseError.value = null
                         val bytes = file.readBytes()
-                        try {
-                            parse(file, ByteArrayInputStream(bytes))
-                        } catch (e: Exception) {
-                            val isEncodingError = e.cause is org.xml.sax.SAXParseException ||
-                                e is org.xml.sax.SAXParseException
-                            if (isEncodingError) {
-                                // TunerPro XDF files are often Windows-1252 encoded;
-                                // retry with ISO-8859-1 which accepts every byte value.
-                                val reader = InputStreamReader(
-                                    ByteArrayInputStream(bytes),
-                                    charset("ISO-8859-1")
-                                )
-                                parse(file, reader)
-                            } else {
-                                throw e
-                            }
-                        }
+                        parse(file, ByteArrayInputStream(bytes))
                     } catch (e: Exception) {
                         e.printStackTrace()
                         _parseError.value = e.message ?: "Unknown error parsing XDF"
@@ -135,12 +119,34 @@ object XdfParser {
     // Private helpers
     // ─────────────────────────────────────────────────────────────────────
 
-    private fun parseInt(value: String?): Int =
-        if (value == null) 0
-        else runCatching { Integer.decode(value) }.getOrElse { value.toIntOrNull() ?: 0 }
+    private fun parseInt(value: String?): Int {
+        val trimmed = value?.trim() ?: return 0
+        if (trimmed.isEmpty()) return 0
+        // Explicit hex prefix only — never let Long.decode treat leading-zero decimals as octal!
+        return if (trimmed.startsWith("0x", ignoreCase = true) || trimmed.startsWith("-0x", ignoreCase = true)) {
+            val neg = trimmed.startsWith("-")
+            val hex = trimmed.substring(if (neg) 3 else 2)
+            val parsed = hex.toLongOrNull(16) ?: return 0
+            (if (neg) -parsed else parsed).toInt()
+        } else {
+            trimmed.toLongOrNull(10)?.toInt() ?: 0
+        }
+    }
 
     private fun parseDouble(value: String?): Double =
-        value?.toDoubleOrNull() ?: Double.NaN
+        value?.trim()?.replace(',', '.')?.toDoubleOrNull() ?: Double.NaN
+
+    private fun normalizeUniqueId(id: String?): String {
+        val trimmed = id?.trim() ?: return ""
+        if (trimmed.isEmpty()) return ""
+        val parsed = if (trimmed.startsWith("0x", ignoreCase = true)) {
+            trimmed.substring(2).toLongOrNull(16)
+        } else {
+            trimmed.toLongOrNull(10)
+        }
+        return if (parsed != null) "0x${parsed.toString(16).lowercase(java.util.Locale.ROOT)}"
+        else trimmed.lowercase(java.util.Locale.ROOT)
+    }
 
     private fun Attribute?.intOrDefault(default: Int = 0): Int =
         if (this == null) default else parseInt(value)
@@ -172,27 +178,60 @@ object XdfParser {
      *  2. Resolve type-3 linked axes by copying the linked table's z-axis definition
      *     into the referencing table's x or y axis.
      */
+    private val XDF_CLOSE_TAG_REGEX = Regex("</XDFFORMAT>", RegexOption.IGNORE_CASE)
+
+    /**
+     * Some TunerPro / Dyno Spectrum XDFs (e.g. MED17 DTC XDFs) contain a premature
+     * `</XDFFORMAT>` tag in the middle of the file followed by additional tables/constants
+     * and a second closing `</XDFFORMAT>` at EOF. TunerPro's lenient parser accepts these;
+     * when multiple closing tags exist, strip only the earlier ones and keep the final one.
+     */
+    private fun repairPrematureRootClose(xml: String): String? {
+        val matches = XDF_CLOSE_TAG_REGEX.findAll(xml).toList()
+        if (matches.size < 2) return null
+        val lastRange = matches.last().range
+        val sb = StringBuilder(xml.length)
+        var cursor = 0
+        for (m in matches) {
+            if (m.range == lastRange) break
+            sb.append(xml, cursor, m.range.first)
+            cursor = m.range.last + 1
+        }
+        sb.append(xml, cursor, xml.length)
+        return sb.toString()
+    }
+
     internal fun parseToList(inputStream: InputStream): Pair<XdfHeader, List<TableDefinition>> {
         val bytes = inputStream.readAllBytes()
-        return try {
-            val saxBuilder = SAXBuilder()
-            val document = saxBuilder.build(java.io.ByteArrayInputStream(bytes))
-            parseDocument(document)
+        val bytesNoUtf8Bom = if (
+            bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) bytes.copyOfRange(3, bytes.size) else bytes
+
+        fun buildFromBytes(): Document = SAXBuilder().build(ByteArrayInputStream(bytes))
+        fun buildIso(): Document = SAXBuilder().build(InputStreamReader(ByteArrayInputStream(bytesNoUtf8Bom), Charsets.ISO_8859_1))
+
+        val document = try {
+            buildFromBytes()
         } catch (e: Exception) {
-            val isEncodingError = e.cause is org.xml.sax.SAXParseException ||
-                e is org.xml.sax.SAXParseException
-            if (isEncodingError) {
-                val reader = java.io.InputStreamReader(
-                    java.io.ByteArrayInputStream(bytes),
-                    charset("ISO-8859-1")
-                )
-                val saxBuilder = SAXBuilder()
-                val document = saxBuilder.build(reader)
-                parseDocument(document)
-            } else {
-                throw e
+            val isXmlOrEncodingError = e.cause is org.xml.sax.SAXParseException ||
+                e is org.xml.sax.SAXParseException ||
+                e is org.jdom2.input.JDOMParseException ||
+                e is IOException ||
+                e.cause is IOException
+            if (!isXmlOrEncodingError) throw e
+            try {
+                // TunerPro XDF files are often Windows-1252 encoded; ISO-8859-1 accepts every byte value.
+                buildIso()
+            } catch (isoError: Exception) {
+                val repaired = repairPrematureRootClose(String(bytesNoUtf8Bom, Charsets.ISO_8859_1))
+                    ?: throw isoError
+                SAXBuilder().build(StringReader(repaired))
             }
         }
+        return parseDocument(document)
     }
 
     /** Sets the singleton tableDefinitions directly — for UI tests that need to populate state without file I/O. */
@@ -215,8 +254,9 @@ object XdfParser {
                 XDF_TABLE_TAG -> {
                     val parsed = parseTable(element, header) ?: continue
                     parsedTables.add(parsed)
-                    if (parsed.uniqueId != "0x0" && parsed.uniqueId.isNotBlank()) {
-                        uniqueIdMap[parsed.uniqueId] = parsed.definition
+                    val normId = normalizeUniqueId(parsed.uniqueId)
+                    if (normId != "0x0" && normId.isNotBlank()) {
+                        uniqueIdMap[normId] = parsed.definition
                     }
                 }
                 XDF_CONSTANT_TAG -> parseConstant(element, header)?.let { constants.add(it) }
@@ -231,7 +271,7 @@ object XdfParser {
                 var xAxis = def.xAxis
                 var yAxis = def.yAxis
                 for ((axisId, linkId) in parsed.axisLinks) {
-                    val linkedTable = uniqueIdMap[linkId] ?: continue
+                    val linkedTable = uniqueIdMap[normalizeUniqueId(linkId)] ?: continue
                     val linkedZ = linkedTable.zAxis
                     val originalAxis = if (axisId == "x") def.xAxis else def.yAxis
                     val resolvedAxis = resolveLinkedAxis(axisId, originalAxis, linkedZ)
@@ -260,8 +300,8 @@ object XdfParser {
         originalAxis: AxisDefinition?,
         linkedZ: AxisDefinition
     ): AxisDefinition {
-        val indexCount = originalAxis?.indexCount
-            ?: if (linkedZ.rowCount > 0) linkedZ.rowCount else linkedZ.columnCount
+        val indexCount = originalAxis?.indexCount?.takeIf { it > 0 }
+            ?: maxOf(linkedZ.rowCount, linkedZ.columnCount, linkedZ.indexCount)
         return AxisDefinition(
             id              = axisId,
             type            = linkedZ.type,
@@ -315,7 +355,7 @@ object XdfParser {
                     baseOffsetSubtract = child.getAttributeValue("subtract") == "1"
                 }
                 XDF_DEFAULTS_TAG -> {
-                    defaultSizeBits  = child.getAttributeValue("datasizeinbits")?.toIntOrNull() ?: 8
+                    defaultSizeBits  = child.getAttributeValue("datasizeinbits")?.toIntOrNull()?.takeIf { it >= 8 } ?: 8
                     defaultSigDigits = child.getAttributeValue("sigdigits")?.toIntOrNull() ?: 2
                     defaultLsbFirst  = child.getAttributeValue("lsbfirst") != "0"
                     defaultSigned    = child.getAttributeValue("signed") == "1"
@@ -351,6 +391,7 @@ object XdfParser {
 
     private data class EmbedData(
         val type: Int,
+        val hasTypeFlags: Boolean,
         val rawAddress: Int,
         val sizeBits: Int,
         val rowCount: Int,
@@ -365,21 +406,24 @@ object XdfParser {
     private fun parseEmbedData(el: Element, header: XdfHeader): EmbedData {
         val typeFlags     = parseInt(el.getAttributeValue(XDF_TYPE_FLAG))
         val rawAddress    = parseInt(el.getAttributeValue(XDF_ADDRESS_TAG))
-        val sizeBits      = el.getAttributeValue(XDF_SIZE_BITS_TAG)?.toIntOrNull() ?: header.defaultSizeBits
-        val rowCount      = el.getAttributeValue(XDF_ROW_COUNT_TAG)?.toIntOrNull() ?: 0
-        val columnCount   = el.getAttributeValue(XDF_COLUMN_COUNT_TAG)?.toIntOrNull() ?: 0
-        val majorStride   = el.getAttributeValue(XDF_MAJOR_STRIDE_TAG)?.toIntOrNull() ?: 0
-        val minorStride   = el.getAttributeValue(XDF_MINOR_STRIDE_TAG)?.toIntOrNull() ?: 0
+        val rawSizeBits   = el.getAttributeValue(XDF_SIZE_BITS_TAG)?.toIntOrNull()
+        val sizeBits      = if (rawSizeBits != null && rawSizeBits >= 8) rawSizeBits else header.defaultSizeBits
+        val rowCount      = maxOf(0, el.getAttributeValue(XDF_ROW_COUNT_TAG)?.toIntOrNull() ?: 0)
+        val columnCount   = maxOf(0, el.getAttributeValue(XDF_COLUMN_COUNT_TAG)?.toIntOrNull() ?: 0)
+        val majorStride   = el.getAttributeValue(XDF_MAJOR_STRIDE_TAG)?.trim()?.toIntOrNull() ?: 0
+        val minorStride   = maxOf(0, el.getAttributeValue(XDF_MINOR_STRIDE_TAG)?.trim()?.toIntOrNull() ?: 0)
 
-        // Decode mmedtypeflags bitfield
-        // bit 0 = signed, bit 1 = lsb-first override, bit 2 = column-major, bit 3 = float
+        // Decode mmedtypeflags bitfield (TunerPro XDF spec)
+        // bit 0 (0x01) = signed, bit 1 (0x02) = lsb-first, bit 2 (0x04) = column-major,
+        // bit 16 (0x10000) = IEEE-754 float (also accept legacy 0x08 only if bit 16 absent? No, standard is 0x10000)
         val hasTypeFlags  = el.getAttribute(XDF_TYPE_FLAG) != null
         val lsbFirst      = if (hasTypeFlags) (typeFlags and 0x02) != 0 else null
-        val isFloat       = if (hasTypeFlags) (typeFlags and 0x08) != 0 else null
+        val isFloat       = if (hasTypeFlags) (typeFlags and 0x10000) != 0 else null
         val isColumnMajor = if (hasTypeFlags) (typeFlags and 0x04) != 0 else null
 
         return EmbedData(
             type            = typeFlags,
+            hasTypeFlags    = hasTypeFlags,
             rawAddress      = rawAddress,
             sizeBits        = sizeBits,
             rowCount        = rowCount,
@@ -398,6 +442,7 @@ object XdfParser {
 
     private data class AxisAccumulator(
         var type: Int = 0,
+        var hasTypeFlags: Boolean = false,
         var rawAddress: Int = 0,
         var sizeBits: Int = 0,
         var rowCount: Int = 0,
@@ -428,11 +473,12 @@ object XdfParser {
                 XDF_INDEX_COUNT_TAG -> acc.indexCount  = child.textTrim.toIntOrNull() ?: 0
                 XDF_UNITS_TAG       -> acc.units       = child.textTrim.ifEmpty { "-" }
                 XDF_DECIMAL_PL_TAG  -> acc.decimalPl   = child.textTrim.toIntOrNull() ?: 2
-                XDF_MIN_TAG         -> acc.min         = child.textTrim.toDoubleOrNull() ?: Double.NaN
-                XDF_MAX_TAG         -> acc.max         = child.textTrim.toDoubleOrNull() ?: Double.NaN
+                XDF_MIN_TAG         -> acc.min         = parseDouble(child.textTrim)
+                XDF_MAX_TAG         -> acc.max         = parseDouble(child.textTrim)
                 XDF_EMBEDDED_TAG    -> {
                     val ed = parseEmbedData(child, header)
                     acc.type                = ed.type
+                    acc.hasTypeFlags        = ed.hasTypeFlags
                     acc.rawAddress          = ed.rawAddress
                     acc.sizeBits            = ed.sizeBits
                     acc.rowCount            = ed.rowCount
@@ -453,7 +499,8 @@ object XdfParser {
                 }
                 XDF_LABEL_TAG -> {
                     val index = parseInt(child.getAttributeValue(XDF_INDEX_TAG))
-                    val value = runCatching { child.getAttributeValue(XDF_VALUE_TAG)?.toFloat() ?: 0f }.getOrElse { 0f }
+                    val rawVal = child.getAttributeValue(XDF_VALUE_TAG)?.trim()?.replace(',', '.')
+                    val value = rawVal?.toFloatOrNull() ?: 0f
                     acc.axisValues.add(index to value)
                 }
                 XDF_EMBED_INFO_TAG -> {
@@ -475,13 +522,14 @@ object XdfParser {
         tableCategories: List<Int>
     ): AxisDefinition {
         val resolvedAddress = header.resolveAddress(acc.rawAddress)
+        val effectiveType      = if (acc.hasTypeFlags) acc.type else if (header.defaultSigned) (acc.type or 0x01) else acc.type
         val effectiveLsbFirst  = acc.lsbFirstOverride  ?: header.defaultLsbFirst
         val effectiveIsFloat   = acc.isFloatOverride   ?: header.defaultFloat
         val effectiveColMajor  = acc.isColumnMajorOverride ?: false
 
         return AxisDefinition(
             id              = id,
-            type            = acc.type,
+            type            = effectiveType,
             address         = resolvedAddress,
             indexCount      = acc.indexCount,
             sizeBits        = if (acc.sizeBits == 0) header.defaultSizeBits else acc.sizeBits,
@@ -572,6 +620,7 @@ object XdfParser {
                 XDF_EMBEDDED_TAG          -> {
                     val ed = parseEmbedData(child, header)
                     acc.type             = ed.type
+                    acc.hasTypeFlags     = ed.hasTypeFlags
                     acc.rawAddress       = ed.rawAddress
                     acc.sizeBits         = ed.sizeBits
                     acc.majorStrideBits  = ed.majorStrideBits

@@ -47,6 +47,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.text.DecimalFormat
 import ui.components.WriteTargetNote
+import ui.components.parseDecimalOrNull
 import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
@@ -169,13 +170,31 @@ fun FuelTrimScreen() {
     var maximumRpmChangeText by remember { mutableStateOf(fuelTrimSettings.maximumRpmChangePerSecond.toString()) }
     var lambdaDeviationText by remember { mutableStateOf(fuelTrimSettings.maximumLambdaDeviation.toString()) }
 
+    fun parseDoubleSetting(raw: String, label: String): Double {
+        val trimmed = raw.trim()
+        require(trimmed.isNotEmpty()) { "$label is required" }
+        val value = trimmed.parseDecimalOrNull()
+            ?: throw IllegalArgumentException("$label must be a finite number")
+        require(value.isFinite()) { "$label must be a finite number" }
+        return value
+    }
+
+    fun parseIntSetting(raw: String, label: String): Int {
+        val trimmed = raw.trim()
+        require(trimmed.isNotEmpty()) { "$label is required" }
+        return trimmed.toIntOrNull()
+            ?: throw IllegalArgumentException("$label must be a whole number")
+    }
+
     fun settingsFromInputs(): FuelTrimSettings = FuelTrimSettings(
-        trimThresholdPercent = trimThresholdText.toDouble(),
-        minimumSamples = minimumSamplesText.toInt(),
-        outlierTolerancePercent = outlierToleranceText.toDouble(),
-        maximumRpmChangePerSecond = maximumRpmChangeText.toDouble(),
+        trimThresholdPercent = parseDoubleSetting(trimThresholdText, "Trim threshold"),
+        minimumSamples = parseIntSetting(minimumSamplesText, "Minimum samples"),
+        outlierTolerancePercent = parseDoubleSetting(outlierToleranceText, "Outlier tolerance"),
+        maximumRpmChangePerSecond = parseDoubleSetting(maximumRpmChangeText, "Max RPM/s"),
         requireClosedLoopWhenAvailable = fuelTrimSettings.requireClosedLoopWhenAvailable,
-        maximumLambdaDeviation = lambdaDeviationText.toDouble()
+        maximumLambdaDeviation = parseDoubleSetting(lambdaDeviationText, "Max lambda deviation"),
+        includeWotWideband = fuelTrimSettings.includeWotWideband,
+        targetMapSwitch = fuelTrimSettings.targetMapSwitch
     )
 
     fun analyzeLoadedData(
@@ -293,8 +312,12 @@ fun FuelTrimScreen() {
     var pendingWrite by remember { mutableStateOf<PendingWrite?>(null) }
     var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
 
+    // Generation token so stale Dispatchers.IO parses never overwrite a newer revision or 0-log clear.
+    val loadRun = remember { longArrayOf(0L) }
+
     // Reads exactly [files] (picked in a dialog, or a revision's logs) and analyses them.
     fun loadFuelTrimFiles(files: List<java.io.File>) {
+        val runId = ++loadRun[0]
         showProgress = true
         logStatus = "Loading ${files.size} file(s)..."
         loadedLogData = null
@@ -306,21 +329,40 @@ fun FuelTrimScreen() {
             withContext(Dispatchers.IO) {
                 try {
                     val parser = Med17LogParser()
-                    val parsedLogs = files.map { file ->
-                        parser.parseLogFile(
-                            Med17LogParser.LogType.FUEL_TRIM, file
-                        )
+                    val parsedLogs = mutableListOf<Map<Med17LogFileContract.Header, List<Double>>>()
+                    val skipped = mutableListOf<Pair<String, String>>()
+                    for (file in files) {
+                        if (runId != loadRun[0]) return@withContext
+                        try {
+                            parsedLogs.add(
+                                parser.parseLogFile(
+                                    Med17LogParser.LogType.FUEL_TRIM, file
+                                )
+                            )
+                        } catch (e: Exception) {
+                            skipped.add(file.name to (e.message ?: e::class.simpleName ?: "unreadable"))
+                        }
+                    }
+                    if (runId != loadRun[0]) return@withContext
+                    if (parsedLogs.isEmpty()) {
+                        val reason = skipped.joinToString("; ") { "${it.first}: ${it.second}" }
+                            .ifEmpty { "No log files to read" }
+                        throw IllegalArgumentException(reason)
                     }
                     val allLogData = FuelTrimAnalyzer.mergeAlignedLogs(parsedLogs)
                     val diagResult = analyzeLoadedData(allLogData, fuelTrimSettings)
                     val analyzed = diagResult.toFuelTrimResult()
+                    val skippedNote = if (skipped.isNotEmpty()) {
+                        " (skipped ${skipped.size} incomplete log(s))"
+                    } else ""
                     withContext(Dispatchers.Main) {
+                        if (runId != loadRun[0]) return@withContext
                         loadedLogData = allLogData
                         trimResult = analyzed
                         diagnosticResult = diagResult
                         analysisVersion++
                         logStatus = analysisStatus(
-                            "✓ Loaded ${files.size} file(s)",
+                            "✓ Loaded ${parsedLogs.size} file(s)$skippedNote",
                             diagResult,
                             fuelTrimSettings
                         )
@@ -328,6 +370,7 @@ fun FuelTrimScreen() {
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
+                        if (runId != loadRun[0]) return@withContext
                         loadedLogData = null
                         trimResult = null
                         diagnosticResult = null
@@ -350,7 +393,32 @@ fun FuelTrimScreen() {
     var analysedSignature by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(logSignature, rkwKnown) {
         val logs = toolLogs ?: return@LaunchedEffect
-        if (logs.logs.isEmpty() || !rkwKnown) return@LaunchedEffect
+        if (logs.logs.isEmpty()) {
+            loadRun[0]++
+            loadedLogData = null
+            trimResult = null
+            diagnosticResult = null
+            keptCells = emptySet()
+            selectedCell = null
+            analysedSignature = null
+            logStatus = null
+            showProgress = false
+            analysisVersion++
+            return@LaunchedEffect
+        }
+        if (!rkwKnown) {
+            loadRun[0]++
+            loadedLogData = null
+            trimResult = null
+            diagnosticResult = null
+            keptCells = emptySet()
+            selectedCell = null
+            analysedSignature = null
+            logStatus = null
+            showProgress = false
+            analysisVersion++
+            return@LaunchedEffect
+        }
         if (analysedSignature == logSignature && (trimResult != null || showProgress)) return@LaunchedEffect
         analysedSignature = logSignature
         loadFuelTrimFiles(logs.files)
@@ -361,8 +429,13 @@ fun FuelTrimScreen() {
     val availableRkwTables: List<RkwTableWithData> = remember(mapList) {
         FuelTrimBulkApply.enumerateRkwTables(mapList)
     }
-    var selectedTables by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var bulkApplyProgress by remember { mutableStateOf<String?>(null) }
+    val availableRkwTableNames = remember(availableRkwTables) { availableRkwTables.map { it.tableDefinition.tableName }.toSet() }
+    var selectedTables by remember(binFile.absolutePath, availableRkwTableNames) {
+        mutableStateOf(
+            if (availableRkwTables.size > 1) FuelTrimBulkApply.selectAll(availableRkwTables) else emptySet()
+        )
+    }
+    var bulkApplyProgress by remember(binFile.absolutePath, availableRkwTableNames) { mutableStateOf<String?>(null) }
     var bulkApplyRunning by remember { mutableStateOf(false) }
 
     // Bug #6: the tuner runs the same values on both fuels, all map switches and
@@ -372,7 +445,7 @@ fun FuelTrimScreen() {
     val mapSwitchDetection = remember(loadedLogData) {
         loadedLogData?.let { FuelTrimAnalyzer.detectActiveMapSwitchDetailed(it) }
     }
-    LaunchedEffect(availableRkwTables) {
+    LaunchedEffect(binFile.absolutePath, availableRkwTables) {
         if (selectedTables.isEmpty() && availableRkwTables.size > 1) {
             selectedTables = FuelTrimBulkApply.selectAll(availableRkwTables)
         }
@@ -456,7 +529,8 @@ fun FuelTrimScreen() {
             reason = cell?.let { CellReason.of(it, fuelTrimSettings) },
             additiveAdaptationSuspect = cell?.additiveAdaptationSuspect == true,
             outlierDownweighted = cell?.outlierDownweightedCount ?: 0,
-            kept = (r to c) in keptCells
+            kept = (r to c) in keptCells,
+            avgPfiSharePercent = cell?.avgPfiSharePercent
         )
     }
 
@@ -723,6 +797,28 @@ fun FuelTrimScreen() {
                                 Text("Require closed loop when logged", style = MaterialTheme.typography.bodySmall)
                             }
                         }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Checkbox(
+                                checked = fuelTrimSettings.includeWotWideband,
+                                modifier = Modifier.testTag("fuel-trim-include-wot-wideband"),
+                                onCheckedChange = {
+                                    fuelTrimSettings = fuelTrimSettings.copy(includeWotWideband = it)
+                                }
+                            )
+                            Text(
+                                "Include WOT wideband (lamsoni_w / lamsbg_w residual during full-load enrichment)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Text(
+                            "Outlier tolerance (±%) downweights individual samples farther than this from each cell's median — it does not cap correction size.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("fuel-trim-outlier-hint")
+                        )
                         Button(
                             modifier = Modifier.testTag("fuel-trim-apply-settings"),
                             onClick = {
@@ -771,6 +867,58 @@ fun FuelTrimScreen() {
                     Spacer(modifier = Modifier.height(4.dp))
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
+                val detectedSwitches = diagnosticResult?.detectedMapSwitches.orEmpty()
+                if (detectedSwitches.size > 1 || fuelTrimSettings.targetMapSwitch != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Filter DS1 map switch:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilterChip(
+                            selected = fuelTrimSettings.targetMapSwitch == null,
+                            modifier = Modifier.testTag("fuel-trim-switch-filter-all"),
+                            onClick = {
+                                val updated = fuelTrimSettings.copy(targetMapSwitch = null)
+                                fuelTrimSettings = updated
+                                loadedLogData?.let { data ->
+                                    val diag = analyzeLoadedData(data, updated)
+                                    diagnosticResult = diag
+                                    trimResult = diag.toFuelTrimResult()
+                                    keptCells = emptySet()
+                                    selectedCell = null
+                                    analysisVersion++
+                                    logStatus = analysisStatus("Reanalyzed (all switches)", diag, updated)
+                                }
+                            },
+                            label = { Text("All (${detectedSwitches.joinToString(",")})", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        for (sw in detectedSwitches) {
+                            FilterChip(
+                                selected = fuelTrimSettings.targetMapSwitch == sw,
+                                modifier = Modifier.testTag("fuel-trim-switch-filter-$sw"),
+                                onClick = {
+                                    val updated = fuelTrimSettings.copy(targetMapSwitch = sw)
+                                    fuelTrimSettings = updated
+                                    loadedLogData?.let { data ->
+                                        val diag = analyzeLoadedData(data, updated)
+                                        diagnosticResult = diag
+                                        trimResult = diag.toFuelTrimResult()
+                                        keptCells = emptySet()
+                                        selectedCell = null
+                                        analysisVersion++
+                                        logStatus = analysisStatus("Reanalyzed (switch $sw)", diag, updated)
+                                    }
+                                },
+                                label = { Text("Map $sw", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
                 logStatus?.let {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -795,7 +943,7 @@ fun FuelTrimScreen() {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
                             "Processed %,d samples (%,d filtered) | %d bins with data, %d rejected (insufficient effective samples)"
-                                .format(diag.totalSamplesProcessed, diag.samplesFilteredOut, diag.binsWithData, diag.binsRejected),
+                                .format(java.util.Locale.ROOT, diag.totalSamplesProcessed, diag.samplesFilteredOut, diag.binsWithData, diag.binsRejected),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -1107,8 +1255,8 @@ fun FuelTrimScreen() {
                                         bulkApplyProgress = "Applying to ${selected.size} table(s)..."
                                         scope.launch {
                                             withContext(Dispatchers.IO) {
-                                                var successCount = 0
                                                 val failures = mutableListOf<String>()
+                                                val prepared = mutableListOf<Pair<RkwTableWithData, Map3d>>()
                                                 // Correct what the revision the logs were taken on holds, not what the
                                                 // draft holds now: a second apply of the same logs lands on the same
                                                 // cells; a cell no correction touches goes back to that revision's value.
@@ -1139,18 +1287,35 @@ fun FuelTrimScreen() {
                                                         }
                                                         // Trims only change z — write z ONLY, never the axes
                                                         // (see the single-write path for rationale).
-                                                        val zOnly = Map3d(emptyArray(), emptyArray(), z)
-                                                        BinWriter.write(
-                                                            draftBin,
-                                                            table.tableDefinition,
-                                                            zOnly
-                                                        )
-                                                        successCount++
+                                                        prepared.add(table to Map3d(emptyArray(), emptyArray(), z))
                                                     } catch (e: Exception) {
-                                                        e.printStackTrace()
                                                         failures.add(
                                                             "${table.metadata.displayLabel}: ${e.message ?: e.javaClass.simpleName}"
                                                         )
+                                                    }
+                                                }
+                                                var successCount = 0
+                                                if (failures.isEmpty() && prepared.isNotEmpty()) {
+                                                    // Single atomic batch write: 1 disk replace, 1 round-trip validation,
+                                                    // 1 background re-read, and zero half-written BINs if any table fails.
+                                                    val batch = prepared.map { (table, zOnly) -> table.tableDefinition to zOnly }
+                                                    try {
+                                                        BinWriter.writeBatch(draftBin, batch)
+                                                        successCount = prepared.size
+                                                    } catch (batchErr: Exception) {
+                                                        // Diagnose EVERY offending table in memory without touching disk.
+                                                        for ((table, zOnly) in prepared) {
+                                                            try {
+                                                                BinWriter.checkBatch(draftBin, listOf(table.tableDefinition to zOnly))
+                                                            } catch (e: Exception) {
+                                                                failures.add(
+                                                                    "${table.metadata.displayLabel}: ${e.message ?: e.javaClass.simpleName}"
+                                                                )
+                                                            }
+                                                        }
+                                                        if (failures.isEmpty()) {
+                                                            failures.add(batchErr.message ?: batchErr.javaClass.simpleName)
+                                                        }
                                                     }
                                                 }
                                                 withContext(Dispatchers.Main) {

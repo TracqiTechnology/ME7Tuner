@@ -9,29 +9,35 @@ object Kfzw {
             return emptyArray()
         }
         return Array(kfzwOld.size) { i ->
+            val cols = minOf(xAxisOld.size, kfzwOld[i].size)
             Array(xAxisNew.size) { j ->
-                var indexKey = Index.getInsertIndex(xAxisOld.toList(), xAxisNew[j])
+                if (cols == 0) return@Array -13.5
+                if (cols == 1) return@Array maxOf(kfzwOld[i][0], -13.5)
 
-                if (indexKey > 0 && indexKey < kfzwOld[i].size - 1 && xAxisNew[j] < xAxisOld[indexKey]) {
+                var indexKey = Index.getInsertIndex(xAxisOld.take(cols), xAxisNew[j])
+
+                if (indexKey > 0 && indexKey < cols - 1 && xAxisNew[j] < xAxisOld[indexKey]) {
                     indexKey--
                 }
 
-                val x0: Double
-                val x1: Double
-                val y0: Double
-                val y1: Double
-
-                if (indexKey < kfzwOld[i].size - 1) {
-                    x0 = xAxisOld[indexKey]
-                    x1 = xAxisOld[indexKey + 1]
-                    y0 = kfzwOld[i][indexKey]
-                    y1 = kfzwOld[i][indexKey + 1]
+                var i0: Int
+                var i1: Int
+                if (indexKey < cols - 1) {
+                    i0 = indexKey
+                    i1 = indexKey + 1
                 } else {
-                    x0 = xAxisOld[indexKey - 1]
-                    x1 = xAxisOld[indexKey]
-                    y0 = kfzwOld[i][indexKey - 1]
-                    y1 = kfzwOld[i][indexKey]
+                    i0 = indexKey - 1
+                    i1 = indexKey
                 }
+
+                // If duplicate axis breakpoints collapse x0 == x1, widen to a distinct neighbor if one exists
+                while (xAxisOld[i0] == xAxisOld[i1] && i1 < cols - 1) i1++
+                while (xAxisOld[i0] == xAxisOld[i1] && i0 > 0) i0--
+
+                val x0 = xAxisOld[i0]
+                val x1 = xAxisOld[i1]
+                val y0 = kfzwOld[i][i0]
+                val y1 = kfzwOld[i][i1]
 
                 maxOf(LinearExtrapolation.extrapolate(arrayOf(x0, x1), arrayOf(y0, y1), xAxisNew[j]), -13.5)
             }

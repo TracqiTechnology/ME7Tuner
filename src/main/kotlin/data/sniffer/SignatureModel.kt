@@ -54,7 +54,8 @@ data class RamVariable(
     val offset: Double = 0.0,
     val signed: Boolean = false,
     val inverse: Boolean = false,
-    val description: String = ""
+    val description: String = "",
+    val bitmask: Int = 0
 )
 
 /**

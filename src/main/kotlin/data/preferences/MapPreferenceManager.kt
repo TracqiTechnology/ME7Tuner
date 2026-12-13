@@ -1,8 +1,11 @@
 package data.preferences
 
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 object MapPreferenceManager {
     internal data class Snapshot(
@@ -13,6 +16,9 @@ object MapPreferenceManager {
     private val changeListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     private val _onClear = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
     val onClear: SharedFlow<Boolean> = _onClear.asSharedFlow()
+    private val _changeVersion = MutableStateFlow(0)
+    /** Monotonic counter bumped whenever any [MapPreference] changes; lets screens re-resolve maps reactively. */
+    val changeVersion: StateFlow<Int> = _changeVersion.asStateFlow()
 
     fun add(preference: MapPreference) { preferences.add(preference) }
 
@@ -27,7 +33,10 @@ object MapPreferenceManager {
 
     internal fun removeChangeListener(listener: () -> Unit) { changeListeners.remove(listener) }
 
-    internal fun notifyChanged() { changeListeners.forEach { it() } }
+    internal fun notifyChanged() {
+        _changeVersion.value++
+        changeListeners.forEach { it() }
+    }
 
     fun clear() {
         preferences.forEach { it.clear() }

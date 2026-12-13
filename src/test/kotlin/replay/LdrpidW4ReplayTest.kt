@@ -326,7 +326,7 @@ class LdrpidW4ReplayTest {
                 val shown = linear[row][col].toDouble()
                 if (abs(shown - want) <= SHOWN_TOLERANCE) null
                 else "row $row (${expected.rpm[row]} rpm) at ${tv[col]} % duty: shows $shown psi, " +
-                    "the line from $first to $last psi is at ${"%.3f".format(want)}"
+                    "the line from $first to $last psi is at ${"%.3f".format(java.util.Locale.ROOT, want)}"
             }
         }
         assertNone("$what: linear boost", offLine)
@@ -443,7 +443,7 @@ class LdrpidW4ReplayTest {
 
     private fun imxAxisTexts(pair: LdrpidW4.Pair): List<String> =
         // #187: a zero breakpoint reads "0.00", the old "#.00" pattern showed it as ".00".
-        pair.expected.newImxX.map { DecimalFormat("0.00").format(it * pair.platform.imxXFactor) }
+        pair.expected.newImxX.map { DecimalFormat("0.00", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(it * pair.platform.imxXFactor) }
 
     private fun ComposeUiTest.assertShownKfldimx(
         what: String,
@@ -480,7 +480,7 @@ class LdrpidW4ReplayTest {
                 onLine++
                 if (duty >= duties.min() - SHOWN_TOLERANCE && duty <= duties.max() + SHOWN_TOLERANCE) null
                 else "row $row (${expected.rpm[row]} rpm) at ${x[col]} hPa: shows $duty %, the linearized loop needs " +
-                    "${"%.3f".format((duties.min() + duties.max()) / 2)}"
+                    "${"%.3f".format(java.util.Locale.ROOT, (duties.min() + duties.max()) / 2)}"
             }
         }
         assertNone(what, wrong)
@@ -581,7 +581,7 @@ class LdrpidW4ReplayTest {
         first + (last - first) * (tv[col] - tv.first()) / (tv.last() - tv.first())
 
     /** A table cell: at most two decimals. */
-    private fun cell(value: Double): String = DecimalFormat("#.##").format(value)
+    private fun cell(value: Double): String = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(value)
 
     /** The writer drops what the word cannot hold, and the table shows two decimals. */
     private fun wordShownAs(row: Int, col: Int, word: Int, shown: String): String? =

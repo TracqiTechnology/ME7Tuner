@@ -199,7 +199,8 @@ object AlphaNDiagnostic {
         val mshfmLoad: Double,   // MAF-derived load (truth) — rl_w or g/s→% conversion
         val pvdks: Double,       // pre-throttle pressure (mbar) — pvdks_w = "Druck Vor DrosselKlappe Sensor"
         val pus: Double,         // barometric pressure (mbar)
-        val wdkba: Double        // throttle plate angle (°) — needed for WOT filtering
+        val wdkba: Double,       // throttle plate angle (°) — needed for WOT filtering
+        val tans: Double = 20.0  // intake air temperature (°C)
     )
 
     // ── Main analyze() ────────────────────────────────────────────────
@@ -240,12 +241,18 @@ object AlphaNDiagnostic {
         if (rpms.size != mshfmValues.size || rpms.size != msdkValues.size) return null
         if (rpms.isEmpty()) return null
 
-        // Filter: require minimum throttle angle if available, and mshfm > 1 kg/h to avoid div/0
+        // Filter: require finite signals, minimum throttle angle if available, and mshfm > 1 kg/h to avoid div/0
+        val safeBinWidth = if (rpmBinWidth.isFinite() && rpmBinWidth > 0.0) rpmBinWidth else 500.0
+        val safeDisplacement = if (displacement.isFinite() && displacement > 0.0) displacement else 2.7
         val samples = mutableListOf<Sample>()
         for (i in rpms.indices) {
+            val rpm = rpms[i]
+            val mshfm = mshfmValues[i]
+            val msdk = msdkValues[i]
             val throttle = throttleAngles?.getOrNull(i) ?: 90.0
-            if (throttle >= minThrottleAngle && mshfmValues[i] > 1.0 && rpms[i] > 500) {
-                samples.add(Sample(rpms[i], mshfmValues[i], msdkValues[i], throttle))
+            if (!rpm.isFinite() || !mshfm.isFinite() || !msdk.isFinite() || !throttle.isFinite()) continue
+            if (throttle >= minThrottleAngle && mshfm > 1.0 && rpm > 500.0 && rpm <= 25000.0) {
+                samples.add(Sample(rpm, mshfm, msdk, throttle))
             }
         }
 
@@ -286,9 +293,11 @@ object AlphaNDiagnostic {
         val maxRpm = samples.maxOf { it.rpm }
         val rpmBins = mutableListOf<RpmBinResult>()
 
-        var rpmCenter = (minRpm / rpmBinWidth).toInt() * rpmBinWidth + rpmBinWidth / 2
-        while (rpmCenter <= maxRpm + rpmBinWidth / 2) {
-            val binSamples = samples.filter { abs(it.rpm - rpmCenter) < rpmBinWidth / 2 }
+        var rpmCenter = (minRpm / safeBinWidth).toInt() * safeBinWidth + safeBinWidth / 2
+        var binIterations = 0
+        while (rpmCenter.isFinite() && rpmCenter <= maxRpm + safeBinWidth / 2 && binIterations < 500) {
+            binIterations++
+            val binSamples = samples.filter { abs(it.rpm - rpmCenter) < safeBinWidth / 2 }
             if (binSamples.isNotEmpty()) {
                 val binErrors = binSamples.map { s ->
                     if (s.mshfm > 1.0) (s.mshfm - s.msdk) / s.mshfm * 100.0 else 0.0
@@ -307,17 +316,19 @@ object AlphaNDiagnostic {
                     )
                 )
             }
-            rpmCenter += rpmBinWidth
+            val nextCenter = rpmCenter + safeBinWidth
+            if (!nextCenter.isFinite() || nextCenter <= rpmCenter) break
+            rpmCenter = nextCenter
         }
 
         // Classify error type
         val errorType = classifyErrorType(samples, rpmBins)
 
-        // Estimate corrections
+        // Estimate corrections (require msdk > 0.1 to prevent divide-by-zero Infinity)
         val multiplicativeCorrection = if (errorType == ErrorType.MULTIPLICATIVE || errorType == ErrorType.MIXED) {
-            val validSamples = samples.filter { it.mshfm > 5.0 }
+            val validSamples = samples.filter { it.mshfm > 5.0 && it.msdk > 0.1 }
             if (validSamples.isNotEmpty()) {
-                validSamples.map { it.mshfm / it.msdk }.average()
+                validSamples.map { it.mshfm / it.msdk }.average().takeIf { it.isFinite() }
             } else null
         } else null
 
@@ -344,49 +355,57 @@ object AlphaNDiagnostic {
         // Also check for rl_w (actual load in %) — preferred over KUMSRL conversion
         val rlValues = logData[Me7LogFileContract.Header.ENGINE_LOAD_HEADER]
         val hasRlValues = rlValues != null && rlValues.size == rpms.size
+        val tansValues = logData[Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER]
+        val hasTansValues = tansValues != null && tansValues.size == rpms.size
 
         // Auto-detect rl_w units: ME7Logger normally outputs % (34.875 at idle, 82.4 at cruise).
         // Some ECU variants or tools may output as fraction (0.34875 at idle, 0.824 at cruise).
         // If max(rl_w) < 3.0, it's a fraction and needs ×100 to become %.
-        val rlScale = if (hasRlValues && rlValues != null && rlValues.max() < 3.0) 100.0 else 1.0
+        val finiteRlMax = if (hasRlValues) rlValues!!.filter { it.isFinite() }.maxOrNull() else null
+        val rlScale = if (finiteRlMax != null && finiteRlMax < 3.0) 100.0 else 1.0
+
+        // Auto-detect mshfm_w in kg/h vs g/s for the fallback load calculation
+        val maxFiniteMshfm = mshfmValues.filter { it.isFinite() }.maxOrNull() ?: 0.0
+        val mshfmToGramsPerSec = if (maxFiniteMshfm > 650.0) 1.0 / 3.6 else 1.0
 
         if (hasPressure && severity != Severity.GOOD) {
+            // Auto-detect raw 5120-hack logs where pus_w is halved (~380..560 hPa) and un-halve
+            // pressures to physical hPa so the barometric sanity guard does not discard 100% of rows.
+            val finiteBaro = pusValues!!.filter { it.isFinite() && it > 0.0 }.sorted()
+            val baro5120Scale = if (finiteBaro.isNotEmpty() && finiteBaro[finiteBaro.size / 2] in 350.0..560.0) 2.0 else 1.0
             // Build pressure samples with load truth
             // Prefer rl_w (already in % load, directly from ECU) over KUMSRL g/s→% conversion
             val pressureSamples = mutableListOf<PressureSample>()
             for (i in rpms.indices) {
+                val rpm = rpms[i]
+                val mshfm = mshfmValues[i]
                 val throttle = throttleAngles?.getOrNull(i) ?: 90.0
-                if (throttle >= minThrottleAngle && mshfmValues[i] > 1.0 && rpms[i] > 500) {
-                    val pvdks = pvdksValues!![i]
-                    val pus = pusValues!![i]
-                    if (pvdks > 100 && pus > 800) {
-                        val load: Double = if (hasRlValues && rlValues!![i] > 0.5) {
-                            // Use rl_w directly — already in % relative load (with auto-scaling)
-                            rlValues[i] * rlScale
+                if (!rpm.isFinite() || !mshfm.isFinite() || !throttle.isFinite()) continue
+                if (throttle >= minThrottleAngle && mshfm > 1.0 && rpm > 500.0 && rpm <= 25000.0) {
+                    val pvdks = pvdksValues!![i] * baro5120Scale
+                    val pus = pusValues[i] * baro5120Scale
+                    val iatC = if (hasTansValues) tansValues!![i].takeIf { it.isFinite() && it in -40.0..150.0 } ?: 20.0 else 20.0
+                    if (pvdks.isFinite() && pus.isFinite() && pvdks > 100 && pus > 800) {
+                        val rlVal = if (hasRlValues) rlValues!![i] else Double.NaN
+                        val scaledRl = if (rlVal.isFinite()) rlVal * rlScale else Double.NaN
+                        val load: Double = if (scaledRl.isFinite() && scaledRl > 0.5) {
+                            // Use rl_w directly — already in % relative load (with auto-scaling applied BEFORE threshold!)
+                            scaledRl
                         } else {
-                            // Fallback: convert mshfm_w (g/s) → relative load (%)
-                            //
-                            // ME7 formula: rl = mshfm_internal / umsrln_w
-                            //   where umsrln_w = KUMSRL × nmot
-                            //
-                            // ME7Logger reports mshfm_w in g/s. ME7 internal is mg/hub (per intake stroke).
-                            // For a 4-stroke nCyl engine: strokes/sec = RPM × nCyl / 120
-                            //   mg/hub = g/s × 1000 / strokes_per_sec
-                            //
-                            // 100% load = theoretical fill at STP:
-                            //   theoreticalMgPerHub = (displacement_cc / nCyl) × airDensity_mg_per_cc
-                            //   At STP: airDensity ≈ 1.189 kg/m³ = 1.189 mg/cc
-                            //
-                            // rl% = (mg/hub) / theoreticalMgPerHub × 100
-                            val nCyl = if (displacement > 2.0) 6.0 else 4.0  // heuristic
-                            val strokesPerSec = rpms[i] * nCyl / 120.0
-                            val mshfmMgPerHub = mshfmValues[i] * 1000.0 / strokesPerSec
-                            val displacementCc = displacement * 1000.0
-                            val airDensityMgPerCc = 1.189  // mg/cc at STP (1.189 kg/m³)
+                            // Fallback: convert mshfm_w (g/s, or kg/h auto-converted) → relative load (%)
+                            // Bosch FR 100% relative load = theoretical dry air filling at 0 °C, 1013.25 hPa (1.2929 mg/cc)
+                            val nCyl = if (safeDisplacement > 2.0) 6.0 else 4.0  // heuristic
+                            val strokesPerSec = rpm * nCyl / 120.0
+                            val mshfmGramsPerSec = mshfm * mshfmToGramsPerSec
+                            val mshfmMgPerHub = mshfmGramsPerSec * 1000.0 / strokesPerSec
+                            val displacementCc = safeDisplacement * 1000.0
+                            val airDensityMgPerCc = 1.2929  // mg/cc at 0°C, 1013.25 hPa (Bosch FR standard)
                             val theoreticalMgPerHub = (displacementCc / nCyl) * airDensityMgPerCc
                             mshfmMgPerHub / theoreticalMgPerHub * 100.0
                         }
-                        pressureSamples.add(PressureSample(rpms[i], load, pvdks, pus, throttle))
+                        if (load.isFinite() && load > 0.0) {
+                            pressureSamples.add(PressureSample(rpm, load, pvdks, pus, throttle, iatC))
+                        }
                     }
                 }
             }
@@ -395,7 +414,7 @@ object AlphaNDiagnostic {
                 val wotCount = pressureSamples.count { it.wdkba >= 80.0 }
                 val maxPvdks = pressureSamples.maxOf { it.pvdks }
                 val avgLoad = pressureSamples.map { it.mshfmLoad }.average()
-                println("[AlphaN] VE solver: ${pressureSamples.size} total, $wotCount WOT(>=80°), pvdks max=${String.format("%.0f", maxPvdks)}, avgLoad=${String.format("%.1f", avgLoad)}%, rlScale=$rlScale, kfurl=$currentKfurl")
+                println("[AlphaN] VE solver: ${pressureSamples.size} total, $wotCount WOT(>=80°), pvdks max=${String.format(java.util.Locale.ROOT, "%.0f", maxPvdks)}, avgLoad=${String.format(java.util.Locale.ROOT, "%.1f", avgLoad)}%, rlScale=$rlScale, kfurl=$currentKfurl")
 
                 kfurlSuggestion = solveKfurl(pressureSamples, currentKfurl, currentKfprg, kfpbrkMap, rpmBinWidth)
                 val bestKfurl = kfurlSuggestion?.optimalKfurl ?: currentKfurl
@@ -510,8 +529,8 @@ object AlphaNDiagnostic {
 
         println("[AlphaN] KFURL solver: ${samples.size} total → ${wotSamples.size} WOT(>=80°) → using ${solveSamples.size}")
 
-        val searchRange = 0.050..0.200
-        val steps = 150
+        val searchRange = if (currentKfurl > 0.17) 0.050..0.350 else 0.050..0.200
+        val steps = if (currentKfurl > 0.17) 300 else 150
 
         // Scalar solve on WOT samples
         var bestKfurl = currentKfurl
@@ -529,7 +548,7 @@ object AlphaNDiagnostic {
         val currentRmse = computeKfurlRmse(solveSamples, currentKfurl, kfprg, kfpbrkMap)
         val errorReduction = if (currentRmse > 0) ((currentRmse - bestRmse) / currentRmse) * 100.0 else 0.0
 
-        println("[AlphaN] KFURL result: optimal=${String.format("%.4f", bestKfurl)}, RMSE ${String.format("%.2f", currentRmse)}→${String.format("%.2f", bestRmse)}% (${String.format("%.1f", errorReduction)}% reduction)")
+        println("[AlphaN] KFURL result: optimal=${String.format(java.util.Locale.ROOT, "%.4f", bestKfurl)}, RMSE ${String.format(java.util.Locale.ROOT, "%.2f", currentRmse)}→${String.format(java.util.Locale.ROOT, "%.2f", bestRmse)}% (${String.format(java.util.Locale.ROOT, "%.1f", errorReduction)}% reduction)")
 
         // Per-RPM solve (also uses WOT-filtered samples)
         val perRpmValues = solveKfurlPerRpm(solveSamples, currentKfurl, kfprg, kfpbrkMap, rpmBinWidth, searchRange, steps)
@@ -553,7 +572,7 @@ object AlphaNDiagnostic {
         for (s in samples) {
             val fpbrkds = kfpbrkMap?.lookup(s.mshfmLoad, s.rpm) ?: DEFAULT_KFPBRK
             val predictedLoad = KfprgSolver.rlFromManifoldPressure(
-                pu = s.pus, ps = s.pvdks, tans = 20.0, tmot = 96.0, kfurl = kfurl, kfprg = kfprg, fpbrkds = fpbrkds
+                pu = s.pus, ps = s.pvdks, tans = s.tans, tmot = 96.0, kfurl = kfurl, kfprg = kfprg, fpbrkds = fpbrkds
             )
             val err = predictedLoad - s.mshfmLoad
             totalSqError += err * err
@@ -589,7 +608,7 @@ object AlphaNDiagnostic {
                     for (s in binSamples) {
                         val fpbrkds = kfpbrkMap?.lookup(s.mshfmLoad, s.rpm) ?: DEFAULT_KFPBRK
                         // Use pvdks as ps — WOT-filtered samples where pvdks ≈ manifold pressure
-                        val pred = KfprgSolver.rlFromManifoldPressure(s.pus, s.pvdks, 20.0, 96.0, kfurl, kfprg, fpbrkds)
+                        val pred = KfprgSolver.rlFromManifoldPressure(s.pus, s.pvdks, s.tans, 96.0, kfurl, kfprg, fpbrkds)
                         val e = pred - s.mshfmLoad
                         sqErr += e * e
                     }
@@ -661,7 +680,7 @@ object AlphaNDiagnostic {
             val fpbrkds = kfpbrkMap?.lookup(s.mshfmLoad, s.rpm) ?: DEFAULT_KFPBRK
             // Use pvdks as ps — these are WOT-filtered samples where pvdks ≈ manifold pressure
             val predictedLoad = KfprgSolver.rlFromManifoldPressure(
-                pu = s.pus, ps = s.pvdks, tans = 20.0, tmot = 96.0, kfurl = kfurl, kfprg = kfprg, fpbrkds = fpbrkds
+                pu = s.pus, ps = s.pvdks, tans = s.tans, tmot = 96.0, kfurl = kfurl, kfprg = kfprg, fpbrkds = fpbrkds
             )
             val err = predictedLoad - s.mshfmLoad
             totalSqError += err * err
@@ -697,7 +716,7 @@ object AlphaNDiagnostic {
                     var sqErr = 0.0
                     for (s in binSamples) {
                         val fpbrkds = kfpbrkMap?.lookup(s.mshfmLoad, s.rpm) ?: DEFAULT_KFPBRK
-                        val pred = KfprgSolver.rlFromManifoldPressure(s.pus, s.pvdks, 20.0, 96.0, kfurl, kfprg, fpbrkds)
+                        val pred = KfprgSolver.rlFromManifoldPressure(s.pus, s.pvdks, s.tans, 96.0, kfurl, kfprg, fpbrkds)
                         val e = pred - s.mshfmLoad
                         sqErr += e * e
                     }
@@ -736,7 +755,7 @@ object AlphaNDiagnostic {
                 val ratios = binSamples.mapNotNull { s ->
                     val fpbrkds = kfpbrkMap?.lookup(s.mshfmLoad, s.rpm) ?: DEFAULT_KFPBRK
                     val predictedLoad = KfprgSolver.rlFromManifoldPressure(
-                        s.pus, s.pvdks, 20.0, 96.0, kfurl, kfprg, fpbrkds
+                        s.pus, s.pvdks, s.tans, 96.0, kfurl, kfprg, fpbrkds
                     )
                     if (predictedLoad > 1.0) s.mshfmLoad / predictedLoad else null
                 }
@@ -978,16 +997,16 @@ object AlphaNDiagnostic {
 
         when (severity) {
             Severity.GOOD -> {
-                recs.add("OK: Alpha-n accuracy is good (avg ${String.format("%.1f", abs(avgError))}% error). " +
+                recs.add("OK: Alpha-n accuracy is good (avg ${String.format(java.util.Locale.ROOT, "%.1f", abs(avgError))}% error). " +
                     "The car should run smoothly if the MAF is unplugged.")
                 recs.add("Ensure adaptations (msndko_w, fkmsdk_w) are fully learned before unplugging MAF.")
             }
             Severity.WARNING -> {
-                recs.add("WARNING: Alpha-n has moderate deviation (avg ${String.format("%.1f", abs(avgError))}% error). " +
+                recs.add("WARNING: Alpha-n has moderate deviation (avg ${String.format(java.util.Locale.ROOT, "%.1f", abs(avgError))}% error). " +
                     "The car will run but may be rough at some operating points.")
             }
             Severity.CRITICAL -> {
-                recs.add("ERROR: Alpha-n has significant deviation (avg ${String.format("%.1f", abs(avgError))}% error). " +
+                recs.add("ERROR: Alpha-n has significant deviation (avg ${String.format(java.util.Locale.ROOT, "%.1f", abs(avgError))}% error). " +
                     "The car will likely run poorly with MAF unplugged.")
             }
         }
@@ -997,7 +1016,7 @@ object AlphaNDiagnostic {
                 recs.add("Error type: ADDITIVE — constant offset regardless of airflow.")
                 recs.add("Root cause: msndko_w (learned leak air) or MSLG (static leak air constant) is incorrect.")
                 if (additiveCorrection != null) {
-                    recs.add("Estimated correction: ${String.format("%.1f", additiveCorrection)} kg/h additive offset.")
+                    recs.add("Estimated correction: ${String.format(java.util.Locale.ROOT, "%.1f", additiveCorrection)} kg/h additive offset.")
                 }
                 recs.add("Action: Reset ECU adaptations and let msndko_w re-learn with MAF connected.")
                 recs.add("If error persists after re-learning, check for vacuum leaks or incorrect MSLG.")
@@ -1006,8 +1025,8 @@ object AlphaNDiagnostic {
                 recs.add("Error type: MULTIPLICATIVE — error scales with airflow.")
                 recs.add("Root cause: fkmsdk_w (learned multiplier) or KFMSNWDK (throttle body flow map) is incorrect.")
                 if (multiplicativeCorrection != null) {
-                    recs.add("Estimated correction factor: ${String.format("%.3f", multiplicativeCorrection)} " +
-                        "(${String.format("%.1f", (multiplicativeCorrection - 1.0) * 100)}% adjustment needed).")
+                    recs.add("Estimated correction factor: ${String.format(java.util.Locale.ROOT, "%.3f", multiplicativeCorrection)} " +
+                        "(${String.format(java.util.Locale.ROOT, "%.1f", (multiplicativeCorrection - 1.0) * 100)}% adjustment needed).")
                 }
                 recs.add("Action: Reset ECU adaptations and let fkmsdk_w re-learn with MAF connected.")
                 recs.add("If fkmsdk_w hits its limit (check FKMSDKMX/FKMSDKMN), KFMSNWDK needs re-calibration.")
@@ -1023,7 +1042,7 @@ object AlphaNDiagnostic {
                 if (worstBins.isNotEmpty()) {
                     recs.add("Worst RPM ranges:")
                     for (bin in worstBins) {
-                        recs.add("  ${bin.rpmCenter.toInt()} RPM: ${String.format("%.1f", bin.avgErrorPercent)}% " +
+                        recs.add("  ${bin.rpmCenter.toInt()} RPM: ${String.format(java.util.Locale.ROOT, "%.1f", bin.avgErrorPercent)}% " +
                             "error (${bin.sampleCount} samples)")
                     }
                 }
@@ -1034,10 +1053,10 @@ object AlphaNDiagnostic {
                 recs.add("Error type: MIXED — combination of additive and multiplicative errors.")
                 recs.add("Action: Reset ECU adaptations first. If error persists, review KFMSNWDK and BGSRM VE maps.")
                 if (multiplicativeCorrection != null) {
-                    recs.add("Estimated multiplicative correction: ${String.format("%.3f", multiplicativeCorrection)}")
+                    recs.add("Estimated multiplicative correction: ${String.format(java.util.Locale.ROOT, "%.3f", multiplicativeCorrection)}")
                 }
                 if (additiveCorrection != null) {
-                    recs.add("Estimated additive correction: ${String.format("%.1f", additiveCorrection)} kg/h")
+                    recs.add("Estimated additive correction: ${String.format(java.util.Locale.ROOT, "%.1f", additiveCorrection)} kg/h")
                 }
             }
             ErrorType.INSUFFICIENT_DATA -> {
@@ -1049,34 +1068,34 @@ object AlphaNDiagnostic {
         if (kfurlSuggestion != null && kfurlSuggestion.errorReductionPercent > 2.0) {
             recs.add("")
             recs.add("── VE Model Suggestions (from pressure data) ──")
-            recs.add("KFURL: current ~${String.format("%.4f", DEFAULT_KFURL)}, " +
-                "suggested ${String.format("%.4f", kfurlSuggestion.optimalKfurl)} " +
-                "(${String.format("%.1f", kfurlSuggestion.errorReductionPercent)}% VE error reduction)")
+            recs.add("KFURL: current ~${String.format(java.util.Locale.ROOT, "%.4f", DEFAULT_KFURL)}, " +
+                "suggested ${String.format(java.util.Locale.ROOT, "%.4f", kfurlSuggestion.optimalKfurl)} " +
+                "(${String.format(java.util.Locale.ROOT, "%.1f", kfurlSuggestion.errorReductionPercent)}% VE error reduction)")
             val perRpm = kfurlSuggestion.perRpmValues
             if (perRpm != null && perRpm.size >= 2) {
                 val range = perRpm.maxOf { it.second } - perRpm.minOf { it.second }
                 if (range > 0.005) {
-                    recs.add("KFURL varies with RPM (range ${String.format("%.4f", range)}):")
+                    recs.add("KFURL varies with RPM (range ${String.format(java.util.Locale.ROOT, "%.4f", range)}):")
                     for ((rpm, kfurl) in perRpm) {
-                        recs.add("  ${rpm.toInt()} RPM → ${String.format("%.4f", kfurl)}")
+                        recs.add("  ${rpm.toInt()} RPM → ${String.format(java.util.Locale.ROOT, "%.4f", kfurl)}")
                     }
                 }
             }
         }
 
         if (kfprgSuggestion != null && kfprgSuggestion.errorReductionPercent > 2.0) {
-            recs.add("KFPRG: current ~${String.format("%.0f", DEFAULT_KFPRG)} hPa, " +
-                "suggested ${String.format("%.0f", kfprgSuggestion.optimalKfprg)} hPa " +
-                "(${String.format("%.1f", kfprgSuggestion.errorReductionPercent)}% VE error reduction)")
+            recs.add("KFPRG: current ~${String.format(java.util.Locale.ROOT, "%.0f", DEFAULT_KFPRG)} hPa, " +
+                "suggested ${String.format(java.util.Locale.ROOT, "%.0f", kfprgSuggestion.optimalKfprg)} hPa " +
+                "(${String.format(java.util.Locale.ROOT, "%.1f", kfprgSuggestion.errorReductionPercent)}% VE error reduction)")
             recs.add("INFO: Alpha-n data includes part-throttle points — KFPRG suggestion may be more " +
                 "accurate than WOT-only Optimizer results (residual gas is dominant at low load).")
             val perRpm = kfprgSuggestion.perRpmValues
             if (perRpm != null && perRpm.size >= 2) {
                 val range = perRpm.maxOf { it.second } - perRpm.minOf { it.second }
                 if (range > 5.0) {
-                    recs.add("KFPRG varies with RPM (range ${String.format("%.0f", range)} hPa):")
+                    recs.add("KFPRG varies with RPM (range ${String.format(java.util.Locale.ROOT, "%.0f", range)} hPa):")
                     for ((rpm, kfprg) in perRpm) {
-                        recs.add("  ${rpm.toInt()} RPM → ${String.format("%.0f", kfprg)} hPa")
+                        recs.add("  ${rpm.toInt()} RPM → ${String.format(java.util.Locale.ROOT, "%.0f", kfprg)} hPa")
                     }
                 }
             }
@@ -1090,7 +1109,7 @@ object AlphaNDiagnostic {
                     Confidence.MEDIUM -> "MEDIUM"
                     Confidence.LOW -> "LOW"
                 }
-                recs.add("  ${c.rpmCenter.toInt()} RPM → ×${String.format("%.3f", c.correctionFactor)} " +
+                recs.add("  ${c.rpmCenter.toInt()} RPM → ×${String.format(java.util.Locale.ROOT, "%.3f", c.correctionFactor)} " +
                     "(${c.sampleCount} samples, $confLabel confidence)")
             }
             recs.add("WARNING: KFPBRK suggestions are preliminary — verify with Optimizer WOT logs for higher confidence.")

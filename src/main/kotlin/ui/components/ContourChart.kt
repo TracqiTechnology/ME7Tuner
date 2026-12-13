@@ -22,6 +22,8 @@ import ui.theme.ChartCyan
 import ui.theme.ChartOrange
 import ui.theme.GridColor
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 import androidx.compose.foundation.background
 import ui.theme.TqTheme
 import ui.theme.chartCyan
@@ -200,7 +202,8 @@ fun ContourChart(
             Canvas(modifier = Modifier.fillMaxSize().background(TqTheme.colors.plate2)) {
                 val chartW = size.width - leftMarginPx - rightMarginPx
                 val chartH = size.height - topMarginPx - bottomMarginPx
-                val formatter = DecimalFormat("#.##")
+                if (chartW <= 0f || chartH <= 0f) return@Canvas
+                val formatter = DecimalFormat("#.##", DecimalFormatSymbols(Locale.ROOT))
                 val tickLabelStyle = TextStyle(color = tq.chartAxis, fontFamily = TqFonts.Mono, fontSize = 10.sp)
 
                 val xPad = (contourData.xMax - contourData.xMin) * 0.02
@@ -211,6 +214,7 @@ fun ContourChart(
                 val yMax = contourData.yMax + yPad
                 val xRange = xMax - xMin
                 val yRange = yMax - yMin
+                if (!xRange.isFinite() || !yRange.isFinite() || xRange <= 0.0 || yRange <= 0.0) return@Canvas
 
                 fun mapX(x: Double) = (leftMarginPx + (x - xMin) / xRange * chartW).toFloat()
                 fun mapY(y: Double) = (topMarginPx + chartH - (y - yMin) / yRange * chartH).toFloat()

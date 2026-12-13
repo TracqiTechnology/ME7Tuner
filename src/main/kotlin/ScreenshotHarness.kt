@@ -1021,7 +1021,7 @@ private fun pullsLog(log: File): File {
     var i = 0
     for ((rows, start, step, throttle) in runs) for (k in 0 until rows) {
         val cells = template.toMutableList()
-        cells[0] = "%.3f".format(i++ * 0.05)
+        cells[0] = "%.3f".format(Locale.ROOT, i++ * 0.05)
         cells[names.indexOf("nmot")] = (start + k * step).toString()
         cells[names.indexOf("wdkba")] = throttle.toString()
         cells[names.indexOf("gangi")] = "3"

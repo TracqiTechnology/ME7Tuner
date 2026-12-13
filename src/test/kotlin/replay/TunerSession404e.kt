@@ -500,7 +500,7 @@ object TunerSession404e {
      * gives t within one torque count somewhere within one load count of L (KFLMIOP rows rise with
      * load). Column 0 (0 % torque) is not an inverse cell. Returns the first violating cell, or null.
      */
-    fun inverseViolation(variant: Variant, image: ByteArray): String? {
+    fun inverseViolation(variant: Variant, image: ByteArray, minChecked: Int = 150): String? {
         val loads = variant.iop.x.decode(image)
         val rpms = variant.iop.y.decode(image)
         val torque = variant.iop.rows(image)
@@ -542,7 +542,7 @@ object TunerSession404e {
             }
         }
         // 16 rows x 13 torque columns, minus the cells above what a row can reach.
-        return if (checked < 150) "only $checked KFLMIRL cells were reachable on KFLMIOP" else null
+        return if (checked < minChecked) "only $checked KFLMIRL cells were reachable on KFLMIOP" else null
     }
 
     // ── the session ───────────────────────────────────────────────────────

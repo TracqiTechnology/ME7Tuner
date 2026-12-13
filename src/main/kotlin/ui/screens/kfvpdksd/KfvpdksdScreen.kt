@@ -2,6 +2,8 @@ package ui.screens.kfvpdksd
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Warning
@@ -92,7 +94,10 @@ fun KfvpdksdScreen() {
         KfvpdksdPreferences.mapChanged.collect { mapVersion++ }
     }
 
-    // Find the KFVPDKSD map based on preference
+    val isMed9 = data.preferences.platform.EcuPlatformPreference.platform == data.model.EcuPlatform.MED9
+    val mapLabel = if (isMed9) "KFVPDKLD" else "KFVPDKSD"
+
+    // Find the KFVPDKSD/KFVPDKLD map based on preference
     val kfvpdksdPair = remember(mapList, mapVersion) { findMap(mapList, KfvpdksdPreferences) }
     val inputKfvpdksd = kfvpdksdPair?.second
 
@@ -100,8 +105,14 @@ fun KfvpdksdScreen() {
     val pspvdkug = remember(mapList) { Kfvpdksd.readPspvdkug(mapList) }
 
     // Why the selected map cannot hold a KFVPDKSD (or its fill values cannot be known); nothing is suggested then
-    val layoutProblem = remember(kfvpdksdPair, pspvdkug) {
-        kfvpdksdPair?.first?.let { Kfvpdksd.layoutProblem(it) ?: (pspvdkug as? Kfvpdksd.Companion.Pspvdkug.Unreadable)?.reason }
+    val layoutProblem = remember(kfvpdksdPair, pspvdkug, isMed9) {
+        val baseProblem = kfvpdksdPair?.first?.let {
+            Kfvpdksd.layoutProblem(it) ?: (pspvdkug as? Kfvpdksd.Companion.Pspvdkug.Unreadable)?.reason
+        }
+        baseProblem ?: if (isMed9) {
+            "MED9 KFVPDKLD is a boost-pressure diagnostic ratio table, not ME7's PSPVDKUG throttle-body delta switch. " +
+                "ME7 0.95/1.00 fill calibration is disabled on MED9 to protect boost diagnostics."
+        } else null
     }
 
     // A definition can give the map without an axis (a misread one); nothing is calculated from such a map
@@ -122,14 +133,19 @@ fun KfvpdksdScreen() {
         KfvpdksdLogParser.logs.collect { log -> lastLog = log }
     }
 
-    val fromLog = remember(lastLog, kfvpdksdPair, missingAxis) {
+    var filterBaseSpringWgdc by remember { mutableStateOf(false) }
+    var smoothRamp by remember { mutableStateOf(false) }
+    val wgdcSafety = remember(lastLog) { lastLog?.let { Kfvpdksd.analyzeWgdcSafety(it) } }
+    val activeMaxWgdc = if (filterBaseSpringWgdc) 5.0 else null
+
+    val fromLog = remember(lastLog, kfvpdksdPair, missingAxis, activeMaxWgdc) {
         val log = lastLog
         val rpmAxis = inputKfvpdksd?.yAxis
         if (log != null && rpmAxis != null && missingAxis == null) {
             FromLog(
-                Kfvpdksd.parsePressure(log, rpmAxis),
-                Kfvpdksd.parseRatio(log, rpmAxis),
-                Kfvpdksd.rowsWithoutWotSamples(log, rpmAxis)
+                Kfvpdksd.parsePressure(log, rpmAxis, activeMaxWgdc),
+                Kfvpdksd.parseRatio(log, rpmAxis, activeMaxWgdc),
+                Kfvpdksd.rowsWithoutWotSamples(log, rpmAxis, activeMaxWgdc)
             )
         } else null
     }
@@ -153,14 +169,15 @@ fun KfvpdksdScreen() {
     }
 
     // Compute the KFVPDKSD output from the achieved ratios
-    val kfvpdksdResult = remember(fromLog, rescaledPressureRatio, kfvpdksdPair, pspvdkug) {
+    val kfvpdksdResult = remember(fromLog, rescaledPressureRatio, kfvpdksdPair, pspvdkug, smoothRamp) {
         val pair = kfvpdksdPair
         if (fromLog != null && rescaledPressureRatio != null && pair != null) {
             val (definition, kfvpdksdMap) = pair
             val suggestion = Kfvpdksd.generate(
                 fromLog.achievedRatio, kfvpdksdMap.yAxis, rescaledPressureRatio,
                 throttled = BinWriter.decodeRaw(definition.zAxis, Kfvpdksd.throttledCounts(pspvdkug).toLong()),
-                open = BinWriter.decodeRaw(definition.zAxis, Kfvpdksd.OPEN_COUNTS.toLong())
+                open = BinWriter.decodeRaw(definition.zAxis, Kfvpdksd.OPEN_COUNTS.toLong()),
+                smoothTransitionCells = if (smoothRamp) 2 else 0
             )
             // Nothing is invented for an rpm the logs never reached at full throttle
             Kfvpdksd.keepCurrentRows(definition, kfvpdksdMap, rescaledPressureRatio, suggestion, fromLog.unsampledRows)
@@ -218,7 +235,7 @@ fun KfvpdksdScreen() {
     // Map picker dialog
     if (showMapPicker) {
         MapPickerDialog(
-            title = "Select KFVPDKSD Map",
+            title = "Select $mapLabel Map",
             tableDefinitions = tableDefinitions,
             initialValue = kfvpdksdPair?.first,
             onSelected = { KfvpdksdPreferences.setSelectedMap(it) },
@@ -247,10 +264,10 @@ fun KfvpdksdScreen() {
         }
         AlertDialog(
             onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion("KFVPDKSD")) },
+            title = { Text(writeTarget.writeQuestion(mapLabel)) },
             text = {
                 SharedAxisConfirmationText(
-                    baseText = "Are you sure you want to write KFVPDKSD to the binary?",
+                    baseText = "Are you sure you want to write $mapLabel to the binary?",
                     impacts = sharedAxisImpacts,
                     listedMapsResampled = listedMapsResampled
                 )
@@ -277,7 +294,7 @@ fun KfvpdksdScreen() {
     // ── Main layout ───────────────────────────────────────────────────
     Column(modifier = Modifier.fillMaxSize()) {
         // ── Tab row ───────────────────────────────────────────────────
-        val tabTitles = listOf("Boost Chart", "KFVPDKSD Table")
+        val tabTitles = listOf("Boost Chart", "$mapLabel Table")
         PrimaryTabRow(selectedTabIndex = selectedTab) {
             tabTitles.forEachIndexed { index, title ->
                 val enabled = when (index) {
@@ -299,65 +316,80 @@ fun KfvpdksdScreen() {
             }
         }
 
-        // ── Tab content ───────────────────────────────────────────────
-        when (selectedTab) {
-            0 -> BoostChartTab(
-                maxPressure = maxPressure,
-                inputKfvpdksd = inputKfvpdksd,
-                chartSeries = chartSeries,
-                modifier = Modifier.weight(1f)
-            )
-            1 -> KfvpdksdTableTab(
-                inputKfvpdksd = inputKfvpdksd,
-                outputMap = outputMap,
-                hasResult = kfvpdksdResult != null,
-                modifier = Modifier.weight(1f)
-            )
-        }
+        // ── Tab content + action bar (scrolls together on laptop screens when warnings expand) ──
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val contentHeight = maxOf(340.dp, maxHeight - 280.dp)
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                when (selectedTab) {
+                    0 -> BoostChartTab(
+                        maxPressure = maxPressure,
+                        inputKfvpdksd = inputKfvpdksd,
+                        chartSeries = chartSeries,
+                        modifier = Modifier.fillMaxWidth().height(contentHeight)
+                    )
+                    1 -> KfvpdksdTableTab(
+                        mapLabel = mapLabel,
+                        inputKfvpdksd = inputKfvpdksd,
+                        outputMap = outputMap,
+                        hasResult = kfvpdksdResult != null,
+                        modifier = Modifier.fillMaxWidth().height(maxOf(380.dp, contentHeight))
+                    )
+                }
 
-        KfvpdksdLogsEffect(toolLogs, kfvpdksdConfigured, onNoLogs = {
-            // The suggestion of logs no longer read is not this selection's.
-            lastLog = null
-            logProblem = null
-            isLoading = false
-        }, onStart = { label ->
-            logFilePath = label
-            isLoading = true
-            logProblem = null
-        }, onFailure = { reason ->
-            lastLog = null
-            logProblem = reason
-            isLoading = false
-        }, onProgress = { value, max ->
-            loadProgress = if (max > 0) value.toFloat() / max.toFloat() else 0f
-            if (value >= max - 1) isLoading = false
-        })
-        // ── Action bar ────────────────────────────────────────────────
-        KfvpdksdActionBar(
-            kfvpdksdConfigured = kfvpdksdConfigured,
-            kfvpdksdMapName = kfvpdksdMapName,
-            binLoaded = binLoaded,
-            binFileName = if (binLoaded) binFile.name else null,
-            toolLogs = toolLogs,
-            isLoading = isLoading,
-            loadProgress = loadProgress,
-            logFilePath = logFilePath,
-            problem = layoutProblem ?: missingAxis ?: logProblem ?: axisProblem,
-            note = unsampledRows.takeIf { kfvpdksdResult != null && it.isNotEmpty() }?.let { rows ->
-                val rpm = inputKfvpdksd?.yAxis ?: return@let null
-                // Their values are kept, but resampled onto the new ratio axis, so their stored words can change (#165).
-                "rpm rows ${rows.joinToString { rpm[it].toInt().toString() }}: no WOT samples, " +
-                    "current values kept and resampled onto the new ratio axis"
-            },
-            fillNote = if (kfvpdksdResult != null && pspvdkug is Kfvpdksd.Companion.Pspvdkug.Missing) {
-                "PSPVDKUG is not in these definitions: the FR's 0.95 is assumed (stored ${Kfvpdksd.FR_THROTTLED_COUNTS})."
-            } else null,
-            canWrite = binLoaded && kfvpdksdConfigured && outputMap != null && kfvpdksdResult != null,
-            writeTarget = writeTarget,
-            writeStatus = writeStatus,
-            onSelectMap = { showMapPicker = true },
-            onWrite = { showWriteConfirmation = true }
-        )
+                KfvpdksdLogsEffect(toolLogs, kfvpdksdConfigured, onNoLogs = {
+                    // The suggestion of logs no longer read is not this selection's.
+                    KfvpdksdLogParser.clear()
+                    lastLog = null
+                    logProblem = null
+                    logFilePath = "No Directory Selected"
+                    isLoading = false
+                }, onStart = { label ->
+                    logFilePath = label
+                    isLoading = true
+                    logProblem = null
+                }, onFailure = { reason ->
+                    lastLog = null
+                    logProblem = reason
+                    isLoading = false
+                }, onProgress = { value, max ->
+                    loadProgress = if (max > 0) value.toFloat() / max.toFloat() else 0f
+                    if (value >= max) isLoading = false
+                })
+                // ── Action bar ────────────────────────────────────────────────
+                KfvpdksdActionBar(
+                    mapLabel = mapLabel,
+                    kfvpdksdConfigured = kfvpdksdConfigured,
+                    kfvpdksdMapName = kfvpdksdMapName,
+                    binLoaded = binLoaded,
+                    binFileName = if (binLoaded) binFile.name else null,
+                    toolLogs = toolLogs,
+                    isLoading = isLoading,
+                    loadProgress = loadProgress,
+                    logFilePath = logFilePath,
+                    problem = layoutProblem ?: missingAxis ?: logProblem ?: axisProblem,
+                    note = unsampledRows.takeIf { kfvpdksdResult != null && it.isNotEmpty() }?.let { rows ->
+                        val rpm = inputKfvpdksd?.yAxis ?: return@let null
+                        // Their values are kept, but resampled onto the new ratio axis, so their stored words can change (#165).
+                        "rpm rows ${rows.joinToString { rpm[it].toInt().toString() }}: no WOT samples, " +
+                            "current values kept and resampled onto the new ratio axis"
+                    },
+                    fillNote = if (kfvpdksdResult != null && pspvdkug is Kfvpdksd.Companion.Pspvdkug.Missing) {
+                        "PSPVDKUG is not in these definitions: the FR's 0.95 is assumed (stored ${Kfvpdksd.FR_THROTTLED_COUNTS})."
+                    } else null,
+                    wgdcWarning = if (!filterBaseSpringWgdc) wgdcSafety?.warningMessage else null,
+                    hasWgdcChannel = wgdcSafety?.hasWgdcChannel == true,
+                    filterBaseSpringWgdc = filterBaseSpringWgdc,
+                    onFilterBaseSpringWgdc = { filterBaseSpringWgdc = it },
+                    smoothRamp = smoothRamp,
+                    onSmoothRamp = { smoothRamp = it },
+                    canWrite = binLoaded && kfvpdksdConfigured && outputMap != null && kfvpdksdResult != null,
+                    writeTarget = writeTarget,
+                    writeStatus = writeStatus,
+                    onSelectMap = { showMapPicker = true },
+                    onWrite = { showWriteConfirmation = true }
+                )
+            }
+        }
     }
 }
 
@@ -412,6 +444,7 @@ private fun BoostChartTab(
 
 @Composable
 private fun KfvpdksdTableTab(
+    mapLabel: String = "KFVPDKSD",
     inputKfvpdksd: Map3d?,
     outputMap: Map3d?,
     hasResult: Boolean,
@@ -427,13 +460,13 @@ private fun KfvpdksdTableTab(
             modifier = Modifier.fillMaxWidth().weight(1f),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Current KFVPDKSD
+            // Current KFVPDKSD / KFVPDKLD
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    "Current KFVPDKSD",
+                    "Current $mapLabel",
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
@@ -443,20 +476,20 @@ private fun KfvpdksdTableTab(
                     }
                 } else {
                     Text(
-                        "KFVPDKSD not configured",
+                        "$mapLabel not configured",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Suggested KFVPDKSD
+            // Suggested KFVPDKSD / KFVPDKLD
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    "Suggested KFVPDKSD",
+                    "Suggested $mapLabel",
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
@@ -486,12 +519,15 @@ private fun KfvpdksdLogsEffect(
     onProgress: (Int, Int) -> Unit,
     onNoLogs: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     LaunchedEffect(toolLogs?.signature, configured) {
         val logs = toolLogs ?: return@LaunchedEffect
-        if (!configured) return@LaunchedEffect
+        if (!configured) return@LaunchedEffect onNoLogs()
         if (logs.logs.isEmpty()) return@LaunchedEffect onNoLogs()
         onStart(logs.label)
-        KfvpdksdLogParser.loadFiles(logs.files, logs.label, onFailure) { value, max -> onProgress(value, max) }
+        KfvpdksdLogParser.loadFiles(logs.files, logs.label, onFailure) { value, max ->
+            scope.launch(kotlinx.coroutines.Dispatchers.Main) { onProgress(value, max) }
+        }
     }
 }
 
@@ -502,6 +538,7 @@ private val LOADING_ROOM = 24.dp
 
 @Composable
 private fun KfvpdksdActionBar(
+    mapLabel: String = "KFVPDKSD",
     kfvpdksdConfigured: Boolean,
     kfvpdksdMapName: String?,
     binLoaded: Boolean,
@@ -513,6 +550,12 @@ private fun KfvpdksdActionBar(
     problem: String?,
     note: String?,
     fillNote: String?,
+    wgdcWarning: String? = null,
+    hasWgdcChannel: Boolean = false,
+    filterBaseSpringWgdc: Boolean = false,
+    onFilterBaseSpringWgdc: (Boolean) -> Unit = {},
+    smoothRamp: Boolean = false,
+    onSmoothRamp: (Boolean) -> Unit = {},
     canWrite: Boolean,
     writeTarget: WriteTarget,
     writeStatus: BinWriteStatus,
@@ -529,7 +572,7 @@ private fun KfvpdksdActionBar(
         Column(modifier = Modifier.padding(16.dp)) {
             // Prerequisites
             PrerequisiteRow(
-                label = "KFVPDKSD map",
+                label = "$mapLabel map",
                 detail = if (kfvpdksdConfigured) kfvpdksdMapName!! else "Not configured",
                 met = kfvpdksdConfigured
             )
@@ -563,7 +606,7 @@ private fun KfvpdksdActionBar(
                     onClick = onWrite,
                     enabled = canWrite && writeTarget.isWritable
                 ) {
-                    Text(writeTarget.writeLabel("KFVPDKSD"))
+                    Text(writeTarget.writeLabel(mapLabel))
                 }
 
                 Spacer(Modifier.width(12.dp))
@@ -630,6 +673,46 @@ private fun KfvpdksdActionBar(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 8.dp)
                 )
+            }
+
+            if (wgdcWarning != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("kfvpdksd-wgdc-warning")
+                ) {
+                    Text(
+                        text = wgdcWarning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (hasWgdcChannel) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = filterBaseSpringWgdc,
+                            onCheckedChange = onFilterBaseSpringWgdc,
+                            modifier = Modifier.testTag("kfvpdksd-filter-wgdc")
+                        )
+                        Text("Base-spring only (WGDC ≤ 5%)", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = smoothRamp,
+                        onCheckedChange = onSmoothRamp,
+                        modifier = Modifier.testTag("kfvpdksd-smooth-ramp")
+                    )
+                    Text("Smooth 2-cell transition ramp (PSPVDKUG → 1.0)", style = MaterialTheme.typography.bodySmall)
+                }
             }
 
             if (!kfvpdksdConfigured) {

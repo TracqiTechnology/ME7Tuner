@@ -13,8 +13,10 @@ import java.io.InputStreamReader
  * [KfvpdksdLogParser] and [Me7LogParser] do. The cam angle is [Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER]
  * (default wnwsrm_w, the variable the ECU addresses KFURL and KFPRG by); a user who logs wnwi_w names it there.
  *
- * A file that lacks one of the columns is not read: it is listed in [Parsed.lacking] with the headers it lacks, and
- * [Parsed.refusal] says so. The header row is found by scanning, since an ME7Logger file starts with a preamble.
+ * A file that lacks the configured intake cam column is excluded (listed in [Parsed.excluded]) so standard logs without
+ * cam logging do not block WDKUGDN; files that do carry the cam column are included. A file that carries the cam column
+ * yet lacks nmot or wdkba is listed in [Parsed.lacking] and refused via [Parsed.refusal]. The header row is found by
+ * scanning, since an ME7Logger file starts with a preamble.
  */
 object WdkugdnLogParser {
     class Sample(val rpm: Double, val throttle: Double, val cam: Double)
@@ -27,9 +29,37 @@ object WdkugdnLogParser {
         val logs: List<Log>,
         /** File name to the headers it lacks, for every file read that lacks one. */
         val lacking: Map<String, List<Me7LogFileContract.Header>>,
+        /** Files that failed I/O or CSV parsing (distinct from healthy logs lacking wnwsrm_w). */
+        val parseErrors: Map<String, String> = emptyMap(),
     ) {
-        /** Why the logs cannot be used (naming the file, the column and where it is set), or null when every file can be. */
-        val refusal: String? get() = refusalReason(lacking)
+        /** Files excluded because they do not contain the configured intake cam column. */
+        val excluded: List<String>
+            get() = lacking.entries
+                .filter { (_, missing) -> Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER in missing }
+                .map { it.key }
+
+        /**
+         * Why a cam-bearing log cannot be used (parse error, or carries the cam column yet lacks nmot/wdkba),
+         * or null when no log is broken. Logs that simply lack the cam column are excluded rather than refused.
+         */
+        val refusal: String?
+            get() {
+                val errMsg = if (parseErrors.isNotEmpty()) {
+                    parseErrors.entries.take(3).joinToString(" ") { (f, e) -> "$f could not be read ($e)." }
+                } else null
+                val colMsg = refusalReason(lacking.filterValues { Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER !in it })
+                return listOfNotNull(errMsg, colMsg).joinToString(" ").ifEmpty { null }
+            }
+
+        /** Informational note naming excluded non-cam log(s), or null when none were excluded. */
+        fun excludedNote(camColumn: String = Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.header): String? {
+            val skipped = excluded
+            if (skipped.isEmpty()) return null
+            val names = if (skipped.size <= 3) skipped.joinToString(", ")
+            else "${skipped.take(3).joinToString(", ")} and ${skipped.size - 3} more"
+            val noun = if (skipped.size == 1) "log" else "logs"
+            return "Excluded $noun without $camColumn: $names. Name another cam column in Setup → Log Headers if you log one."
+        }
     }
 
     private val required = listOf(
@@ -41,17 +71,21 @@ object WdkugdnLogParser {
     fun parse(files: List<File>): Parsed {
         val logs = ArrayList<Log>()
         val lacking = linkedMapOf<String, List<Me7LogFileContract.Header>>()
+        val parseErrors = linkedMapOf<String, String>()
         for (file in files) {
-            val outcome = runCatching { read(file) }.getOrNull()
-            if (outcome == null) {
-                lacking[file.name] = required
-            } else if (outcome.second.isNotEmpty()) {
-                lacking[file.name] = outcome.second
+            val outcome = runCatching { read(file) }
+            if (outcome.isFailure) {
+                parseErrors[file.name] = outcome.exceptionOrNull()?.message ?: "unreadable CSV"
             } else {
-                logs.add(Log(file.name, outcome.first))
+                val (samples, missing) = outcome.getOrThrow()
+                if (missing.isNotEmpty()) {
+                    lacking[file.name] = missing
+                } else {
+                    logs.add(Log(file.name, samples))
+                }
             }
         }
-        return Parsed(logs, lacking)
+        return Parsed(logs, lacking, parseErrors)
     }
 
     fun refusalReason(lacking: Map<String, List<Me7LogFileContract.Header>>): String? {
@@ -64,20 +98,25 @@ object WdkugdnLogParser {
 
     /** The samples of [file] and the required headers its header row lacks. */
     private fun read(file: File): Pair<List<Sample>, List<Me7LogFileContract.Header>> {
-        InputStreamReader(FileInputStream(file), Charsets.ISO_8859_1).use { reader ->
+        val rawText = file.readText(Charsets.ISO_8859_1).removePrefix("\uFEFF")
+        val delimiter = detectDelimiter(rawText)
+        val format = CSVFormat.RFC4180.withDelimiter(delimiter)
+        java.io.StringReader(rawText).use { reader ->
             val names = required.map { it.header }
-            val iterator = CSVFormat.RFC4180.parse(reader).iterator()
+            val iterator = format.parse(reader).iterator()
             val seen = BooleanArray(required.size)
             var at: IntArray? = null
             while (iterator.hasNext() && at == null) {
                 val record = iterator.next()
                 val found = IntArray(required.size) { -1 }
                 for (i in 0 until record.size()) {
-                    val k = names.indexOf(record.get(i).trim())
+                    val cell = record.get(i).removePrefix("\uFEFF").trim()
+                    val k = names.indexOfFirst { it.equals(cell, ignoreCase = true) }
                     if (k >= 0 && found[k] < 0) found[k] = i
                 }
                 found.forEachIndexed { k, i -> if (i >= 0) seen[k] = true }
-                if (found[0] >= 0) at = found
+                // Require at least 2 columns in the row so single-column preamble text containing "nmot" never matches
+                if (found[0] >= 0 && record.size() >= 2) at = found
             }
             val header = at
             if (header == null || header.any { it < 0 }) {
@@ -87,15 +126,31 @@ object WdkugdnLogParser {
             val samples = ArrayList<Sample>()
             while (iterator.hasNext()) {
                 val record = iterator.next()
-                val rpm = number(record, header[0]) ?: continue
-                val throttle = number(record, header[1]) ?: continue
-                val cam = number(record, header[2]) ?: continue
+                val rpm = number(record, header[0], delimiter == ';') ?: continue
+                val throttle = number(record, header[1], delimiter == ';') ?: continue
+                val cam = number(record, header[2], delimiter == ';') ?: continue
                 samples.add(Sample(rpm, throttle, cam))
             }
             return samples to emptyList()
         }
     }
 
-    private fun number(record: CSVRecord, at: Int): Double? =
-        if (at < record.size()) record.get(at).trim().toDoubleOrNull()?.takeIf { it.isFinite() } else null
+    private fun detectDelimiter(text: String): Char {
+        for (line in text.lineSequence().take(25)) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val semis = trimmed.count { it == ';' }
+            val commas = trimmed.count { it == ',' }
+            if (semis > commas && semis >= 2) return ';'
+            if (commas >= 2) return ','
+        }
+        return ','
+    }
+
+    private fun number(record: CSVRecord, at: Int, commaDecimal: Boolean): Double? {
+        if (at >= record.size()) return null
+        val raw = record.get(at).trim()
+        val normalized = if (commaDecimal) raw.replace(',', '.') else raw
+        return normalized.toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
 }

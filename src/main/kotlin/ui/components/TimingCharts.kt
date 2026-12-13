@@ -20,6 +20,9 @@ fun TimingCharts(
     sliceYLabel: String = "Timing (grad KW)",
     contourTitle: String = "Timing Contours"
 ) {
+    var selectedSubTab by remember { mutableStateOf(0) }
+    val subTabs = listOf("Delta Heatmap", "Load Slices", "Contours")
+
     if (originalMap == null || calculatedMap == null) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             Text(
@@ -30,9 +33,6 @@ fun TimingCharts(
         }
         return
     }
-
-    var selectedSubTab by remember { mutableStateOf(0) }
-    val subTabs = listOf("Delta Heatmap", "Load Slices", "Contours")
 
     Column(modifier = modifier) {
         SecondaryTabRow(selectedTabIndex = selectedSubTab) {
@@ -92,7 +92,7 @@ private fun LoadSliceChart(
         indices.flatMapIndexed { colorIdx, colIdx ->
             val loadValue = originalMap.xAxis[colIdx]
             val color = sliceColors[colorIdx % sliceColors.size]
-            val loadLabel = "%.0f%%".format(loadValue)
+            val loadLabel = "%.0f%%".format(java.util.Locale.ROOT, loadValue)
 
             val origPoints = originalMap.yAxis.mapIndexedNotNull { r, rpm ->
                 if (r < originalMap.zAxis.size && colIdx < originalMap.zAxis[r].size) {

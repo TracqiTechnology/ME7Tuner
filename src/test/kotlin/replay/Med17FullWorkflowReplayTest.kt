@@ -1,0 +1,795 @@
+package replay
+
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SkikoComposeUiTest
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import data.parser.bin.BinParser
+import data.parser.xdf.TableDefinition
+import data.preferences.kfldimx.KfldimxPreferences
+import data.preferences.kfmiop.KfmiopPreferences
+import data.preferences.kfmirl.KfmirlPreferences
+import data.preferences.kfzw.KfzwPreferences
+import data.preferences.kfzwop.KfzwopPreferences
+import data.preferences.plsol.PlsolPreferences
+import data.project.ProjectStore
+import domain.model.fueltrim.FuelTrimBulkApply
+import org.junit.jupiter.api.Tag
+import replay.AxisRescalerKfzwSession.axisTexts
+import replay.AxisRescalerKfzwSession.tagText
+import replay.ComposeInteractions.editCell
+import replay.LdrpidW4Interactions.awaitCleared
+import replay.LdrpidW4Interactions.cells
+import replay.LdrpidW4Interactions.refusedWrite
+import replay.LdrpidW4Interactions.write as writeLdrpidMap
+import replay.OptimizerW9Interactions.awaitAnalysis
+import replay.OptimizerW9Interactions.exportSelected
+import replay.OptimizerW9Interactions.offeredExports
+import replay.OptimizerW9Interactions.selectLink
+import replay.OptimizerW9Interactions.uncheckExport
+import replay.RevisionLogsInteractions.importOnTool
+import replay.RevisionLogsInteractions.keepOnly
+import replay.RevisionLogsInteractions.reloadTool
+import replay.RevisionLogsInteractions.toolLogsLabel
+import replay.TunerSession404e.allTexts
+import replay.TunerSession404e.analyzedPressures
+import replay.TunerSession404e.assertImage
+import replay.TunerSession404e.clickWrite
+import replay.TunerSession404e.confirm
+import replay.TunerSession404e.listedSharers
+import replay.TunerSession404e.sha256
+import replay.TunerSession404e.textUnder
+import replay.TunerSession404e.withRegions
+import support.GlobalTestStateSnapshot
+import support.PrivateTestData
+import support.RequiresPrivateTestData
+import java.io.File
+import kotlin.math.abs
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * Full chained end-to-end MED17.1.62 workflow through the real app shell ([ui.navigation.MxTApp]),
+ * [ProjectStore], [data.project.draft.Drafts], and [data.logs.RevisionLogStore].
+ *
+ * Chains ALL 10 MED17 Calibration & Optimizer steps sequentially into the SAME evolving `R1.bin`,
+ * finishes `R1`, restarts the app from disk, and verifies:
+ *
+ *  1. Every calculated correction matches the Bosch MED17.1.62 Funktionsrahmen & independent
+ *     offline derivations (`src/test/resources/e2e/derive_med17_full_e2e.py`, `InjectionW7`,
+ *     `FuelTrimW3`, `TunerSession404e`, `LdrpidW4Literals`) — zero MxT code used to derive expectations.
+ *  2. Every write modifies ONLY its exact target regions in `R1.bin` (zero cross-map clobbering
+ *     across all 10 sequential writes, and `R0.bin` stays 100% byte-identical to stock/OTS).
+ *  3. Real forward dependencies hold:
+ *     - Dual Injection Port tab picks up Step 1's newly written `KRKATE_PFI` (`0.078781 ms/%`) and
+ *       scales 440 -> 880 cc/min on top of it;
+ *     - Split Calculator loads real DS1 `InjSys_facPrtnPfiTar` data and computes FRLFSDP `√ΔP`
+ *       on-times using Step 2's written `KRKTE_PFI` and `KRKTE_GDI`;
+ *     - Fuel Trim applies FR-filtered `rk_w` corrections to all 63 tables (z-only) and reverts one
+ *       kept cell `(5,5)` back to `R0`;
+ *     - PLSOL evaluates MED17 `BGRLSOL` (`psrs_w = rlsol/fupsrls + pbrints`) on real DS1 WOT logs;
+ *     - KFLMIOP -> KFLMIRL -> KFZWOP -> KFZW chain cleanly without clobbering any earlier table;
+ *     - Optimizer computes KFLDIMX corrections on top of LDRPID's newly written KFLDIMX x-axis;
+ *     - Finishing `R1` freezes `R1.bin` read-only and all 10 steps survive app restart.
+ *  4. Cross-variant coverage exercises `404A`, `404G`, `404H`, `404J`, and `404L` through full
+ *     draft creation, calibration writes, Finish R1, and restart.
+ */
+@OptIn(ExperimentalTestApi::class)
+@Tag("replay")
+@RequiresPrivateTestData
+class Med17FullWorkflowReplayTest : ProjectReplayTest() {
+
+    private companion object {
+        val E2E_WINDOW = Size(1800f, 2200f)
+
+        const val XDF_404E = "example/med17/404E/404E_normal.xdf"
+        const val BIN_404E_STOCK = "example/med17/404E/MED17_1_62_STOCK.bin"
+        const val BIN_404E_STAGE1 = "example/med17/404E/ots/ots-stage-1.bin"
+
+        const val DS1_COLD_LOG = "example/med17/logs/2023-05-19_21.08.33_log.csv"
+        const val DS1_WOT_LOG1 = "example/med17/logs/2023-05-19_21.31.12_log.csv"
+        const val DS1_WARM_LOG = "example/med17/logs/2024-05-19_00.38.06_log.csv"
+        const val DS1_WOT_LOG2 = "example/med17/logs/2024-10-25_17.50.39_log.csv"
+
+        // Step 1 -> Step 2 chained KRKTE_PFI & KRKTE_GDI (derive_med17_full_e2e.py)
+        // Step 1: 440 cc/min -> raw 7563 = 0x1D8B -> decoded 0.078781 ms/%
+        // Step 2a: Dual Injection Port 440 -> 880 cc/min (x0.5) on top of Step 1 -> raw 3781 = 0x0EC5 -> 0.039385 ms/%
+        // Step 2b: Dual Injection Direct 380 -> 570 cc/min (x2/3) on stock 3087 -> raw 2058 = 0x080A -> 0.021437 ms/%
+        val PFI_440_BYTES = listOf(0x8B, 0x1D)
+        val PFI_880_BYTES = listOf(0xC5, 0x0E)
+        val GDI_570_BYTES = listOf(0x0A, 0x08)
+
+        // Step 4: PLSOL FR curve at log WOT means 1002.4 / 30.2 / 0.1045 / 336.1
+        val PLSOL_MEANS_HPA = listOf(814.569, 1293.038, 1771.507)
+
+        // Step 9: LDRPID 404E addresses & new KFLDIMX x-axis (LdrpidW4Literals.newImxX3)
+        const val KFLDRL_Z = 0x4D7B8
+        const val KFLDRL_BYTES = 16 * 10 * 2
+        const val KFLDIMX_Z = 0x4D3E2
+        const val KFLDIMX_BYTES = 16 * 8 * 2
+        const val KFLDIMX_X = 0x4EBBC
+        const val KFLDIMX_X_BYTES = 8 * 2
+        val LDRPID_NEW_IMX_X = listOf(0, 3291, 6582, 9874, 13165, 16457, 19748, 23040)
+
+        // Step 10: Optimizer KFLDIMX cells computed ON TOP OF LDRPID's new KFLDIMX x-axis (8% overhead)
+        // Independently derived by src/test/resources/e2e/derive_med17_full_e2e.py
+        val CHAINED_OPT_IMX_CELLS = mapOf(
+            (7 to 7) to 11553,
+            (8 to 7) to 11249,
+            (9 to 7) to 11483,
+            (10 to 7) to 12156,
+            (11 to 7) to 16606,
+            (12 to 7) to 20000,
+            (13 to 7) to 19933,
+            (14 to 7) to 20000,
+            (15 to 7) to 20000,
+        )
+    }
+
+    private lateinit var globalState: GlobalTestStateSnapshot
+
+    @BeforeTest
+    fun captureGlobalState() {
+        globalState = GlobalTestStateSnapshot.capture()
+        PlsolPreferences.pbrints = 0.0
+    }
+
+    @AfterTest
+    fun restoreGlobalState() {
+        globalState.restore()
+    }
+
+    private fun u16(b: ByteArray, at: Int): Int =
+        (b[at].toInt() and 0xff) or ((b[at + 1].toInt() and 0xff) shl 8)
+
+    private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
+        File(File(store.carDir(carId), "draft"), "R$number.bin")
+
+    private fun assertChangedOnly(what: String, before: ByteArray, after: ByteArray, vararg allowed: IntRange) {
+        val outside = ReplayOracles.changedOffsets(before, after).filter { at -> allowed.none { at in it } }
+        assertTrue(
+            outside.isEmpty(),
+            "$what changed ${outside.size} bytes outside allowed regions, first at " +
+                outside.take(6).joinToString { "0x${it.toString(16)}" }
+        )
+    }
+
+    private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, domain.math.map.Map3d>>) -> Boolean) {
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitForIdle()
+    }
+
+    private fun SkikoComposeUiTest.waitForText(tag: String, expected: String) {
+        waitUntil(timeoutMillis = WAIT_MS) { exists(tag) && text(tag) == expected }
+        assertEquals(expected, text(tag), "text of $tag")
+    }
+
+    // ── Test 1 & Test 2: Complete 10-step 404E Stock & OTS Stage-1 E2E ────
+
+    @Test
+    fun `complete 10-step MED17 404E stock calibration and optimizer workflow writes every correction cleanly into R1 and survives finish and restart`() {
+        runFull404eChain(
+            pairLabel = "404E stock",
+            binRelPath = BIN_404E_STOCK,
+            carName = "2018 RS3 404E Stock",
+            finishName = "Full E2E MED17 Stock Tune"
+        )
+    }
+
+    @Test
+    fun `complete 10-step MED17 404E OTS stage-1 calibration and optimizer workflow writes every correction cleanly into R1 and survives finish and restart`() {
+        runFull404eChain(
+            pairLabel = "404E OTS stage-1",
+            binRelPath = BIN_404E_STAGE1,
+            carName = "2018 RS3 404E Stage 1",
+            finishName = "Full E2E MED17 Stage 1 Tune"
+        )
+    }
+
+    private fun runFull404eChain(pairLabel: String, binRelPath: String, carName: String, finishName: String) {
+        val pair = BinSweepPairs.all.single { it.platform == "MED17" && it.label == pairLabel }
+        val variant = TunerSession404e.variantOf(pair)
+        val expected404 = TunerSession404e.expectedOf(pair)
+        val literals404 = TunerSession404e.LITERALS.getValue(pairLabel)
+
+        val carDir = tempDir("mxt-med17-e2e-car")
+        val binSrc = PrivateTestData.file(binRelPath)
+        val xdfSrc = PrivateTestData.file(XDF_404E)
+        val stockBin = binSrc.copyTo(File(carDir, binSrc.name))
+        xdfSrc.copyTo(File(carDir, xdfSrc.name))
+        val stockBytes = stockBin.readBytes()
+        assertEquals(emptyList(), InjectionW7.premise(stockBytes), "$pairLabel injection/KFZWOP premise")
+        assertEquals(expected404.iopBefore, sha256(TunerSession404e.iopBytes(variant, stockBytes)), "$pairLabel KFLMIOP premise")
+
+        val logsDir = tempDir("mxt-med17-e2e-logs")
+        val coldLog = PrivateTestData.file(DS1_COLD_LOG).copyTo(File(logsDir, File(DS1_COLD_LOG).name))
+        val wotLog1 = PrivateTestData.file(DS1_WOT_LOG1).copyTo(File(logsDir, File(DS1_WOT_LOG1).name))
+        val warmLog = PrivateTestData.file(DS1_WARM_LOG).copyTo(File(logsDir, File(DS1_WARM_LOG).name))
+        val wotLog2 = PrivateTestData.file(DS1_WOT_LOG2).copyTo(File(logsDir, File(DS1_WOT_LOG2).name))
+
+        val storeRoot = tempDir("mxt-med17-e2e-store")
+        val store = firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+
+        lateinit var carId: String
+        lateinit var finalR1Bytes: ByteArray
+        lateinit var kflmirlWrittenBytes: ByteArray
+        lateinit var kfldrlWrittenBytes: ByteArray
+        lateinit var kfldimxAfterOptBytes: ByteArray
+        lateinit var rkwSnapshotAfterStep3: Map<Int, ByteArray>
+
+        OptimizerW9Interactions.withDefaultParameters {
+            app(chooser, window = E2E_WINDOW) {
+                addCustomer("RS3 Customer")
+                val car = createCar(chooser, stockBin, carName, chooseProfileOption = 0)
+                carId = car.id
+                val r0 = store.revisionBin(carId, 0)
+                assertNotWritable(r0)
+                assertContentEquals(stockBytes, r0.readBytes(), "$pairLabel: R0 must match source BIN")
+
+                openSection("Setup")
+                awaitMapParsed {
+                    data.preferences.krkte.KrktePfiPreferences.getSelectedMap() != null &&
+                        KfmiopPreferences.getSelectedMap() != null &&
+                        KfzwPreferences.getSelectedMap() != null
+                }
+
+                // Verify R0 read-only guard before draft creation
+                openSection("Calibration")
+                waitForTag("draft-bar")
+                openTab("Fueling")
+                onNode(hasText("Write KRKATE") and hasClickAction()).assertIsNotEnabled()
+                assertEquals("Create a draft from R0 to write", text("write-target-reason"))
+
+                // Create draft R1
+                click("draft-create")
+                waitForTag("draft-banner")
+                assertTrue(text("draft-banner-summary").startsWith("R1 DRAFT · From R0"))
+                val r1 = draftBin(store, carId, 1)
+                assertTrue(r1.isFile && r1.canWrite(), "$pairLabel: R1 draft BIN must be writable")
+                assertContentEquals(stockBytes, r1.readBytes())
+
+                // ── STEP 1: Fueling (KRKATE_PFI 440 cc/min) ───────────────
+                waitForText("krkte-bin-value", "In BIN: 0.238396 ms/%")
+                assertEquals("0.496", text("krkte-cylinder-displacement"), "2.48L / 5 cyl = 0.496 dm^3")
+                InjectionW7.run { fieldHolding("220.0") }.performScrollTo().performTextReplacement("440")
+                waitForIdle()
+                val shownKrkate = text("krkte-result")
+                assertEquals("0.0788", shownKrkate)
+                assertTrue(
+                    abs(shownKrkate.toDouble() - InjectionW7.FR_KRKATE_440) <= InjectionW7.FR_KRKATE_440 * InjectionW7.FR_TOLERANCE,
+                    "KRKATE $shownKrkate must match MED17 FR Formel 158 ${InjectionW7.FR_KRKATE_440}"
+                )
+                val beforeStep1 = r1.readBytes()
+                onNodeWithText("Write KRKATE to R1").performScrollTo().performClick()
+                waitForIdle()
+                onNodeWithText("Are you sure you want to write KRKATE to the binary?").assertExists()
+                onNodeWithText("Yes").performClick()
+                waitForIdle()
+                assertEquals("Written successfully", tagText("krkte-write-status"), "Step 1 KRKATE status")
+                val afterStep1 = r1.readBytes()
+                assertEquals(PFI_440_BYTES, InjectionW7.bytes(afterStep1, InjectionW7.KRKTE_PFI, 2), "Step 1 KRKTE_PFI bytes")
+                assertChangedOnly("Step 1 KRKATE", beforeStep1, afterStep1, InjectionW7.KRKTE_PFI..InjectionW7.KRKTE_PFI + 1)
+                waitForText("krkte-bin-value", "In BIN: 0.078781 ms/%")
+
+                // ── STEP 2: Dual Injection (Port chained on Step 1 + Direct + Split Calc) ──
+                openTab("Dual Injection")
+                // Step 2a: Port injector scaling chained ON TOP OF Step 1's written 0.078781 ms/%!
+                waitForText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.078781 ms/%")
+                InjectionW7.run { field("Flow Rate (cc/min)", 0) }.performScrollTo().performTextReplacement("440")
+                InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("880")
+                onNodeWithText("Calculate Port KRKTE Scale Factor").performScrollTo().performClick()
+                waitForIdle()
+                assertTrue(allTexts().any { it.contains("KRKTE_PFI scale factor: 0.500000") }, "Step 2a port scale factor")
+                assertTrue(allTexts().any { it.contains("Current KRKTE_PFI: 0.078781  →  New: 0.039391") }, "Step 2a chained port KRKTE")
+                val beforeStep2a = r1.readBytes()
+                onNodeWithText("Write KRKTE_PFI to R1").performScrollTo().performClick()
+                waitForIdle()
+                onNodeWithText("Yes").performClick()
+                waitForIdle()
+                assertEquals("Written successfully", tagText("dual-injection-write-status"), "Step 2a PFI status")
+                val afterStep2a = r1.readBytes()
+                assertEquals(PFI_880_BYTES, InjectionW7.bytes(afterStep2a, InjectionW7.KRKTE_PFI, 2), "Step 2a KRKTE_PFI 880cc bytes")
+                assertChangedOnly("Step 2a KRKTE_PFI", beforeStep2a, afterStep2a, InjectionW7.KRKTE_PFI..InjectionW7.KRKTE_PFI + 1)
+                waitForText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.039385 ms/%")
+
+                // Step 2b: Direct injector scaling 380 -> 570 cc/min
+                openTab("Direct Injector")
+                waitForText("dual-injection-gdi-current", "KRKTE_GDI in BIN: 0.032156 ms/%")
+                InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("570")
+                onNodeWithText("Calculate DI KRKTE Scale Factor").performScrollTo().performClick()
+                waitForIdle()
+                assertTrue(allTexts().any { it.contains("KRKTE_GDI scale factor: 0.666667") }, "Step 2b DI scale factor")
+                val beforeStep2b = r1.readBytes()
+                onNodeWithText("Write KRKTE_GDI to R1").performScrollTo().performClick()
+                waitForIdle()
+                onNodeWithText("Yes").performClick()
+                waitForIdle()
+                assertEquals("Written successfully", tagText("dual-injection-write-status"), "Step 2b GDI status")
+                val afterStep2b = r1.readBytes()
+                assertEquals(GDI_570_BYTES, InjectionW7.bytes(afterStep2b, InjectionW7.KRKTE_GDI, 2), "Step 2b KRKTE_GDI 570cc bytes")
+                assertChangedOnly("Step 2b KRKTE_GDI", beforeStep2b, afterStep2b, InjectionW7.KRKTE_GDI..InjectionW7.KRKTE_GDI + 1)
+                waitForText("dual-injection-gdi-current", "KRKTE_GDI in BIN: 0.021437 ms/%")
+
+                // Step 2c: Split Calculator with real DS1 InjSys_facPrtnPfiTar log + FRLFSDP sqrt(dP) math
+                openTab("Split Calculator")
+                importOnTool(chooser, listOf(wotLog1))
+                waitUntil(timeoutMillis = WAIT_MS) {
+                    exists("pfi-log-status") && tagText("pfi-log-status").startsWith("✓ Loaded 12 RPM points from ${wotLog1.name}")
+                }
+                val screenAfterLog = allTexts()
+                for (expectedPfiPct in listOf("18.6", "19.1", "43.7", "35.5")) {
+                    assertTrue(expectedPfiPct in screenAfterLog, "Step 2c logged PFI share must contain $expectedPfiPct%")
+                }
+                // FRLFSDP check: 5000 RPM, 150% load, manual 50% PFI, ref dP 4.0 bar, rail 4.0 bar, boost 1.5 bar -> op dP 2.5 bar
+                onNodeWithTag("pfi-krkte-port").performScrollTo().performTextReplacement("0.039385")
+                onNodeWithTag("pfi-krkte-direct").performScrollTo().performTextReplacement("0.021437")
+                onNodeWithTag("pfi-target-rpm").performScrollTo().performTextReplacement("5000")
+                onNodeWithTag("pfi-target-load").performScrollTo().performTextReplacement("150")
+                onNode(hasText("Manual") and hasClickAction()).performScrollTo().performClick()
+                waitForIdle()
+                onNodeWithTag("pfi-manual-share").performScrollTo().performTextReplacement("50")
+                waitForIdle()
+                // Enter 1.5 bar gauge boost so FRLFSDP differential pressure = 4.0 - 1.5 = 2.5 bar -> sqrt(4.0/2.5)
+                InjectionW7.run { field("Manifold gauge (bar)", 0) }.performScrollTo().performTextReplacement("1.5")
+                waitForIdle()
+                onNodeWithTag("pfi-calculate").performScrollTo().performClick()
+                waitForIdle()
+                val calcText = tagText("pfi-log-status")
+                for (expectedLine in listOf(
+                    "Available window: 24.00 ms",
+                    "Effective KRKATE: PFI 0.04982, GDI 0.02144",
+                    "Port (PFI) on-time:   3.7364 ms",
+                    "Direct (GDI) on-time: 1.6078 ms",
+                    "Total on-time:        5.3442 ms"
+                )) {
+                    assertTrue(expectedLine in calcText, "Step 2c FRLFSDP on-time check missing '$expectedLine' in:\n$calcText")
+                }
+                assertContentEquals(afterStep2b, r1.readBytes(), "Step 2c Split Calculator is read-only")
+
+                // ── STEP 3: Fuel Trim (rk_w, 63 tables bulk apply + keep (5,5) at R0) ──
+                openTab("Fuel Trim")
+                importOnTool(chooser, listOf(coldLog, warmLog, wotLog2))
+                waitUntil(timeoutMillis = 120_000L) {
+                    exists("fuel-trim-status") && tagText("fuel-trim-status").startsWith("✓ Loaded 4 file(s)")
+                }
+                // Verify cold-start FR TMRAA filter on 2023-05-19_21.08.33_log.csv
+                keepOnly(coldLog.name)
+                waitUntil(timeoutMillis = 120_000L) {
+                    exists("fuel-trim-status") && tagText("fuel-trim-status").startsWith("✓ Loaded 1 file(s)")
+                }
+                assertOutputCells("Step 3 cold log TMRAA", FuelTrimW3.COLD_CELLS)
+
+                // Switch to regression log (2024-10-25_17.50.39) & bulk apply to all 63 rk_w tables
+                keepOnly(wotLog2.name)
+                waitUntil(timeoutMillis = 120_000L) {
+                    exists("fuel-trim-status") && tagText("fuel-trim-status").startsWith("✓ Loaded 1 file(s)")
+                }
+                assertOutputCells("Step 3 regression log", FuelTrimW3.REGRESSION_CELLS)
+                val rkwTables = FuelTrimBulkApply.enumerateRkwTables(BinParser.mapList.value).map { it.tableDefinition }
+                assertEquals(FuelTrimW3.RKW_TABLES, rkwTables.size, "Step 3 must find all 63 rk_w tables")
+                val beforeStep3 = r1.readBytes()
+
+                onNodeWithText("Show (", substring = true).performScrollTo().performClick()
+                waitForIdle()
+                onNodeWithTag("fuel-trim-bulk-apply").performScrollTo()
+                    .assertTextEquals("Apply to Selected (${FuelTrimW3.RKW_TABLES}) to R1 draft")
+                onNodeWithTag("fuel-trim-bulk-apply").performClick()
+                awaitTag("fuel-trim-bulk-status", 300_000L) { it.startsWith("✓") || it.startsWith("⚠") }
+                onNodeWithTag("fuel-trim-bulk-status").assertTextEquals(FuelTrimW3.BULK_DONE)
+                val afterBulk = r1.readBytes()
+                for (z in FuelTrimW3.ASSERTED_Z) {
+                    for (cell in FuelTrimW3.RAW_CELLS) {
+                        val raw = u16(afterBulk, z + cell.offsetInTable)
+                        assertTrue(raw in cell.afterApply, "Step 3 bulk rk_w 0x${(z + cell.offsetInTable).toString(16)} = $raw not in ${cell.afterApply}")
+                    }
+                }
+                val rkwZRanges = rkwTables.map { it.zAxis.address until it.zAxis.address + 512 }.toTypedArray()
+                assertChangedOnly("Step 3 bulk 63 rk_w z-only", beforeStep3, afterBulk, *rkwZRanges)
+                awaitMapParsed { maps ->
+                    val primary = maps.singleOrNull { it.first.tableName == FuelTrimW3.INPUT_TABLE }?.second
+                    primary != null && abs(primary.zAxis[5][5] - u16(afterBulk, FuelTrimW3.INPUT_Z + 2 * (5 * 16 + 5)) * 0.000030517578125) < 1e-6
+                }
+
+                // Keep (5,5) at R0 and write single rk_w table -> ONLY cell (5,5) of primary rk_w reverts to R0!
+                selectGridCell(5, 5)
+                onNodeWithTag("fuel-trim-keep").performScrollTo().performClick()
+                waitForIdle()
+                onNodeWithTag("fuel-trim-write").performScrollTo().performClick()
+                waitForIdle()
+                onNodeWithText(FuelTrimW3.WRITE_QUESTION).assertExists()
+                onNodeWithText("Yes").performClick()
+                waitForIdle()
+                onNode(
+                    hasText("Written successfully") and hasAnyAncestor(hasTestTag("fuel-trim-write-status")),
+                    useUnmergedTree = true
+                ).assertExists()
+                val afterStep3 = r1.readBytes()
+                val keptOffset = FuelTrimW3.INPUT_Z + 2 * (5 * 16 + 5)
+                assertChangedOnly("Step 3 keep (5,5) write", afterBulk, afterStep3, keptOffset..keptOffset + 1)
+                for (cell in FuelTrimW3.RAW_CELLS) {
+                    val raw = u16(afterStep3, FuelTrimW3.INPUT_Z + cell.offsetInTable)
+                    assertTrue(raw in cell.afterWrite, "Step 3 after keep (5,5): (${cell.row},${cell.col})=$raw not in ${cell.afterWrite}")
+                }
+                rkwSnapshotAfterStep3 = FuelTrimW3.ASSERTED_Z.associateWith { z -> afterStep3.copyOfRange(z, z + 512) }
+
+                // ── STEP 4: PLSOL (MED17 BGRLSOL psrs_w on WOT logs, read-only) ──
+                openTab("PLSOL")
+                keepOnly(wotLog1.name, wotLog2.name)
+                waitUntil(timeoutMillis = WAIT_MS) { InjectionW7.run { chartSeries() }.size == 3 }
+                for (mean in listOf(InjectionW7.MEAN_BARO, InjectionW7.MEAN_TANS, InjectionW7.MEAN_FUPSRL, InjectionW7.MEAN_PBRINTS)) {
+                    waitUntil(timeoutMillis = 15_000L) {
+                        runCatching { InjectionW7.run { fieldHolding(mean) }.assertExists() }.isSuccess
+                    }
+                }
+                for (psi in listOf(true, false)) {
+                    val unit = if (psi) 0.0145038 else 1.0
+                    for ((name, offset) in listOf("Requested Absolute" to 0.0, "Requested Relative (Boost)" to 1002.4)) {
+                        val pts = InjectionW7.run { chartSeries() }.single { it.name == name }.points.toMap()
+                        for ((load, hpa) in listOf(50.0, 100.0, 150.0).zip(PLSOL_MEANS_HPA)) {
+                            val shown = pts[load] ?: fail("Step 4 PLSOL $name missing load $load")
+                            assertEquals((hpa - offset) * unit, shown, 0.15 * unit, "Step 4 PLSOL $name @ $load")
+                        }
+                    }
+                    onNode(isToggleable()).performClick()
+                    waitForIdle()
+                }
+                assertContentEquals(afterStep3, r1.readBytes(), "Step 4 PLSOL writes nothing")
+
+                // ── STEP 5: KFLMIOP (5200/5200 + RPM 9000 + 16-bit max 0xFFFF) ──
+                openTab("KFLMIOP")
+                val beforeIop = r1.readBytes()
+                onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement("5200")
+                onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement("5200")
+                waitForIdle()
+                editCell("kfmiop-output-y_cell_0_15", "9000")
+                val oneOver = expected404.oneOverRows.count()
+                val expectedNotice = "$oneOver ${if (oneOver == 1) "cell" else "cells"} at 100.000 % written as 99.998 %, the 16-bit maximum"
+                assertTrue(expectedNotice in allTexts(), "Step 5 16-bit max notice '$expectedNotice'")
+                clickWrite("kfmiop-write-button")
+                assertTrue(textUnder("shared-axis-affected-list").isEmpty(), "404E KFLMIOP has dedicated axes")
+                confirm("Yes")
+                assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"))
+                val afterIop = r1.readBytes()
+                val wantIop = beforeIop.copyOf().also {
+                    variant.iop.x.put(it, literals404.xAfter)
+                    variant.iop.y.put(it, literals404.yAfter)
+                    variant.iop.z.put(it, literals404.zAfter)
+                }
+                assertImage("Step 5 KFLMIOP write", wantIop, afterIop)
+                awaitMapParsed {
+                    val iop = KfmiopPreferences.getSelectedMap()?.second
+                    iop != null && abs(iop.yAxis[15] - 9000.0) < 0.5 && abs(iop.xAxis[13] - 513.35) < 0.1
+                }
+                assertEquals(listOf("5200", "5200"), analyzedPressures(), "Step 5 analyzed pressures")
+
+                // ── STEP 6: KFLMIRL (exact inverse of Step 5 KFLMIOP) ─────
+                openTab("KFLMIRL")
+                onNodeWithTag("kfmirl-use-kfmiop").performClick()
+                waitForIdle()
+                val beforeIrl = r1.readBytes()
+                clickWrite("kfmirl-write-button")
+                confirm("Yes")
+                assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"))
+                val afterIrl = r1.readBytes()
+                assertImage("Step 6 KFLMIRL z-only", withRegions(beforeIrl, afterIrl, variant.irl.z), afterIrl)
+                TunerSession404e.inverseViolation(variant, afterIrl)?.let { fail("Step 6 KFLMIRL inverse violation: $it") }
+                kflmirlWrittenBytes = afterIrl.copyOfRange(variant.irl.z.at, variant.irl.z.bytes.last + 1)
+
+                // ── STEP 7: KFZWOP (SRLOPUW col 11 + shared-axis siblings) ──
+                openTab("KFZWOP")
+                val beforeZwop = r1.readBytes()
+                editCell("kfzwop-output-x_cell_0_11", InjectionW7.EDIT1)
+                click("kfzwop-write-button")
+                assertTrue(InjectionW7.SHARER in tagText("shared-axis-affected-list"), "Step 7 KFZWOP lists '${InjectionW7.SHARER}'")
+                onNodeWithTag("write-confirm-yes").performClick()
+                waitForIdle()
+                assertEquals("Written successfully", tagText("kfzwop-write-status"))
+                val afterZwop = r1.readBytes()
+                assertEquals(emptyList(), InjectionW7.loadEditProblems(beforeZwop, afterZwop, col = 11), "Step 7 SRLOPUW regions")
+                assertEquals(InjectionW7.AXIS_WORD_11, InjectionW7.bytes(afterZwop, InjectionW7.LOAD_AXIS + 22, 2), "Step 7 SRLOPUW[11]")
+                for ((r, word) in InjectionW7.EXACT1) {
+                    assertEquals(word, afterZwop[InjectionW7.KFZWOP_Z + r * InjectionW7.COLS + 11].toInt(), "Step 7 KFZWOP[$r][11]")
+                    if (r in InjectionW7.SHARER_ROWS) {
+                        assertEquals(word, afterZwop[InjectionW7.SHARER_Z + r * InjectionW7.COLS + 11].toInt(), "Step 7 sharer[$r][11]")
+                    }
+                }
+
+                // ── STEP 8: KFZW (475% load + 9000 RPM + shared-axis siblings) ──
+                openTab("KFZW")
+                val beforeZw = r1.readBytes()
+                editCell("kfzw-input-x_cell_0_15", "475")
+                editCell("kfzw-output-y_cell_0_19", "9000")
+                clickWrite("kfzw-write-button")
+                assertEquals(TunerSession404e.SHARERS_404E.sorted(), listedSharers().sorted(), "Step 8 KFZW sharers")
+                confirm("Write anyway")
+                assertTrue(textUnder("kfzw-write-status").contains("Written successfully"))
+                val afterZw = r1.readBytes()
+                assertImage("Step 8 KFZW write", TunerSession404e.kfzwWritten(variant, expected404, beforeZw), afterZw)
+                awaitMapParsed {
+                    val zw = KfzwPreferences.getSelectedMap()?.second
+                    zw != null && abs(zw.xAxis[15] - 474.98) < 0.1 && abs(zw.yAxis[19] - 9000.0) < 0.5
+                }
+
+                // ── STEP 9: LDRPID (refusal before edit -> fix -> KFLDRL + KFLDIMX) ──
+                openTab("LDRPID")
+                keepOnly(wotLog1.name, wotLog2.name)
+                waitUntil(timeoutMillis = WAIT_MS) { exists("ldrpid-nonlinear-cell-10-4") && cells("ldrpid-nonlinear", 16, 10)[10][4] == "23.81" }
+                // Before editing non-rising rows, LDRPID must refuse to write and leave BIN byte-identical.
+                val beforeLdrRefusal = r1.readBytes()
+                assertEquals(LdrpidW4.NOTHING_TO_WRITE, refusedWrite("KFLDRL"), "Step 9 refusal before edit")
+                assertContentEquals(beforeLdrRefusal, r1.readBytes())
+
+                editCell("ldrpid-nonlinear-cell-10-4", "7.25")
+                editCell("ldrpid-nonlinear-cell-10-5", "8.7")
+                openTab("KFLDRL")
+                val beforeDrl = r1.readBytes()
+                assertEquals("Written", writeLdrpidMap("KFLDRL"), "Step 9 KFLDRL status")
+                val afterDrl = r1.readBytes()
+                assertChangedOnly("Step 9 KFLDRL", beforeDrl, afterDrl, KFLDRL_Z until KFLDRL_Z + KFLDRL_BYTES)
+                assertTrue(ReplayOracles.changedOffsets(beforeDrl, afterDrl).isNotEmpty(), "Step 9 KFLDRL wrote data")
+                kfldrlWrittenBytes = afterDrl.copyOfRange(KFLDRL_Z, KFLDRL_Z + KFLDRL_BYTES)
+                // Re-parse after KFLDRL write clears the calculated tables: reload and re-apply the boost edits before KFLDIMX.
+                awaitCleared()
+                reloadTool()
+                openTab("Boost tables")
+                waitUntil(timeoutMillis = WAIT_MS) { exists("ldrpid-nonlinear-cell-10-4") && cells("ldrpid-nonlinear", 16, 10)[10][4] == "23.81" }
+                editCell("ldrpid-nonlinear-cell-10-4", "7.25")
+                editCell("ldrpid-nonlinear-cell-10-5", "8.7")
+
+                openTab("KFLDIMX")
+                val beforeImx = r1.readBytes()
+                assertEquals("Written", writeLdrpidMap("KFLDIMX"), "Step 9 KFLDIMX status")
+                val afterImx = r1.readBytes()
+                assertEquals(LDRPID_NEW_IMX_X, List(8) { u16(afterImx, KFLDIMX_X + 2 * it) }, "Step 9 KFLDIMX new load axis")
+                assertChangedOnly(
+                    "Step 9 KFLDIMX", beforeImx, afterImx,
+                    KFLDIMX_Z until KFLDIMX_Z + KFLDIMX_BYTES,
+                    KFLDIMX_X until KFLDIMX_X + KFLDIMX_X_BYTES
+                )
+                awaitMapParsed {
+                    val imx = KfldimxPreferences.getSelectedMap()?.second
+                    imx != null && abs(imx.xAxis[7] - 900.0) < 0.5
+                }
+
+                // ── STEP 10: Optimizer chained ON TOP OF evolved R1 BIN ───
+                openSection("Optimizer")
+                keepOnly(wotLog1.name, wotLog2.name)
+                awaitAnalysis(584)
+                openTab("Signal chain")
+                // MED17 has 2 checked links (TORQUE, BOOST) and 2 ECU-adapted dashed steps (no PLSOL/VE cards)
+                assertTrue(!exists("opt-chain-link-PLSOL"), "MED17 has no PLSOL link card")
+                assertTrue(!exists("opt-chain-link-VE"), "MED17 has no VE link card")
+                assertTrue(exists("opt-chain-adapted-1") && exists("opt-chain-adapted-3"), "MED17 dashed adapted steps")
+                selectLink("BOOST")
+                val fixText = textUnder("opt-link-fix-KFLDIMX")
+                assertTrue(fixText.startsWith("KFLDIMX") && fixText.endsWith("% duty"), "Step 10 Boost offers KFLDIMX: $fixText")
+                assertEquals(OptimizerW9.NO_KFLDRL_SUGGESTION, textUnder("opt-link-fixnote"), "Step 10 KFLDRL refusal")
+
+                val offered = offeredExports()
+                assertTrue("kfldimx" in offered, "Step 10 Optimizer must offer KFLDIMX, got $offered")
+                for (key in offered) {
+                    if (key != "kfldimx") uncheckExport(key)
+                }
+                val beforeOpt = r1.readBytes()
+                assertEquals(OptimizerW9.written(1), exportSelected(1), "Step 10 Optimizer KFLDIMX export")
+                val afterOpt = r1.readBytes()
+                assertChangedOnly("Step 10 Optimizer KFLDIMX", beforeOpt, afterOpt, KFLDIMX_Z until KFLDIMX_Z + KFLDIMX_BYTES)
+                for ((rc, expectedWord) in CHAINED_OPT_IMX_CELLS) {
+                    val (r, c) = rc
+                    val actualWord = u16(afterOpt, KFLDIMX_Z + (r * 8 + c) * 2)
+                    assertEquals(expectedWord, actualWord, "Step 10 chained Optimizer KFLDIMX($r,$c) on LDRPID x-axis")
+                }
+                kfldimxAfterOptBytes = afterOpt.copyOfRange(KFLDIMX_Z, KFLDIMX_Z + KFLDIMX_BYTES)
+
+                // ── STEP 11: Finish R1 & Global 10-step integrity audit ───
+                click("draft-finish")
+                waitForTag("draft-finish-name")
+                typeInto("draft-finish-name", finishName)
+                click("draft-finish-confirm")
+                waitForTag("draft-bar")
+
+                val finishedR1 = store.revisionBin(carId, 1)
+                assertTrue(finishedR1.isFile, "$pairLabel: Finished R1.bin must exist")
+                assertTrue(
+                    data.project.draft.Drafts.resolveWriteTarget() is data.project.draft.WriteTarget.Refused,
+                    "$pairLabel: Finished R1 must refuse writes until a new draft is created"
+                )
+                assertNotWritable(r0)
+                finalR1Bytes = finishedR1.readBytes()
+                assertContentEquals(afterOpt, finalR1Bytes, "$pairLabel: Finished R1 must match final draft")
+                assertContentEquals(stockBytes, r0.readBytes(), "$pairLabel: R0 must stay 100% untouched")
+
+                assertAll10Med17StepsIntact(
+                    pairLabel, variant, literals404, finalR1Bytes,
+                    rkwSnapshotAfterStep3, kflmirlWrittenBytes, kfldrlWrittenBytes, kfldimxAfterOptBytes
+                )
+            }
+        }
+
+        // ── STEP 12: Full app restart from disk ───────────────────────────
+        val restarted = restart(storeRoot)
+        assertContentEquals(finalR1Bytes, restarted.revisionBin(carId, 1).readBytes(), "$pairLabel: R1 survives restart")
+        assertContentEquals(stockBytes, restarted.revisionBin(carId, 0).readBytes(), "$pairLabel: R0 untouched after restart")
+        assertAll10Med17StepsIntact(
+            pairLabel, variant, literals404, restarted.revisionBin(carId, 1).readBytes(),
+            rkwSnapshotAfterStep3, kflmirlWrittenBytes, kfldrlWrittenBytes, kfldimxAfterOptBytes
+        )
+
+        app(FakeFileChooser(), window = E2E_WINDOW) {
+            awaitMapParsed { list -> list.any { it.first.zAxis.address == InjectionW7.KRKTE_PFI } }
+            openSection("Calibration")
+            openTab("Fueling")
+            waitForText("krkte-bin-value", "In BIN: 0.039385 ms/%")
+            onNode(hasText("Write KRKATE") and hasClickAction()).assertIsNotEnabled()
+            openTab("Dual Injection")
+            waitForText("dual-injection-pfi-current", "KRKTE_PFI in BIN: 0.039385 ms/%")
+            openTab("Direct Injector")
+            waitForText("dual-injection-gdi-current", "KRKTE_GDI in BIN: 0.021437 ms/%")
+            openTab("KFLMIOP")
+            assertEquals(listOf("5200", "5200"), analyzedPressures(), "$pairLabel: KFLMIOP analyzed pressures survive restart")
+            openTab("KFZW")
+            assertEquals("474.98", axisTexts("kfzw-input-x", 16)[15], "$pairLabel: KFZW load[15] survives restart")
+            assertEquals("9000.00", axisTexts("kfzw-output-y", 20)[19], "$pairLabel: KFZW rpm[19] survives restart")
+        }
+    }
+
+    private fun assertAll10Med17StepsIntact(
+        label: String,
+        variant: TunerSession404e.Variant,
+        literals: TunerSession404e.Literals,
+        r1: ByteArray,
+        rkwSnapshot: Map<Int, ByteArray>,
+        expectedIrlZ: ByteArray,
+        expectedDrlZ: ByteArray,
+        expectedImxZ: ByteArray,
+    ) {
+        assertEquals(PFI_880_BYTES, InjectionW7.bytes(r1, InjectionW7.KRKTE_PFI, 2), "$label global: Step 1+2a KRKTE_PFI intact")
+        assertEquals(GDI_570_BYTES, InjectionW7.bytes(r1, InjectionW7.KRKTE_GDI, 2), "$label global: Step 2b KRKTE_GDI intact")
+        for ((z, bytes) in rkwSnapshot) {
+            assertContentEquals(bytes, r1.copyOfRange(z, z + 512), "$label global: Step 3 rk_w @ 0x${z.toString(16)} intact")
+        }
+        assertContentEquals(literals.xAfter, variant.iop.x.raws(r1), "$label global: Step 5 KFLMIOP x intact")
+        assertContentEquals(literals.yAfter, variant.iop.y.raws(r1), "$label global: Step 5 KFLMIOP y intact")
+        assertContentEquals(literals.zAfter, variant.iop.z.raws(r1), "$label global: Step 5 KFLMIOP z intact")
+        assertContentEquals(expectedIrlZ, r1.copyOfRange(variant.irl.z.at, variant.irl.z.bytes.last + 1), "$label global: Step 6 KFLMIRL intact")
+        TunerSession404e.inverseViolation(variant, r1)?.let { fail("$label global: KFLMIOP/KFLMIRL inverse broken: $it") }
+        assertEquals(InjectionW7.AXIS_WORD_11, InjectionW7.bytes(r1, InjectionW7.LOAD_AXIS + 22, 2), "$label global: Step 7 KFZWOP SRLOPUW[11] intact")
+        assertEquals(20266, variant.zw.x.raw(r1, 15), "$label global: Step 8 KFZW load[15] (474.98%) intact")
+        assertEquals(36000, variant.zw.y.raw(r1, 19), "$label global: Step 8 KFZW rpm[19] (9000) intact")
+        assertContentEquals(expectedDrlZ, r1.copyOfRange(KFLDRL_Z, KFLDRL_Z + KFLDRL_BYTES), "$label global: Step 9 KFLDRL intact")
+        assertEquals(LDRPID_NEW_IMX_X, List(8) { u16(r1, KFLDIMX_X + 2 * it) }, "$label global: Step 9 KFLDIMX x-axis intact")
+        assertContentEquals(expectedImxZ, r1.copyOfRange(KFLDIMX_Z, KFLDIMX_Z + KFLDIMX_BYTES), "$label global: Step 10 Optimizer KFLDIMX intact")
+    }
+
+    // ── Test 3: Cross-variant MED17 E2E across 404A, 404G, 404H, 404J, 404L ──
+
+    @Test
+    fun `cross-variant MED17 calibration writes KFLMIOP, KFLMIRL, and KFZW through Finish and restart on 404A, 404G, 404H, 404J, and 404L`() {
+        val variants = listOf("404A stock", "404G stock", "404H stock", "404J stock", "404L stock")
+        val failures = mutableListOf<String>()
+        for (label in variants) {
+            try {
+                runVariantChain(label)
+            } catch (e: Throwable) {
+                failures += "$label: ${e.message ?: e}"
+            }
+        }
+        if (failures.isNotEmpty()) {
+            fail("${failures.size} of ${variants.size} MED17 variants failed:\n${failures.joinToString("\n")}")
+        }
+    }
+
+    private fun runVariantChain(pairLabel: String) {
+        PlsolPreferences.pbrints = 0.0
+        val pair = BinSweepPairs.all.single { it.platform == "MED17" && it.label == pairLabel }
+        val variant = TunerSession404e.variantOf(pair)
+        val expected = TunerSession404e.expectedOf(pair)
+
+        val carDir = tempDir("mxt-med17-$pairLabel".replace(' ', '-'))
+        val stockBin = PrivateTestData.file(pair.binPath).copyTo(File(carDir, File(pair.binPath).name))
+        PrivateTestData.file(pair.xdfPath).copyTo(File(carDir, File(pair.xdfPath).name))
+        val stockBytes = stockBin.readBytes()
+        assertEquals(expected.iopBefore, sha256(TunerSession404e.iopBytes(variant, stockBytes)), "$pairLabel KFLMIOP premise")
+
+        val storeRoot = tempDir("mxt-med17-store-${pairLabel.substringBefore(' ')}")
+        val store = firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+        lateinit var carId: String
+        lateinit var finishedBytes: ByteArray
+
+        app(chooser, window = E2E_WINDOW) {
+            addCustomer("Variant Customer $pairLabel")
+            val car = createCar(chooser, stockBin, "RS3 $pairLabel", chooseProfileOption = 0)
+            carId = car.id
+            openSection("Setup")
+            awaitMapParsed {
+                KfmiopPreferences.getSelectedMap() != null &&
+                    KfmirlPreferences.getSelectedMap() != null
+            }
+
+            // On 404H & 404L the profile intentionally leaves KFZW undefined; select variant.zwTitle in Setup UI!
+            if (variant.profileLeavesKfzw) {
+                onNodeWithTag("config-map-select-KFZW").performScrollTo().performClick()
+                waitForIdle()
+                onNode(hasSetTextAction() and hasText("Filter")).performTextReplacement(variant.zwTitle)
+                waitForIdle()
+                onAllNodes(hasTestTag("map-picker-item-${variant.zwTitle}"))[0].performClick()
+                onNodeWithTag("map-picker-set").performClick()
+                waitForIdle()
+            }
+
+            openSection("Calibration")
+            click("draft-create")
+            waitForTag("draft-banner")
+            val r1 = draftBin(store, carId, 1)
+
+            // 1. KFLMIOP 5200/5200 + RPM 9000
+            openTab("KFLMIOP")
+            val beforeIop = r1.readBytes()
+            onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement("5200")
+            onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement("5200")
+            waitForIdle()
+            editCell("kfmiop-output-y_cell_0_15", "9000")
+            clickWrite("kfmiop-write-button")
+            confirm("Yes")
+            assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"))
+            val afterIop = r1.readBytes()
+            assertEquals(expected.iopAfter, sha256(TunerSession404e.iopBytes(variant, afterIop)), "$pairLabel KFLMIOP SHA-256")
+            assertImage("$pairLabel KFLMIOP regions", withRegions(beforeIop, afterIop, variant.iop.x, variant.iop.y, variant.iop.z), afterIop)
+
+            // 2. KFLMIRL inverse
+            openTab("KFLMIRL")
+            onNodeWithTag("kfmirl-use-kfmiop").performClick()
+            waitForIdle()
+            val beforeIrl = r1.readBytes()
+            clickWrite("kfmirl-write-button")
+            confirm("Yes")
+            assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"))
+            val afterIrl = r1.readBytes()
+            assertImage("$pairLabel KFLMIRL regions", withRegions(beforeIrl, afterIrl, variant.irl.z), afterIrl)
+            TunerSession404e.inverseViolation(variant, afterIrl)?.let { fail("$pairLabel KFLMIRL inverse: $it") }
+
+            // 3. KFZW 475% / 9000 RPM
+            openTab("KFZW")
+            editCell("kfzw-input-x_cell_0_15", "475")
+            editCell("kfzw-output-y_cell_0_19", "9000")
+            clickWrite("kfzw-write-button")
+            assertEquals(variant.sharersSha, sha256(listedSharers().sorted().joinToString("\n").toByteArray()), "$pairLabel KFZW sharers")
+            confirm("Write anyway")
+            assertTrue(textUnder("kfzw-write-status").contains("Written successfully"))
+            val afterZw = r1.readBytes()
+            assertImage("$pairLabel KFZW write", TunerSession404e.kfzwWritten(variant, expected, afterIrl), afterZw)
+
+            // 4. Finish R1
+            click("draft-finish")
+            waitForTag("draft-finish-name")
+            typeInto("draft-finish-name", "$pairLabel E2E")
+            click("draft-finish-confirm")
+            waitForTag("draft-bar")
+            finishedBytes = store.revisionBin(carId, 1).readBytes()
+            assertContentEquals(afterZw, finishedBytes)
+            assertContentEquals(stockBytes, store.revisionBin(carId, 0).readBytes(), "$pairLabel R0 untouched")
+        }
+
+        val restarted = restart(storeRoot)
+        assertContentEquals(finishedBytes, restarted.revisionBin(carId, 1).readBytes(), "$pairLabel survives restart")
+    }
+}

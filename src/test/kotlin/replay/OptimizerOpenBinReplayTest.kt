@@ -39,7 +39,7 @@ import kotlin.time.Duration.Companion.minutes
 class OptimizerOpenBinReplayTest {
 
     private val stock = OptimizerW9.me7Pairs.single { it.label == "551M stock" }
-    private val fiveK = OptimizerW9.me7Pairs.single { "5120" in it.bin }
+    private val fiveK = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
 
     /** The UI clock is held while the new file is read: no frame is composed with the emptied list. */
     @Test

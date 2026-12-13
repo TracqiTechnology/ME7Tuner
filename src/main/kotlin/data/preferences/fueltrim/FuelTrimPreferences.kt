@@ -24,7 +24,8 @@ object FuelTrimPreferences {
             outlierTolerancePercent = prefs.getDouble("std_dev_limit_percent", 5.0),
             maximumRpmChangePerSecond = prefs.getDouble("maximum_rpm_change_per_second", 1000.0),
             requireClosedLoopWhenAvailable = prefs.getBoolean("require_closed_loop", true),
-            maximumLambdaDeviation = prefs.getDouble(LAMBDA_DEVIATION_KEY, FuelTrimSettings().maximumLambdaDeviation)
+            maximumLambdaDeviation = prefs.getDouble(LAMBDA_DEVIATION_KEY, FuelTrimSettings().maximumLambdaDeviation),
+            includeWotWideband = prefs.getBoolean("include_wot_wideband", false)
         )
     }
 
@@ -35,6 +36,7 @@ object FuelTrimPreferences {
         prefs.putDouble("maximum_rpm_change_per_second", settings.maximumRpmChangePerSecond)
         prefs.putBoolean("require_closed_loop", settings.requireClosedLoopWhenAvailable)
         prefs.putDouble(LAMBDA_DEVIATION_KEY, settings.maximumLambdaDeviation)
+        prefs.putBoolean("include_wot_wideband", settings.includeWotWideband)
         prefs.putInt(SCHEMA_VERSION_KEY, SCHEMA_VERSION)
     }
 

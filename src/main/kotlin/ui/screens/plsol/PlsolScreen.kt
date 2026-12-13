@@ -14,6 +14,9 @@ import data.parser.me7log.Me7LogParser
 import data.parser.med17log.Med17LogParser
 import data.preferences.plsol.PlsolPreferences
 import data.preferences.platform.EcuPlatformPreference
+import data.profile.ProfileManager
+import data.project.CurrentProject
+import domain.model.me7.Hack5120Mode
 import domain.model.optimizer.KfurlSolver
 import domain.model.plsol.Airflow
 import domain.model.plsol.Horsepower
@@ -23,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.components.ChartSeries
 import ui.components.ColumnParameterField
+import ui.components.parseDecimalOrNull
 import ui.components.LineChart
 import ui.components.LocalFileChooser
 import ui.screens.logs.LogTool
@@ -50,7 +54,7 @@ private fun unloggedPbrintsSource(pbrints: Double) =
  * by its value; on stock 404E that is about 340 hPa at WOT.
  */
 private fun pbrintsNote(source: PbrintsSource, pbrints: String): String {
-    val used = pbrints.toDoubleOrNull() ?: PlsolPreferences.DEFAULT_PBRINTS_HPA
+    val used = pbrints.parseDecimalOrNull() ?: PlsolPreferences.DEFAULT_PBRINTS_HPA
     return when (source) {
         PbrintsSource.TYPED -> "pbrints_w entered by hand: using $used hPa"
         PbrintsSource.SAVED -> "pbrints_w is not in this log: using the saved $used hPa"
@@ -61,20 +65,23 @@ private fun pbrintsNote(source: PbrintsSource, pbrints: String): String {
 
 @Composable
 fun PlsolScreen(initialTab: Int = 0) {
-    var barometricPressure by remember { mutableStateOf(PlsolPreferences.barometricPressure.toString()) }
-    var intakeAirTemp by remember { mutableStateOf(PlsolPreferences.intakeAirTemperature.toString()) }
-    var kfurl by remember { mutableStateOf(PlsolPreferences.kfurl.toString()) }
+    val profileVersion by ProfileManager.profileVersion.collectAsState()
+    var barometricPressure by remember(profileVersion) { mutableStateOf(PlsolPreferences.barometricPressure.toString()) }
+    var intakeAirTemp by remember(profileVersion) { mutableStateOf(PlsolPreferences.intakeAirTemperature.toString()) }
+    var kfurl by remember(profileVersion) { mutableStateOf(PlsolPreferences.kfurl.toString()) }
     // MED17 only: pbrints_w (hPa), the residual-gas partial pressure psrs_w adds; 0 until a log or the user sets it.
-    var pbrints by remember { mutableStateOf(PlsolPreferences.pbrints.toString()) }
+    var pbrints by remember(profileVersion) { mutableStateOf(PlsolPreferences.pbrints.toString()) }
     // Where the pbrints_w in use came from: only a logged or a typed value is real; otherwise the curve is missing it.
     // The value is persisted, so a returning screen starts from it: a saved non-default value is not a missing one.
-    var pbrintsSource by remember { mutableStateOf(unloggedPbrintsSource(PlsolPreferences.pbrints)) }
-    var displacement by remember { mutableStateOf(PlsolPreferences.displacement.toString()) }
-    var maxRpm by remember { mutableStateOf(PlsolPreferences.rpm.toString()) }
+    var pbrintsSource by remember(profileVersion) { mutableStateOf(unloggedPbrintsSource(PlsolPreferences.pbrints)) }
+    var displacement by remember(profileVersion) { mutableStateOf(PlsolPreferences.displacement.toString()) }
+    var maxRpm by remember(profileVersion) { mutableStateOf(PlsolPreferences.rpm.toString()) }
 
     var selectedTab by remember { mutableStateOf(initialTab) }
     val tabTitles = listOf("Load", "Airflow", "Power")
-    val isMed17 = EcuPlatformPreference.platform == EcuPlatform.MED17
+    val isMed17 = remember(profileVersion) { EcuPlatformPreference.platform == EcuPlatform.MED17 }
+    val openCar by CurrentProject.car.collectAsState()
+    val hack5120 = !isMed17 && openCar?.hack5120 == true
     var showMbar by remember { mutableStateOf(false) }
 
     // Log overlay state
@@ -91,17 +98,18 @@ fun PlsolScreen(initialTab: Int = 0) {
     val scope = rememberCoroutineScope()
 
     // Calculate all chart data
-    val chartData by remember(barometricPressure, intakeAirTemp, kfurl, pbrints, displacement, maxRpm) {
+    val chartData by remember(barometricPressure, intakeAirTemp, kfurl, pbrints, displacement, maxRpm, isMed17) {
         derivedStateOf {
-            val pu = barometricPressure.toDoubleOrNull() ?: 1013.0
-            val tans = intakeAirTemp.toDoubleOrNull() ?: 20.0
-            val kfurlVal = kfurl.toDoubleOrNull() ?: 0.1037
-            val dispVal = displacement.toDoubleOrNull() ?: 2.7
-            val rpmVal = maxRpm.toIntOrNull() ?: 6000
+            val pu = barometricPressure.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: PlsolPreferences.barometricPressure
+            val tans = intakeAirTemp.parseDecimalOrNull()?.takeIf { it > -273.0 } ?: PlsolPreferences.intakeAirTemperature
+            val kfurlVal = kfurl.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: PlsolPreferences.kfurl
+            val pbrintsVal = pbrints.parseDecimalOrNull() ?: PlsolPreferences.pbrints
+            val dispVal = displacement.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: PlsolPreferences.displacement
+            val rpmVal = maxRpm.toIntOrNull()?.takeIf { it > 0 } ?: PlsolPreferences.rpm
 
             // MED17: psrs_w = rlsol / fupsrls_w + pbrints_w (MED17 FR BGRLSOL Bild PSRS), the fields hold the logged
             // values themselves. ME7: the KFURL slope, scaled by ftbr, with pirg, fpbrkds and vpsspls.
-            val plsol = if (isMed17) Plsol.med17(kfurlVal, pbrints.toDoubleOrNull() ?: PlsolPreferences.DEFAULT_PBRINTS_HPA)
+            val plsol = if (isMed17) Plsol.med17(kfurlVal, pbrintsVal)
             else Plsol(pu, tans, kfurlVal)
 
             // Pressure/Load chart: both PSI and mbar absolute
@@ -122,13 +130,18 @@ fun PlsolScreen(initialTab: Int = 0) {
         }
     }
 
+    // Generation token so stale Dispatchers.IO parses never overwrite a newer revision or 0-log clear.
+    val loadRun = remember { longArrayOf(0L) }
+
     // Reads exactly [files] (a directory's logs, or the revision's chosen logs) and overlays their WOT points.
     fun loadLogFiles(files: List<java.io.File>, label: String) {
+        val runId = ++loadRun[0]
         logDirName = label
         logProblem = null
         showProgress = true
         progressValue = 0
         scope.launch {
+            try {
             withContext(Dispatchers.IO) {
                 val loadValues: List<Double>
                 val pressureValues: List<Double>
@@ -137,32 +150,61 @@ fun PlsolScreen(initialTab: Int = 0) {
                 var fupsrlsValues: List<Double> = emptyList()
                 var pbrintsValues: List<Double> = emptyList()
                 var intakeTempValues: List<Double> = emptyList()
+                var problem: String? = null
+                var diagnostics: Med17LogParser.ParseDiagnostics? = null
 
                 if (isMed17) {
-                    val parser = Med17LogParser()
-                    val values = parser.parseLogFiles(
-                        Med17LogParser.LogType.PLSOL, files
-                    ) { value, max ->
-                        progressValue = value
-                        progressMax = max
-                        showProgress = value < max - 1
+                    val validFiles = mutableListOf<java.io.File>()
+                    val skipped = mutableListOf<Pair<String, String>>()
+                    for (file in files) {
+                        try {
+                            Med17LogParser().parseLogFile(Med17LogParser.LogType.PLSOL, file)
+                            validFiles.add(file)
+                        } catch (e: Exception) {
+                            skipped.add(file.name to (e.message ?: e::class.simpleName ?: "unreadable"))
+                        }
                     }
-                    parseDiagnostics = parser.lastDiagnostics
-                    loadValues = values[Med17LogFileContract.Header.ENGINE_LOAD_HEADER] ?: emptyList()
-                    pressureValues = values[Med17LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] ?: emptyList()
-                    baroValues = values[Med17LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER] ?: emptyList()
-                    throttleValues = values[Med17LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] ?: emptyList()
-                    fupsrlsValues = values[Med17LogFileContract.Header.FUPSRLS_HEADER] ?: emptyList()
-                    pbrintsValues = values[Med17LogFileContract.Header.PBRINTS_HEADER] ?: emptyList()
-                    intakeTempValues = values[Med17LogFileContract.Header.INTAKE_TEMPERATURE_HEADER] ?: emptyList()
+                    if (validFiles.isEmpty()) {
+                        problem = "No usable log data in $label: " +
+                            skipped.joinToString("; ") { "${it.first}: ${it.second}" }
+                        loadValues = emptyList()
+                        pressureValues = emptyList()
+                        baroValues = emptyList()
+                        throttleValues = emptyList()
+                    } else {
+                        val parser = Med17LogParser()
+                        val values = parser.parseLogFiles(
+                            Med17LogParser.LogType.PLSOL, validFiles
+                        ) { value, max ->
+                            scope.launch(Dispatchers.Main) {
+                                if (runId != loadRun[0]) return@launch
+                                progressValue = value
+                                progressMax = max
+                            }
+                        }
+                        diagnostics = parser.lastDiagnostics
+                        if (skipped.isNotEmpty()) {
+                            problem = "Skipped ${skipped.size} incomplete log(s): " +
+                                skipped.joinToString("; ") { "${it.first} (${it.second})" }
+                        }
+                        loadValues = values[Med17LogFileContract.Header.ENGINE_LOAD_HEADER] ?: emptyList()
+                        pressureValues = values[Med17LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] ?: emptyList()
+                        baroValues = values[Med17LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER] ?: emptyList()
+                        throttleValues = values[Med17LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] ?: emptyList()
+                        fupsrlsValues = values[Med17LogFileContract.Header.FUPSRLS_HEADER] ?: emptyList()
+                        pbrintsValues = values[Med17LogFileContract.Header.PBRINTS_HEADER] ?: emptyList()
+                        intakeTempValues = values[Med17LogFileContract.Header.INTAKE_TEMPERATURE_HEADER] ?: emptyList()
+                    }
                 } else {
                     val parser = Me7LogParser()
                     val values = parser.parseLogFiles(
                         Me7LogParser.LogType.PLSOL, files
                     ) { value, max ->
-                        progressValue = value
-                        progressMax = max
-                        showProgress = value < max - 1
+                        scope.launch(Dispatchers.Main) {
+                            if (runId != loadRun[0]) return@launch
+                            progressValue = value
+                            progressMax = max
+                        }
                     }
                     loadValues = values[Me7LogFileContract.Header.ENGINE_LOAD_HEADER] ?: emptyList()
                     pressureValues = values[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] ?: emptyList()
@@ -170,8 +212,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                     throttleValues = values[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] ?: emptyList()
                     // #180: a log the parser skipped for a missing column is a refusal to say, not a log of no WOT rows.
                     if (values[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
-                        val reason = Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
-                        withContext(Dispatchers.Main) { logProblem = reason }
+                        problem = Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
                     }
                 }
 
@@ -184,31 +225,39 @@ fun PlsolScreen(initialTab: Int = 0) {
                 val wotFupsrls = mutableListOf<Double>()
                 val wotPbrints = mutableListOf<Double>()
                 val wotIntakeTemps = mutableListOf<Double>()
+                // In ME7 5120-hack mode, raw logged pressures (pvdks_w, pus_w) may be halved; scale to physical hPa.
+                val baroHint5120 = !isMed17 && Hack5120Mode.detectHintFromBaro(baroValues) != null
+                val pressureScale = if (!isMed17 && (hack5120 || baroHint5120) && (baroValues.isEmpty() || baroHint5120)) 2.0 else 1.0
                 for (i in loadValues.indices) {
-                    if (i < throttleValues.size && throttleValues[i] > 90.0) {
-                        if (i < pressureValues.size) {
-                            val pressurePsi = pressureValues[i] * 0.0145038
-                            wotPoints.add(Pair(loadValues[i], pressurePsi))
-                            wotPointsMbar.add(Pair(loadValues[i], pressureValues[i]))
-                            wotLoads.add(loadValues[i])
-                            wotPressures.add(pressureValues[i])
+                    if (i < throttleValues.size && throttleValues[i].isFinite() && throttleValues[i] > 90.0) {
+                        val load = loadValues[i]
+                        if (load.isFinite() && i < pressureValues.size && pressureValues[i].isFinite()) {
+                            val physPressure = pressureValues[i] * pressureScale
+                            val pressurePsi = physPressure * 0.0145038
+                            wotPoints.add(Pair(load, pressurePsi))
+                            wotPointsMbar.add(Pair(load, physPressure))
+                            wotLoads.add(load)
+                            wotPressures.add(physPressure)
                         }
-                        if (i < baroValues.size) {
-                            wotBaros.add(baroValues[i])
+                        if (i < baroValues.size && baroValues[i].isFinite()) {
+                            wotBaros.add(baroValues[i] * pressureScale)
                         }
-                        if (i < fupsrlsValues.size) {
+                        if (i < fupsrlsValues.size && fupsrlsValues[i].isFinite()) {
                             wotFupsrls.add(fupsrlsValues[i])
                         }
-                        if (i < pbrintsValues.size && !pbrintsValues[i].isNaN()) {
+                        if (i < pbrintsValues.size && pbrintsValues[i].isFinite()) {
                             wotPbrints.add(pbrintsValues[i])
                         }
-                        if (i < intakeTempValues.size) {
+                        if (i < intakeTempValues.size && intakeTempValues[i].isFinite()) {
                             wotIntakeTemps.add(intakeTempValues[i])
                         }
                     }
                 }
 
                 withContext(Dispatchers.Main) {
+                    if (runId != loadRun[0]) return@withContext
+                    parseDiagnostics = diagnostics
+                    logProblem = problem
                     loggedPoints = wotPoints
                     loggedPointsMbar = wotPointsMbar
                     showProgress = false
@@ -218,15 +267,19 @@ fun PlsolScreen(initialTab: Int = 0) {
                     // written with a decimal point, which is what the fields read.
                     if (wotBaros.isNotEmpty()) {
                         val meanBaro = wotBaros.average()
-                        barometricPressure = "%.1f".format(Locale.ROOT, meanBaro)
-                        PlsolPreferences.barometricPressure = barometricPressure.toDouble()
+                        if (meanBaro.isFinite()) {
+                            barometricPressure = "%.1f".format(Locale.ROOT, meanBaro)
+                            PlsolPreferences.barometricPressure = barometricPressure.toDouble()
+                        }
                     }
 
                     // Auto-fill intake temp from log data
                     if (wotIntakeTemps.isNotEmpty()) {
                         val meanTemp = wotIntakeTemps.average()
-                        intakeAirTemp = "%.1f".format(Locale.ROOT, meanTemp)
-                        PlsolPreferences.intakeAirTemperature = intakeAirTemp.toDouble()
+                        if (meanTemp.isFinite()) {
+                            intakeAirTemp = "%.1f".format(Locale.ROOT, meanTemp)
+                            PlsolPreferences.intakeAirTemperature = intakeAirTemp.toDouble()
+                        }
                     }
 
                     // Auto-fill kfurl from log data
@@ -237,7 +290,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                     } else {
                         null
                     }
-                    if (logKfurl != null) {
+                    if (logKfurl != null && logKfurl.isFinite() && logKfurl > 0.0) {
                         kfurl = "%.4f".format(Locale.ROOT, logKfurl)
                         PlsolPreferences.kfurl = kfurl.toDouble()
                     }
@@ -246,24 +299,52 @@ fun PlsolScreen(initialTab: Int = 0) {
                     // (0 by default) and the note under the field says so.
                     if (isMed17) {
                         if (wotPbrints.isNotEmpty()) {
-                            pbrints = "%.1f".format(Locale.ROOT, wotPbrints.average())
-                            PlsolPreferences.pbrints = pbrints.toDouble()
-                            pbrintsSource = PbrintsSource.LOGGED
+                            val meanPbrints = wotPbrints.average()
+                            if (meanPbrints.isFinite()) {
+                                pbrints = "%.1f".format(Locale.ROOT, meanPbrints)
+                                PlsolPreferences.pbrints = pbrints.toDouble()
+                                pbrintsSource = PbrintsSource.LOGGED
+                            }
                         } else if (pbrintsSource != PbrintsSource.TYPED) {
-                            pbrintsSource = unloggedPbrintsSource(pbrints.toDoubleOrNull() ?: PlsolPreferences.DEFAULT_PBRINTS_HPA)
+                            pbrintsSource = unloggedPbrintsSource(
+                                pbrints.parseDecimalOrNull() ?: PlsolPreferences.DEFAULT_PBRINTS_HPA
+                            )
                         }
                     }
+                }
+            }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (runId == loadRun[0]) {
+                        logProblem = e.message ?: e::class.simpleName ?: "Failed to read logs"
+                        showProgress = false
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    if (runId == loadRun[0]) showProgress = false
                 }
             }
         }
     }
 
-    // The open car's logs: its revision's logs are read as soon as the tab opens.
+    // The open car's logs: its revision's logs are read as soon as the tab opens (or 5120 mode changes).
     val toolLogs = rememberToolLogs(LogTool.PLSOL)
     val logSignature = toolLogs?.signature
-    LaunchedEffect(logSignature) {
+    LaunchedEffect(logSignature, hack5120) {
         val logs = toolLogs ?: return@LaunchedEffect
-        if (logs.logs.isEmpty()) return@LaunchedEffect
+        if (logs.logs.isEmpty()) {
+            loadRun[0]++
+            loggedPoints = emptyList()
+            loggedPointsMbar = emptyList()
+            logProblem = null
+            parseDiagnostics = null
+            logDirName = "No Directory Selected"
+            showProgress = false
+            return@LaunchedEffect
+        }
         loadLogFiles(logs.files, logs.label)
     }
 
@@ -279,6 +360,20 @@ fun PlsolScreen(initialTab: Int = 0) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 toolLogs?.let { ToolLogsBar(it) }
+                if (hack5120) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.extraSmall,
+                        modifier = Modifier.testTag("plsol-5120-badge")
+                    ) {
+                        Text(
+                            text = "5120 Mode (2× pressure scaling)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (showProgress) {
                     LinearProgressIndicator(
                         progress = { if (progressMax > 0) progressValue.toFloat() / progressMax.toFloat() else 0f },
@@ -330,37 +425,43 @@ fun PlsolScreen(initialTab: Int = 0) {
 
         // Charts area with tabs
         Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                PrimaryScrollableTabRow(
-                    selectedTabIndex = selectedTab,
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    tabTitles.forEachIndexed { index, title ->
-                        Tab(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            text = { Text(title) }
+                    PrimaryScrollableTabRow(
+                        selectedTabIndex = selectedTab,
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        tabTitles.forEachIndexed { index, title ->
+                            Tab(
+                                selected = selectedTab == index,
+                                onClick = { selectedTab = index },
+                                text = { Text(title) }
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    ) {
+                        Text(
+                            text = if (showMbar) "mbar" else "PSI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Switch(
+                            checked = showMbar,
+                            onCheckedChange = { showMbar = it }
                         )
                     }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(end = 12.dp)
-                ) {
-                    Text(
-                        text = if (showMbar) "mbar" else "PSI",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Switch(
-                        checked = showMbar,
-                        onCheckedChange = { showMbar = it }
-                    )
                 }
             }
 
@@ -450,49 +551,61 @@ fun PlsolScreen(initialTab: Int = 0) {
             tonalElevation = 1.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
+            Column(
                 modifier = Modifier.padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                ColumnParameterField(
-                    label = "Barometric Pressure",
-                    value = barometricPressure,
-                    unit = "mbar",
-                    tooltip = "Ambient atmospheric pressure. Standard sea level = 1013 mbar. Used as the base reference for all boost/load calculations.",
-                    onValueChange = {
-                        barometricPressure = it
-                        it.toDoubleOrNull()?.let { v -> PlsolPreferences.barometricPressure = v }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                ColumnParameterField(
-                    label = "Intake Air Temperature",
-                    value = intakeAirTemp,
-                    unit = "C",
-                    tooltip = "Charge air temperature entering the manifold (°C). Affects air density and VE calculations. Typical ambient = 20°C.",
-                    onValueChange = {
-                        intakeAirTemp = it
-                        it.toDoubleOrNull()?.let { v -> PlsolPreferences.intakeAirTemperature = v }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                ColumnParameterField(
-                    label = if (isMed17) "fupsrl_w (≈KFURL)" else "KFURL",
-                    value = kfurl,
-                    unit = "%",
-                    tooltip = if (isMed17)
-                        "MED17 does not have a static KFURL map. The pressure→load conversion factor (fupsrl_w) is computed and adapted at runtime. Enter a representative value from your log data for approximate PLSOL predictions."
-                    else
-                        "Volumetric Efficiency slope constant from the KFURL map. Scales how much load (%) the ECU calculates per hPa of manifold pressure. Derived from engine displacement and measured VE.",
-                    onValueChange = {
-                        kfurl = it
-                        it.toDoubleOrNull()?.let { v -> PlsolPreferences.kfurl = v }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                if (isMed17) {
-                    Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ColumnParameterField(
+                        label = "Barometric Pressure",
+                        value = barometricPressure,
+                        unit = "mbar",
+                        tooltip = "Ambient atmospheric pressure. Standard sea level = 1013 mbar. Used as the base reference for all boost/load calculations.",
+                        onValueChange = {
+                            barometricPressure = it
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                PlsolPreferences.barometricPressure = v
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ColumnParameterField(
+                        label = "Intake Air Temperature",
+                        value = intakeAirTemp,
+                        unit = "C",
+                        tooltip = if (isMed17)
+                            "Logged charge air temperature (°C) for reference. On MED17, fupsrls_w already incorporates intake air temperature; the psrs_w curve uses fupsrls_w and pbrints_w directly."
+                        else
+                            "Charge air temperature entering the manifold (°C). Affects air density and VE calculations. Typical ambient = 20°C.",
+                        onValueChange = {
+                            intakeAirTemp = it
+                            it.parseDecimalOrNull()?.takeIf { v -> v > -273.0 }?.let { v ->
+                                PlsolPreferences.intakeAirTemperature = v
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ColumnParameterField(
+                        label = if (isMed17) "fupsrls_w (≈KFURL)" else "KFURL",
+                        value = kfurl,
+                        unit = "%/hPa",
+                        tooltip = if (isMed17)
+                            "MED17 pressure→load conversion slope fupsrls_w (%/hPa, temperature-compensated). Computed and adapted at runtime; auto-filled from WOT log mean."
+                        else
+                            "Volumetric Efficiency slope constant from the KFURL map (%/hPa). Scales how much load (%) the ECU calculates per hPa of manifold pressure.",
+                        onValueChange = {
+                            kfurl = it
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                PlsolPreferences.kfurl = v
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isMed17) {
                         ColumnParameterField(
                             label = "pbrints_w",
                             value = pbrints,
@@ -501,42 +614,48 @@ fun PlsolScreen(initialTab: Int = 0) {
                             onValueChange = {
                                 pbrints = it
                                 pbrintsSource = PbrintsSource.TYPED
-                                it.toDoubleOrNull()?.let { v -> PlsolPreferences.pbrints = v }
+                                it.parseDecimalOrNull()?.let { v ->
+                                    PlsolPreferences.pbrints = v
+                                }
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.weight(1f)
                         )
-                        if (pbrintsSource != PbrintsSource.LOGGED) {
-                            Text(
-                                text = pbrintsNote(pbrintsSource, pbrints),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("plsol-pbrints-note")
-                            )
-                        }
                     }
+                    ColumnParameterField(
+                        label = "Displacement",
+                        value = displacement,
+                        unit = "L",
+                        tooltip = "Engine total swept displacement in litres. Used to compute theoretical airflow and horsepower estimates.",
+                        onValueChange = {
+                            displacement = it
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                PlsolPreferences.displacement = v
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ColumnParameterField(
+                        label = "RPM",
+                        value = maxRpm,
+                        unit = "",
+                        tooltip = "Maximum RPM used as the upper limit for the airflow and horsepower chart simulations.",
+                        onValueChange = {
+                            maxRpm = it
+                            it.toIntOrNull()?.takeIf { v -> v > 0 }?.let { v ->
+                                PlsolPreferences.rpm = v
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                ColumnParameterField(
-                    label = "Displacement",
-                    value = displacement,
-                    unit = "L",
-                    tooltip = "Engine total swept displacement in litres. Used to compute theoretical airflow and horsepower estimates.",
-                    onValueChange = {
-                        displacement = it
-                        it.toDoubleOrNull()?.let { v -> PlsolPreferences.displacement = v }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                ColumnParameterField(
-                    label = "RPM",
-                    value = maxRpm,
-                    unit = "",
-                    tooltip = "Maximum RPM used as the upper limit for the airflow and horsepower chart simulations.",
-                    onValueChange = {
-                        maxRpm = it
-                        it.toIntOrNull()?.let { v -> PlsolPreferences.rpm = v }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+                if (isMed17 && pbrintsSource != PbrintsSource.LOGGED) {
+                    Text(
+                        text = pbrintsNote(pbrintsSource, pbrints),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("plsol-pbrints-note")
+                    )
+                }
             }
         }
     }

@@ -1,0 +1,299 @@
+package replay
+
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SkikoComposeUiTest
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
+import data.logs.ProjectAccess
+import data.model.EcuPlatform
+import data.parser.bin.BinParser
+import data.parser.xdf.XdfParser
+import data.preferences.kfmiop.KfmiopPreferences
+import data.project.CurrentProject
+import data.writer.BinWriter
+import domain.math.map.Map3d
+import domain.model.simulator.plant.ClosedLoopEngineSimulator
+import domain.model.simulator.plant.EcuCalibrationSnapshot
+import domain.model.simulator.plant.EngineLogSample
+import domain.model.simulator.plant.EnginePlantCalibrator
+import org.junit.jupiter.api.Tag
+import replay.TunerSession404e.textUnder
+import support.GlobalTestStateSnapshot
+import support.PrivateTestData
+import support.RequiresPrivateTestData
+import ui.components.ChartSeriesKey
+import java.io.File
+import java.io.FileInputStream
+import kotlin.math.abs
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertTrue
+
+/**
+ * End-to-end Compose UI replay and closed-loop write→re-simulate convergence tests
+ * for the log-calibrated Engine & ECU Simulator ([ui.screens.simulator.SimulatorScreen]).
+ */
+@OptIn(ExperimentalTestApi::class)
+@Tag("replay")
+class SimulatorScreenReplayTest : ProjectReplayTest() {
+
+    private companion object {
+        val WINDOW = Size(1800f, 2200f)
+        val ME7_XDF = File("example/me7/xdf/8D0907551M-20190711.xdf")
+        val ME7_BIN = File("example/me7/bin/8D0907551M-0002 (16Bit KFZW).bin")
+        val ME7_LOG = File("example/me7/logs/me7/log_typical_20200922_105012.csv")
+        const val MED17_XDF_REL = "example/med17/404E/404E_normal.xdf"
+        const val MED17_STOCK_REL = "example/med17/404E/MED17_1_62_STOCK.bin"
+        const val MED17_OTS2_REL = "example/med17/404E/ots/ots-stage-2.bin"
+        const val MED17_LOG_REL = "example/med17/logs/stock-moderate/2023-05-19_21.31.12_log.csv"
+    }
+
+    private lateinit var globalState: GlobalTestStateSnapshot
+
+    @BeforeTest
+    fun captureState() {
+        globalState = GlobalTestStateSnapshot.capture()
+    }
+
+    @AfterTest
+    fun restoreState() {
+        globalState.restore()
+    }
+
+    private fun prepareMe7CarFiles(prefix: String): File {
+        val dir = tempDir(prefix)
+        ME7_XDF.copyTo(File(dir, ME7_XDF.name))
+        return ME7_BIN.copyTo(File(dir, ME7_BIN.name))
+    }
+
+    private fun prepareMed17CarFiles(prefix: String): Pair<File, File> {
+        val dir = tempDir(prefix)
+        val xdf = PrivateTestData.file(MED17_XDF_REL)
+        val stock = PrivateTestData.file(MED17_STOCK_REL)
+        val ots2 = PrivateTestData.file(MED17_OTS2_REL)
+        xdf.copyTo(File(dir, xdf.name))
+        val stockCopy = stock.copyTo(File(dir, stock.name))
+        val ots2Copy = ots2.copyTo(File(dir, ots2.name))
+        return stockCopy to ots2Copy
+    }
+
+    private fun SkikoComposeUiTest.awaitTag(tag: String, timeoutMs: Long = WAIT_MS) {
+        waitUntil(timeoutMillis = timeoutMs) {
+            onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        waitForIdle()
+    }
+
+    private fun SkikoComposeUiTest.assertChartHasData(tag: String) {
+        awaitTag(tag)
+        val node = onNodeWithTag(tag).fetchSemanticsNode()
+        fun findSeries(n: androidx.compose.ui.semantics.SemanticsNode): List<ui.components.ChartSeries>? {
+            if (ChartSeriesKey in n.config) return n.config[ChartSeriesKey]
+            for (child in n.children) {
+                findSeries(child)?.let { return it }
+            }
+            return null
+        }
+        val series = findSeries(node)
+        assertTrue(series != null && series.any { it.points.size >= 5 }, "Chart '$tag' should contain >= 5 plotted points")
+    }
+
+    // ── 1. ME7 Draft Edit -> Simulate UI Replay ──────────────────────────
+
+    @Test
+    fun `ME7 draft KFMIOP and KFMIRL edit shows changed maps, calibrated plant, all 4 tabs, and What-If reactivity`() {
+        val store = firstStart()
+        val bin = prepareMe7CarFiles("sim-me7")
+        val chooser = FakeFileChooser()
+
+        app(chooser, window = WINDOW) {
+            addCustomer("SimME7")
+            val car = createCar(chooser, bin, "ME7 S4")
+            // Import real ME7 WOT log into R0 so plant calibrates from actual pulls
+            ProjectAccess.logs().import(car, 0, listOf(ME7_LOG))
+
+            // Open Calibration, create Draft R1, edit KFMIOP, write to Draft
+            click("rail-sub-Calibration")
+            waitUntil(timeoutMillis = WAIT_MS) { KfmiopPreferences.getSelectedMap() != null }
+            click("draft-create")
+
+            openTab("KFMIOP")
+            typeInto("kfmiop-target-map-pressure", "2900")
+            typeInto("kfmiop-target-boost-pressure", "2700")
+            click("kfmiop-write-button")
+            click("write-confirm-yes")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                onAllNodesWithTag("kfmiop-write-status").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Now navigate to Simulate in the left rail!
+            click("rail-sub-Simulate")
+            awaitTag("sim-title")
+            awaitTag("sim-kpi-boost", timeoutMs = 60_000)
+
+            // 1) Plant badge reflects calibrated real ME7 pull
+            val plantText = textUnder("sim-plant-status")
+            assertTrue(plantText.contains("Boost RMSE"), "Expected calibrated ME7 plant RMSE badge, got: $plantText")
+
+            // 2) Changed maps bar detects KFMIOP edit between R0 and Draft R1
+            val diffText = textUnder("sim-changed-maps")
+            assertTrue(diffText.contains("KFMIOP"), "Expected KFMIOP in changed maps diff, got: $diffText")
+
+            // 3) Tab 0 (Boost & Load) charts have plotted data
+            assertChartHasData("sim-chart-boost")
+            assertChartHasData("sim-chart-wgdc")
+            assertChartHasData("sim-chart-load")
+
+            // 4) Tab 1 (Fueling & Trims) + What-If injector swap reactivity
+            click("sim-tab-1")
+            assertChartHasData("sim-chart-stft")
+            assertChartHasData("sim-chart-lambda")
+
+            val fuelBefore = textUnder("sim-kpi-fuel")
+            runCatching { onNodeWithTag("sim-inj-ratio-input").performScrollTo() }
+            typeInto("sim-inj-ratio-input", "1.40")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                textUnder("sim-kpi-fuel") != fuelBefore
+            }
+            val fuelAfter = textUnder("sim-kpi-fuel")
+            assertTrue(
+                fuelAfter.contains("-"),
+                "Increasing physical injector flow ratio to 1.40 without KRKTE scaling must drive negative (rich) STFT, got: $fuelAfter"
+            )
+
+            // 5) Tab 2 (Virtual Dyno) + Gear selector switch
+            click("sim-tab-2")
+            assertChartHasData("sim-chart-dyno")
+            click("sim-gear-4")
+            assertChartHasData("sim-chart-dyno")
+
+            // 6) Tab 3 (Timing & Knock Risk)
+            click("sim-tab-3")
+            assertChartHasData("sim-chart-timing")
+            awaitTag("sim-knock-table")
+        }
+    }
+
+    // ── 2. MED17 RS3 Stock vs OTS Stage 2 UI Replay ──────────────────────
+
+    @Test
+    @RequiresPrivateTestData
+    fun `MED17 404E Stock vs OTS Stage 2 calibrates on real DS1 log and renders all simulator tabs`() {
+        val store = firstStart()
+        val (stockBin, ots2Bin) = prepareMed17CarFiles("sim-med17")
+        val ds1Log = PrivateTestData.file(MED17_LOG_REL)
+        val chooser = FakeFileChooser()
+
+        app(chooser, window = WINDOW) {
+            addCustomer("SimMED17")
+            val car = createCar(chooser, stockBin, "RS3 404E", chooseProfileOption = 0)
+
+            // Import real DS1 log into R0 and import OTS Stage 2 BIN as R1
+            ProjectAccess.logs().import(car, 0, listOf(ds1Log))
+            store.importRevision(car.id, ots2Bin, "OTS Stage 2", flashedOn = null, onTheCar = false)
+            CurrentProject.openRevision(1)
+
+            // Wait for BIN + XDF parse, then open Simulate
+            waitUntil(timeoutMillis = 60_000) { BinParser.mapList.value.isNotEmpty() }
+            click("rail-sub-Simulate")
+            awaitTag("sim-title")
+            awaitTag("sim-kpi-boost", timeoutMs = 60_000)
+
+            // Plant calibrated automatically from Base R0's real RS3 DS1 pulls even while R1 is active
+            val plantText = textUnder("sim-plant-status")
+            assertTrue(plantText.contains("Boost RMSE"), "Expected DS1 boost RMSE in plant status, got: $plantText")
+            val logBarText = textUnder("tool-logs-label")
+            assertTrue(logBarText.contains("Calibrated from R0"), "Expected transparent R0 calibration fallback note, got: $logBarText")
+
+            // Changed maps detected between Stock R0 and OTS Stage 2 R1
+            val diffText = textUnder("sim-changed-maps")
+            assertTrue(
+                diffText.contains("KFLDRL") || diffText.contains("KFMIRL") || diffText.contains("KFZW"),
+                "Expected Stock -> OTS Stage 2 map diffs, got: $diffText"
+            )
+
+            // Exercise all 4 tabs on MED17
+            assertChartHasData("sim-chart-boost")
+            click("sim-tab-1")
+            assertChartHasData("sim-chart-stft")
+            click("sim-tab-2")
+            assertChartHasData("sim-chart-dyno")
+            click("sim-tab-3")
+            assertChartHasData("sim-chart-timing")
+            awaitTag("sim-knock-table")
+        }
+    }
+
+    // ── 3. Closed-Loop Write -> Re-Simulate Convergence E2E (Real BIN) ───
+
+    @Test
+    fun `closed-loop real ME7 BIN write of KRKTE converges lean plant from +10 pct STFT to ~0 pct`() {
+        val dir = tempDir("sim-closed-loop-write")
+        val baseBin = ME7_BIN.copyTo(File(dir, "base.bin"))
+        val draftBin = ME7_BIN.copyTo(File(dir, "draft.bin"))
+
+        val (_, defs) = FileInputStream(ME7_XDF).use { XdfParser.parseToList(it) }
+        val baseSnap = EcuCalibrationSnapshot.fromBin(baseBin, defs, EcuPlatform.ME7, label = "R0")
+        val baseKrkte = baseSnap.krkte!!
+        assertTrue(baseKrkte > 0.01, "Expected valid KRKTE scalar in 551M BIN")
+
+        // Build a synthetic +10% lean plant anchored on the real 551M BIN
+        val leanSamples = (0..60).map { i ->
+            val rpm = 2400.0 + i * 65.0
+            EngineLogSample(
+                timeSec = i * 0.05,
+                rpm = rpm,
+                throttlePct = 100.0,
+                baroMbar = 1013.0,
+                iatC = 25.0,
+                requestedLoadPct = 180.0,
+                actualLoadPct = 175.0,
+                requestedMapMbar = 2200.0,
+                actualMapMbar = 2150.0,
+                wgdcPct = 70.0,
+                stftFactor = 1.10, // +10% lean!
+                ltftFactor = 1.0,
+                closedLoopActive = true,
+                targetLambda = 0.82,
+                actualLambda = 0.82,
+                gear = 3,
+                sourceFile = "lean_pull.csv"
+            )
+        }
+        val plant = EnginePlantCalibrator.calibrate(leanSamples, baseSnap)
+
+        // 1) Simulate R0 -> confirms +10% lean STFT
+        val before = ClosedLoopEngineSimulator.simulatePull(plant, baseSnap)
+        assertTrue(abs(before.metrics.meanStftPct - 10.0) < 1.0, "Expected ~+10% STFT before write, got ${before.metrics.meanStftPct}%")
+
+        // 2) Compute corrected KRKTE from simulated pull's exported ME7 log & write to draftBin via BinWriter!
+        val simLog = before.toMe7LogMap()
+        val avgTrim = simLog[data.contract.Me7LogFileContract.Header.STFT_COLUMN_HEADER]!!.average()
+        val correctedKrkte = baseKrkte * avgTrim
+
+        val baseMaps = FileInputStream(baseBin).use { BinParser.parseToList(it, defs) }
+        val mboxRef = EcuCalibrationSnapshot.defaultProfileFor(EcuPlatform.ME7)!!.mapDefinitions["KRKTE"]!!
+        val krkteDef = baseMaps.first { (d, _) ->
+            d.tableName == mboxRef.tableName &&
+                d.tableDescription == mboxRef.tableDescription &&
+                d.zAxis.unit == mboxRef.unit
+        }.first
+        BinWriter.write(draftBin, krkteDef, Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(correctedKrkte))))
+
+        // 3) Re-parse draftBin from disk and re-simulate on the exact same physical plant -> ~0% STFT!
+        val draftSnap = EcuCalibrationSnapshot.fromBin(draftBin, defs, EcuPlatform.ME7, label = "R1 Draft")
+        assertTrue(
+            draftSnap.krkte != null && abs(draftSnap.krkte - correctedKrkte) < 0.001,
+            "Written KRKTE should round-trip from disk (~$correctedKrkte), got ${draftSnap.krkte}"
+        )
+        val cmp = ClosedLoopEngineSimulator.compareBins(plant, baseSnap, draftSnap)
+        assertTrue(cmp.mapChanges.any { it.mapName == "KRKTE" }, "KRKTE change must be detected on disk")
+        assertTrue(
+            abs(cmp.candidateResult.metrics.meanStftPct) < 1.0,
+            "After writing corrected KRKTE to disk, simulated STFT must converge to ~0%, got ${cmp.candidateResult.metrics.meanStftPct}%"
+        )
+    }
+}

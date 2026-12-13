@@ -27,8 +27,11 @@ import androidx.compose.ui.unit.sp
 import domain.math.map.Map3d
 import kotlinx.coroutines.*
 import ui.screens.axisrescaler.MapClipboardParser
+import ui.theme.TqColors
 import ui.theme.TqTheme
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 
 private val CELL_WIDTH = 58.dp
 private val CELL_HEIGHT = 24.dp
@@ -36,18 +39,23 @@ private val CELL_HEIGHT = 24.dp
 // value row, so a table squeezed between two cards keeps more of its data rows.
 private val HEADER_HEIGHT = 18.dp
 private val HEADER_WIDTH = 54.dp
-private val formatter = DecimalFormat("#.##")
+private val formatter = DecimalFormat("#.##", DecimalFormatSymbols(Locale.ROOT))
 
-private fun hsbColor(value: Double): Color {
-    val h = (value * 0.4).toFloat()
-    val s = 0.9f
-    val b = 0.9f
-    val rgb = java.awt.Color.HSBtoRGB(h, s, b)
-    return Color(rgb or (0xFF shl 24))
+/**
+ * Refreshed TracQi heatmap fill shared by [MapTable] and [MapAxis] (matching `FuelTrimGrid`):
+ * subtle violet tint ramping from low to high values over the plate surface, readable in dark and light themes.
+ */
+internal fun tqHeatFill(value: Double, min: Double, max: Double, colors: TqColors): Color {
+    val norm = if (max > min && value.isFinite()) {
+        ((value - min) / (max - min)).coerceIn(0.0, 1.0)
+    } else 0.0
+    val maxAlpha = if (colors.isDark) 0.50 else 0.34
+    val alpha = (0.05 + norm * maxAlpha).toFloat()
+    return blendColors(colors.plate2, colors.violet.copy(alpha = alpha))
 }
 
 /** Blend an overlay color on top of a base color using the overlay's alpha. */
-private fun blendColors(base: Color, overlay: Color): Color {
+internal fun blendColors(base: Color, overlay: Color): Color {
     val a = overlay.alpha
     return Color(
         red = base.red * (1 - a) + overlay.red * a,
@@ -79,10 +87,7 @@ fun MapTable(
     val rowCount = zAxis.size
     val colCount = zAxis[0].size
 
-    var minValue by remember { mutableStateOf(Double.POSITIVE_INFINITY) }
-    var maxValue by remember { mutableStateOf(Double.NEGATIVE_INFINITY) }
-
-    LaunchedEffect(zAxis) {
+    val (minValue, maxValue) = remember(zAxis) {
         var mn = Double.POSITIVE_INFINITY
         var mx = Double.NEGATIVE_INFINITY
         for (row in zAxis) {
@@ -91,9 +96,10 @@ fun MapTable(
                 if (v > mx) mx = v
             }
         }
-        minValue = mn
-        maxValue = mx
+        mn to mx
     }
+    val colors = TqTheme.colors
+    val selectedRing = if (colors.isDark) Color.White else colors.text
 
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -108,7 +114,10 @@ fun MapTable(
     var validationError by remember { mutableStateOf<String?>(null) }
     val tableFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(rowCount, colCount) {
+    LaunchedEffect(map) {
+        debounceJob?.cancel()
+        debounceJob = null
+        validationError = null
         if (selectedRow !in 0 until rowCount || selectedCol !in 0 until colCount) {
             selectedRow = -1
             selectedCol = -1
@@ -133,7 +142,7 @@ fun MapTable(
         val committedRow = editingRow
         val committedCol = editingCol
         if (editingRow >= 0 && editingCol >= 0) {
-            val newVal = editText.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val newVal = editText.parseDecimalOrNull()
             if (newVal != null) {
                 val newZAxis = Array(rowCount) { r -> Array(colCount) { c -> zAxis[r][c] } }
                 newZAxis[editingRow][editingCol] = newVal
@@ -168,10 +177,10 @@ fun MapTable(
     }
 
     fun handlePaste() {
-        if (selectedRow < 0 || selectedCol < 0) return
+        if (!editable || selectedRow < 0 || selectedCol < 0) return
         val text = clipboardManager.getText()?.text ?: return
         // A first cell that is empty or not a number is the corner of a map with axes.
-        if (text.lineSequence().first().substringBefore('\t').trim().toDoubleOrNull() == null) {
+        if (text.lineSequence().first().substringBefore('\t').parseDecimalOrNull() == null) {
             val pasted = try {
                 MapClipboardParser.parseTsvOrThrow(text)
             } catch (e: IllegalArgumentException) {
@@ -204,7 +213,7 @@ fun MapTable(
                 val r = selectedRow + i
                 val c = selectedCol + j
                 if (r < rowCount && c < colCount) {
-                    val parsed = value.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+                    val parsed = value.parseDecimalOrNull()
                     if (parsed == null) {
                         validationError = "Clipboard contains a non-numeric map value"
                         return
@@ -213,6 +222,9 @@ fun MapTable(
                 }
             }
         }
+        editingRow = -1
+        editingCol = -1
+        editText = ""
         validationError = null
         notifyChanged(newZAxis, debounce = true)
     }
@@ -252,9 +264,7 @@ fun MapTable(
                     val headerValue = if (c < map.xAxis.size) formatter.format(map.xAxis[c]) else ""
                     Box(
                         modifier = Modifier.size(CELL_WIDTH, HEADER_HEIGHT)
-                            .testTag("$testTagPrefix-x-$c")
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .border(0.5.dp, TqTheme.colors.bg),
+                            .testTag("$testTagPrefix-x-$c"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -262,7 +272,7 @@ fun MapTable(
                             style = TqTheme.typography.monoNumbers,
                             fontSize = 11.sp,
                             textAlign = TextAlign.Center,
-                            color = TqTheme.colors.text3
+                            color = colors.text3
                         )
                     }
                 }
@@ -278,16 +288,15 @@ fun MapTable(
                     Box(
                         modifier = Modifier.size(HEADER_WIDTH, CELL_HEIGHT)
                             .testTag("$testTagPrefix-y-$r")
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .border(0.5.dp, TqTheme.colors.bg),
-                        contentAlignment = Alignment.Center
+                            .padding(end = 6.dp),
+                        contentAlignment = Alignment.CenterEnd
                     ) {
                         Text(
                             text = headerValue,
                             style = TqTheme.typography.monoNumbers,
                             fontSize = 11.sp,
-                            textAlign = TextAlign.Center,
-                            color = TqTheme.colors.text3
+                            textAlign = TextAlign.End,
+                            color = colors.text3
                         )
                     }
                 }
@@ -308,26 +317,18 @@ fun MapTable(
                                 val isEditing = editingRow == r && editingCol == c
                                 val isSelected = selectedRow == r && selectedCol == c
 
-                                val norm = if (maxValue - minValue != 0.0) {
-                                    1.0 - (value - minValue) / (maxValue - minValue)
-                                } else 0.5
-
-                                val baseColor = hsbColor(norm)
-                                val bgColor = when {
-                                    else -> {
-                                        val overlay = cellColorProvider?.invoke(r, c)
-                                        if (overlay != null) blendColors(baseColor, overlay) else baseColor
-                                    }
-                                }
+                                val baseColor = tqHeatFill(value, minValue, maxValue, colors)
+                                val overlay = cellColorProvider?.invoke(r, c)
+                                val bgColor = if (overlay != null) blendColors(baseColor, overlay) else baseColor
 
                                 Box(
                                     modifier = Modifier
                                         .size(CELL_WIDTH, CELL_HEIGHT)
                                         .testTag("$testTagPrefix-cell-$r-$c")
                                         .drawBehind { drawRect(bgColor) }
-                                        .border(0.5.dp, TqTheme.colors.bg)
+                                        .border(1.dp, colors.bg)
                                         .then(
-                                            if (isSelected) Modifier.border(2.dp, TqTheme.colors.violet) else Modifier
+                                            if (isSelected) Modifier.border(2.dp, selectedRing) else Modifier
                                         )
                                         .focusProperties { canFocus = false }
                                         .clickable(
@@ -358,9 +359,9 @@ fun MapTable(
                                             textStyle = TqTheme.typography.monoNumbers.copy(
                                                 fontSize = 11.sp,
                                                 textAlign = TextAlign.Center,
-                                                color = Color.White
+                                                color = colors.text
                                             ),
-                                            cursorBrush = SolidColor(Color.White),
+                                            cursorBrush = SolidColor(colors.text),
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .padding(2.dp)
@@ -377,7 +378,7 @@ fun MapTable(
                                             style = TqTheme.typography.monoNumbers,
                                             fontSize = 11.sp,
                                             textAlign = TextAlign.Center,
-                                            color = Color.White
+                                            color = colors.text
                                         )
                                     }
                                 }

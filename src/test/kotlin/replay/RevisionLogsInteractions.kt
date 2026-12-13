@@ -77,8 +77,17 @@ object RevisionLogsInteractions {
         val before = importResultTexts(prefix)
         val beforeNamedThese = files.isNotEmpty() && namesEach(before, files)
         chooser.queueOpenMultiple(files)
-        onNodeWithTag("$prefix-import").performClick()
+        val importNode = onNodeWithTag("$prefix-import")
+        runCatching { importNode.performScrollTo() }
+        importNode.performClick()
         waitForIdle()
+        // If an async BIN parse inserted a table above ToolLogsBar mid-gesture and shifted the link away
+        // between press and release, the tap is cancelled before opening the dialog — scroll and click again.
+        if (chooser.openTitles.size == titlesBefore) {
+            runCatching { importNode.performScrollTo() }
+            importNode.performClick()
+            waitForIdle()
+        }
         var results = emptyList<String>()
         try {
             waitUntil(timeoutMillis = 30_000) {

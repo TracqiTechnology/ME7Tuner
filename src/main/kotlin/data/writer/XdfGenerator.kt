@@ -112,13 +112,17 @@ class XdfGenerator(
             sb.appendLine("    <description>${escapeXml(description)}</description>")
         }
         sb.appendLine("    <author>${escapeXml(author)}</author>")
-        sb.appendLine("    <baseoffset>$baseOffset</baseoffset>")
+        val subtractVal = if (baseOffsetSubtract) "1" else "0"
+        sb.appendLine("""    <BASEOFFSET offset="$baseOffset" subtract="$subtractVal" />""")
 
         val signedVal = if (defaultSigned) "1" else "0"
         val lsbVal = if (defaultLsbFirst) "1" else "0"
         sb.appendLine("""    <DEFAULTS datasizeinbits="$defaultSizeBits" sigdigits="2" outputtype="1" signed="$signedVal" lsbfirst="$lsbVal" float="0" />""")
 
-        sb.appendLine("""    <REGION type="0xFFFFFFFF" startaddress="0x0" size="0x${(256 * 1024).toString(16).uppercase()}" regionflags="0x0" name="Binary File" desc="This region describes the bin file edited by this XDF" />""")
+        val maxAddr = (tables.flatMap { listOfNotNull(it.xAxis?.address, it.yAxis?.address, it.zAxis.address) } +
+            constants.map { it.address }).filter { it >= 0 }.maxOfOrNull { it.toLong() } ?: 0L
+        val regionSize = maxOf(256L * 1024L, ((maxAddr + 0x40000L) / 0x40000L) * 0x40000L)
+        sb.appendLine("""    <REGION type="0xFFFFFFFF" startaddress="0x0" size="0x${regionSize.toString(16).uppercase(java.util.Locale.ROOT)}" regionflags="0x0" name="Binary File" desc="This region describes the bin file edited by this XDF" />""")
 
         for ((index, name) in categories.toSortedMap()) {
             sb.appendLine("""    <CATEGORY index="0x${index.toString(16).uppercase()}" name="${escapeXml(name)}" />""")
@@ -141,7 +145,7 @@ class XdfGenerator(
         if (entry.xAxis != null) {
             generateAxis(sb, "x", entry.xAxis)
         } else {
-            generateVirtualAxis(sb, "x", 1)
+            generateVirtualAxis(sb, "x", maxOf(1, entry.zAxis.colCount))
         }
 
         // Y axis
@@ -161,9 +165,9 @@ class XdfGenerator(
         sb.appendLine("""    <XDFAXIS id="$id" uniqueid="0x0">""")
 
         if (axis.address >= 0) {
-            val typeFlags = buildTypeFlags(axis.signed, axis.lsbFirst)
-            val typeFlagStr = if (typeFlags != 0) """ mmedtypeflags="0x${typeFlags.toString(16).uppercase().padStart(2, '0')}"""" else ""
-            sb.appendLine("""      <EMBEDDEDDATA${typeFlagStr} mmedaddress="0x${axis.address.toString(16).uppercase()}" mmedelementsizebits="${axis.sizeBits}" mmedmajorstridebits="${axis.sizeBits}" />""")
+            val typeFlags = buildTypeFlags(axis.signed, axis.lsbFirst, axis.isColumnMajor, axis.isFloat)
+            val typeFlagStr = """ mmedtypeflags="0x${typeFlags.toString(16).uppercase(java.util.Locale.ROOT).padStart(2, '0')}""""
+            sb.appendLine("""      <EMBEDDEDDATA${typeFlagStr} mmedaddress="0x${Integer.toUnsignedString(axis.address, 16).uppercase(java.util.Locale.ROOT)}" mmedelementsizebits="${axis.sizeBits}" mmedmajorstridebits="${axis.sizeBits}" />""")
             sb.appendLine("""      <embedinfo type="1" />""")
         } else {
             sb.appendLine("""      <EMBEDDEDDATA mmedelementsizebits="${axis.sizeBits}" mmedmajorstridebits="-32" />""")
@@ -178,7 +182,7 @@ class XdfGenerator(
             sb.appendLine("      <unittype>0</unittype>")
             sb.appendLine("""      <DALINK index="0" />""")
             axis.labels.forEachIndexed { index, label ->
-                sb.appendLine("""      <LABEL index="$index" value="$label" />""")
+                sb.appendLine("""      <LABEL index="$index" value="${escapeXml(label)}" />""")
             }
         }
 
@@ -210,9 +214,9 @@ class XdfGenerator(
     private fun generateZAxis(sb: StringBuilder, z: AxisSpec) {
         sb.appendLine("""    <XDFAXIS id="z">""")
 
-        val typeFlags = buildTypeFlags(z.signed, z.lsbFirst)
-        val typeFlagStr = if (typeFlags != 0) """ mmedtypeflags="0x${typeFlags.toString(16).uppercase().padStart(2, '0')}"""" else ""
-        sb.appendLine("""      <EMBEDDEDDATA${typeFlagStr} mmedaddress="0x${z.address.toString(16).uppercase()}" mmedelementsizebits="${z.sizeBits}" mmedrowcount="${z.rowCount}" mmedcolcount="${z.colCount}" />""")
+        val typeFlags = buildTypeFlags(z.signed, z.lsbFirst, z.isColumnMajor, z.isFloat)
+        val typeFlagStr = """ mmedtypeflags="0x${typeFlags.toString(16).uppercase(java.util.Locale.ROOT).padStart(2, '0')}""""
+        sb.appendLine("""      <EMBEDDEDDATA${typeFlagStr} mmedaddress="0x${Integer.toUnsignedString(z.address, 16).uppercase(java.util.Locale.ROOT)}" mmedelementsizebits="${z.sizeBits}" mmedrowcount="${z.rowCount}" mmedcolcount="${z.colCount}" />""")
 
         sb.appendLine("      <units>${escapeXml(z.unit)}</units>")
         sb.appendLine("      <decimalpl>${z.decimalPl}</decimalpl>")
@@ -236,8 +240,8 @@ class XdfGenerator(
         sb.appendLine("""    <CATEGORYMEM index="0" category="${entry.categoryIndex}" />""")
 
         val typeFlags = buildTypeFlags(entry.signed, entry.lsbFirst)
-        val typeFlagStr = if (typeFlags != 0) """ mmedtypeflags="0x${typeFlags.toString(16).uppercase().padStart(2, '0')}"""" else ""
-        sb.appendLine("""    <EMBEDDEDDATA${typeFlagStr} mmedaddress="0x${entry.address.toString(16).uppercase()}" mmedelementsizebits="${entry.sizeBits}" />""")
+        val typeFlagStr = """ mmedtypeflags="0x${typeFlags.toString(16).uppercase(java.util.Locale.ROOT).padStart(2, '0')}""""
+        sb.appendLine("""    <EMBEDDEDDATA${typeFlagStr} mmedaddress="0x${Integer.toUnsignedString(entry.address, 16).uppercase(java.util.Locale.ROOT)}" mmedelementsizebits="${entry.sizeBits}" />""")
 
         sb.appendLine("    <units>${escapeXml(entry.unit)}</units>")
         sb.appendLine("    <decimalpl>${entry.decimalPl}</decimalpl>")
@@ -250,10 +254,17 @@ class XdfGenerator(
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
-    private fun buildTypeFlags(signed: Boolean, lsbFirst: Boolean): Int {
+    private fun buildTypeFlags(
+        signed: Boolean,
+        lsbFirst: Boolean,
+        isColumnMajor: Boolean = false,
+        isFloat: Boolean = false
+    ): Int {
         var flags = 0
         if (signed) flags = flags or 0x01
         if (lsbFirst) flags = flags or 0x02
+        if (isColumnMajor) flags = flags or 0x04
+        if (isFloat) flags = flags or 0x10000
         return flags
     }
 
@@ -318,5 +329,7 @@ data class AxisSpec(
     val rowCount: Int = 1,
     val colCount: Int = 1,
     val min: Double = Double.NaN,
-    val max: Double = Double.NaN
+    val max: Double = Double.NaN,
+    val isColumnMajor: Boolean = false,
+    val isFloat: Boolean = false
 )

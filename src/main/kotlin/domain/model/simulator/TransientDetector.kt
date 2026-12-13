@@ -99,7 +99,7 @@ object TransientDetector {
                         sampleCount = i - overbStart,
                         peakMagnitude = overbPeak,
                         avgRpm = entries.map { it.rpm }.average(),
-                        description = "Overboost: +${String.format("%.1f", overbPeak)}% load for ${i - overbStart} samples"
+                        description = "Overboost: +${String.format(java.util.Locale.ROOT, "%.1f", overbPeak)}% load for ${i - overbStart} samples"
                     ))
                     for (j in overbStart until i) transientIndices.add(j)
                 }
@@ -117,7 +117,7 @@ object TransientDetector {
                 sampleCount = wotEntries.size - overbStart,
                 peakMagnitude = overbPeak,
                 avgRpm = entries.map { it.rpm }.average(),
-                description = "Overboost: +${String.format("%.1f", overbPeak)}% load for ${wotEntries.size - overbStart} samples"
+                description = "Overboost: +${String.format(java.util.Locale.ROOT, "%.1f", overbPeak)}% load for ${wotEntries.size - overbStart} samples"
             ))
             for (j in overbStart until wotEntries.size) transientIndices.add(j)
         }
@@ -147,7 +147,7 @@ object TransientDetector {
                         sampleCount = i - knockStart,
                         peakMagnitude = knockPeak,
                         avgRpm = entries.map { it.rpm }.average(),
-                        description = "Knock reduction: −${String.format("%.1f", knockPeak)}% load for ${i - knockStart} samples"
+                        description = "Knock reduction: −${String.format(java.util.Locale.ROOT, "%.1f", knockPeak)}% load for ${i - knockStart} samples"
                     ))
                     for (j in knockStart until i) transientIndices.add(j)
                 }
@@ -165,7 +165,7 @@ object TransientDetector {
                 sampleCount = wotEntries.size - knockStart,
                 peakMagnitude = knockPeak,
                 avgRpm = entries.map { it.rpm }.average(),
-                description = "Knock reduction: −${String.format("%.1f", knockPeak)}% load for ${wotEntries.size - knockStart} samples"
+                description = "Knock reduction: −${String.format(java.util.Locale.ROOT, "%.1f", knockPeak)}% load for ${wotEntries.size - knockStart} samples"
             ))
             for (j in knockStart until wotEntries.size) transientIndices.add(j)
         }
@@ -178,17 +178,17 @@ object TransientDetector {
 
         if (overboostEvents > 0) {
             val peakOverboost = events.filter { it.type == EventType.OVERBOOST }.maxOf { it.peakMagnitude }
-            warnings.add("🔶 $overboostEvents overboost event(s) detected ($overboostSamples samples, peak +${String.format("%.1f", peakOverboost)}% load). " +
+            warnings.add("🔶 $overboostEvents overboost event(s) detected ($overboostSamples samples, peak +${String.format(java.util.Locale.ROOT, "%.1f", peakOverboost)}% load). " +
                 "These samples are excluded from steady-state corrections.")
         }
 
         if (knockEvents > 0) {
             val peakKnock = events.filter { it.type == EventType.KNOCK_REDUCTION }.maxOf { it.peakMagnitude }
             val knockPct = (knockSamples.toDouble() / wotEntries.size * 100)
-            warnings.add("ERROR: $knockEvents knock load reduction event(s) detected ($knockSamples samples, peak -${String.format("%.1f", peakKnock)}% load).")
+            warnings.add("ERROR: $knockEvents knock load reduction event(s) detected ($knockSamples samples, peak -${String.format(java.util.Locale.ROOT, "%.1f", peakKnock)}% load).")
             if (knockPct > 20) {
-                recommendations.add("Reduce LDRXN by ${String.format("%.0f", peakKnock)}% or improve ignition timing — " +
-                    "knock reduction is active in ${String.format("%.0f", knockPct)}% of WOT samples.")
+                recommendations.add("Reduce LDRXN by ${String.format(java.util.Locale.ROOT, "%.0f", peakKnock)}% or improve ignition timing — " +
+                    "knock reduction is active in ${String.format(java.util.Locale.ROOT, "%.0f", knockPct)}% of WOT samples.")
             }
         }
 

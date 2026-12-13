@@ -72,27 +72,29 @@ object WinOlsCsvParser {
 
     /** Parse [file] synchronously and return the extracted definitions. */
     fun parseFile(file: File): List<WinOlsCsvMapDefinition> {
-        val lines = file.readLines(Charsets.ISO_8859_1)
-        if (lines.isEmpty()) return emptyList()
+        val text = file.readText(Charsets.ISO_8859_1).removePrefix("\uFEFF")
+        if (text.isBlank()) return emptyList()
 
-        // Detect (and skip) the header row — it starts with "ID","Address"
-        val dataLines = if (lines.first().startsWith("\"ID\"") || lines.first().startsWith("ID,")) {
-            lines.drop(1)
-        } else {
-            lines
-        }
+        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() } ?: return emptyList()
+        val delimiter = detectDelimiter(firstLine)
+        val records = parseCsvRecords(text, delimiter)
+        if (records.isEmpty()) return emptyList()
+
+        val firstCols = records.first()
+        val hasHeader = firstCols.firstOrNull()?.trim()?.equals("ID", ignoreCase = true) == true
+        val dataRecords = if (hasHeader) records.drop(1) else records
 
         // Collect cross-reference column headers if present
         // Header format: ..., "4Z7907551R.kp", "8D0907551F.kp", "8D0907551G.kp"
-        val crossRefHeaders: List<String> = if (lines.first().startsWith("\"ID\"")) {
-            parseCsvRow(lines.first())
+        val crossRefHeaders: List<String> = if (hasHeader) {
+            firstCols
                 .drop(18) // first 18 fixed columns (0..17)
                 .map { it.trim('"').trim() }
                 .filter { it.isNotBlank() }
         } else emptyList()
 
-        return dataLines
-            .mapNotNull { line -> runCatching { parseLine(line, crossRefHeaders) }.getOrNull() }
+        return dataRecords
+            .mapNotNull { cols -> runCatching { parseRecord(cols, crossRefHeaders) }.getOrNull() }
             .filter { it.isNamedMap }
             .distinctBy { it.rawId + it.address }
             .sortedBy { it.id }
@@ -108,8 +110,7 @@ object WinOlsCsvParser {
 
     // ── Internal parsing ──────────────────────────────────────────────────
 
-    private fun parseLine(line: String, crossRefHeaders: List<String>): WinOlsCsvMapDefinition? {
-        val cols = parseCsvRow(line)
+    private fun parseRecord(cols: List<String>, crossRefHeaders: List<String>): WinOlsCsvMapDefinition? {
         if (cols.size < 14) return null
 
         val rawId      = cols.getOrElse(0) { "-" }.trim('"').trim()
@@ -151,12 +152,12 @@ object WinOlsCsvParser {
         val xAddress = parseHex(xAddrStr)
         val yAddress = parseHex(yAddrStr)
 
-        // Scaling
-        val scale  = scaleStr.toDoubleOrNull() ?: 1.0
-        val xScale = xScaleStr.toDoubleOrNull() ?: 1.0
-        val yScale = yScaleStr.toDoubleOrNull() ?: 1.0
-        val valueMin = valMinStr.toDoubleOrNull() ?: 0.0
-        val valueMax = valMaxStr.toDoubleOrNull() ?: 0.0
+        // Scaling (normalize European comma decimals exported by de-DE/sv-SE WinOLS)
+        val scale  = parseLocaleDouble(scaleStr, 1.0)
+        val xScale = parseLocaleDouble(xScaleStr, 1.0)
+        val yScale = parseLocaleDouble(yScaleStr, 1.0)
+        val valueMin = parseLocaleDouble(valMinStr, 0.0)
+        val valueMax = parseLocaleDouble(valMaxStr, 0.0)
 
         // Cross-reference values for other KP variants
         val crossRefs: Map<String, String> = if (crossRefHeaders.isNotEmpty()) {
@@ -194,7 +195,61 @@ object WinOlsCsvParser {
     // themselves may contain commas or newlines (multi-line raw data), so we
     // need a proper state-machine tokeniser rather than a simple split.
 
-    fun parseCsvRow(line: String): List<String> {
+    private fun detectDelimiter(headerLine: String): Char {
+        var commas = 0
+        var semis = 0
+        var inQuote = false
+        for (c in headerLine) {
+            when {
+                c == '"' -> inQuote = !inQuote
+                !inQuote && c == ',' -> commas++
+                !inQuote && c == ';' -> semis++
+            }
+        }
+        return if (semis > commas) ';' else ','
+    }
+
+    private fun parseCsvRecords(text: String, delimiter: Char): List<List<String>> {
+        val records = mutableListOf<List<String>>()
+        val currentRow = mutableListOf<String>()
+        val sb = StringBuilder()
+        var inQuote = false
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val c = text[i]
+            when {
+                c == '"' && !inQuote -> inQuote = true
+                c == '"' && inQuote && i + 1 < n && text[i + 1] == '"' -> {
+                    sb.append('"')
+                    i++
+                }
+                c == '"' && inQuote -> inQuote = false
+                c == delimiter && !inQuote -> {
+                    currentRow.add(sb.toString())
+                    sb.clear()
+                }
+                (c == '\n' || c == '\r') && !inQuote -> {
+                    if (c == '\r' && i + 1 < n && text[i + 1] == '\n') i++
+                    currentRow.add(sb.toString())
+                    sb.clear()
+                    if (currentRow.any { it.isNotBlank() }) {
+                        records.add(currentRow.toList())
+                    }
+                    currentRow.clear()
+                }
+                else -> sb.append(c)
+            }
+            i++
+        }
+        if (sb.isNotEmpty() || currentRow.isNotEmpty()) {
+            currentRow.add(sb.toString())
+            if (currentRow.any { it.isNotBlank() }) records.add(currentRow.toList())
+        }
+        return records
+    }
+
+    fun parseCsvRow(line: String, delimiter: Char = ','): List<String> {
         val result = mutableListOf<String>()
         val sb = StringBuilder()
         var inQuote = false
@@ -209,7 +264,7 @@ object WinOlsCsvParser {
                     i++ // skip the second quote
                 }
                 c == '"' && inQuote -> inQuote = false
-                c == ',' && !inQuote -> {
+                c == delimiter && !inQuote -> {
                     result.add(sb.toString())
                     sb.clear()
                 }
@@ -223,16 +278,19 @@ object WinOlsCsvParser {
 
     // ── Helpers ───────────────────────────────────────────────────────────
 
+    private fun parseLocaleDouble(s: String, default: Double): Double =
+        s.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() } ?: default
+
     private fun parseHex(s: String): Int {
         if (s.isBlank() || s == "-" || s == "?") return -1
         return runCatching {
-            val clean = s.trim().lowercase().removePrefix("0x")
+            val clean = s.trim().lowercase(java.util.Locale.ROOT).removePrefix("0x")
             clean.toInt(16)
         }.getOrElse { -1 }
     }
 
     private fun parseDimensions(s: String): Pair<Int, Int> {
-        val parts = s.lowercase().split("x")
+        val parts = s.lowercase(java.util.Locale.ROOT).split("x")
         if (parts.size != 2) return Pair(1, 1)
         val c = parts[0].trim().toIntOrNull() ?: 1
         val r = parts[1].trim().toIntOrNull() ?: 1
@@ -240,7 +298,7 @@ object WinOlsCsvParser {
     }
 
     private fun parseOrganization(s: String): Pair<Int, Boolean> {
-        val lower = s.lowercase()
+        val lower = s.lowercase(java.util.Locale.ROOT)
         val bits = when {
             lower.contains("32") -> 32
             lower.contains("16") -> 16

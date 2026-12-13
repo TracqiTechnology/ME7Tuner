@@ -21,10 +21,7 @@ class PcanTransport : CanTransport {
         try {
             val api = PCANBasic()
             if (!api.initializeAPI()) {
-                throw PcanException(
-                    "PCAN-Basic native library not loaded. " +
-                    "Install Peak PCAN drivers from https://www.peak-system.com"
-                )
+                throw PcanException(MISSING_NATIVE_BRIDGE_MESSAGE)
             }
             pcan = api
 
@@ -39,7 +36,7 @@ class PcanTransport : CanTransport {
 
             if (status != TPCANStatus.PCAN_ERROR_OK) {
                 throw PcanException(
-                    "PCAN Initialize failed: ${status.name} (0x${String.format("%X", status.value)})"
+                    "PCAN Initialize failed: ${status.name} (0x${String.format(java.util.Locale.ROOT, "%X", status.value)})"
                 )
             }
 
@@ -47,17 +44,9 @@ class PcanTransport : CanTransport {
         } catch (e: PcanException) {
             throw e
         } catch (e: UnsatisfiedLinkError) {
-            throw PcanException(
-                "PCANBasic_JNI native library not found. " +
-                "Install Peak PCAN drivers from https://www.peak-system.com",
-                e
-            )
+            throw PcanException(MISSING_NATIVE_BRIDGE_MESSAGE, e)
         } catch (e: ExceptionInInitializerError) {
-            throw PcanException(
-                "PCANBasic_JNI native library not found. " +
-                "Install Peak PCAN drivers from https://www.peak-system.com",
-                e
-            )
+            throw PcanException(MISSING_NATIVE_BRIDGE_MESSAGE, e)
         } catch (e: Exception) {
             throw PcanException("PCAN initialization error: ${e.message}", e)
         }
@@ -69,12 +58,12 @@ class PcanTransport : CanTransport {
         val msg = TPCANMsg()
         msg.setID(id)
         msg.setLength(data.size.toByte())
-        msg.setType(TPCANMsg.MSGTYPE_STANDARD)
+        msg.setType(if (id > 0x7FF) TPCANMsg.MSGTYPE_EXTENDED else TPCANMsg.MSGTYPE_STANDARD)
         msg.setData(data, data.size.toByte())
 
         val status = api.Write(TPCANHandle.PCAN_USBBUS1, msg)
         if (status != TPCANStatus.PCAN_ERROR_OK) {
-            throw PcanException("PCAN Write failed: ${status.name} (0x${String.format("%X", status.value)})")
+            throw PcanException("PCAN Write failed: ${status.name} (0x${String.format(java.util.Locale.ROOT, "%X", status.value)})")
         }
     }
 
@@ -88,8 +77,12 @@ class PcanTransport : CanTransport {
 
             when (status) {
                 TPCANStatus.PCAN_ERROR_OK -> {
+                    val msgType = msg.getType().toInt() and 0xFF
+                    // PCAN-Basic bit flags: 0x01=RTR, 0x40=ERRFRAME, 0x80=STATUS
+                    val ignoreMask = (TPCANMsg.MSGTYPE_RTR.toInt() or 0x40 or 0x80) and 0xFF
+                    if ((msgType and ignoreMask) != 0) continue
                     val frameId = msg.getID()
-                    val len = msg.getLength().toInt() and 0xFF
+                    val len = (msg.getLength().toInt() and 0xFF).coerceAtMost(msg.getData().size)
                     val data = msg.getData().copyOf(len)
 
                     val rxId = config?.rxId
@@ -101,7 +94,7 @@ class PcanTransport : CanTransport {
                     delay(1)
                 }
                 else -> {
-                    throw PcanException("PCAN Read failed: ${status.name} (0x${String.format("%X", status.value)})")
+                    throw PcanException("PCAN Read failed: ${status.name} (0x${String.format(java.util.Locale.ROOT, "%X", status.value)})")
                 }
             }
         }
@@ -120,6 +113,11 @@ class PcanTransport : CanTransport {
     }
 
     companion object {
+        internal const val MISSING_NATIVE_BRIDGE_MESSAGE =
+            "PCANBasic_JNI native bridge not found. Install Peak PCAN-USB drivers (PCANBasic.dll) " +
+                "and place PCANBasic_JNI.dll from Peak's PCAN-Basic API package (https://www.peak-system.com) " +
+                "on PATH or beside MxT.exe."
+
         fun bitrateToTpcan(bitrate: Int): TPCANBaudrate = when (bitrate) {
             1_000_000 -> TPCANBaudrate.PCAN_BAUD_1M
             500_000 -> TPCANBaudrate.PCAN_BAUD_500K

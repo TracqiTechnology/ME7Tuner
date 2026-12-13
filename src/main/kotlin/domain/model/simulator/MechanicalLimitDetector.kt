@@ -79,12 +79,13 @@ object MechanicalLimitDetector {
     /** Voltage band for plateau detection. */
     private const val VOLTAGE_PLATEAU_BAND = 0.05            // V
 
-    // Known MAP sensor pressure ceilings (approximate mbar values at 5 V output)
+    // Known MAP sensor pressure ceilings (absolute mbar values near 5 V ceiling)
     private val MAP_SENSOR_TYPES = listOf(
-        MapSensorSpec("Stock 3-bar", maxMbar = 2550.0, upgradeAdvice = "Upgrade to 4-bar MAP sensor. Update KFVPDKSD/KFVPDKSE transfer function in BIN."),
-        MapSensorSpec("4-bar", maxMbar = 3500.0, upgradeAdvice = "Upgrade to 5-bar MAP sensor. Update KFVPDKSD/KFVPDKSE transfer function in BIN."),
-        MapSensorSpec("5-bar", maxMbar = 4500.0, upgradeAdvice = "5-bar MAP sensor limit reached. Consider 6-bar or dual-sensor setup."),
-        MapSensorSpec("6-bar", maxMbar = 5500.0, upgradeAdvice = "6-bar MAP sensor limit reached.")
+        MapSensorSpec("Stock 2.5-bar", maxMbar = 2550.0, upgradeAdvice = "Upgrade to 3-bar or 4-bar MAP sensor. Update DSLGRAD/DSLOFS (ME7) or MAP sensor linearization (MED17)."),
+        MapSensorSpec("3-bar", maxMbar = 3050.0, upgradeAdvice = "Upgrade to 4-bar MAP sensor. Update DSLGRAD/DSLOFS (ME7) or MAP sensor linearization (MED17)."),
+        MapSensorSpec("4-bar", maxMbar = 4050.0, upgradeAdvice = "Upgrade to 5-bar MAP sensor. Update DSLGRAD/DSLOFS (ME7) or MAP sensor linearization (MED17)."),
+        MapSensorSpec("5-bar", maxMbar = 5050.0, upgradeAdvice = "5-bar MAP sensor limit reached. Consider 6-bar or dual-sensor setup."),
+        MapSensorSpec("6-bar", maxMbar = 6050.0, upgradeAdvice = "6-bar MAP sensor limit reached.")
     )
 
     private data class MapSensorSpec(val name: String, val maxMbar: Double, val upgradeAdvice: String)
@@ -211,7 +212,7 @@ object MechanicalLimitDetector {
 
         val warning = "Turbo appears maxed: WGDC > ${TURBO_WGDC_THRESHOLD.toInt()}% " +
             "in ${highWgdc.size} samples but pressure is below target by " +
-            "avg ${String.format("%.0f", avgDeficit)} mbar in ${underTarget.size} of those. " +
+            "avg ${String.format(java.util.Locale.ROOT, "%.0f", avgDeficit)} mbar in ${underTarget.size} of those. " +
             "Consider larger turbo or check for boost leaks."
 
         return Triple(detected, warning, maxWgdc)
@@ -236,8 +237,8 @@ object MechanicalLimitDetector {
 
         val detected = fraction > MAP_SENSOR_PLATEAU_FRACTION
         val warning = "MAP sensor appears maxed at " +
-            "${String.format("%.0f", maxPressure)} mbar " +
-            "(${String.format("%.0f", fraction * 100)}% of samples at ceiling). " +
+            "${String.format(java.util.Locale.ROOT, "%.0f", maxPressure)} mbar " +
+            "(${String.format(java.util.Locale.ROOT, "%.0f", fraction * 100)}% of samples at ceiling). " +
             "Consider a higher-range MAP sensor."
 
         return Triple(detected, warning, maxPressure)
@@ -265,7 +266,7 @@ object MechanicalLimitDetector {
 
         // If pressure exceeds all known types, it's an unknown high-range sensor
         return MapSensorSpec(
-            "Unknown (>${String.format("%.0f", maxPressure)} mbar)",
+            "Unknown (>${String.format(java.util.Locale.ROOT, "%.0f", maxPressure)} mbar)",
             maxPressure + 500.0,
             "Sensor type could not be auto-detected."
         )
@@ -305,8 +306,8 @@ object MechanicalLimitDetector {
             unit = "mbar",
             plateauPercent = fraction * 100.0,
             recommendation = "${sensorType.name} MAP sensor near ceiling at " +
-                "${String.format("%.0f", maxPressure)} mbar " +
-                "(${String.format("%.0f", fraction * 100)}% of WOT at limit). " +
+                "${String.format(java.util.Locale.ROOT, "%.0f", maxPressure)} mbar " +
+                "(${String.format(java.util.Locale.ROOT, "%.0f", fraction * 100)}% of WOT at limit). " +
                 sensorType.upgradeAdvice,
             affectedRpmRanges = rpmRanges
         )
@@ -335,7 +336,7 @@ object MechanicalLimitDetector {
         val maxDc = dutyCycles.maxOrNull() ?: 0.0
         val detected = maxDc > INJECTOR_DC_THRESHOLD
         val warning = "Fuel injectors appear near capacity " +
-            "(max duty cycle: ${String.format("%.1f", maxDc * 100)}%). " +
+            "(max duty cycle: ${String.format(java.util.Locale.ROOT, "%.1f", maxDc * 100)}%). " +
             "Consider larger injectors for more power."
 
         return Triple(detected, warning, maxDc)
@@ -358,8 +359,8 @@ object MechanicalLimitDetector {
 
         val detected = fraction > MAF_PLATEAU_FRACTION
         val warning = "MAF sensor appears maxed at " +
-            "${String.format("%.1f", maxMaf)} g/s " +
-            "(${String.format("%.0f", fraction * 100)}% of samples at ceiling). " +
+            "${String.format(java.util.Locale.ROOT, "%.1f", maxMaf)} g/s " +
+            "(${String.format(java.util.Locale.ROOT, "%.0f", fraction * 100)}% of samples at ceiling). " +
             "MLHFM rescaling or a larger MAF housing may be needed."
 
         return Triple(detected, warning, maxMaf)
@@ -428,8 +429,8 @@ object MechanicalLimitDetector {
         } else ""
 
         val warning = "WARNING: MAF sensor voltage saturated at " +
-            "${String.format("%.2f", maxVoltage)} V " +
-            "(${String.format("%.0f", fraction * 100)}% of WOT at ≥${SENSOR_VOLTAGE_CEILING} V ceiling).$rpmDetail " +
+            "${String.format(java.util.Locale.ROOT, "%.2f", maxVoltage)} V " +
+            "(${String.format(java.util.Locale.ROOT, "%.0f", fraction * 100)}% of WOT at ≥${SENSOR_VOLTAGE_CEILING} V ceiling).$rpmDetail " +
             "MLHFM is clipping — airflow above this point is invisible to the ECU. " +
             "Rescale MLHFM for a larger MAF housing or upgrade the MAF sensor."
 

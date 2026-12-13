@@ -23,43 +23,66 @@ object CsvExporter {
      *   0.000, 2320, 51, ...                 ← data
      */
     fun export(session: LogSession, outputFile: File) {
+        val sampleSnapshot = synchronized(session.samples) { session.samples.toList() }
+        // Native KWP/UDS loggers use 1-based variable indices (index 0 = timestamp in sample.values)
+        val needsTimeHeader = session.variables.isNotEmpty() &&
+            session.variables.first().index == 1 &&
+            !session.variables.first().name.equals("TimeStamp", ignoreCase = true) &&
+            !session.variables.first().name.equals("TIME", ignoreCase = true)
+        val exportVariables = if (needsTimeHeader) {
+            listOf(LogVariable(name = "TimeStamp", alias = "TIME", unit = "sec.ms", index = 0)) + session.variables
+        } else {
+            session.variables
+        }
+
         outputFile.bufferedWriter().use { w ->
-            val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+            val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT)
             val started = Instant.ofEpochMilli(session.startTime).atZone(ZoneId.systemDefault()).toLocalDateTime().format(formatter)
 
             // Comment header
             w.write("; MxT Logger Export\n")
             w.write("; Log started at: $started\n")
-            w.write("; Variables: ${session.variables.size}\n")
-            w.write("; Samples: ${session.samples.size}\n")
+            w.write("; Variables: ${exportVariables.size}\n")
+            w.write("; Samples: ${sampleSnapshot.size}\n")
             w.write(";\n")
 
-            if (session.variables.isEmpty()) return
+            if (exportVariables.isEmpty()) return
 
             // Row 1: Signal names
-            w.write(session.variables.joinToString(", ") { it.name })
+            w.write(exportVariables.joinToString(", ") { escapeCsvField(it.name) })
             w.newLine()
 
             // Row 2: Units
-            w.write(session.variables.joinToString(", ") { it.unit.padStart(it.name.length) })
+            w.write(exportVariables.joinToString(", ") { escapeCsvField(it.unit.padStart(it.name.length)) })
             w.newLine()
 
-            // Row 3: Aliases (quoted)
-            w.write(session.variables.joinToString(",") { "\"${it.alias}\"" })
+            // Row 3: Aliases (RFC-4180 quoted)
+            w.write(exportVariables.joinToString(",") { quoteCsvField(it.alias) })
             w.newLine()
 
             // Data rows
-            for (sample in session.samples) {
+            for (sample in sampleSnapshot) {
                 w.write(sample.values.joinToString(", ") { formatValue(it) })
                 w.newLine()
             }
         }
     }
 
+    private fun escapeCsvField(value: String): String {
+        val clean = value.replace("\r", " ").replace("\n", " ")
+        return if (clean.contains(',') || clean.contains('"')) quoteCsvField(clean) else clean
+    }
+
+    private fun quoteCsvField(value: String): String {
+        val clean = value.replace("\r", " ").replace("\n", " ").replace("\"", "\"\"")
+        return "\"$clean\""
+    }
+
     private fun formatValue(v: Double): String {
+        if (!v.isFinite()) return ""
         if (v == v.toLong().toDouble() && kotlin.math.abs(v) < 1e9) {
             return v.toLong().toString()
         }
-        return String.format("%.3f", v)
+        return String.format(java.util.Locale.ROOT, "%.3f", v)
     }
 }

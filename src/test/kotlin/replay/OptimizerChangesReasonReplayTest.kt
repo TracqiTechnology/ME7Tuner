@@ -22,7 +22,7 @@ import kotlin.time.Duration.Companion.minutes
 @OptIn(ExperimentalTestApi::class)
 class OptimizerChangesReasonReplayTest {
 
-    private val pair = OptimizerW9.me7Pairs.single { "5120" in it.bin }
+    private val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
 
     /** Three public 551M logs read at part throttle: no WOT row, so there is nothing to write and the plate says so. */
     @Test

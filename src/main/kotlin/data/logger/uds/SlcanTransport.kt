@@ -57,15 +57,15 @@ class SlcanTransport(
             if (id > 0x7FF) {
                 // Extended frame (29-bit ID)
                 append('T')
-                append(String.format("%08X", id))
+                append(String.format(java.util.Locale.ROOT, "%08X", id))
             } else {
                 // Standard frame (11-bit ID)
                 append('t')
-                append(String.format("%03X", id))
+                append(String.format(java.util.Locale.ROOT, "%03X", id))
             }
             append(data.size)
             for (b in data) {
-                append(String.format("%02X", b.toInt() and 0xFF))
+                append(String.format(java.util.Locale.ROOT, "%02X", b.toInt() and 0xFF))
             }
             append('\r')
         }
@@ -75,34 +75,33 @@ class SlcanTransport(
 
     override suspend fun receiveFrame(timeout: Long): CanFrame? {
         val p = port ?: throw SlcanException("Port not open")
-        val startTime = System.currentTimeMillis()
+        val deadline = System.currentTimeMillis() + maxOf(1L, timeout)
 
-        while (System.currentTimeMillis() - startTime < timeout) {
-            val buf = ByteArray(256)
-            val n = p.read(buf, minOf(timeout, 50))
-            if (n > 0) {
-                readBuffer.append(String(buf, 0, n, Charsets.US_ASCII))
-            }
-
-            // Look for complete frames (terminated by \r)
-            val crIdx = readBuffer.indexOf('\r')
-            if (crIdx >= 0) {
+        while (true) {
+            // Drain all already-buffered complete \r-terminated lines BEFORE blocking on serial read
+            while (true) {
+                val crIdx = readBuffer.indexOf('\r')
+                if (crIdx < 0) break
                 val line = readBuffer.substring(0, crIdx)
                 readBuffer.delete(0, crIdx + 1)
-
                 val frame = parseSlcanFrame(line)
                 if (frame != null) {
-                    // Filter by expected RX ID
                     val rxId = config?.rxId ?: return frame
                     if (frame.id == rxId) return frame
-                    // Otherwise, keep looking
                 }
             }
 
-            if (n <= 0) delay(1)
-        }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) return null
 
-        return null
+            val buf = ByteArray(256)
+            val n = p.read(buf, minOf(remaining, 50L))
+            if (n > 0) {
+                readBuffer.append(String(buf, 0, n, Charsets.US_ASCII))
+            } else {
+                delay(1)
+            }
+        }
     }
 
     override fun close() {

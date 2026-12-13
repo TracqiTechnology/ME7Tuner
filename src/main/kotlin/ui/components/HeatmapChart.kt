@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import domain.math.map.Map3d
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 import androidx.compose.foundation.background
 import ui.theme.TqTheme
 import ui.theme.TqFonts
@@ -67,7 +69,7 @@ fun HeatmapChart(
     val rightMarginPx = with(density) { 80.dp.toPx() }
     val topMarginPx = with(density) { 8.dp.toPx() }
     val textMeasurer = rememberTextMeasurer()
-    val formatter = remember { DecimalFormat("#.#") }
+    val formatter = remember { DecimalFormat("#.#", DecimalFormatSymbols(Locale.ROOT)) }
 
     Column(modifier = modifier) {
         if (title.isNotEmpty()) {

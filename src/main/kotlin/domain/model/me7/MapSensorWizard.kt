@@ -1,0 +1,202 @@
+package domain.model.me7
+
+import data.parser.xdf.TableDefinition
+import data.writer.BinWriter
+import domain.math.map.Map3d
+import java.util.Locale
+import kotlin.math.abs
+
+/** Datasheet 2-point linearization preset for a Bosch / motorsport MAP sensor. */
+data class MapSensorPreset(
+    val name: String,
+    val maxPressureBar: Double,
+    val v1: Double,
+    val p1Hpa: Double,
+    val v2: Double,
+    val p2Hpa: Double,
+    val notes: String
+)
+
+/** Computed `DSLGRAD` / `DSLOFS` scaling values for both physical and ECU (stock vs 5120) space. */
+data class MapSensorScalingResult(
+    val realSlopeHpaPerV: Double,
+    val realOffsetHpa: Double,
+    val ecuDslgradHpaPerV: Double,
+    val ecuDslofsHpa: Double,
+    val hack5120: Boolean,
+    val pressureAt0VHpa: Double,
+    val pressureAt5VHpa: Double,
+    val warnings: List<String>
+)
+
+/**
+ * Bosch ME7 MAP sensor linearization calculator (`DSLGRAD` & `DSLOFS`).
+ *
+ * Per ME7 Funktionsrahmen (`%DSL` / `pvd_w = DSLGRAD * udsl_w + DSLOFS`):
+ * - `DSLGRAD` = `(P2 - P1) / (V2 - V1)` [hPa / V]
+ * - `DSLOFS`  = `P1 - DSLGRAD * V1` [hPa]
+ *
+ * In **5120-hack mode**, ME7 operates internally at half pressure (`1 ECU hPa = 2 physical hPa`)
+ * so 4-bar / 5-bar sensors fit within ME7's 16-bit 2560 hPa ceiling:
+ * - `ecuDslgrad = realSlope / 2.0`
+ * - `ecuDslofs  = realOffset / 2.0`
+ */
+object MapSensorWizard {
+
+    val PRESETS: List<MapSensorPreset> = listOf(
+        MapSensorPreset(
+            name = "Stock 2.5 bar (Bosch 0 261 230 013 / 551M)",
+            maxPressureBar = 2.5,
+            v1 = 0.40,
+            p1Hpa = 200.0,
+            v2 = 4.65,
+            p2Hpa = 2500.0,
+            notes = "OEM B5 S4 / 1.8T 2.5 bar sensor (max ~2550 hPa abs / ~22 PSI boost)."
+        ),
+        MapSensorPreset(
+            name = "Bosch 3.0 bar (0 281 002 401 / TDI)",
+            maxPressureBar = 3.0,
+            v1 = 0.40,
+            p1Hpa = 200.0,
+            v2 = 4.65,
+            p2Hpa = 3000.0,
+            notes = "3.0 bar sensor (~29 PSI boost). Exceeds ME7 native 2560 hPa cap — requires 5120 mode above ~22 PSI."
+        ),
+        MapSensorPreset(
+            name = "Bosch 4.0 bar (0 281 002 456 / 03K 906 051)",
+            maxPressureBar = 4.0,
+            v1 = 0.40,
+            p1Hpa = 200.0,
+            v2 = 4.65,
+            p2Hpa = 4000.0,
+            notes = "4.0 bar sensor (~43 PSI boost). Standard sensor for 5120-hack Stage 3+ ME7 builds."
+        ),
+        MapSensorPreset(
+            name = "Bosch 5.0 bar (0 261 230 119 / Motorsport)",
+            maxPressureBar = 5.0,
+            v1 = 0.50,
+            p1Hpa = 500.0,
+            v2 = 4.50,
+            p2Hpa = 5000.0,
+            notes = "5.0 bar motorsport sensor (~58 PSI boost). Requires 5120-hack mode on ME7."
+        )
+    )
+
+    /** Calculate `DSLGRAD` and `DSLOFS` from two datasheet calibration points `(v1, p1Hpa)` and `(v2, p2Hpa)`. */
+    fun calculate(
+        v1: Double,
+        p1Hpa: Double,
+        v2: Double,
+        p2Hpa: Double,
+        hack5120: Boolean = false
+    ): MapSensorScalingResult {
+        require(v1.isFinite() && v2.isFinite() && v2 > v1) {
+            "V2 must be finite and strictly greater than V1"
+        }
+        require(p1Hpa.isFinite() && p2Hpa.isFinite() && p2Hpa > p1Hpa && p1Hpa >= 0.0) {
+            "P2 must be finite and strictly greater than P1 (with P1 >= 0)"
+        }
+
+        val realSlope = (p2Hpa - p1Hpa) / (v2 - v1)
+        val realOffset = p1Hpa - realSlope * v1
+        val scale = if (hack5120) 0.5 else 1.0
+        val ecuSlope = realSlope * scale
+        val ecuOffset = realOffset * scale
+        val p0 = realOffset
+        val p5 = realSlope * 5.0 + realOffset
+
+        val warnings = mutableListOf<String>()
+        if (p5 > 2560.0 && !hack5120) {
+            warnings += String.format(
+                Locale.ROOT,
+                "Sensor reads up to %.0f hPa at 5.0V — ME7 native boost ceiling is 2560 hPa. Enable 5120-Hack Mode to halve DSLGRAD/DSLOFS into ECU space.",
+                p5
+            )
+        }
+        if (ecuSlope > 1024.0) {
+            warnings += String.format(
+                Locale.ROOT,
+                "DSLGRAD (%.2f hPa/V) exceeds standard 16-bit range (1024 hPa/V at 0.015625 scale) — verify 5120 mode and XDF scaling.",
+                ecuSlope
+            )
+        }
+
+        return MapSensorScalingResult(
+            realSlopeHpaPerV = realSlope,
+            realOffsetHpa = realOffset,
+            ecuDslgradHpaPerV = ecuSlope,
+            ecuDslofsHpa = ecuOffset,
+            hack5120 = hack5120,
+            pressureAt0VHpa = p0,
+            pressureAt5VHpa = p5,
+            warnings = warnings
+        )
+    }
+
+    /**
+     * Returns the linear per-count Z-axis slope (`|f(1) - f(0)|`) of [def], or null if non-linear.
+     */
+    fun linearZSlope(def: TableDefinition): Double? = runCatching {
+        val s = abs(BinWriter.decodeRaw(def.zAxis, 1) - BinWriter.decodeRaw(def.zAxis, 0))
+        if (s.isFinite() && s > 0.0) s else null
+    }.getOrNull()
+
+    /** True when a `DSLGRAD` XDF definition uses 2x 5120 display scaling (~0.03125 vs native 0.015625). */
+    fun is5120ScaledDslgrad(def: TableDefinition): Boolean =
+        (linearZSlope(def) ?: 0.0) > 0.023
+
+    /** True when a `DSLOFS` XDF definition uses 2x 5120 display scaling (~0.078125 vs native 0.039063). */
+    fun is5120ScaledDslofs(def: TableDefinition): Boolean =
+        (linearZSlope(def) ?: 0.0) > 0.058
+
+    /**
+     * Computes the exact engineering values to write through [gradDef] and [ofsDef] so the
+     * raw 16-bit BIN words always match [result]'s ECU target, avoiding double-halving when
+     * an XDF (such as `5120-nyet.xdf`) only defines 2x 5120-scaled `DSLGRAD`/`DSLOFS` views.
+     */
+    fun writeValuesForDefinitions(
+        result: MapSensorScalingResult,
+        gradDef: TableDefinition,
+        ofsDef: TableDefinition
+    ): Pair<Double, Double> {
+        val gradWriteVal = if (result.hack5120 && is5120ScaledDslgrad(gradDef)) {
+            result.realSlopeHpaPerV
+        } else {
+            result.ecuDslgradHpaPerV
+        }
+        val ofsWriteVal = if (result.hack5120 && is5120ScaledDslofs(ofsDef)) {
+            result.realOffsetHpa
+        } else {
+            result.ecuDslofsHpa
+        }
+        return gradWriteVal to ofsWriteVal
+    }
+
+    /**
+     * Resolve the standard (non-`1/2`) `DSLGRAD` and `DSLOFS` scalar definitions from [mapList].
+     *
+     * Preferring the native 1x definition (`0.015625` / `0.039063`) when present avoids
+     * ambiguity; when an XDF only contains 2x 5120-scaled definitions, pair with
+     * [writeValuesForDefinitions] so raw ECU bytes are never double-halved.
+     */
+    fun resolveDslDefinitions(
+        mapList: List<Pair<TableDefinition, Map3d>>
+    ): Pair<Pair<TableDefinition, Map3d>?, Pair<TableDefinition, Map3d>?> {
+        fun pickStandard(symbol: String): Pair<TableDefinition, Map3d>? {
+            val matches = mapList.filter { (d, m) ->
+                d.tableName.equals(symbol, ignoreCase = true) &&
+                    m.zAxis.size == 1 && (m.zAxis.firstOrNull()?.size ?: 0) == 1
+            }
+            if (matches.isEmpty()) return null
+            // Prefer the definition with the smallest per-count linear scale (native 1x: 0.015625 for
+            // DSLGRAD, 0.039063 for DSLOFS) over any 2x 5120 display alias (0.03125 / 0.078126), even
+            // when the XDF omits "1/2" from the description text.
+            val nonHalf = matches.filterNot { (d, _) ->
+                d.tableDescription.contains("1/2") || d.tableName.contains("5120")
+            }.ifEmpty { matches }
+            return nonHalf.minByOrNull { (d, _) -> linearZSlope(d) ?: Double.POSITIVE_INFINITY }
+                ?: matches.first()
+        }
+        return pickStandard("DSLGRAD") to pickStandard("DSLOFS")
+    }
+}

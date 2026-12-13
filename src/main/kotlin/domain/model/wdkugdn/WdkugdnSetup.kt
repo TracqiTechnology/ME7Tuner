@@ -2,6 +2,7 @@ package domain.model.wdkugdn
 
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
+import domain.model.me7.Hack5120Mode
 import domain.model.optimizer.KfurlSelection
 
 /**
@@ -30,22 +31,70 @@ class WdkugdnSetup(
             is Klaf.Resolution.Refused -> null
         }
 
-    /** Why the calculation cannot run, whatever the user picks. Empty when only a choice is missing. */
+    /**
+     * Why the calculation cannot run, whatever the user picks. Empty when only a choice is missing.
+     */
     val refusals: List<String>
         get() = buildList {
             if (kfurl is KfurlSelection.NoneDefined) add("KFURL is not defined in the loaded definitions.")
             if (kfprg is KfurlSelection.NoneDefined) add("KFPRG is not defined in the loaded definitions.")
             (kumsrl as? WdkugdnInputs.Kumsrl.Refused)?.let { add(it.reason) }
             (klaf as? Klaf.Resolution.Refused)?.let { add(it.reason) }
+            scaleMismatchRefusal()?.let { add(it) }
         }
 
+    /**
+     * True when a `KFURL` definition uses a halved 5120-physical XDF display equation
+     * (~2.29e-6..3.2e-6 per count instead of native ~4.58e-6 per count for 16-bit KFURL).
+     */
+    private fun is5120PhysicalKfurlDef(def: TableDefinition): Boolean {
+        if (def.zAxis.sizeBits != 16) return false
+        val slope = Hack5120Mode.linearSlope(def.zAxis) ?: return false
+        return slope in 1.5e-6..3.4e-6
+    }
+
+    /**
+     * True when a `KFPRG` definition uses a doubled 5120-physical XDF display equation
+     * (~0.078125 per count instead of native ~0.0390625 per count for 16-bit KFPRG).
+     */
+    private fun is5120PhysicalKfprgDef(def: TableDefinition): Boolean {
+        if (def.zAxis.sizeBits != 16) return false
+        val slope = Hack5120Mode.linearSlope(def.zAxis) ?: return false
+        return slope in 0.060..0.120
+    }
+
+    private fun scaleMismatchRefusal(): String? {
+        val urlDef = kfurl.table?.first ?: return null
+        val prgDef = kfprg.table?.first ?: return null
+        val urlIs5120Phys = is5120PhysicalKfurlDef(urlDef)
+        val prgIs5120Phys = is5120PhysicalKfprgDef(prgDef)
+        if (urlIs5120Phys != prgIs5120Phys) {
+            return "KFURL and KFPRG use mismatched XDF pressure scales (one stock ECU scale, one 5120 physical scale). Pick both from the same scale."
+        }
+        return null
+    }
+
+    /** Reference `pvdk` (hPa) used for the selected `KFURL`/`KFPRG` definitions and 5120 mode. */
+    fun referencePvdkHpa(hack5120: Boolean): Double {
+        val urlTable = kfurl.table ?: return Wdkugdn.REFERENCE_PVDK_HPA
+        val urlDef = urlTable.first
+        // A 5120-physical XDF (e.g. 5120-nyet.xdf, slope ~3e-6) ALREADY maps KFURL/KFPRG into
+        // physical 1013 hPa space, so never halve pvdk even if maxKfurl slightly exceeds 0.16!
+        if (is5120PhysicalKfurlDef(urlDef)) return Wdkugdn.REFERENCE_PVDK_HPA
+        val maxKfurl = urlTable.second.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
+        val nativeEcu5120 = (hack5120 && maxKfurl > 0.16) || maxKfurl > 0.175
+        return if (nativeEcu5120) Wdkugdn.REFERENCE_PVDK_HPA * 0.5 else Wdkugdn.REFERENCE_PVDK_HPA
+    }
+
     /** The inputs of [Wdkugdn.calculate], or null while a choice or a definition is missing. */
-    fun inputs(wdkugdn: Map3d, kfwdkmsn: Map3d): Wdkugdn.Inputs? {
+    fun inputs(wdkugdn: Map3d, kfwdkmsn: Map3d, hack5120: Boolean = false): Wdkugdn.Inputs? {
         val urlWdkTable = kfurl.table ?: return null
         val prgWdkTable = kfprg.table ?: return null
+        if (scaleMismatchRefusal() != null) return null
         val kumsrlValue = (kumsrl as? WdkugdnInputs.Kumsrl.Found)?.value ?: return null
         val klafValue = klafUse?.value ?: return null
-        return Wdkugdn.Inputs(wdkugdn, kfwdkmsn, urlWdkTable.second, prgWdkTable.second, kumsrlValue, klafValue)
+        val refPvdk = referencePvdkHpa(hack5120)
+        return Wdkugdn.Inputs(wdkugdn, kfwdkmsn, urlWdkTable.second, prgWdkTable.second, kumsrlValue, klafValue, refPvdk)
     }
 
     companion object {

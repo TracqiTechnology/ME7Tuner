@@ -43,6 +43,8 @@ object Wdkugdn {
         val kfprg: Map3d,
         val kumsrl: Double,
         val klaf: Double,
+        /** Reference pvdk in ECU space: 1013.0 hPa normally, or 506.5 hPa in 5120-hack mode when KFURL/KFPRG use native ECU scaling. */
+        val referencePvdkHpa: Double = REFERENCE_PVDK_HPA,
     )
 
     sealed interface Calculation {
@@ -67,9 +69,9 @@ object Wdkugdn {
             val cam = camAngles.getOrNull(i)
             val camUrl = cam ?: inputs.kfurl.yAxis.first()
             val camPrg = cam ?: inputs.kfprg.yAxis.first()
-            val rl = inputs.kfurl.lookup(n, camUrl) * (PSPVDKUG * REFERENCE_PVDK_HPA - inputs.kfprg.lookup(n, camPrg))
+            val rl = inputs.kfurl.lookup(n, camUrl) * (PSPVDKUG * inputs.referencePvdkHpa - inputs.kfprg.lookup(n, camPrg))
             if (!rl.isFinite() || rl < 0.0) {
-                return Calculation.Refused("rl is $rl % at ${n.toInt()} rpm (KFURL x (0.95 x 1013 hPa - KFPRG)): KFURL or KFPRG does not describe this engine.")
+                return Calculation.Refused("rl is $rl % at ${n.toInt()} rpm (KFURL x (0.95 x ${inputs.referencePvdkHpa} hPa - KFPRG)): KFURL or KFPRG does not describe this engine.")
             }
             val msndk = rl * inputs.kumsrl * n / inputs.klaf
             val angle = inputs.kfwdkmsn.lookup(n, msndk)

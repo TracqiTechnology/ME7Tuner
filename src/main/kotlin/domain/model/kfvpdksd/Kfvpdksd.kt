@@ -108,7 +108,11 @@ data class Kfvpdksd(val kfvpdksd: Array<Array<Double>>) {
                     "PSPVDKUG cannot be read: $problem. No suggestion is calculated and nothing is written."
                 )
             }
-            val counts = (value!! / countOf(z)).roundToLong()
+            val rawRatio = value!! / countOf(z)
+            if (!rawRatio.isFinite()) {
+                return Pspvdkug.Unreadable("PSPVDKUG cannot be read: its value ($value) is not finite. No suggestion is calculated and nothing is written.")
+            }
+            val counts = rawRatio.roundToLong()
             if (counts < 1 || counts > 65535) {
                 return Pspvdkug.Unreadable("PSPVDKUG cannot be read: its value ($value) is not a stored count. No suggestion is calculated and nothing is written.")
             }
@@ -121,27 +125,92 @@ data class Kfvpdksd(val kfvpdksd: Array<Array<Double>>) {
             else -> FR_THROTTLED_COUNTS
         }
 
+        /** Safety report checking whether KFVPDKSD logs were recorded at base-spring (0% WGDC) or active boost. */
+        data class WgdcSafetyReport(
+            val hasWgdcChannel: Boolean,
+            val totalWotSamples: Int,
+            val lowWgdcWotSamples: Int,
+            val maxWgdcAtWot: Double,
+            val avgWgdcAtWot: Double
+        ) {
+            val isActiveBoostLog: Boolean
+                get() = hasWgdcChannel && totalWotSamples > 0 && avgWgdcAtWot > 10.0
+
+            val warningMessage: String?
+                get() = if (isActiveBoostLog) {
+                    "Active WGDC detected at WOT (avg ${String.format(java.util.Locale.ROOT, "%.0f", avgWgdcAtWot)}%, " +
+                        "max ${String.format(java.util.Locale.ROOT, "%.0f", maxWgdcAtWot)}%). " +
+                        "Per Bosch FR LDRPLS, KFVPDKSD/KFVPDKSE must be calibrated from 0% WGDC (base wastegate spring / N75 unplugged) pulls — " +
+                        "using boosted pulls shifts the throttling boundary upward and causes torque intervention / surge."
+                } else null
+        }
+
+        /** Inspect whether WOT rows in [log] carry active wastegate duty cycle (ldtvm). */
+        fun analyzeWgdcSafety(
+            log: Map<Me7LogFileContract.Header, List<Double>>,
+            lowWgdcThreshold: Double = 5.0
+        ): WgdcSafetyReport {
+            val throttle = log[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER].orEmpty()
+            val baro = log[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER].orEmpty()
+            val wgdc = log[Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER].orEmpty()
+            val n = minOf(throttle.size, baro.size)
+            val hasWgdc = wgdc.size >= n && wgdc.any { it.isFinite() }
+            if (!hasWgdc) {
+                return WgdcSafetyReport(false, 0, 0, 0.0, 0.0)
+            }
+            var total = 0
+            var low = 0
+            var sum = 0.0
+            var maxVal = 0.0
+            for (i in 0 until n) {
+                if (throttle[i] > 80.0 && baro[i] > 0.0 && wgdc[i].isFinite()) {
+                    val w = wgdc[i]
+                    total++
+                    if (w <= lowWgdcThreshold) low++
+                    sum += w
+                    if (w > maxVal) maxVal = w
+                }
+            }
+            return WgdcSafetyReport(
+                hasWgdcChannel = true,
+                totalWotSamples = total,
+                lowWgdcWotSamples = low,
+                maxWgdcAtWot = maxVal,
+                avgWgdcAtWot = if (total > 0) sum / total else 0.0
+            )
+        }
+
         /** The WOT samples of [log] in bins of the nearest [rpmAxis] breakpoint. */
         private class Sample(val boost: Double, val ratio: Double)
 
         private fun wotSamples(
             log: Map<Me7LogFileContract.Header, List<Double>>,
-            rpmAxis: Array<Double>
+            rpmAxis: Array<Double>,
+            maxWgdcPercent: Double? = null
         ): List<MutableList<Sample>> {
             val bins = List(rpmAxis.size) { mutableListOf<Sample>() }
+            if (rpmAxis.isEmpty()) return bins
 
             val timestamps = log[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER]!!
             val throttleAngle = log[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!
             val rpm = log[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!
             val barometricPressure = log[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER]!!
             val absolutePressure = log[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER]!!
+            val wgdc = log[Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER]
 
+            val baro5120Scale = if (domain.model.me7.Hack5120Mode.detectHintFromBaro(barometricPressure) != null) 2.0 else 1.0
             for (i in timestamps.indices) {
                 // A pus_w of 0 or less is a broken row: it has no ratio.
                 if (throttleAngle[i] > 80 && barometricPressure[i] > 0) {
+                    if (maxWgdcPercent != null && wgdc != null && i < wgdc.size && wgdc[i].isFinite() && wgdc[i] > maxWgdcPercent) {
+                        continue
+                    }
                     val index = Index.getInsertIndex(rpmAxis.toList(), rpm[i])
                     bins[index].add(
-                        Sample(absolutePressure[i] - barometricPressure[i], absolutePressure[i] / barometricPressure[i])
+                        Sample(
+                            (absolutePressure[i] - barometricPressure[i]) * baro5120Scale,
+                            absolutePressure[i] / barometricPressure[i]
+                        )
                     )
                 }
             }
@@ -149,19 +218,23 @@ data class Kfvpdksd(val kfvpdksd: Array<Array<Double>>) {
         }
 
         /** The rows of [rpmAxis] for which [log] holds no full-throttle sample. */
-        fun rowsWithoutWotSamples(log: Map<Me7LogFileContract.Header, List<Double>>, rpmAxis: Array<Double>): List<Int> =
-            wotSamples(log, rpmAxis).withIndex().filter { it.value.isEmpty() }.map { it.index }
+        fun rowsWithoutWotSamples(
+            log: Map<Me7LogFileContract.Header, List<Double>>,
+            rpmAxis: Array<Double>,
+            maxWgdcPercent: Double? = null
+        ): List<Int> = wotSamples(log, rpmAxis, maxWgdcPercent).withIndex().filter { it.value.isEmpty() }.map { it.index }
 
         /**
          * Why no ratio axis can be derived from [achievedRatio], or null when one can: the axis is rescaled to end
          * at the highest achieved ratio, which has to lie above its first breakpoint.
          */
         fun ratioAxisProblem(achievedRatio: Array<Double>, ratioAxis: Array<Double>): String? {
+            if (ratioAxis.isEmpty()) return "No suggestion: KFVPDKSD ratio axis is empty."
             val highest = achievedRatio.maxOrNull() ?: 0.0
             if (highest > ratioAxis.first()) return null
             return "No suggestion: these logs hold no WOT sample " +
                 "(${Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.header} above 80) with a pressure ratio above " +
-                "${DecimalFormat("#.##").format(ratioAxis.first())}, the first ratio breakpoint of KFVPDKSD."
+                "${DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(ratioAxis.first())}, the first ratio breakpoint of KFVPDKSD."
         }
 
         /**
@@ -193,8 +266,12 @@ data class Kfvpdksd(val kfvpdksd: Array<Array<Double>>) {
         }
 
         /** Boost (pvdks - pus, mbar) per [rpmAxis] row: the mean of the largest 5 % of its WOT samples. For the chart. */
-        fun parsePressure(log: Map<Me7LogFileContract.Header, List<Double>>, rpmAxis: Array<Double>): Array<Double> {
-            val bins = wotSamples(log, rpmAxis)
+        fun parsePressure(
+            log: Map<Me7LogFileContract.Header, List<Double>>,
+            rpmAxis: Array<Double>,
+            maxWgdcPercent: Double? = null
+        ): Array<Double> {
+            val bins = wotSamples(log, rpmAxis, maxWgdcPercent)
             return Array(rpmAxis.size) { i -> topFiveMean(bins[i].map { it.boost }) }
         }
 
@@ -208,32 +285,46 @@ data class Kfvpdksd(val kfvpdksd: Array<Array<Double>>) {
          * taken as pvdks / pus, which is the same where plgru is about the ambient pressure (it is in the public
          * logs). Dividing by the real ambient, not 1000 mbar, is what the ratio needs (#162).
          */
-        fun parseRatio(log: Map<Me7LogFileContract.Header, List<Double>>, rpmAxis: Array<Double>): Array<Double> {
-            val bins = wotSamples(log, rpmAxis)
+        fun parseRatio(
+            log: Map<Me7LogFileContract.Header, List<Double>>,
+            rpmAxis: Array<Double>,
+            maxWgdcPercent: Double? = null
+        ): Array<Double> {
+            val bins = wotSamples(log, rpmAxis, maxWgdcPercent)
             return Array(rpmAxis.size) { i -> topFiveMean(bins[i].map { it.ratio }) }
         }
 
         /**
          * [throttled] and [open] are the fill counts in the unit of the definition that will be written
          * (see [throttledCounts], [OPEN_COUNTS]); without one they are plain pressure ratios.
+         * When [smoothTransitionCells] > 0, linearly ramps from [throttled] to [open] across that many cells
+         * at the boost-onset transition (eliminating hard-step throttle oscillation).
          */
         fun generate(
             achievedRatio: Array<Double>,
             rpmAxis: Array<Double>,
             pressureRatioAxis: Array<Double>,
             throttled: Double = FR_THROTTLED_COUNTS * RATIO_PER_COUNT,
-            open: Double = OPEN_COUNTS * RATIO_PER_COUNT
+            open: Double = OPEN_COUNTS * RATIO_PER_COUNT,
+            smoothTransitionCells: Int = 0
         ): Kfvpdksd {
             val pressureRatio = Array(achievedRatio.size) { i ->
                 if (achievedRatio[i].isNaN()) 0.0 else achievedRatio[i]
             }
 
             val kfvpdksd = Array(rpmAxis.size) { rpmIndex ->
+                val firstOpenIdx = (1 until pressureRatioAxis.size)
+                    .firstOrNull { pressureRatioAxis[it] > pressureRatio[rpmIndex] }
                 Array(pressureRatioAxis.size) { prIndex ->
                     when {
                         prIndex == 0 -> throttled
-                        pressureRatioAxis[prIndex] > pressureRatio[rpmIndex] -> open
-                        else -> throttled
+                        firstOpenIdx == null -> throttled
+                        prIndex < firstOpenIdx -> throttled
+                        smoothTransitionCells > 0 && prIndex < firstOpenIdx + smoothTransitionCells -> {
+                            val step = (prIndex - firstOpenIdx + 1).toDouble() / (smoothTransitionCells + 1).toDouble()
+                            throttled + step * (open - throttled)
+                        }
+                        else -> open
                     }
                 }
             }

@@ -30,6 +30,7 @@ jobs:
       hosted: macos-latest
 
   test:
+    name: Regression and public contributor tests (Linux)
     needs: verify-source
     runs-on: ubuntu-latest
     steps:
@@ -57,10 +58,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: test-results
+          name: test-results-linux
           path: |
             build/reports/tests/test/
             build/reports/tests/contributedFixtureTest/
+
+  windows-verification:
+    needs: verify-source
+    uses: ./.github/workflows/windows-verification.yml
+    with:
+      sweep_scope: quick
+    secrets:
+      ME7_INTERNAL_DEPLOY_KEY: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
 
   internal-fixture-test:
     needs: verify-source
@@ -101,7 +110,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   build-macos:
-    needs: [determine-runner, check-version, test, internal-fixture-test]
+    needs: [determine-runner, check-version, test, internal-fixture-test, windows-verification]
     runs-on: ${{ fromJSON(needs.determine-runner.outputs.runner) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -129,7 +138,7 @@ jobs:
             build/compose/jars/*.jar
 
   build-windows:
-    needs: [check-version, test, internal-fixture-test]
+    needs: [check-version, test, internal-fixture-test, windows-verification]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -145,16 +154,32 @@ jobs:
         shell: bash
         run: ./gradlew packageMsi packageUberJarForCurrentOS "-Papp.version=${{ needs.check-version.outputs.version }}"
 
-      - name: Rename uber JAR
+      - name: Rename MSI and uber JAR
         shell: bash
         run: |
           VERSION=${{ needs.check-version.outputs.version }}
+          MSI=$(ls build/compose/binaries/main/msi/*.msi | head -1)
+          TARGET_MSI="build/compose/binaries/main/msi/MxT-${VERSION}.msi"
+          if [ "$MSI" != "$TARGET_MSI" ]; then mv "$MSI" "$TARGET_MSI"; fi
           mv build/compose/jars/*.jar "build/compose/jars/MxT-${VERSION}-windows-x64.jar"
 
-      - name: Create portable ZIP (bundled runtime, no Java required)
+      - name: Create portable ZIP and smoke-test packaged MxT.exe
         shell: pwsh
         run: |
           ./gradlew createDistributable "-Papp.version=${{ needs.check-version.outputs.version }}"
+          $smokeRoot = Join-Path $env:TEMP "mxt-release-smoke"
+          $smokeOut = Join-Path $smokeRoot "smoke.txt"
+          $env:APPDATA = Join-Path $smokeRoot "appdata"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+          $exe = (Resolve-Path "build/compose/binaries/main/app/MxT/MxT.exe").Path
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test", "--smoke-out=$smokeOut" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "Packaged MxT.exe smoke test failed with exit code $($proc.ExitCode)"
+          }
+          if (-not (Test-Path $smokeOut) -or -not ((Get-Content $smokeOut -Raw) -match "MXT_SMOKE_TEST_OK")) {
+            throw "Packaged MxT.exe smoke test did not write MXT_SMOKE_TEST_OK"
+          }
+          Get-Content $smokeOut
           $Version = "${{ needs.check-version.outputs.version }}"
           Compress-Archive -Path build/compose/binaries/main/app/MxT -DestinationPath "MxT-$Version-windows-x64.zip"
 
@@ -167,7 +192,7 @@ jobs:
             MxT-*-windows-x64.zip
 
   build-linux:
-    needs: [check-version, test, internal-fixture-test]
+    needs: [check-version, test, internal-fixture-test, windows-verification]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

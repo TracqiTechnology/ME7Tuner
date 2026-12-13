@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import data.contract.Me7LogFileContract
 import data.model.EcuPlatform
@@ -50,6 +51,7 @@ import java.awt.Desktop
 import java.io.File
 import java.net.URI
 import ui.components.WriteTargetNote
+import ui.components.parseDecimalOrNull
 import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
@@ -71,13 +73,17 @@ fun ClosedLoopScreen(
     val isMed9 = EcuPlatformPreference.platform == EcuPlatform.MED9
     val mlhfmPair = curve.getOrNull().takeUnless { isMed9 }
     val me7LogMap by ClosedLoopLogParser.logs.collectAsState(initial = emptyMap())
-    var correction by rememberFuelingCalculation(mlhfmPair, me7LogMap) {
+    val profileVersion by data.profile.ProfileManager.profileVersion.collectAsState()
+    var filterVersion by remember { mutableStateOf(0) }
+    var correction by rememberFuelingCalculation(mlhfmPair, me7LogMap, filterVersion, profileVersion) {
         val pair = mlhfmPair
         if (pair == null || me7LogMap.isEmpty()) null else {
             val manager = ClosedLoopFuelingCorrectionManager(
                 ClosedLoopFuelingLogPreferences.minThrottleAngle,
                 ClosedLoopFuelingLogPreferences.minRpm,
-                ClosedLoopFuelingLogPreferences.maxDerivative
+                ClosedLoopFuelingLogPreferences.maxDerivative,
+                mlofsKgH = ClosedLoopFuelingLogPreferences.mlofsKgH,
+                useRobustEstimator = ClosedLoopFuelingLogPreferences.useRobustEstimator
             )
             manager.correct(me7LogMap, pair.second)
             manager.closedLoopMlhfmCorrection
@@ -104,7 +110,17 @@ fun ClosedLoopScreen(
     val toolLogs = rememberToolLogs(LogTool.CLOSED_LOOP)
     LaunchedEffect(toolLogs?.signature, mlhfmMapConfigured, isMed9) {
         val logs = toolLogs ?: return@LaunchedEffect
-        if (isMed9 || logs.logs.isEmpty() || !mlhfmMapConfigured) return@LaunchedEffect
+        if (isMed9 || logs.logs.isEmpty()) {
+            logProblem = null
+            selectedTab = 0
+            ClosedLoopLogParser.clear()
+            return@LaunchedEffect
+        }
+        if (!mlhfmMapConfigured) {
+            logProblem = null
+            ClosedLoopLogParser.clear()
+            return@LaunchedEffect
+        }
         logProblem = null
         ClosedLoopLogParser.loadFiles(logs.files, logs.label, { reason ->
             logProblem = reason
@@ -171,8 +187,9 @@ fun ClosedLoopScreen(
                 mlhfmMapConfigured = mlhfmMapConfigured,
                 mlhfmMapName = mlhfmMapName,
                 platformHasMlhfm = !isMed9,
-                correction = correction,
                 toolLogs = toolLogs,
+                filterVersion = filterVersion + profileVersion,
+                onFilterChanged = { filterVersion++ },
                 onLogsLoaded = { selectedTab = if (correction != null) 1 else 0 },
                 logProblem = logProblem,
                 onLogProblem = {
@@ -210,8 +227,9 @@ private fun ClosedLoopLogsTab(
     mlhfmMapConfigured: Boolean,
     mlhfmMapName: String?,
     platformHasMlhfm: Boolean,
-    correction: ClosedLoopFuelingCorrection?,
     toolLogs: ToolLogs?,
+    filterVersion: Int,
+    onFilterChanged: () -> Unit,
     onLogsLoaded: () -> Unit,
     logProblem: String?,
     onLogProblem: (String?) -> Unit
@@ -220,7 +238,7 @@ private fun ClosedLoopLogsTab(
     var showFilterDialog by remember { mutableStateOf(false) }
     val loadProgress by ClosedLoopLogParser.progress.collectAsState()
 
-    val chartSeries = remember(me7LogMap, mlhfm) {
+    val chartSeries = remember(me7LogMap, mlhfm, filterVersion) {
         if (!me7LogMap.isNullOrEmpty() && mlhfm != null) {
             val dtMap = Derivative.getMlfhm(me7LogMap, mlhfm)
             val maxFilterVoltage = ClosedLoopFuelingLogPreferences.maxDerivative
@@ -330,53 +348,22 @@ private fun ClosedLoopLogsTab(
                         modifier = Modifier.padding(top = 8.dp)
                     )
                 }
-
-                if (correction != null && correction.sampleFilterReports.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Sample-quality filters",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    for (report in correction.sampleFilterReports) {
-                        Text(
-                            text = if (report.applied)
-                                "${report.name} (${report.channel}): removed ${report.removed} samples"
-                            else
-                                "${report.name} (${report.channel}): not applied: channel missing",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("cl-filter-report-${report.channel}")
-                        )
-                    }
-                    if (!correction.additiveAdaptationCorrected) {
-                        Text(
-                            text = "${correction.additiveAdaptationUncorrectedBins.size} low-load bins " +
-                                "uncorrected for additive adaptation (rka_w not logged)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.testTag("cl-additive-adaptation-flag")
-                        )
-                    } else if (correction.additiveNotSeparatedSamples > 0) {
-                        Text(
-                            text = "${correction.additiveNotSeparatedSamples} samples excluded: " +
-                                "rka_w could not be separated from rk_w",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.testTag("cl-additive-not-separated")
-                        )
-                    }
-                }
             }
         }
     }
 
     if (showFilterDialog) {
+        val detectedMlofs = mlhfm?.let { MlhfmCurve.detectMlofsKgH(it) } ?: 0.0
         ClosedLoopFilterDialog(
+            detectedMlofs = detectedMlofs,
             onDismiss = { showFilterDialog = false },
-            onApply = { minTps, minRpm, maxDt ->
+            onApply = { minTps, minRpm, maxDt, mlofs, robust ->
                 ClosedLoopFuelingLogPreferences.minThrottleAngle = minTps
                 ClosedLoopFuelingLogPreferences.minRpm = minRpm
                 ClosedLoopFuelingLogPreferences.maxDerivative = maxDt
+                ClosedLoopFuelingLogPreferences.mlofsKgH = mlofs
+                ClosedLoopFuelingLogPreferences.useRobustEstimator = robust
+                onFilterChanged()
                 showFilterDialog = false
             }
         )
@@ -385,12 +372,15 @@ private fun ClosedLoopLogsTab(
 
 @Composable
 private fun ClosedLoopFilterDialog(
+    detectedMlofs: Double = 0.0,
     onDismiss: () -> Unit,
-    onApply: (Double, Double, Double) -> Unit
+    onApply: (Double, Double, Double, Double, Boolean) -> Unit
 ) {
     var minTps by remember { mutableStateOf(ClosedLoopFuelingLogPreferences.minThrottleAngle.toString()) }
     var minRpm by remember { mutableStateOf(ClosedLoopFuelingLogPreferences.minRpm.toString()) }
     var maxDt by remember { mutableStateOf(ClosedLoopFuelingLogPreferences.maxDerivative.toString()) }
+    var mlofsText by remember { mutableStateOf(ClosedLoopFuelingLogPreferences.mlofsKgH.toString()) }
+    var robustEstimator by remember { mutableStateOf(ClosedLoopFuelingLogPreferences.useRobustEstimator) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -418,15 +408,41 @@ private fun ClosedLoopFilterDialog(
                     tooltip = "Maximum rate of change of MAF sensor voltage per sample interval. Filters out transient spikes during rapid throttle movements that produce unreliable AFR readings.",
                     modifier = Modifier.fillMaxWidth().testTag("cl-filter-maxdt")
                 )
+                ParameterField(
+                    value = mlofsText,
+                    onValueChange = { mlofsText = it },
+                    label = "MLOFS Offset (kg/h)",
+                    tooltip = "HFM5 zero-flow offset (typically 200 kg/h). Keep 0 when your XDF formula already subtracts 200 (0.1*X - 200); set 200 for raw 0.1*X XDFs so scaling only affects net forward airflow.",
+                    modifier = Modifier.fillMaxWidth().testTag("cl-filter-mlofs")
+                )
+                if (detectedMlofs > 0.0 && (mlofsText.parseDecimalOrNull() ?: 0.0) == 0.0) {
+                    Text(
+                        "Detected ~200 kg/h MLOFS floor in MLHFM — consider setting MLOFS Offset to 200.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = robustEstimator,
+                        onCheckedChange = { robustEstimator = it },
+                        modifier = Modifier.testTag("cl-filter-robust")
+                    )
+                    Text(
+                        "Use robust median + linear gap fill",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    val tps = minTps.toDoubleOrNull() ?: return@TextButton
-                    val rpm = minRpm.toDoubleOrNull() ?: return@TextButton
-                    val dt = maxDt.toDoubleOrNull() ?: return@TextButton
-                    onApply(tps, rpm, dt)
+                    val tps = minTps.parseDecimalOrNull()?.takeIf { it in 0.0..100.0 } ?: return@TextButton
+                    val rpm = minRpm.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: return@TextButton
+                    val dt = maxDt.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@TextButton
+                    val mlofs = mlofsText.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: return@TextButton
+                    onApply(tps, rpm, dt, mlofs, robustEstimator)
                 },
                 modifier = Modifier.testTag("cl-filter-apply")
             ) { Text("OK") }
@@ -450,9 +466,12 @@ private fun ClosedLoopCorrectionTab(
     mlhfmMapConfigured: Boolean,
     mlhfmMapName: String?
 ) {
-    // Above the early return: re-reading a written BIN drops the correction for a moment, and the
-    // result of that write has to survive it.
+    // Above the early return: re-reading a written BIN drops the correction for a moment, so
+    // write status, active sub-tab, and polynomial degree must survive the transient null.
     var writeStatus by rememberBinWriteStatus()
+    var polynomialDegree by remember { mutableStateOf(autoFitDegree ?: 6) }
+    var degreeText by remember { mutableStateOf(polynomialDegree.toString()) }
+    var correctionSubTab by remember { mutableStateOf(initialSubTab) }
 
     if (correction == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -460,9 +479,6 @@ private fun ClosedLoopCorrectionTab(
         }
         return
     }
-
-    var polynomialDegree by remember { mutableStateOf(autoFitDegree ?: 6) }
-    var correctionSubTab by remember { mutableStateOf(initialSubTab) }
 
     // Auto-fit for screenshot harness
     LaunchedEffect(autoFitDegree, correction) {
@@ -513,35 +529,103 @@ private fun ClosedLoopCorrectionTab(
                         modifier = Modifier.padding(bottom = 12.dp)
                     )
 
+                    var fitError by remember { mutableStateOf<String?>(null) }
+                    var enforceMonotone by remember { mutableStateOf(false) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Polynomial Degree: ", style = MaterialTheme.typography.bodyMedium)
-                        var degreeText by remember { mutableStateOf(polynomialDegree.toString()) }
-                        ParameterField(
+                        Text("Polynomial Degree:", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.width(4.dp))
+                        InfoTooltip(
+                            title = "Polynomial Degree",
+                            text = "Degree of the polynomial curve fit applied to the MLHFM correction. Higher values fit more closely but may overfit noise. 5–7 is typical for a smooth result."
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val currentInt = degreeText.toIntOrNull()
+                        OutlinedButton(
+                            onClick = {
+                                val next = ((currentInt ?: polynomialDegree) - 1).coerceAtLeast(1)
+                                degreeText = next.toString()
+                                polynomialDegree = next
+                                fitError = null
+                            },
+                            enabled = (currentInt ?: polynomialDegree) > 1,
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(40.dp).testTag("cl-poly-degree-dec")
+                        ) {
+                            Text("−", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        OutlinedTextField(
                             value = degreeText,
                             onValueChange = {
                                 degreeText = it
+                                fitError = null
                                 it.toIntOrNull()?.let { v -> polynomialDegree = v }
                             },
-                            label = "Degree",
-                            tooltip = "Degree of the polynomial curve fit applied to the MLHFM correction. Higher values fit more closely but may overfit noise. 5–7 is typical for a smooth result.",
-                            modifier = Modifier.width(100.dp).height(56.dp)
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
+                            modifier = Modifier.width(68.dp).testTag("cl-poly-degree")
                         )
+                        Spacer(Modifier.width(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val next = ((currentInt ?: polynomialDegree) + 1)
+                                    .coerceAtMost(domain.math.CurveFitter.MAX_POLYNOMIAL_DEGREE)
+                                degreeText = next.toString()
+                                polynomialDegree = next
+                                fitError = null
+                            },
+                            enabled = (currentInt ?: polynomialDegree) < domain.math.CurveFitter.MAX_POLYNOMIAL_DEGREE,
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(40.dp).testTag("cl-poly-degree-inc")
+                        ) {
+                            Text("+", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = enforceMonotone,
+                                onCheckedChange = { enforceMonotone = it },
+                                modifier = Modifier.testTag("cl-fit-monotone")
+                            )
+                            Text("Monotone", style = MaterialTheme.typography.bodySmall)
+                        }
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = {
-                                val fitMlhfm = MlhfmFitter.fitMlhfm(correction.correctedMlhfm, polynomialDegree)
-                                onCorrectionUpdated(
-                                    correction.copy(fitMlhfm = fitMlhfm)
-                                )
+                                val parsedDegree = degreeText.toIntOrNull()
+                                if (parsedDegree == null) {
+                                    fitError = "Polynomial degree must be an integer between 1 and ${domain.math.CurveFitter.MAX_POLYNOMIAL_DEGREE}."
+                                } else {
+                                    try {
+                                        val fitMlhfm = MlhfmFitter.fitMlhfm(
+                                            correction.correctedMlhfm,
+                                            parsedDegree,
+                                            enforceMonotone = enforceMonotone,
+                                            mlofsKgH = ClosedLoopFuelingLogPreferences.mlofsKgH
+                                        )
+                                        fitError = null
+                                        onCorrectionUpdated(correction.copy(fitMlhfm = fitMlhfm))
+                                    } catch (e: IllegalArgumentException) {
+                                        fitError = e.message ?: "Invalid polynomial degree."
+                                    }
+                                }
                             },
                             modifier = Modifier.testTag("cl-fit-mlhfm")
                         ) {
                             Text("Fit MLHFM")
                         }
+                    }
+                    fitError?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 6.dp).testTag("cl-fit-error")
+                        )
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))

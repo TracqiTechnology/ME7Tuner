@@ -28,7 +28,16 @@ enum class EdgeMode {
      * intermediates are unbounded; only the final flagged cells are bounded.
      * A starting guess for new calibration, not a calibrated value.
      */
-    LINEAR_BOUNDED
+    LINEAR_BOUNDED,
+
+    /**
+     * Linear extension from the two outermost source breakpoints on each axis
+     * without clamping to the source map's global min/max. Needed for
+     * monotonically increasing/decreasing maps (e.g. KFMIRL, KFLDRL, boost or
+     * torque maps) whose outermost edge already holds the source min/max, so
+     * extending beyond the axis steps smoothly instead of flattening.
+     */
+    LINEAR_UNBOUNDED
 }
 
 /**
@@ -138,8 +147,10 @@ object AxisRescaler {
                 val x = xAxis[colIdx]
                 val y = yAxis[rowIdx]
 
-                val outsideX = x < original.xAxis.first() || x > original.xAxis.last()
-                val outsideY = y < original.yAxis.first() || y > original.yAxis.last()
+                val outsideX = x < original.xAxis.first() - EXACT_MATCH_TOLERANCE ||
+                    x > original.xAxis.last() + EXACT_MATCH_TOLERANCE
+                val outsideY = y < original.yAxis.first() - EXACT_MATCH_TOLERANCE ||
+                    y > original.yAxis.last() + EXACT_MATCH_TOLERANCE
                 if (outsideX || outsideY) {
                     extrapolated[rowIdx][colIdx] = true
                     extrapolatedCount++
@@ -235,10 +246,10 @@ object AxisRescaler {
     ): List<DroppedEdge> {
         val result = mutableListOf<DroppedEdge>()
         fun kept(edge: Double) = newAxis.any { abs(it - edge) < EXACT_MATCH_TOLERANCE }
-        if (newAxis.first() < sourceAxis.first() && !kept(sourceAxis.first())) {
+        if (newAxis.first() < sourceAxis.first() - EXACT_MATCH_TOLERANCE && !kept(sourceAxis.first())) {
             result.add(DroppedEdge(axis, AxisEnd.MIN, sourceAxis.first()))
         }
-        if (newAxis.last() > sourceAxis.last() && !kept(sourceAxis.last())) {
+        if (newAxis.last() > sourceAxis.last() + EXACT_MATCH_TOLERANCE && !kept(sourceAxis.last())) {
             result.add(DroppedEdge(axis, AxisEnd.MAX, sourceAxis.last()))
         }
         return result
@@ -295,7 +306,7 @@ object AxisRescaler {
         point: Double,
         edgeMode: EdgeMode
     ): Double {
-        if (edgeMode == EdgeMode.LINEAR_BOUNDED && axis.size >= 2) {
+        if ((edgeMode == EdgeMode.LINEAR_BOUNDED || edgeMode == EdgeMode.LINEAR_UNBOUNDED) && axis.size >= 2) {
             if (point < axis.first()) {
                 return extendLinearly(axis[0], axis[1], values[0], values[1], point)
             }
@@ -318,7 +329,7 @@ object AxisRescaler {
         point: Double,
         edgeMode: EdgeMode
     ): Double {
-        if (edgeMode == EdgeMode.LINEAR_BOUNDED && axis.size >= 2) {
+        if ((edgeMode == EdgeMode.LINEAR_BOUNDED || edgeMode == EdgeMode.LINEAR_UNBOUNDED) && axis.size >= 2) {
             if (point < axis.first()) {
                 return extendLinearly(axis[0], axis[1], values[0], values[1], point)
             }

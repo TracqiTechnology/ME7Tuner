@@ -134,16 +134,19 @@ enum class LogTool(
     val single: Boolean = false,
     private val onlyKinds: Set<LogKind>? = null,
 ) {
-    LDRPID("ldrpid", "LDRPID", EcuPlatform.entries.toSet()),
-    OPTIMIZER("optimizer", "Optimizer", EcuPlatform.entries.toSet()),
+    LDRPID("ldrpid", "LDRPID", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17)),
+    OPTIMIZER("optimizer", "Optimizer", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17)),
     FUEL_TRIM("fuel-trim", "Fuel trim", setOf(EcuPlatform.MED17)),
     PLSOL("plsol", "PLSOL", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17)),
-    CLOSED_LOOP("closed-loop", "Closed loop", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MOTRONIC)),
-    OPEN_LOOP("open-loop", "Open loop", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MOTRONIC), single = true),
-    OPEN_LOOP_AFR("open-loop-afr", "Open loop (Zeitronix)", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MOTRONIC), single = true, onlyKinds = setOf(LogKind.WIDEBAND_CSV)),
-    KFVPDKSD("kfvpdksd", "KFVPDKSD/E", setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
+    CLOSED_LOOP("closed-loop", "Closed loop", setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC)),
+    OPEN_LOOP("open-loop", "Open loop", setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC), single = true),
+    OPEN_LOOP_AFR("open-loop-afr", "Open loop (Zeitronix)", setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC), single = true, onlyKinds = setOf(LogKind.WIDEBAND_CSV)),
+    KFVPDKSD("kfvpdksd", "KFVPDKSD/E", setOf(EcuPlatform.ME7)),
     WDKUGDN("wdkugdn", "WDKUGDN", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MOTRONIC)),
-    DUAL_INJECTION("dual-injection", "Dual injection", setOf(EcuPlatform.MED17), single = true);
+    DUAL_INJECTION("dual-injection", "Dual injection", setOf(EcuPlatform.MED17), single = true),
+    FKKVS("fkkvs", "FKKVS Linearization", setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
+    KFZW("kfzw", "KFZW Knock Overlay", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17)),
+    SIMULATOR("simulator", "Simulate", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17));
 
     fun appliesTo(family: EcuPlatform) = family in families
 
@@ -153,7 +156,11 @@ enum class LogTool(
             ?: LogPolicy.accepted(family).filter { it != LogKind.WIDEBAND_CSV }.toSet()
 
     /** Where the tool lives in the car's sections. */
-    fun section(): CarSection = if (this == OPTIMIZER) CarSection.Optimizer else CarSection.Calibration
+    fun section(): CarSection = when (this) {
+        OPTIMIZER -> CarSection.Optimizer
+        SIMULATOR -> CarSection.Simulate
+        else -> CarSection.Calibration
+    }
 
     internal fun calibrationTab(): CalibrationTab? = when (this) {
         LDRPID -> CalibrationTab.LDRPID
@@ -164,7 +171,9 @@ enum class LogTool(
         KFVPDKSD -> CalibrationTab.KFVPDKSD
         WDKUGDN -> CalibrationTab.WDKUGDN
         DUAL_INJECTION -> CalibrationTab.DUAL_INJECTION
-        OPTIMIZER -> null
+        FKKVS -> CalibrationTab.FUELING
+        KFZW -> CalibrationTab.KFZW
+        OPTIMIZER, SIMULATOR -> null
     }
 }
 
@@ -392,12 +401,12 @@ internal fun ChangeLogsDialog(logs: ToolLogs, onDismiss: () -> Unit) {
 internal fun logLine(log: StoredLog): String = listOfNotNull(
     log.facts.kind.source,
     log.facts.startedAt?.let { runCatching { java.time.LocalDateTime.parse(it) }.getOrNull() }
-        ?.let { "%tF %<tR".format(it) },
+        ?.let { "%tF %<tR".format(java.util.Locale.ROOT, it) },
     log.facts.durationSeconds?.let(::formatDuration),
 ).joinToString(" · ")
 
 internal fun formatDuration(seconds: Double): String {
     val total = seconds.toLong()
-    return if (total >= 3600) "%d:%02d:%02d".format(total / 3600, total % 3600 / 60, total % 60)
-    else "%d:%02d".format(total / 60, total % 60)
+    return if (total >= 3600) "%d:%02d:%02d".format(java.util.Locale.ROOT, total / 3600, total % 3600 / 60, total % 60)
+    else "%d:%02d".format(java.util.Locale.ROOT, total / 60, total % 60)
 }

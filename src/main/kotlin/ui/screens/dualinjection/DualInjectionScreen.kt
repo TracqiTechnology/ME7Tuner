@@ -24,6 +24,8 @@ import data.preferences.bin.BinFilePreferences
 import data.preferences.dualinjection.DualInjectionPreferences
 import data.preferences.krkte.KrkteGdiPreferences
 import data.preferences.krkte.KrktePfiPreferences
+import data.preferences.tvub.TvubPfiPreferences
+import data.profile.ProfileManager
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import ui.components.BinWriteStatus
@@ -41,13 +43,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.awt.FileDialog
-import java.awt.Frame
 import java.io.File
 import ui.screens.logs.LogTool
 import ui.screens.logs.ToolLogsBar
 import ui.screens.logs.rememberToolLogs
 import ui.components.WriteTargetNote
+import ui.components.parseDecimalOrNull
 import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
@@ -100,15 +101,18 @@ fun DualInjectionScreen(
 @Composable
 private fun PortInjectorTab() {
     val scrollState = rememberScrollState()
+    val profileVersion by ProfileManager.profileVersion.collectAsState()
 
-    var oldFlowRate by remember { mutableStateOf(DualInjectionPreferences.portInjectorFlowRateCcMin.let { if (it > 0) it.toString() else "" }) }
-    var oldPressure by remember { mutableStateOf(DualInjectionPreferences.portInjectorFuelPressureBar.toString()) }
-    var oldDeadTime by remember { mutableStateOf(DualInjectionPreferences.portInjectorDeadTimeMs.let { if (it > 0) it.toString() else "" }) }
+    var oldFlowRate by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.portInjectorFlowRateCcMin.let { if (it > 0) it.toString() else "" }) }
+    var oldPressure by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.portInjectorFuelPressureBar.toString()) }
+    var oldDeadTime by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.portInjectorDeadTimeMs.let { if (it > 0) it.toString() else "" }) }
     var newFlowRate by remember { mutableStateOf("") }
     var newPressure by remember { mutableStateOf("4.0") }
     var newDeadTime by remember { mutableStateOf("") }
+    var newTvubPairs by remember { mutableStateOf("") }
 
     var scalingResult by remember { mutableStateOf<KrkteScalingResult?>(null) }
+    var tvubResult by remember { mutableStateOf<TvubResult?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     // Write-to-binary state
@@ -121,14 +125,25 @@ private fun PortInjectorTab() {
     // Keyed on the parsed maps too: after a write the app re-reads the BIN, and the next scaling starts from that.
     val parsedMaps by BinParser.mapList.collectAsState()
     val pfiMap = remember(parsedMaps, pfiMapVersion) { KrktePfiPreferences.getSelectedMap() }
+    val tvubPfiMap = remember(parsedMaps, pfiMapVersion) {
+        TvubPfiPreferences.getSelectedMap() ?: parsedMaps.firstOrNull { (d, m) ->
+            (d.tableName.contains("TVUB", ignoreCase = true) || d.tableDescription.contains("TVUBAT", ignoreCase = true)) &&
+                m.zAxis.isNotEmpty()
+        }
+    }
     val pfiMapConfigured = pfiMap != null
     val currentKrktePfi = pfiMap?.second?.zAxis?.firstOrNull()?.firstOrNull()
     val canWrite = binLoaded && pfiMapConfigured && scalingResult != null && currentKrktePfi != null
 
     var showWriteConfirmation by remember { mutableStateOf(false) }
+    var showTvubWriteConfirmation by remember { mutableStateOf(false) }
     var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
+    var tvubWriteStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
     LaunchedEffect(writeStatus) {
         if (writeStatus == BinWriteStatus.Success) { delay(3000); writeStatus = BinWriteStatus.Idle }
+    }
+    LaunchedEffect(tvubWriteStatus) {
+        if (tvubWriteStatus == BinWriteStatus.Success) { delay(3000); tvubWriteStatus = BinWriteStatus.Idle }
     }
 
     Column(
@@ -216,6 +231,14 @@ private fun PortInjectorTab() {
                     OutlinedTextField(value = newPressure, onValueChange = { newPressure = it }, label = { Text("Fuel Pressure (bar, gauge)") }, modifier = Modifier.weight(1f), singleLine = true)
                     OutlinedTextField(value = newDeadTime, onValueChange = { newDeadTime = it }, label = { Text("Dead Time @ 14V (ms)") }, modifier = Modifier.weight(1f), singleLine = true)
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = newTvubPairs,
+                    onValueChange = { newTvubPairs = it },
+                    label = { Text("TVUB_PFI Voltage Table (optional, e.g. 8:1.8, 12:1.0, 14:0.78)") },
+                    modifier = Modifier.fillMaxWidth().testTag("dual-injection-tvub-pairs"),
+                    singleLine = true
+                )
             }
         }
 
@@ -223,22 +246,28 @@ private fun PortInjectorTab() {
         Button(onClick = {
             errorMessage = null
             scalingResult = null
+            tvubResult = null
             try {
                 val oldSpec = InjectorSpec(
-                    flowRateCcPerMin = oldFlowRate.toDouble(),
-                    fuelPressureBar = oldPressure.toDouble(),
-                    deadTimeMs = oldDeadTime.toDoubleOrNull() ?: 0.0
+                    flowRateCcPerMin = parseRequiredPositiveDouble(oldFlowRate, "Stock port flow rate"),
+                    fuelPressureBar = parseRequiredPositiveDouble(oldPressure, "Stock port fuel pressure"),
+                    deadTimeMs = parseOptionalNonNegativeDouble(oldDeadTime, "Old dead time")
                 )
+                val parsedPairs = parseTvubPairs(newTvubPairs)
                 val newSpec = InjectorSpec(
-                    flowRateCcPerMin = newFlowRate.toDouble(),
-                    fuelPressureBar = newPressure.toDouble(),
-                    deadTimeMs = newDeadTime.toDoubleOrNull() ?: 0.0
+                    flowRateCcPerMin = parseRequiredPositiveDouble(newFlowRate, "New port flow rate"),
+                    fuelPressureBar = parseRequiredPositiveDouble(newPressure, "New port fuel pressure"),
+                    deadTimeMs = parseOptionalNonNegativeDouble(newDeadTime, "New dead time"),
+                    deadTimeVoltageTable = parsedPairs
                 )
                 scalingResult = InjectorScalingSolver.computeKrkteScaling(oldSpec, newSpec)
+                tvubResult = if (parsedPairs.isNotEmpty() || newSpec.deadTimeMs > 0.0) {
+                    InjectorScalingSolver.computeTvub(newSpec)
+                } else null
                 // Persist port injector specs
-                oldFlowRate.toDoubleOrNull()?.let { DualInjectionPreferences.portInjectorFlowRateCcMin = it }
-                oldPressure.toDoubleOrNull()?.let { DualInjectionPreferences.portInjectorFuelPressureBar = it }
-                oldDeadTime.toDoubleOrNull()?.let { DualInjectionPreferences.portInjectorDeadTimeMs = it }
+                DualInjectionPreferences.portInjectorFlowRateCcMin = oldSpec.flowRateCcPerMin
+                DualInjectionPreferences.portInjectorFuelPressureBar = oldSpec.fuelPressureBar
+                DualInjectionPreferences.portInjectorDeadTimeMs = oldSpec.deadTimeMs
             } catch (e: Exception) {
                 errorMessage = e.message ?: "Calculation error"
             }
@@ -258,20 +287,20 @@ private fun PortInjectorTab() {
                     Text("Result", style = MaterialTheme.typography.titleSmall)
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "KRKTE_PFI scale factor: %.6f".format(result.scaleFactor),
+                        "KRKTE_PFI scale factor: %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = FontFamily.Monospace
                     )
                     if (currentKrktePfi != null) {
                         val newValue = currentKrktePfi * result.scaleFactor
                         Text(
-                            "Current KRKTE_PFI: %.6f  →  New: %.6f".format(currentKrktePfi, newValue),
+                            "Current KRKTE_PFI: %.6f  →  New: %.6f".format(java.util.Locale.ROOT, currentKrktePfi, newValue),
                             style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace
                         )
                     } else {
                         Text(
-                            "KRKTE_PFI_new = KRKTE_PFI_old × %.6f".format(result.scaleFactor),
+                            "KRKTE_PFI_new = KRKTE_PFI_old × %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -297,10 +326,10 @@ private fun PortInjectorTab() {
 
                 WritePfiPrerequisiteRow("BIN file", if (binLoaded) binFile.name else "Not loaded", binLoaded)
                 WritePfiPrerequisiteRow("KRKTE_PFI map", if (pfiMapConfigured) pfiMap!!.first.tableName else "Not configured", pfiMapConfigured)
-                WritePfiPrerequisiteRow("Scale factor", if (scalingResult != null) "%.6f".format(scalingResult!!.scaleFactor) else "Not calculated", scalingResult != null)
+                WritePfiPrerequisiteRow("Scale factor", if (scalingResult != null) "%.6f".format(java.util.Locale.ROOT, scalingResult!!.scaleFactor) else "Not calculated", scalingResult != null)
                 if (currentKrktePfi != null) {
                     Text(
-                        "KRKTE_PFI in BIN: %.6f ms/%%".format(currentKrktePfi),
+                        "KRKTE_PFI in BIN: %.6f ms/%%".format(java.util.Locale.ROOT, currentKrktePfi),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp).testTag("dual-injection-pfi-current")
                     )
@@ -319,6 +348,29 @@ private fun PortInjectorTab() {
                     )
                 }
                 WriteTargetNote(writeTarget)
+
+                if (tvubResult != null && tvubPfiMap != null) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                    Text(
+                        "TVUB_PFI table in BIN: ${tvubPfiMap.first.tableName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = { showTvubWriteConfirmation = true },
+                            enabled = binLoaded && writeTarget.isWritable,
+                            modifier = Modifier.testTag("dual-injection-write-tvub")
+                        ) {
+                            Text(writeTarget.writeLabel("TVUB_PFI"))
+                        }
+                        WriteStatusLine(
+                            status = tvubWriteStatus,
+                            modifier = Modifier.testTag("dual-injection-tvub-write-status")
+                        )
+                    }
+                }
 
                 if (!canWrite) {
                     val message = when {
@@ -340,7 +392,7 @@ private fun PortInjectorTab() {
         AlertDialog(
             onDismissRequest = { showWriteConfirmation = false },
             title = { Text(writeTarget.writeQuestion("KRKTE_PFI")) },
-            text = { Text("Write %.6f to KRKTE_PFI? (was %.6f)".format(newValue, currentKrktePfi)) },
+            text = { Text("Write %.6f to KRKTE_PFI? (was %.6f)".format(java.util.Locale.ROOT, newValue, currentKrktePfi)) },
             confirmButton = {
                 TextButton(onClick = {
                     showWriteConfirmation = false
@@ -351,11 +403,38 @@ private fun PortInjectorTab() {
                             map.zAxis = arrayOf(arrayOf(newValue))
                             BinWriter.write(draftBin, pfiTable.first, map)
                         }
+                        if (writeStatus == BinWriteStatus.Success) {
+                            scalingResult = null
+                        }
                     }
                 }) { Text("Yes") }
             },
             dismissButton = {
                 TextButton(onClick = { showWriteConfirmation = false }) { Text("No") }
+            }
+        )
+    }
+
+    if (showTvubWriteConfirmation && tvubResult != null && tvubPfiMap != null) {
+        val (def, binMap) = tvubPfiMap
+        AlertDialog(
+            onDismissRequest = { showTvubWriteConfirmation = false },
+            title = { Text(writeTarget.writeQuestion("TVUB_PFI")) },
+            text = { Text("Write resampled TVUB_PFI dead times to ${def.tableName} on its native voltage axis?") },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("write-confirm-yes"),
+                    onClick = {
+                        showTvubWriteConfirmation = false
+                        val zOnly = InjectorScalingSolver.resampleTvubForMap(tvubResult!!, binMap)
+                        tvubWriteStatus = binWriteStatusToDraft { draftBin ->
+                            BinWriter.write(draftBin, def, zOnly)
+                        }
+                    }
+                ) { Text("Yes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTvubWriteConfirmation = false }) { Text("No") }
             }
         )
     }
@@ -384,10 +463,11 @@ private fun WritePfiPrerequisiteRow(label: String, detail: String, met: Boolean)
 @Composable
 private fun DirectInjectorTab() {
     val scrollState = rememberScrollState()
+    val profileVersion by ProfileManager.profileVersion.collectAsState()
 
-    var oldFlowRate by remember { mutableStateOf(DualInjectionPreferences.directInjectorFlowRateCcMin.let { if (it > 0) it.toString() else "" }) }
-    var oldPressure by remember { mutableStateOf(DualInjectionPreferences.directInjectorFuelPressureBar.toString()) }
-    var oldDeadTime by remember { mutableStateOf(DualInjectionPreferences.directInjectorDeadTimeMs.let { if (it > 0) it.toString() else "" }) }
+    var oldFlowRate by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.directInjectorFlowRateCcMin.let { if (it > 0) it.toString() else "" }) }
+    var oldPressure by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.directInjectorFuelPressureBar.toString()) }
+    var oldDeadTime by remember(profileVersion) { mutableStateOf(DualInjectionPreferences.directInjectorDeadTimeMs.let { if (it > 0) it.toString() else "" }) }
     var newFlowRate by remember { mutableStateOf("") }
     var newPressure by remember { mutableStateOf("240.0") }
     var newDeadTime by remember { mutableStateOf("") }
@@ -513,20 +593,20 @@ private fun DirectInjectorTab() {
             scalingResult = null
             try {
                 val oldSpec = InjectorSpec(
-                    flowRateCcPerMin = oldFlowRate.toDouble(),
-                    fuelPressureBar = oldPressure.toDouble(),
-                    deadTimeMs = oldDeadTime.toDoubleOrNull() ?: 0.0
+                    flowRateCcPerMin = parseRequiredPositiveDouble(oldFlowRate, "Stock DI flow rate"),
+                    fuelPressureBar = parseRequiredPositiveDouble(oldPressure, "Stock DI fuel pressure"),
+                    deadTimeMs = parseOptionalNonNegativeDouble(oldDeadTime, "Old dead time")
                 )
                 val newSpec = InjectorSpec(
-                    flowRateCcPerMin = newFlowRate.toDouble(),
-                    fuelPressureBar = newPressure.toDouble(),
-                    deadTimeMs = newDeadTime.toDoubleOrNull() ?: 0.0
+                    flowRateCcPerMin = parseRequiredPositiveDouble(newFlowRate, "New DI flow rate"),
+                    fuelPressureBar = parseRequiredPositiveDouble(newPressure, "New DI fuel pressure"),
+                    deadTimeMs = parseOptionalNonNegativeDouble(newDeadTime, "New dead time")
                 )
                 scalingResult = InjectorScalingSolver.computeKrkteScaling(oldSpec, newSpec)
                 // Persist direct injector specs
-                oldFlowRate.toDoubleOrNull()?.let { DualInjectionPreferences.directInjectorFlowRateCcMin = it }
-                oldPressure.toDoubleOrNull()?.let { DualInjectionPreferences.directInjectorFuelPressureBar = it }
-                oldDeadTime.toDoubleOrNull()?.let { DualInjectionPreferences.directInjectorDeadTimeMs = it }
+                DualInjectionPreferences.directInjectorFlowRateCcMin = oldSpec.flowRateCcPerMin
+                DualInjectionPreferences.directInjectorFuelPressureBar = oldSpec.fuelPressureBar
+                DualInjectionPreferences.directInjectorDeadTimeMs = oldSpec.deadTimeMs
             } catch (e: Exception) {
                 errorMessage = e.message ?: "Calculation error"
             }
@@ -548,20 +628,20 @@ private fun DirectInjectorTab() {
                     Text("Result", style = MaterialTheme.typography.titleSmall)
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "KRKTE_GDI scale factor: %.6f".format(result.scaleFactor),
+                        "KRKTE_GDI scale factor: %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = FontFamily.Monospace
                     )
                     if (currentKrkteGdi != null) {
                         val newValue = currentKrkteGdi * result.scaleFactor
                         Text(
-                            "Current KRKTE_GDI: %.6f  →  New: %.6f".format(currentKrkteGdi, newValue),
+                            "Current KRKTE_GDI: %.6f  →  New: %.6f".format(java.util.Locale.ROOT, currentKrkteGdi, newValue),
                             style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace
                         )
                     } else {
                         Text(
-                            "KRKTE_GDI_new = KRKTE_GDI_old × %.6f".format(result.scaleFactor),
+                            "KRKTE_GDI_new = KRKTE_GDI_old × %.6f".format(java.util.Locale.ROOT, result.scaleFactor),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -587,10 +667,10 @@ private fun DirectInjectorTab() {
 
                 WritePfiPrerequisiteRow("BIN file", if (binLoaded) binFile.name else "Not loaded", binLoaded)
                 WritePfiPrerequisiteRow("KRKTE_GDI map", if (gdiMapConfigured) gdiMap!!.first.tableName else "Not configured", gdiMapConfigured)
-                WritePfiPrerequisiteRow("Scale factor", if (scalingResult != null) "%.6f".format(scalingResult!!.scaleFactor) else "Not calculated", scalingResult != null)
+                WritePfiPrerequisiteRow("Scale factor", if (scalingResult != null) "%.6f".format(java.util.Locale.ROOT, scalingResult!!.scaleFactor) else "Not calculated", scalingResult != null)
                 if (currentKrkteGdi != null) {
                     Text(
-                        "KRKTE_GDI in BIN: %.6f ms/%%".format(currentKrkteGdi),
+                        "KRKTE_GDI in BIN: %.6f ms/%%".format(java.util.Locale.ROOT, currentKrkteGdi),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp).testTag("dual-injection-gdi-current")
                     )
@@ -630,7 +710,7 @@ private fun DirectInjectorTab() {
         AlertDialog(
             onDismissRequest = { showWriteConfirmation = false },
             title = { Text(writeTarget.writeQuestion("KRKTE_GDI")) },
-            text = { Text("Write %.6f to KRKTE_GDI? (was %.6f)".format(newValue, currentKrkteGdi)) },
+            text = { Text("Write %.6f to KRKTE_GDI? (was %.6f)".format(java.util.Locale.ROOT, newValue, currentKrkteGdi)) },
             confirmButton = {
                 TextButton(onClick = {
                     showWriteConfirmation = false
@@ -640,6 +720,9 @@ private fun DirectInjectorTab() {
                             val map = Map3d()
                             map.zAxis = arrayOf(arrayOf(newValue))
                             BinWriter.write(draftBin, gdiTable.first, map)
+                        }
+                        if (writeStatus == BinWriteStatus.Success) {
+                            scalingResult = null
                         }
                     }
                 }) { Text("Yes") }
@@ -668,34 +751,58 @@ private fun SplitCalculatorTab(
     var targetLoad by remember { mutableStateOf("150.0") }
     var targetRpm by remember { mutableStateOf("5000.0") }
     var pfiShareSource by remember { mutableStateOf(PfiShareSource.DEFAULT_CURVE) }
-    var manualPfiShare by remember {
+    val profileVersion by ProfileManager.profileVersion.collectAsState()
+    var manualPfiShare by remember(profileVersion) {
         mutableStateOf(DualInjectionPreferences.portSharePercentDefault.toString())
     }
-    var pressureAlreadyCompensated by remember {
+    var pressureAlreadyCompensated by remember(profileVersion) {
         mutableStateOf(DualInjectionPreferences.krkateAlreadyPressureCompensated)
     }
-    var referencePfiPressure by remember {
+    var referencePfiPressure by remember(profileVersion) {
         mutableStateOf(DualInjectionPreferences.referencePortDifferentialPressureBar.toString())
     }
-    var operatingPfiRailPressure by remember {
+    var operatingPfiRailPressure by remember(profileVersion) {
         mutableStateOf(DualInjectionPreferences.portInjectorFuelPressureBar.toString())
     }
-    var operatingManifoldPressure by remember {
+    var operatingManifoldPressure by remember(profileVersion) {
         mutableStateOf(DualInjectionPreferences.operatingManifoldPressureBarGauge.toString())
     }
-    var referenceGdiPressure by remember {
+    var referenceGdiPressure by remember(profileVersion) {
         mutableStateOf(DualInjectionPreferences.referenceDirectPressureBarAbsolute.toString())
     }
-    var operatingGdiPressure by remember {
+    var operatingGdiPressure by remember(profileVersion) {
         mutableStateOf(DualInjectionPreferences.directInjectorFuelPressureBar.toString())
     }
+    var targetLambdaText by remember { mutableStateOf("1.0") }
+    var portDeadTimeText by remember { mutableStateOf("0.0") }
+    var diWindowCrankDegText by remember { mutableStateOf("") }
+    var useExtendedLoadBins by remember { mutableStateOf(false) }
 
     var pfiResult by remember { mutableStateOf<PfiShareResult?>(null) }
     var pfi2dResult by remember { mutableStateOf<PfiShare2dResult?>(null) }
+    var railDiagnostics by remember { mutableStateOf<FuelRailDiagnosticResult?>(null) }
     var show2dView by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var logStatus by remember { mutableStateOf<String?>(null) }
     var showProgress by remember { mutableStateOf(false) }
+
+    // BIN write state for PFI_SPLIT_WARM
+    val binFile by BinFilePreferences.file.collectAsState()
+    val binLoaded = binFile.exists() && binFile.isFile
+    val writeTarget = rememberWriteTarget()
+    val parsedMaps by BinParser.mapList.collectAsState()
+    val pfiSplitWarmMap = remember(parsedMaps) {
+        parsedMaps.firstOrNull { (d, m) ->
+            (d.tableDescription.contains("InjSys_facPrtnPfiGdiHomNrmWrm_GM", ignoreCase = true) ||
+                d.tableName.equals("PFI share normal op HOM warm", ignoreCase = true)) &&
+                m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2
+        }
+    }
+    var showSplitWriteConfirm by remember { mutableStateOf(false) }
+    var splitWriteStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
+    LaunchedEffect(splitWriteStatus) {
+        if (splitWriteStatus == BinWriteStatus.Success) { delay(3000); splitWriteStatus = BinWriteStatus.Idle }
+    }
 
     // RPM sweep state
     var sweepLoad by remember { mutableStateOf("100.0") }
@@ -706,11 +813,15 @@ private fun SplitCalculatorTab(
     var reverseTargetDi by remember { mutableStateOf("5.0") }
     var reverseResult by remember { mutableStateOf<ReversePfiResult?>(null) }
 
+    val loadRun = remember { longArrayOf(0L) }
+
     fun loadPfiLog(logFile: File) {
+        val runId = ++loadRun[0]
         showProgress = true
         logStatus = "Loading..."
         pfiResult = PfiShareCalculator.calculateRpmDependentShare()
         pfi2dResult = null
+        railDiagnostics = null
         pfiShareSource = PfiShareSource.DEFAULT_CURVE
         show2dView = false
         sweepRows = emptyList()
@@ -718,15 +829,20 @@ private fun SplitCalculatorTab(
         errorMessage = null
         scope.launch {
             try {
-                val (refined, refined2d) = withContext(Dispatchers.IO) {
+                val (refined, refined2d, railDiag) = withContext(Dispatchers.IO) {
                     val logData = Med17LogParser().parseLogFile(
                         Med17LogParser.LogType.PFI_SPLIT, logFile
                     )
-                    PfiShareCalculator.refineFromLog(logData) to
-                        PfiShareCalculator.refineFromLog2d(logData)
+                    Triple(
+                        PfiShareCalculator.refineFromLog(logData),
+                        PfiShareCalculator.refineFromLog2d(logData),
+                        FuelRailDiagnostics.analyze(logData)
+                    )
                 }
+                if (runId != loadRun[0]) return@launch
                 pfiResult = refined
                 pfi2dResult = refined2d
+                railDiagnostics = railDiag.takeIf { it.hasAnyData }
                 val measuredCells = refined2d.provenance.sumOf { row ->
                     row.count { it == GridValueProvenance.MEASURED }
                 }
@@ -747,28 +863,43 @@ private fun SplitCalculatorTab(
                     "⚠ No PFI split data found in log"
                 }
             } catch (e: Exception) {
+                if (runId != loadRun[0]) return@launch
                 logStatus = "Error: ${e.message}"
             } finally {
-                showProgress = false
+                if (runId == loadRun[0]) showProgress = false
             }
         }
     }
 
+    fun parsedTargetLambda(): Double =
+        parseRequiredPositiveDouble(targetLambdaText, "Target Lambda")
+
+    fun parsedPortDeadTimeMs(): Double =
+        parseOptionalNonNegativeDouble(portDeadTimeText, "PFI Dead Time (TVUB)")
+
+    fun parsedDiWindowCrankDeg(): Double? =
+        diWindowCrankDegText.trim().takeIf { it.isNotEmpty() }?.let {
+            parseRequiredPositiveDouble(it, "DI Crank-Angle Window (° CA)")
+        }
+
+    fun effectiveDiLimitMs(rpm: Double, diWindowDeg: Double?, diMaxMs: Double = 6.0): Double =
+        if (diWindowDeg != null && rpm > 0.0) minOf(diMaxMs, (diWindowDeg / (6.0 * rpm)) * 1000.0) else diMaxMs
+
     fun pressureContext(): InjectionPressureContext {
+        if (pressureAlreadyCompensated) {
+            DualInjectionPreferences.krkateAlreadyPressureCompensated = true
+            return InjectionPressureContext(mode = PressureCompensationMode.ALREADY_COMPENSATED)
+        }
         val context = InjectionPressureContext(
-            mode = if (pressureAlreadyCompensated) {
-                PressureCompensationMode.ALREADY_COMPENSATED
-            } else {
-                PressureCompensationMode.REFERENCE_TO_OPERATING
-            },
-            referencePfiDifferentialBar = referencePfiPressure.toDouble(),
-            operatingPfiRailGaugeBar = operatingPfiRailPressure.toDouble(),
-            operatingManifoldGaugeBar = operatingManifoldPressure.toDouble(),
-            referenceGdiRailBarAbsolute = referenceGdiPressure.toDouble(),
-            operatingGdiRailBarAbsolute = operatingGdiPressure.toDouble()
+            mode = PressureCompensationMode.REFERENCE_TO_OPERATING,
+            referencePfiDifferentialBar = parseRequiredFiniteDouble(referencePfiPressure, "PFI reference differential pressure"),
+            operatingPfiRailGaugeBar = parseRequiredFiniteDouble(operatingPfiRailPressure, "PFI operating rail pressure"),
+            operatingManifoldGaugeBar = parseRequiredFiniteDouble(operatingManifoldPressure, "Operating manifold pressure"),
+            referenceGdiRailBarAbsolute = parseRequiredFiniteDouble(referenceGdiPressure, "GDI reference rail pressure"),
+            operatingGdiRailBarAbsolute = parseRequiredFiniteDouble(operatingGdiPressure, "GDI operating rail pressure")
         )
         context.validate()
-        DualInjectionPreferences.krkateAlreadyPressureCompensated = pressureAlreadyCompensated
+        DualInjectionPreferences.krkateAlreadyPressureCompensated = false
         DualInjectionPreferences.referencePortDifferentialPressureBar =
             context.referencePfiDifferentialBar
         DualInjectionPreferences.portInjectorFuelPressureBar =
@@ -783,8 +914,8 @@ private fun SplitCalculatorTab(
     }
 
     fun selectedPfiShare(load: Double, rpm: Double): Double = when (pfiShareSource) {
-        PfiShareSource.MANUAL -> manualPfiShare.toDouble().also {
-            require(it.isFinite() && it in 0.0..100.0) {
+        PfiShareSource.MANUAL -> parseRequiredFiniteDouble(manualPfiShare, "Manual PFI share").also {
+            require(it in 0.0..100.0) {
                 "Manual PFI share must be between 0 and 100%"
             }
         }
@@ -815,8 +946,8 @@ private fun SplitCalculatorTab(
     fun selectedSweepCurve(load: Double): PfiShareResult = when (pfiShareSource) {
         PfiShareSource.MANUAL -> PfiShareResult(
             rpmAxis = doubleArrayOf(1000.0, 9000.0),
-            pfiSharePercent = manualPfiShare.toDouble().also {
-                require(it.isFinite() && it in 0.0..100.0) {
+            pfiSharePercent = parseRequiredFiniteDouble(manualPfiShare, "Manual PFI share").also {
+                require(it in 0.0..100.0) {
                     "Manual PFI share must be between 0 and 100%"
                 }
             }.let { doubleArrayOf(it, it) }
@@ -861,20 +992,36 @@ private fun SplitCalculatorTab(
     // The open car's logs: the revision's one DS1 log is read when the tab opens.
     val toolLogs = rememberToolLogs(LogTool.DUAL_INJECTION)
     LaunchedEffect(toolLogs?.signature) {
-        val log = toolLogs?.logs?.singleOrNull() ?: return@LaunchedEffect
-        if (preloadedPfiLogFile == null) loadPfiLog(log.file)
+        if (preloadedPfiLogFile != null) return@LaunchedEffect
+        val logs = toolLogs ?: return@LaunchedEffect
+        val log = logs.logs.singleOrNull() ?: run {
+            loadRun[0]++
+            pfiResult = PfiShareCalculator.calculateRpmDependentShare()
+            pfi2dResult = null
+            pfiShareSource = PfiShareSource.DEFAULT_CURVE
+            show2dView = false
+            sweepRows = emptyList()
+            reverseResult = null
+            logStatus = null
+            errorMessage = null
+            showProgress = false
+            return@LaunchedEffect
+        }
+        loadPfiLog(log.file)
     }
 
     // Auto-trigger RPM sweep when initial KRKTE values are provided (screenshot harness)
     LaunchedEffect(pfiResult) {
         if (initialKrktePfi != null && initialKrkteGdi != null && pfiResult != null && sweepRows.isEmpty()) {
             try {
-                val load = sweepLoad.toDouble()
+                val load = sweepLoad.parseDecimalOrNull() ?: return@LaunchedEffect
+                val portVal = portKrkte.parseDecimalOrNull() ?: return@LaunchedEffect
+                val diVal = diKrkte.parseDecimalOrNull() ?: return@LaunchedEffect
                 sweepRows = PfiShareCalculator.calculateRpmSweep(
                     loadPercent = load,
                     pfiShareCurve = selectedSweepCurve(load),
-                    portKrkte = portKrkte.toDouble(),
-                    directKrkte = diKrkte.toDouble(),
+                    portKrkte = portVal,
+                    directKrkte = diVal,
                     pressureContext = pressureContext()
                 )
             } catch (_: Exception) { }
@@ -947,6 +1094,49 @@ private fun SplitCalculatorTab(
             }
         }
 
+        // HPFP / LPFP Rail Pressure Droop Diagnostics
+        railDiagnostics?.let { rail ->
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                tonalElevation = 1.dp,
+                color = if (rail.hpfpWarning != null || rail.lpfpWarning != null) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth().testTag("pfi-rail-diagnostics")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Fuel Rail Pressure Health (HPFP / LPFP)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    if (rail.hpfpSampleCount > 0 && rail.hpfpMinBar != null && rail.hpfpMaxBar != null) {
+                        Text(
+                            String.format(
+                                java.util.Locale.ROOT,
+                                "HPFP (GDI rail): %.1f – %.1f bar (droop %.1f%% across %d samples)",
+                                rail.hpfpMinBar, rail.hpfpMaxBar, rail.hpfpDroopPct ?: 0.0, rail.hpfpSampleCount
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (rail.lpfpSampleCount > 0 && rail.lpfpMinBar != null && rail.lpfpMaxBar != null) {
+                        val diffNote = rail.lpfpMinDifferentialBar?.let {
+                            String.format(java.util.Locale.ROOT, " · min ΔP %.2f bar", it)
+                        } ?: ""
+                        Text(
+                            String.format(
+                                java.util.Locale.ROOT,
+                                "LPFP (PFI rail): %.2f – %.2f bar (droop %.1f%%%s)",
+                                rail.lpfpMinBar, rail.lpfpMaxBar, rail.lpfpDroopPct ?: 0.0, diffNote
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    rail.hpfpWarning?.let { Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    rail.lpfpWarning?.let { Text("⚠ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+
         // RPM-Dependent PFI Curve Table
         pfiResult?.let { result ->
             Surface(
@@ -963,7 +1153,7 @@ private fun SplitCalculatorTab(
                     ) {
                         Text("RPM", modifier = Modifier.width(50.dp), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                         for (rpm in result.rpmAxis) {
-                            Text("%.0f".format(rpm), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                            Text("%.0f".format(java.util.Locale.ROOT, rpm), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                         }
                     }
                     Row(
@@ -972,7 +1162,7 @@ private fun SplitCalculatorTab(
                     ) {
                         Text("PFI%", modifier = Modifier.width(50.dp), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         for (pfi in result.pfiSharePercent) {
-                            Text("%.0f".format(pfi), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            Text("%.0f".format(java.util.Locale.ROOT, pfi), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -987,7 +1177,7 @@ private fun SplitCalculatorTab(
                         ) {
                             Text("RPM", modifier = Modifier.width(50.dp), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                             for (rpm in result.loggedRpmAxis!!) {
-                                Text("%.0f".format(rpm), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                Text("%.0f".format(java.util.Locale.ROOT, rpm), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                             }
                         }
                         Row(
@@ -996,7 +1186,7 @@ private fun SplitCalculatorTab(
                         ) {
                             Text("PFI%", modifier = Modifier.width(50.dp), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                             for (pfi in result.loggedPfiPercent!!) {
-                                Text("%.1f".format(pfi), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                Text("%.1f".format(java.util.Locale.ROOT, pfi), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }
@@ -1092,6 +1282,30 @@ private fun SplitCalculatorTab(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(value = targetRpm, onValueChange = { targetRpm = it }, label = { Text("RPM") }, modifier = Modifier.weight(1f).testTag("pfi-target-rpm"), singleLine = true)
                     OutlinedTextField(value = targetLoad, onValueChange = { targetLoad = it }, label = { Text("Target Load (%)") }, modifier = Modifier.weight(1f).testTag("pfi-target-load"), singleLine = true)
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = targetLambdaText,
+                        onValueChange = { targetLambdaText = it },
+                        label = { Text("Target Lambda (1.0 stoich, ~0.80 WOT)") },
+                        modifier = Modifier.weight(1f).testTag("pfi-target-lambda"),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = portDeadTimeText,
+                        onValueChange = { portDeadTimeText = it },
+                        label = { Text("PFI Dead Time TVUB (ms)") },
+                        modifier = Modifier.weight(1f).testTag("pfi-dead-time"),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = diWindowCrankDegText,
+                        onValueChange = { diWindowCrankDegText = it },
+                        label = { Text("DI Window (° CA, blank = 6 ms)") },
+                        modifier = Modifier.weight(1f).testTag("pfi-di-crank-deg"),
+                        singleLine = true
+                    )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("PFI share source", style = MaterialTheme.typography.labelMedium)
@@ -1201,43 +1415,55 @@ private fun SplitCalculatorTab(
             errorMessage = null
             if (logStatus?.contains("on-time:") == true) logStatus = null
             try {
-                val pKrkte = portKrkte.toDouble()
-                val dKrkte = diKrkte.toDouble()
-                val load = targetLoad.toDouble()
-                val rpm = targetRpm.toDouble()
-
-                require(pKrkte > 0) { "KRKTE_PFI must be positive" }
-                require(dKrkte > 0) { "KRKTE_GDI must be positive" }
-                require(load > 0) { "Target load must be positive" }
-                require(rpm > 0) { "RPM must be positive" }
+                val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKTE_PFI")
+                val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKTE_GDI")
+                val load = parseRequiredPositiveDouble(targetLoad, "Target load")
+                val rpm = parseRequiredPositiveDouble(targetRpm, "RPM")
 
                 val sharePercent = selectedPfiShare(load, rpm)
                 val context = pressureContext()
+                val lambda = parsedTargetLambda()
+                val deadTime = parsedPortDeadTimeMs()
+                val diWindowDeg = parsedDiWindowCrankDeg()
+                val diLimitMs = effectiveDiLimitMs(rpm, diWindowDeg)
                 val calculation = PfiShareCalculator.calculateInjectionOnTime(
                     rpm = rpm,
                     loadPercent = load,
                     pfiSharePercent = sharePercent,
                     portKrkte = pKrkte,
                     directKrkte = dKrkte,
-                    pressureContext = context
+                    pressureContext = context,
+                    targetLambda = lambda,
+                    portDeadTimeMs = deadTime,
+                    diWindowCrankDeg = diWindowDeg
                 )
 
                 errorMessage = null
+                val pfiDutyPct = if (calculation.availableWindowMs > 0.0) {
+                    (calculation.portOnTimeMs / calculation.availableWindowMs) * 100.0
+                } else 0.0
+                val diUsagePct = if (diLimitMs > 0.0) {
+                    (calculation.directOnTimeMs / diLimitMs) * 100.0
+                } else 0.0
                 // Build result display inline
                 val result = buildString {
                     appendLine(
                         "RPM: %.0f  |  PFI Share: %.1f%% (%s)  |  Available window: %.2f ms"
-                            .format(rpm, calculation.pfiSharePercent, pfiShareSource.name, calculation.availableWindowMs)
+                            .format(java.util.Locale.ROOT, rpm, calculation.pfiSharePercent, pfiShareSource.name, calculation.availableWindowMs)
                     )
                     appendLine(
                         "Effective KRKATE: PFI %.5f, GDI %.5f"
-                            .format(calculation.effectivePortKrkte, calculation.effectiveDirectKrkte)
+                            .format(java.util.Locale.ROOT, calculation.effectivePortKrkte, calculation.effectiveDirectKrkte)
                     )
-                    appendLine("Port (PFI) on-time:   %.4f ms".format(calculation.portOnTimeMs))
-                    appendLine("Direct (GDI) on-time: %.4f ms".format(calculation.directOnTimeMs))
+                    appendLine("Port (PFI) on-time:   %.4f ms".format(java.util.Locale.ROOT, calculation.portOnTimeMs))
+                    appendLine("Direct (GDI) on-time: %.4f ms".format(java.util.Locale.ROOT, calculation.directOnTimeMs))
                     appendLine(
                         "Total on-time:        %.4f ms"
-                            .format(calculation.portOnTimeMs + calculation.directOnTimeMs)
+                            .format(java.util.Locale.ROOT, calculation.portOnTimeMs + calculation.directOnTimeMs)
+                    )
+                    appendLine(
+                        "PFI duty:             %.1f%% of %.2f ms cycle window  |  GDI limit usage: %.1f%% of %.2f ms"
+                            .format(java.util.Locale.ROOT, pfiDutyPct, calculation.availableWindowMs, diUsagePct, diLimitMs)
                     )
                     if (calculation.portOnTimeMs > calculation.availableWindowMs * 0.85) {
                         appendLine("⚠ PFI on-time exceeds 85% of available window — consider reducing PFI share at this RPM")
@@ -1323,19 +1549,19 @@ private fun SplitCalculatorTab(
                         errorMessage = null
                         sweepRows = emptyList()
                         try {
-                            val pKrkte = portKrkte.toDouble()
-                            val dKrkte = diKrkte.toDouble()
-                            val load = sweepLoad.toDouble()
-                            require(pKrkte > 0) { "KRKTE_PFI must be positive" }
-                            require(dKrkte > 0) { "KRKTE_GDI must be positive" }
-                            require(load > 0) { "Sweep load must be positive" }
+                            val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKTE_PFI")
+                            val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKTE_GDI")
+                            val load = parseRequiredPositiveDouble(sweepLoad, "Sweep load")
 
                             sweepRows = PfiShareCalculator.calculateRpmSweep(
                                 loadPercent = load,
                                 pfiShareCurve = selectedSweepCurve(load),
                                 portKrkte = pKrkte,
                                 directKrkte = dKrkte,
-                                pressureContext = pressureContext()
+                                pressureContext = pressureContext(),
+                                targetLambda = parsedTargetLambda(),
+                                portDeadTimeMs = parsedPortDeadTimeMs(),
+                                diWindowCrankDeg = parsedDiWindowCrankDeg()
                             )
                         } catch (e: Exception) {
                             errorMessage = e.message ?: "Sweep calculation error"
@@ -1356,14 +1582,16 @@ private fun SplitCalculatorTab(
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
-                        Text("RPM", modifier = Modifier.weight(1f), style = headerStyle)
-                        Text("PFI%", modifier = Modifier.weight(1f), style = headerStyle)
+                        Text("RPM", modifier = Modifier.weight(0.9f), style = headerStyle)
+                        Text("PFI%", modifier = Modifier.weight(0.8f), style = headerStyle)
                         Text("Port ms", modifier = Modifier.weight(1f), style = headerStyle)
+                        Text("PFI Duty%", modifier = Modifier.weight(1f), style = headerStyle)
                         Text("DI ms", modifier = Modifier.weight(1f), style = headerStyle)
-                        Text("Total ms", modifier = Modifier.weight(1f), style = headerStyle)
-                        Text("Status", modifier = Modifier.weight(1.2f), style = headerStyle)
+                        Text("DI Win%", modifier = Modifier.weight(1f), style = headerStyle)
+                        Text("Status", modifier = Modifier.weight(1.1f), style = headerStyle)
                     }
                     HorizontalDivider()
+                    val activeDiDeg = diWindowCrankDegText.trim().parseDecimalOrNull()?.takeIf { it > 0.0 }
                     // Data rows
                     for (row in sweepRows) {
                         val rowColor = when (row.status) {
@@ -1375,15 +1603,20 @@ private fun SplitCalculatorTab(
                         val cellStyle = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = FontFamily.Monospace
                         )
+                        val cycleMs = if (row.rpm > 0.0) 120_000.0 / row.rpm else Double.MAX_VALUE
+                        val pfiDuty = (row.portOnTimeMs / cycleMs) * 100.0
+                        val diLim = effectiveDiLimitMs(row.rpm, activeDiDeg)
+                        val diPct = if (diLim > 0.0) (row.directOnTimeMs / diLim) * 100.0 else 0.0
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("%.0f".format(row.rpm), modifier = Modifier.weight(1f), style = cellStyle)
-                            Text("%.1f".format(row.pfiSharePercent), modifier = Modifier.weight(1f), style = cellStyle)
-                            Text("%.3f".format(row.portOnTimeMs), modifier = Modifier.weight(1f), style = cellStyle)
-                            Text("%.3f".format(row.directOnTimeMs), modifier = Modifier.weight(1f), style = cellStyle, color = if (row.status == InjectorStatus.DI_OVER_LIMIT || row.status == InjectorStatus.DI_NEAR_LIMIT) rowColor else Color.Unspecified)
-                            Text("%.3f".format(row.totalFuelMs), modifier = Modifier.weight(1f), style = cellStyle)
+                            Text("%.0f".format(java.util.Locale.ROOT, row.rpm), modifier = Modifier.weight(0.9f), style = cellStyle)
+                            Text("%.1f".format(java.util.Locale.ROOT, row.pfiSharePercent), modifier = Modifier.weight(0.8f), style = cellStyle)
+                            Text("%.3f".format(java.util.Locale.ROOT, row.portOnTimeMs), modifier = Modifier.weight(1f), style = cellStyle)
+                            Text("%.1f%%".format(java.util.Locale.ROOT, pfiDuty), modifier = Modifier.weight(1f), style = cellStyle, color = if (row.status == InjectorStatus.PFI_NEAR_LIMIT) rowColor else Color.Unspecified)
+                            Text("%.3f".format(java.util.Locale.ROOT, row.directOnTimeMs), modifier = Modifier.weight(1f), style = cellStyle, color = if (row.status == InjectorStatus.DI_OVER_LIMIT || row.status == InjectorStatus.DI_NEAR_LIMIT) rowColor else Color.Unspecified)
+                            Text("%.1f%%".format(java.util.Locale.ROOT, diPct), modifier = Modifier.weight(1f), style = cellStyle, color = if (row.status == InjectorStatus.DI_OVER_LIMIT || row.status == InjectorStatus.DI_NEAR_LIMIT) rowColor else Color.Unspecified)
                             Text(
                                 when (row.status) {
                                     InjectorStatus.OK -> "OK"
@@ -1391,7 +1624,7 @@ private fun SplitCalculatorTab(
                                     InjectorStatus.DI_OVER_LIMIT -> "DI Over"
                                     InjectorStatus.PFI_NEAR_LIMIT -> "PFI Near"
                                 },
-                                modifier = Modifier.weight(1.2f),
+                                modifier = Modifier.weight(1.1f),
                                 style = cellStyle.copy(fontWeight = FontWeight.Bold),
                                 color = rowColor
                             )
@@ -1441,26 +1674,42 @@ private fun SplitCalculatorTab(
                                 modifier = Modifier.width(200.dp).testTag("pfi-reverse-target-di"),
                                 singleLine = true
                             )
+                            FilterChip(
+                                selected = !useExtendedLoadBins,
+                                onClick = { useExtendedLoadBins = false },
+                                label = { Text("20–200% Load") },
+                                modifier = Modifier.testTag("pfi-reverse-bins-standard")
+                            )
+                            FilterChip(
+                                selected = useExtendedLoadBins,
+                                onClick = { useExtendedLoadBins = true },
+                                label = { Text("20–360% High-Boost") },
+                                modifier = Modifier.testTag("pfi-reverse-bins-extended")
+                            )
                             Button(
                                 modifier = Modifier.testTag("pfi-reverse-calculate"),
                                 onClick = {
                                 errorMessage = null
                                 reverseResult = null
                                 try {
-                                    val pKrkte = portKrkte.toDouble()
-                                    val dKrkte = diKrkte.toDouble()
-                                    val targetDi = reverseTargetDi.toDouble()
-                                    require(pKrkte > 0) { "KRKTE_PFI must be positive" }
-                                    require(dKrkte > 0) { "KRKTE_GDI must be positive" }
-                                    require(targetDi > 0) { "Target DI on-time must be positive" }
+                                    val pKrkte = parseRequiredPositiveDouble(portKrkte, "KRKTE_PFI")
+                                    val dKrkte = parseRequiredPositiveDouble(diKrkte, "KRKTE_GDI")
+                                    val targetDi = parseRequiredPositiveDouble(reverseTargetDi, "Target DI on-time")
 
                                     reverseResult = PfiShareCalculator.reverseCalculate(
                                         targetDiOnTimeMs = targetDi,
                                         rpmBins = PfiShareCalculator.DEFAULT_2D_RPM_BINS,
-                                        loadBins = PfiShareCalculator.DEFAULT_2D_LOAD_BINS,
+                                        loadBins = if (useExtendedLoadBins) {
+                                            PfiShareCalculator.EXTENDED_2D_LOAD_BINS
+                                        } else {
+                                            PfiShareCalculator.DEFAULT_2D_LOAD_BINS
+                                        },
                                         portKrkte = pKrkte,
                                         directKrkte = dKrkte,
-                                        pressureContext = pressureContext()
+                                        pressureContext = pressureContext(),
+                                        targetLambda = parsedTargetLambda(),
+                                        portDeadTimeMs = parsedPortDeadTimeMs(),
+                                        diWindowCrankDeg = parsedDiWindowCrankDeg()
                                     )
                                 } catch (e: Exception) {
                                     errorMessage = e.message ?: "Reverse calculation error"
@@ -1503,10 +1752,103 @@ private fun SplitCalculatorTab(
                                     }
                                 }
                             )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            if (pfiSplitWarmMap != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Button(
+                                        onClick = { showSplitWriteConfirm = true },
+                                        enabled = binLoaded && writeTarget.isWritable,
+                                        modifier = Modifier.testTag("pfi-write-split-warm")
+                                    ) {
+                                        Text(writeTarget.writeLabel("PFI_SPLIT_WARM"))
+                                    }
+                                    WriteStatusLine(
+                                        status = splitWriteStatus,
+                                        modifier = Modifier.testTag("pfi-write-split-status")
+                                    )
+                                }
+                                WriteTargetNote(writeTarget)
+                            } else {
+                                Text(
+                                    "PFI_SPLIT_WARM (InjSys_facPrtnPfiGdiHomNrmWrm_GM) not found in active BIN/XDF.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
+
+    if (showSplitWriteConfirm && reverseResult != null && pfiSplitWarmMap != null) {
+        val (def, binMap) = pfiSplitWarmMap
+        AlertDialog(
+            onDismissRequest = { showSplitWriteConfirm = false },
+            title = { Text(writeTarget.writeQuestion("PFI_SPLIT_WARM")) },
+            text = { Text("Resample and write the suggested PFI share grid onto ${def.tableName} (${binMap.yAxis.size}×${binMap.xAxis.size})? Axes remain untouched.") },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("write-confirm-yes"),
+                    onClick = {
+                        showSplitWriteConfirm = false
+                        val zOnly = PfiShareCalculator.resampleForPfiSplitMap(reverseResult!!, binMap)
+                        splitWriteStatus = binWriteStatusToDraft { draftBin ->
+                            BinWriter.write(draftBin, def, zOnly)
+                        }
+                    }
+                ) { Text("Yes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSplitWriteConfirm = false }) { Text("No") }
+            }
+        )
+    }
+}
+
+private fun parseTvubPairs(input: String): Map<Double, Double> {
+    if (input.isBlank()) return emptyMap()
+    val result = linkedMapOf<Double, Double>()
+    val entries = if (';' in input || '\n' in input) input.split(';', '\n') else input.split(",")
+    for (rawPair in entries) {
+        val pair = rawPair.trim()
+        if (pair.isEmpty()) continue
+        val parts = pair.split(":")
+        require(parts.size == 2) { "Invalid TVUB pair '$pair'. Expected voltage:deadtime (e.g., 14.0:0.78)." }
+        val v = parts[0].parseDecimalOrNull() ?: throw IllegalArgumentException("TVUB voltage must be finite.")
+        val dt = parts[1].parseDecimalOrNull() ?: throw IllegalArgumentException("TVUB dead time must be finite.")
+        require(v > 0.0 && dt >= 0.0) { "TVUB voltage must be > 0 and dead time >= 0." }
+        result[v] = dt
+    }
+    return result
+}
+
+private fun parseRequiredFiniteDouble(raw: String, label: String): Double {
+    val trimmed = raw.trim()
+    require(trimmed.isNotEmpty()) { "$label is required" }
+    val parsed = trimmed.parseDecimalOrNull()
+        ?: throw IllegalArgumentException("$label must be a finite number")
+    require(parsed.isFinite()) { "$label must be a finite number" }
+    return parsed
+}
+
+private fun parseRequiredPositiveDouble(raw: String, label: String): Double {
+    val parsed = parseRequiredFiniteDouble(raw, label)
+    require(parsed > 0.0) { "$label must be positive" }
+    return parsed
+}
+
+private fun parseOptionalNonNegativeDouble(raw: String, label: String): Double {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return 0.0
+    val parsed = trimmed.parseDecimalOrNull()
+        ?: throw IllegalArgumentException("$label must be a finite non-negative number")
+    require(parsed.isFinite() && parsed >= 0.0) {
+        "$label must be a finite non-negative number"
+    }
+    return parsed
 }

@@ -19,6 +19,7 @@ import data.preferences.MapPreference
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kfmiop.KfmiopPreferences
 import data.preferences.SharedAxisPreferences
+import data.profile.ProfileManager
 import data.writer.BinWriter
 import domain.math.AxisRescaler
 import domain.math.map.Map3d
@@ -35,6 +36,7 @@ import ui.components.MapAxis
 import ui.components.MapPickerDialog
 import ui.components.MapTable
 import ui.components.ParameterField
+import ui.components.SettingsAndComparison
 import data.writer.SharedAxisBatch
 import ui.components.BinWriteStatus
 import ui.components.SharedAxisConfirmationText
@@ -44,12 +46,16 @@ import ui.components.sharedAxisSiblingPairs
 import ui.components.BoundedWriteStatusLine
 import ui.components.binWriteStatusOf
 import ui.components.WriteTargetNote
+import ui.components.parseDecimalOrNull
 import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
 import ui.components.writeLabel
 import ui.components.writeQuestion
+import data.project.CurrentProject
 import data.project.draft.WriteTarget
+import domain.model.me7.Me7ProtectionMaps
+import ui.components.WriteStatusLine
 import ui.components.valueAboveMaximumText
 import ui.navigation.CalibrationTab
 import ui.theme.ChartRed
@@ -129,25 +135,60 @@ fun KfmiopScreen() {
         mutableStateOf(currentScalarValue.toString())
     }
 
-    val scalarOutputMap = remember(editedScalarValue, kfmiopPair, isScalar) {
-        if (isScalar) {
-            val newValue = editedScalarValue.toDoubleOrNull() ?: currentScalarValue
+    val scalarTargetRefusal: String? = remember(editedScalarValue, isScalar) {
+        if (!isScalar) return@remember null
+        val v = editedScalarValue.parseDecimalOrNull()
+        if (v == null || !v.isFinite() || v <= 0.0) {
+            "Target max load ceiling must be a finite positive percentage."
+        } else null
+    }
+
+    val scalarOutputMap = remember(editedScalarValue, scalarTargetRefusal, kfmiopPair, isScalar) {
+        if (isScalar && scalarTargetRefusal == null) {
+            val newValue = editedScalarValue.parseDecimalOrNull()!!
             Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(newValue)))
         } else null
     }
 
     // --- 2D mode state (ME7 / non-DS1) ---
-    var desiredMaxMapPressure by remember {
+    val profileVersion by ProfileManager.profileVersion.collectAsState()
+    var desiredMaxMapPressure by remember(profileVersion) {
         mutableStateOf(KfmiopPreferences.maxMapPressure.toString())
     }
-    var desiredMaxBoostPressure by remember {
+    var desiredMaxBoostPressure by remember(profileVersion) {
         mutableStateOf(KfmiopPreferences.maxBoostPressure.toString())
     }
 
-    val kfmiopResult = remember(normalizedKfmiop, desiredMaxMapPressure, desiredMaxBoostPressure, isScalar) {
-        if (!isScalar && normalizedKfmiop != null) {
-            val maxMapPressureVal = desiredMaxMapPressure.toDoubleOrNull() ?: KfmiopPreferences.maxMapPressure
-            val maxBoostPressureVal = desiredMaxBoostPressure.toDoubleOrNull() ?: KfmiopPreferences.maxBoostPressure
+    val targetPressuresRefusal: String? = remember(desiredMaxMapPressure, desiredMaxBoostPressure, normalizedKfmiop, isScalar) {
+        if (isScalar) return@remember null
+        val mapVal = desiredMaxMapPressure.parseDecimalOrNull()
+        val boostVal = desiredMaxBoostPressure.parseDecimalOrNull()
+        val mapLoad = if (mapVal != null && mapVal.isFinite() && mapVal > 0.0) {
+            Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, mapVal, 0.0, 96.0, 0.106, mapVal)
+        } else Double.NaN
+        val boostLoad = if (boostVal != null && boostVal.isFinite() && boostVal > 0.0) {
+            Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, boostVal, 0.0, 96.0, 0.106, boostVal)
+        } else Double.NaN
+        val axisStart = normalizedKfmiop?.xAxis?.takeIf { it.size >= 2 && it.last() > it.first() }?.firstOrNull()
+        when {
+            mapVal == null || !mapVal.isFinite() || mapVal <= 0.0 ->
+                "Target MAP Sensor Max must be a positive pressure (mbar)."
+            boostVal == null || !boostVal.isFinite() || boostVal <= 0.0 ->
+                "Target Boost Pressure Max must be a positive pressure (mbar)."
+            !mapLoad.isFinite() || mapLoad <= 0.0 ->
+                "Target MAP Sensor Max ($mapVal mbar) is too low to produce positive engine load."
+            !boostLoad.isFinite() || boostLoad <= 0.0 ->
+                "Target Boost Pressure Max ($boostVal mbar) is too low to produce positive engine load."
+            axisStart != null && boostLoad <= axisStart ->
+                "Target Boost Pressure Max ($boostVal mbar) corresponds to ${String.format(java.util.Locale.ROOT, "%.1f", boostLoad)}% load, which must exceed the first load breakpoint (${String.format(java.util.Locale.ROOT, "%.1f", axisStart)}%)."
+            else -> null
+        }
+    }
+
+    val kfmiopResult = remember(normalizedKfmiop, desiredMaxMapPressure, desiredMaxBoostPressure, targetPressuresRefusal, isScalar) {
+        if (!isScalar && normalizedKfmiop != null && targetPressuresRefusal == null) {
+            val maxMapPressureVal = desiredMaxMapPressure.parseDecimalOrNull()!!
+            val maxBoostPressureVal = desiredMaxBoostPressure.parseDecimalOrNull()!!
 
             // Must stay the inverse of Kfmiop.loadToPressure (same pu and ps conditions)
             val maxMapSensorLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, maxMapPressureVal, 0.0, 96.0, 0.106, maxMapPressureVal)
@@ -210,8 +251,46 @@ fun KfmiopScreen() {
         else writtenAtMaximumNotice(map, zEncoding)
     }
 
-    LaunchedEffect(finalOutputKfmiop) {
-        SharedAxisPreferences.setKfmiopCalculatedMap(finalOutputKfmiop)
+    val binFile by BinFilePreferences.file.collectAsState()
+    val openCar by CurrentProject.car.collectAsState()
+    val hack5120 = platform == EcuPlatform.ME7 && openCar?.hack5120 == true
+    val writeTarget = rememberWriteTarget()
+    val binLoaded = binFile.exists() && binFile.isFile
+
+    // After writing KFMIOP to disk, BinParser re-reads the written BIN while this screen is still
+    // open. If RPM axis editing or quantization lowered maxTorque, re-running calculateKfmiop on
+    // the already-written BIN would produce an unwritten second-pass rescaled map and overwrite
+    // SharedAxisPreferences.kfmiopCalculatedMap — breaking the KFLMIOP <-> KFLMIRL inverse when
+    // the user clicks "Use in KFLMIRL". Pin the shared hand-off to the exact map that was written
+    // until the user edits a target pressure or axis again.
+    var writtenCalculatedMap by remember(binFile.absolutePath, kfmiopPair?.first, profileVersion) {
+        mutableStateOf<Map3d?>(null)
+    }
+    val publishedKfmiop: Map3d? = writtenCalculatedMap ?: writableKfmiop
+
+    // ME7 Level-2 torque monitor companion audit (KFMIZUFIL vs rescaled KFMIOP)
+    val kfmizufilPair = remember(mapList, platform, isScalar) {
+        if (platform == EcuPlatform.ME7 && !isScalar) {
+            Me7ProtectionMaps.resolve(mapList, Me7ProtectionMaps.Me7MapSpec.KFMIZUFIL, hack5120)
+        } else null
+    }
+    val kfmizufilAudit = remember(publishedKfmiop, kfmizufilPair) {
+        val iop = publishedKfmiop ?: return@remember null
+        val (zuDef, zuMap) = kfmizufilPair ?: return@remember null
+        val maxEnc = runCatching { BinWriter.encodableRange(zuDef.zAxis)?.endInclusive }.getOrNull() ?: 99.6
+        Me7ProtectionMaps.checkKfmizufil(iop, zuMap, encodableMaxPct = maxEnc)
+    }
+    var showKfmizufilConfirm by remember { mutableStateOf(false) }
+    var kfmizufilWriteStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
+    LaunchedEffect(kfmizufilWriteStatus) {
+        if (kfmizufilWriteStatus == BinWriteStatus.Success) {
+            delay(3000)
+            kfmizufilWriteStatus = BinWriteStatus.Idle
+        }
+    }
+
+    LaunchedEffect(publishedKfmiop) {
+        SharedAxisPreferences.setKfmiopCalculatedMap(publishedKfmiop)
     }
 
     // Emit Y-axis edits for cross-screen sync
@@ -222,8 +301,8 @@ fun KfmiopScreen() {
     }
 
     // Emit output X-axis (load) for KFZW/KFZWOP sync
-    LaunchedEffect(finalOutputKfmiop) {
-        val xAxis = finalOutputKfmiop?.xAxis
+    LaunchedEffect(publishedKfmiop) {
+        val xAxis = publishedKfmiop?.xAxis
         if (!isScalar && xAxis != null && xAxis.isNotEmpty()) {
             SharedAxisPreferences.setKfmiopEditedXAxis(xAxis)
         }
@@ -254,11 +333,9 @@ fun KfmiopScreen() {
     }
 
     // Write prerequisites — scalar mode uses scalarOutputMap, 2D uses kfmiopResult
-    val binFile by BinFilePreferences.file.collectAsState()
-    val writeTarget = rememberWriteTarget()
-    val binLoaded = binFile.exists() && binFile.isFile
     val kfmiopMapConfigured = kfmiopPair != null
-    val canWrite = binLoaded && kfmiopMapConfigured && torqueRefusal == null && (
+    val writeRefusal = scalarTargetRefusal ?: targetPressuresRefusal ?: torqueRefusal
+    val canWrite = binLoaded && kfmiopMapConfigured && writeRefusal == null && (
         if (isScalar) scalarOutputMap != null
         else finalOutputKfmiop != null
     )
@@ -334,8 +411,12 @@ fun KfmiopScreen() {
                     onClick = {
                         showWriteConfirmation = false
                         if (confirmBatch != null && torqueRefusal == null) {
+                            val writtenMap = writableKfmiop?.let { Map3d(it) }
                             writeStatus = binWriteStatusToDraft { draftBin ->
                                 BinWriter.writeBatch(draftBin, confirmBatch())
+                            }
+                            if (writeStatus == BinWriteStatus.Success && !isScalar) {
+                                writtenCalculatedMap = writtenMap
                             }
                         }
                     }
@@ -347,33 +428,59 @@ fun KfmiopScreen() {
         )
     }
 
+    if (showKfmizufilConfirm && kfmizufilPair != null && kfmizufilAudit != null) {
+        val (zuDef, _) = kfmizufilPair
+        AlertDialog(
+            onDismissRequest = { showKfmizufilConfirm = false },
+            title = { Text(writeTarget.writeQuestion(zuDef.tableName)) },
+            text = {
+                Text(
+                    "Raise ${kfmizufilAudit.exceededCellCount} cell(s) in ${zuDef.tableName} above the rescaled KFMIOP " +
+                        "(+2.0% safety margin) to prevent ME7 Level-2 torque intervention? Axes remain untouched."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("write-confirm-yes"),
+                    onClick = {
+                        showKfmizufilConfirm = false
+                        kfmizufilWriteStatus = binWriteStatusToDraft { draftBin ->
+                            BinWriter.write(draftBin, zuDef, kfmizufilAudit.proposedKfmizufil)
+                        }
+                    }
+                ) { Text("Yes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKfmizufilConfirm = false }) { Text("No") }
+            }
+        )
+    }
+
     // Main layout: Configure -> Compare -> Write
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // DS1 note for MED17 users
-        if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                tonalElevation = 1.dp,
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    "ℹ DS1 Note: DS1 reduces $mapLabel/KFLMIRL to scalar values and bypasses " +
-                        "the native torque model. Load values are maxed out; only boost pressure " +
-                        "acts as the torque regulator. Use this as a simple inverse calculator " +
-                        "if adjusting the maximum load ceiling.",
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                )
-            }
-        }
-
         // Scalar mode: simplified UI for DS1 max load ceiling
         if (isScalar) {
+            if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    tonalElevation = 1.dp,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "DS1 Note: DS1 reduces $mapLabel/KFLMIRL to scalar values and bypasses " +
+                            "the native torque model. Load values are maxed out; only boost pressure " +
+                            "acts as the torque regulator. Use this as a simple inverse calculator " +
+                            "if adjusting the maximum load ceiling.",
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                }
+            }
             ScalarConfigurationCard(
                 currentValue = currentScalarValue,
                 editedValue = editedScalarValue,
@@ -393,40 +500,122 @@ fun KfmiopScreen() {
                 }
             }
         } else {
-            // 2D mode: full pressure calculator (ME7 / non-DS1)
-            ConfigurationCard(
-                analyzedMaxMapPressure = kfmiopResult?.maxMapSensorPressure,
-                analyzedMaxBoostPressure = kfmiopResult?.maxBoostPressure,
-                desiredMaxMapPressure = desiredMaxMapPressure,
-                desiredMaxBoostPressure = desiredMaxBoostPressure,
-                onDesiredMaxMapPressureChange = {
-                    desiredMaxMapPressure = it
-                    it.toDoubleOrNull()?.let { v -> KfmiopPreferences.maxMapPressure = v }
-                },
-                onDesiredMaxBoostPressureChange = {
-                    desiredMaxBoostPressure = it
-                    it.toDoubleOrNull()?.let { v -> KfmiopPreferences.maxBoostPressure = v }
-                },
-                mapDefinitionName = kfmiopPair?.first?.tableName,
-                onSelectMap = { showMapPicker = true },
-                editedYAxis = editedYAxis,
-                onYAxisChanged = { editedYAxis = it },
-                extrapolatedCount = yAxisRescaleResult?.extrapolatedCount ?: 0,
-                totalCells = yAxisRescaleResult?.totalCells ?: 0,
-                mapLabel = mapLabel,
-                syncYAxis = kfmirlSyncYAxis,
-                onApplySyncYAxis = { syncAxis -> editedYAxis = arrayOf(syncAxis) }
-            )
-
-            ComparisonArea(
+            // 2D mode: full pressure calculator (ME7 / non-DS1). Scroll settings + comparison together on laptop screens.
+            SettingsAndComparison(
                 modifier = Modifier.weight(1f),
-                selectedTab = selectedTab,
-                onTabSelected = { selectedTab = it },
-                inputKfmiop = normalizedKfmiop,
-                kfmiopResult = kfmiopResult,
-                finalOutputKfmiop = finalOutputKfmiop,
-                currentPeakBoost = boostChartData.first,
-                targetPeakBoost = boostChartData.second
+                minComparisonHeight = 380.dp,
+                settings = {
+                    if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            tonalElevation = 1.dp,
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "DS1 Note: DS1 reduces $mapLabel/KFLMIRL to scalar values and bypasses " +
+                                    "the native torque model. Load values are maxed out; only boost pressure " +
+                                    "acts as the torque regulator. Use this as a simple inverse calculator " +
+                                    "if adjusting the maximum load ceiling.",
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ConfigurationCard(
+                            analyzedMaxMapPressure = kfmiopResult?.maxMapSensorPressure,
+                            analyzedMaxBoostPressure = kfmiopResult?.maxBoostPressure,
+                            desiredMaxMapPressure = desiredMaxMapPressure,
+                            desiredMaxBoostPressure = desiredMaxBoostPressure,
+                            onDesiredMaxMapPressureChange = {
+                                writtenCalculatedMap = null
+                                desiredMaxMapPressure = it
+                                it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v -> KfmiopPreferences.maxMapPressure = v }
+                            },
+                            onDesiredMaxBoostPressureChange = {
+                                writtenCalculatedMap = null
+                                desiredMaxBoostPressure = it
+                                it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v -> KfmiopPreferences.maxBoostPressure = v }
+                            },
+                            mapDefinitionName = kfmiopPair?.first?.tableName,
+                            onSelectMap = { showMapPicker = true },
+                            editedYAxis = editedYAxis,
+                            onYAxisChanged = {
+                                writtenCalculatedMap = null
+                                editedYAxis = it
+                            },
+                            extrapolatedCount = yAxisRescaleResult?.extrapolatedCount ?: 0,
+                            totalCells = yAxisRescaleResult?.totalCells ?: 0,
+                            mapLabel = mapLabel,
+                            syncYAxis = kfmirlSyncYAxis,
+                            onApplySyncYAxis = { syncAxis ->
+                                writtenCalculatedMap = null
+                                editedYAxis = arrayOf(syncAxis)
+                            },
+                            hack5120 = hack5120
+                        )
+                        if (kfmizufilAudit != null && kfmizufilPair != null && (kfmizufilAudit.exceededCellCount > 0 || kfmizufilWriteStatus != BinWriteStatus.Idle)) {
+                            Surface(
+                                color = if (kfmizufilAudit.exceededCellCount > 0)
+                                    MaterialTheme.colorScheme.errorContainer
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth().testTag("kfmiop-kfmizufil-warning")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (kfmizufilAudit.exceededCellCount > 0) {
+                                        Icon(
+                                            imageVector = Icons.Default.Warning,
+                                            contentDescription = "KFMIZUFIL warning",
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = kfmizufilAudit.warning ?: "KFMIZUFIL covers all rescaled KFMIOP cells.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (kfmizufilAudit.exceededCellCount > 0)
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        WriteStatusLine(
+                                            status = kfmizufilWriteStatus,
+                                            modifier = Modifier.testTag("kfmiop-kfmizufil-status")
+                                        )
+                                    }
+                                    if (kfmizufilAudit.exceededCellCount > 0) {
+                                        Button(
+                                            onClick = { showKfmizufilConfirm = true },
+                                            enabled = binLoaded && writeTarget.isWritable,
+                                            modifier = Modifier.testTag("kfmiop-sync-kfmizufil")
+                                        ) {
+                                            Text("Sync & Write KFMIZUFIL")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                comparison = {
+                    ComparisonArea(
+                        modifier = Modifier.fillMaxSize(),
+                        selectedTab = selectedTab,
+                        onTabSelected = { selectedTab = it },
+                        inputKfmiop = normalizedKfmiop,
+                        kfmiopResult = kfmiopResult,
+                        finalOutputKfmiop = finalOutputKfmiop,
+                        currentPeakBoost = boostChartData.first,
+                        targetPeakBoost = boostChartData.second
+                    )
+                }
             )
         }
 
@@ -437,8 +626,8 @@ fun KfmiopScreen() {
             kfmiopMapName = kfmiopPair?.first?.tableName,
             canWrite = canWrite,
             writeTarget = writeTarget,
-            writeStatus = if (torqueRefusal != null) BinWriteStatus.Error(torqueRefusal) else writeStatus,
-            refused = torqueRefusal != null,
+            writeStatus = if (writeRefusal != null) BinWriteStatus.Error(writeRefusal) else writeStatus,
+            refused = writeRefusal != null,
             atMaximumNotice = atMaximumNotice,
             onWriteClick = { showWriteConfirmation = true },
             mapLabel = mapLabel,
@@ -465,7 +654,7 @@ private fun writtenAtMaximumNotice(map: Map3d, encoding: TorqueEncoding): String
     val value = if (shown.distinct().size == 1) "${shown.first()} %"
     else "up to ${valueAboveMaximumText(above.max(), encoding.max)} %"
     val cells = if (above.size == 1) "cell" else "cells"
-    return "${above.size} $cells at $value written as ${"%.3f".format(encoding.max)} %, " +
+    return "${above.size} $cells at $value written as ${"%.3f".format(java.util.Locale.ROOT, encoding.max)} %, " +
         "the ${encoding.bits}-bit maximum"
 }
 
@@ -481,12 +670,12 @@ private fun torqueAboveMaximumRefusal(map: Map3d, encoding: TorqueEncoding, mapL
     val cells = map.zAxis.indices.flatMap { r ->
         map.zAxis[r].indices.filter { map.zAxis[r][it] > max + 1e-9 }.map { c ->
             val rpm = map.yAxis[r]
-            val rpmText = if (rpm % 1.0 == 0.0) rpm.toLong().toString() else "%.2f".format(rpm)
-            "($rpmText rpm, ${"%.1f".format(map.xAxis[c])} % load) = " +
+            val rpmText = if (rpm % 1.0 == 0.0) rpm.toLong().toString() else "%.2f".format(java.util.Locale.ROOT, rpm)
+            "($rpmText rpm, ${"%.1f".format(java.util.Locale.ROOT, map.xAxis[c])} % load) = " +
                 "${valueAboveMaximumText(map.zAxis[r][c], max)} %"
         }
     }
-    return "Calculated $mapLabel torque exceeds the maximum encodable ${"%.3f".format(max)} % " +
+    return "Calculated $mapLabel torque exceeds the maximum encodable ${"%.3f".format(java.util.Locale.ROOT, max)} % " +
         "in ${cells.size} cell(s). $mapLabel torque is normalised to MDNORM, which sets the " +
         "torque scale: check MDNORM or reduce the target boost. Cells: ${cells.joinToString("; ")}"
 }
@@ -525,13 +714,13 @@ private fun ScalarConfigurationCard(
                     Text("Current Value", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     ParameterField(
-                        value = "%.2f".format(currentValue),
+                        value = String.format(java.util.Locale.ROOT, "%.2f", currentValue),
                         onValueChange = {},
                         label = "%",
                         tooltip = "Current max load ceiling from the BIN (read-only).",
                         readOnly = true,
                         textStyle = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.width(180.dp).height(56.dp)
+                        modifier = Modifier.width(180.dp)
                     )
                 }
 
@@ -553,19 +742,26 @@ private fun ScalarConfigurationCard(
                             "High-power builds may need 450-470%.",
                         readOnly = false,
                         textStyle = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.width(180.dp).height(56.dp)
+                        modifier = Modifier.width(180.dp)
                     )
                 }
             }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
-            // Rlsol-based boost → load ceiling helper
+            // Boost → load ceiling helper (MED17: inverse of psrs_w = rlsol / fupsrls_w + pbrints_w; ME7: Rlsol)
             var boostPressureInput by remember { mutableStateOf("") }
-            val suggestedLoad = remember(boostPressureInput) {
-                val pressure = boostPressureInput.toDoubleOrNull()
-                if (pressure != null && pressure > 0) {
-                    Rlsol.rlsol(1013.0, pressure, 20.0, 90.0, 0.106, pressure)
+            val isMed17Platform = EcuPlatformPreference.platform == EcuPlatform.MED17
+            val suggestedLoad = remember(boostPressureInput, isMed17Platform) {
+                val pressure = boostPressureInput.parseDecimalOrNull()
+                if (pressure != null && pressure.isFinite() && pressure > 0.0) {
+                    if (isMed17Platform) {
+                        val fups = data.preferences.plsol.PlsolPreferences.kfurl.takeIf { it > 0.0 } ?: 0.106
+                        val pbrints = data.preferences.plsol.PlsolPreferences.pbrints
+                        ((pressure - pbrints) * fups).takeIf { it.isFinite() && it > 0.0 }
+                    } else {
+                        Rlsol.rlsol(1013.0, pressure, 20.0, 90.0, 0.106, pressure).takeIf { it.isFinite() && it > 0.0 }
+                    }
                 } else null
             }
 
@@ -575,7 +771,10 @@ private fun ScalarConfigurationCard(
                 modifier = Modifier.padding(bottom = 4.dp)
             )
             Text(
-                text = "Enter desired manifold pressure to calculate the corresponding load ceiling.",
+                text = if (isMed17Platform)
+                    "Enter desired manifold pressure to calculate the load ceiling using MED17 psrs_w (rlsol = (psrs − pbrints_w) × fupsrls_w)."
+                else
+                    "Enter desired manifold pressure to calculate the corresponding load ceiling.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 8.dp)
@@ -592,7 +791,7 @@ private fun ScalarConfigurationCard(
                     tooltip = "Target manifold absolute pressure in mbar (e.g. 3500 for ~2.5 bar boost).",
                     readOnly = false,
                     textStyle = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.width(180.dp).height(56.dp)
+                    modifier = Modifier.width(180.dp)
                 )
 
                 if (suggestedLoad != null) {
@@ -603,12 +802,12 @@ private fun ScalarConfigurationCard(
                         modifier = Modifier.size(24.dp)
                     )
                     Text(
-                        text = "\u2248 ${"%.1f".format(suggestedLoad)}%",
+                        text = "\u2248 ${String.format(java.util.Locale.ROOT, "%.1f", suggestedLoad)}%",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
                     TextButton(onClick = {
-                        onEditedValueChange("%.2f".format(suggestedLoad))
+                        onEditedValueChange(String.format(java.util.Locale.ROOT, "%.2f", suggestedLoad))
                     }) {
                         Text("Apply")
                     }
@@ -641,7 +840,8 @@ private fun ConfigurationCard(
     totalCells: Int = 0,
     mapLabel: String = "KFMIOP",
     syncYAxis: Array<Double>? = null,
-    onApplySyncYAxis: (Array<Double>) -> Unit = {}
+    onApplySyncYAxis: (Array<Double>) -> Unit = {},
+    hack5120: Boolean = false
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -649,16 +849,43 @@ private fun ConfigurationCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "KFMIOP Calculator",
-                style = MaterialTheme.typography.titleMedium
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "$mapLabel Calculator",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                if (hack5120) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.extraSmall,
+                        modifier = Modifier.testTag("kfmiop-5120-badge")
+                    ) {
+                        Text(
+                            text = "5120 Mode (2× pressure)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
             Text(
                 text = "Rescale optimal torque table for upgraded MAP sensor",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 12.dp)
+                modifier = Modifier.padding(bottom = 6.dp)
             )
+            if (EcuPlatformPreference.platform == EcuPlatform.ME7) {
+                Text(
+                    text = "ME7 torque-model note: After rescaling KFMIOP, verify companion tables KFMIZUFIL / KFMIZUOF (Level-2 torque monitor), KFMDS, and MDNORM so high-load torque does not trip torque intervention.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.padding(bottom = 10.dp).testTag("kfmiop-me7-companion-note")
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -673,7 +900,8 @@ private fun ConfigurationCard(
                     editable = false,
                     onMapPressureChange = {},
                     onBoostPressureChange = {},
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    testTagPrefix = "kfmiop-current"
                 )
 
                 Icon(
@@ -836,7 +1064,7 @@ private fun PressureColumn(
                 tooltip = "Maximum pressure the MAP sensor can measure (mbar absolute). Sets the upper axis limit for the KFMIOP table. A 4-bar sensor = 4000 mbar, 3.5-bar = 3500 mbar.",
                 readOnly = !editable,
                 textStyle = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.width(130.dp).height(56.dp)
+                modifier = Modifier.width(130.dp)
                     .let { m -> testTagPrefix?.let { m.testTag("$it-map-pressure") } ?: m }
             )
         }
@@ -852,7 +1080,7 @@ private fun PressureColumn(
                 tooltip = "Maximum boost pressure target (mbar absolute). Sets the top of the KFMIOP suggested correction range. Should be ≤ MAP sensor max and within turbo limits.",
                 readOnly = !editable,
                 textStyle = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.width(130.dp).height(56.dp)
+                modifier = Modifier.width(130.dp)
                     .let { m -> testTagPrefix?.let { m.testTag("$it-boost-pressure") } ?: m }
             )
         }

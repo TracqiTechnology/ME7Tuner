@@ -234,6 +234,7 @@ class CellInspection(
     val additiveAdaptationSuspect: Boolean,
     val outlierDownweighted: Int,
     val kept: Boolean,
+    val avgPfiSharePercent: Double? = null,
 )
 
 /** The inspector's body for [cell]; the plate around it is the screen's. */
@@ -300,6 +301,14 @@ fun FuelTrimInspectorBody(
                 "Outliers down-weighted: ${cell.outlierDownweighted}",
                 style = type.bodySmall, color = colors.text3,
                 modifier = Modifier.testTag("fuel-trim-inspector-outliers"),
+            )
+        }
+        cell.avgPfiSharePercent?.let { pfiPct ->
+            val gdiPct = (100.0 - pfiPct).coerceIn(0.0, 100.0)
+            Text(
+                String.format(Locale.ROOT, "Fuel split in cell: %.0f%% PFI / %.0f%% GDI", pfiPct, gdiPct),
+                style = type.bodySmall, color = colors.text3,
+                modifier = Modifier.testTag("fuel-trim-inspector-pfi-split"),
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

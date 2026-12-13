@@ -95,6 +95,7 @@ object PullSegmenter {
 
             val rpmStart = pullEntries.first().rpm
             val rpmEnd = pullEntries.last().rpm
+            if (rpmEnd <= rpmStart) continue
             val rpmSpan = pullEntries.maxOf { it.rpm } - pullEntries.minOf { it.rpm }
 
             // Compute quality
@@ -176,7 +177,7 @@ object PullSegmenter {
         for (pull in goodPulls) {
             if (stdDev > 0 && abs(pull.avgPressureError - avgError) > 2 * stdDev) {
                 results[pull.pullIndex] = "Anomalous: pressure error deviates by " +
-                    "${String.format("%.0f", abs(pull.avgPressureError - avgError))} mbar from average"
+                    "${String.format(java.util.Locale.ROOT, "%.0f", abs(pull.avgPressureError - avgError))} mbar from average"
             }
         }
 
@@ -198,8 +199,9 @@ object PullSegmenter {
 
         for (i in 1 until entries.size) {
             val rpmDrop = entries[i - 1].rpm - entries[i].rpm
-            val gearChanged = entries[i].gear != null && entries[i - 1].gear != null
-                    && entries[i].gear != entries[i - 1].gear
+            val gCur = entries[i].gear?.takeIf { it > 0 }
+            val gPrev = entries[i - 1].gear?.takeIf { it > 0 }
+            val gearChanged = gCur != null && gPrev != null && gCur != gPrev
 
             if (rpmDrop > MAX_RPM_DROP || gearChanged) {
                 if (i - pullStart >= MIN_PULL_SAMPLES) {

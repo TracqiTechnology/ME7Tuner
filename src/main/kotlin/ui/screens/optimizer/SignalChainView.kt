@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -161,7 +162,8 @@ internal fun SignalChainTab(
     onOpenTab: (String) -> Unit,
     kfurlDefinedTwice: Boolean = false,
     unassigned: List<SignalChain.MapKey> = emptyList(),
-    logsPresent: Boolean = false
+    logsPresent: Boolean = false,
+    isLoading: Boolean = false
 ) {
     val labels = remember(platform) { mapLabelsFor(platform) }
     val outcome = remember(result, platform, kfurlDefinedTwice) {
@@ -180,6 +182,7 @@ internal fun SignalChainTab(
                 SignalChain.structure(platform, labels)?.let { shape ->
                     val empty = when {
                         outcome != null -> NO_WOT
+                        isLoading -> "Analysing logs…"
                         notAnalysed -> "Logs are loaded but not analysed: ${unassignedSentence(unassignedLabels)}"
                         else -> NO_LOGS
                     }
@@ -187,14 +190,19 @@ internal fun SignalChainTab(
                 }
             }
         }
-        if (result != null || notAnalysed) {
+        if (platform != EcuPlatform.MOTRONIC && (result != null || notAnalysed)) {
             // #317: the definitions that read KFLDIMX's load axis words at another scale, named in the confirmation
             val mapList by BinParser.mapList.collectAsState()
-            val kfldimxConflicts = remember(mapList) {
+            var kfldimxMapVersion by remember { mutableStateOf(0) }
+            LaunchedEffect(Unit) { KfldimxPreferences.mapChanged.collect { kfldimxMapVersion++ } }
+            val kfldimxConflicts = remember(mapList, kfldimxMapVersion) {
                 KfldimxPreferences.getSelectedMap()?.let { kfldimxAxisConflicts(mapList, it) }.orEmpty()
             }
+            val changes = remember(result, labels, kfurlDefinedTwice) {
+                result?.let { SignalChain.changes(it, labels, kfurlDefinedTwice) }.orEmpty()
+            }
             ChangesPlate(
-                result?.let { SignalChain.changes(it, labels, kfurlDefinedTwice) }.orEmpty(),
+                changes,
                 emptyReason = emptyChangesReason(
                     result, unassignedLabels, kfurlDefinedTwice, offersKfpbrk = platform == EcuPlatform.ME7 && hasVeTab
                 ),
@@ -454,7 +462,7 @@ private fun ChangesPlate(
     kfldimxConflicts: List<KfldimxAxisConflict> = emptyList()
 ) {
     val checked = remember(changes) { mutableStateMapOf<SignalChain.MapKey, Boolean>() }
-    var writeStatus by remember { mutableStateOf("") }
+    var writeStatus by remember(changes) { mutableStateOf("") }
     val writeTarget = rememberWriteTarget()
     val label = (writeTarget as? WriteTarget.ToDraft)?.label
     val plate = if (label == null) "draft" else "$label draft"
@@ -564,7 +572,18 @@ private fun writeChanges(selected: List<SignalChain.Change>, kfldimxAxis: Kfldim
                 // #317: the load axis words are written too, through the reading the result was binned on
                 SignalChain.MapKey.KFLDIMX -> KfldimxPreferences.getSelectedMap()?.let { scaledKfldimx(it, kfldimxAxis) }
             }
-            map?.let { it.first to change.delta.suggested }
+            map?.let { (def, _) ->
+                val activePlatform = CurrentProject.ecuFamily.value
+                    ?: data.preferences.platform.EcuPlatformPreference.platform
+                val toWrite = if (change.key == SignalChain.MapKey.KFMIOP &&
+                    ui.screens.kfmiop.KfmiopAxisConvention.storedRpmOnX(def, activePlatform)
+                ) {
+                    ui.screens.kfmiop.KfmiopAxisConvention.denormalize(change.delta.suggested, swap = true)
+                } else {
+                    change.delta.suggested
+                }
+                def to toWrite
+            }
         }
         BinWriter.writeBatch(binFile, writes)
         "OK: ${writes.size} map(s) written to BIN successfully"

@@ -64,14 +64,14 @@ import data.profile.ProfileManager
 import data.project.Car
 import data.project.CurrentProject
 import domain.model.fueltrim.FuelTrimAnalyzer
+import domain.model.me7.Hack5120Mode
 import kotlinx.coroutines.flow.onSubscription
 import ui.components.rememberTableDefinitions
 import ui.components.LocalFileChooser
 import ui.components.MapPickerDialog
 import ui.components.InfoTooltip
 import ui.navigation.NavigationState
-import java.awt.FileDialog
-import java.awt.Frame
+import java.awt.KeyboardFocusManager
 import java.io.File
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
@@ -86,7 +86,7 @@ private data class MapDefinitionEntry(
 private val allMapDefinitions = listOf(
     // ME7 + MED9 — single injector constant (MED9 uses KRKATE, resolved via profile)
     MapDefinitionEntry("KRKTE", KrktePreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
-    MapDefinitionEntry("MLHFM", MlhfmPreferences, platforms = setOf(EcuPlatform.ME7)),
+    MapDefinitionEntry("MLHFM", MlhfmPreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC)),
     // MED17-only (dual injection)
     MapDefinitionEntry("KRKTE (Port)", KrktePfiPreferences, platforms = setOf(EcuPlatform.MED17)),
     MapDefinitionEntry("KRKTE (Direct)", KrkteGdiPreferences, platforms = setOf(EcuPlatform.MED17)),
@@ -140,29 +140,8 @@ internal fun mapSlotsForFamily(family: EcuPlatform): Int = mapDefinitionsForPlat
 internal fun assignedMapSlots(car: data.project.Car): Int =
     mapDefinitionsForPlatform(car.family).count { car.setup.maps[it.preference.id]?.assigned == true }
 
-private val defaultHeaderValues = mapOf(
-    Me7LogFileContract.Header.START_TIME_HEADER to Me7LogFileContract.START_TIME_LABEL,
-    Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER to Me7LogFileContract.TIME_COLUMN_LABEL,
-    Me7LogFileContract.Header.RPM_COLUMN_HEADER to Me7LogFileContract.RPM_COLUMN_LABEL,
-    Me7LogFileContract.Header.STFT_COLUMN_HEADER to Me7LogFileContract.STFT_COLUMN_LABEL,
-    Me7LogFileContract.Header.LTFT_COLUMN_HEADER to Me7LogFileContract.LTFT_COLUMN_LABEL,
-    Me7LogFileContract.Header.MAF_VOLTAGE_HEADER to Me7LogFileContract.MAF_VOLTAGE_LABEL,
-    Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER to Me7LogFileContract.MAF_GRAMS_PER_SECOND_LABEL,
-    Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER to Me7LogFileContract.THROTTLE_PLATE_ANGLE_LABEL,
-    Me7LogFileContract.Header.LAMBDA_CONTROL_ACTIVE_HEADER to Me7LogFileContract.LAMBDA_CONTROL_ACTIVE_LABEL,
-    Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER to Me7LogFileContract.REQUESTED_LAMBDA_LABEL,
-    Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER to Me7LogFileContract.FUEL_INJECTOR_ON_TIME_LABEL,
-    Me7LogFileContract.Header.ENGINE_LOAD_HEADER to Me7LogFileContract.ENGINE_LOAD_LABEL,
-    Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER to Me7LogFileContract.WASTEGATE_DUTY_CYCLE_LABEL,
-    Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER to Me7LogFileContract.BAROMETRIC_PRESSURE_LABEL,
-    Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER to Me7LogFileContract.ABSOLUTE_BOOST_PRESSURE_ACTUAL_LABEL,
-    Me7LogFileContract.Header.SELECTED_GEAR_HEADER to Me7LogFileContract.SELECTED_GEAR_LABEL,
-    Me7LogFileContract.Header.WIDE_BAND_O2_HEADER to Me7LogFileContract.WIDE_BAND_O2_LABEL,
-    Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER to Me7LogFileContract.REQUESTED_PRESSURE_LABEL,
-    Me7LogFileContract.Header.REQUESTED_LOAD_HEADER to Me7LogFileContract.REQUESTED_LOAD_LABEL,
-    Me7LogFileContract.Header.ACTUAL_LOAD_HEADER to Me7LogFileContract.ACTUAL_LOAD_LABEL,
-    Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER to Me7LogFileContract.INTAKE_CAM_ANGLE_LABEL,
-)
+private val defaultHeaderValues: Map<Me7LogFileContract.Header, String> =
+    Me7LogFileContract.Header.entries.associateWith { it.defaultHeader }
 
 @Composable
 fun ConfigurationScreen(
@@ -189,6 +168,7 @@ fun ConfigurationScreen(
             .verticalScroll(scrollState)
     ) {
         VinField()
+        Hack5120Card()
         FileLoadSection(xdfFile, xdfLoaded, binFile, binLoaded, a2lFile, a2lLoaded, kpFile, kpLoaded)
 
         // Show XDF parse error if present
@@ -284,73 +264,81 @@ private fun FileLoadSection(
         modifier = Modifier.padding(bottom = 12.dp)
     )
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        FileCard(
-            kind = "xdf",
-            label = "XDF Definition File",
-            fileName = if (xdfLoaded) xdfFile.name else "Not loaded",
-            isLoaded = xdfLoaded,
-            onOpen = {
-                pick("Select XDF File", ".xdf", XdfFileChooserPreferences.lastDirectory)?.let { selected ->
-                    MapPreferenceManager.clear()
-                    XdfFilePreferences.setFile(selected)
-                    XdfFileChooserPreferences.lastDirectory = selected.parent
-                }
-            },
-            modifier = Modifier.weight(1f)
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            FileCard(
+                kind = "xdf",
+                label = "XDF Definition File",
+                fileName = if (xdfLoaded) xdfFile.name else "Not loaded",
+                isLoaded = xdfLoaded,
+                onOpen = {
+                    pick("Select XDF File", ".xdf", XdfFileChooserPreferences.lastDirectory)?.let { selected ->
+                        CurrentProject.switchDefinitionFile(xdf = selected, clearMapsOnNew = true)
+                        XdfFileChooserPreferences.lastDirectory = selected.parent
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
 
-        FileCard(
-            kind = "bin",
-            label = "BIN ECU File",
-            fileName = if (binLoaded) binFile.name else "Not loaded",
-            isLoaded = binLoaded,
-            onOpen = {
-                pick("Open Bin File", ".bin", BinFileChooserPreferences.lastDirectory)?.let { selected ->
-                    BinFilePreferences.setFile(selected)
-                    BinFileChooserPreferences.lastDirectory = selected.parent
-                }
-            },
-            modifier = Modifier.weight(1f)
-        )
+            FileCard(
+                kind = "bin",
+                label = "BIN ECU File",
+                fileName = if (binLoaded) binFile.name else "Not loaded",
+                isLoaded = binLoaded,
+                onOpen = {
+                    pick("Open Bin File", ".bin", BinFileChooserPreferences.lastDirectory)?.let { selected ->
+                        BinFilePreferences.setFile(selected)
+                        BinFileChooserPreferences.lastDirectory = selected.parent
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-        // A2L as an alternative map definition source (MED9: use instead of or alongside XDF)
-        FileCard(
-            kind = "a2l",
-            label = "A2L Calibration File (MED9)",
-            fileName = when {
-                a2lLoaded && a2lCharCount > 0 -> "${a2lFile.name}  ($a2lCharCount maps)"
-                a2lLoaded -> a2lFile.name
-                else -> "Optional \u2014 use without XDF"
-            },
-            isLoaded = a2lLoaded,
-            onOpen = {
-                pick("Select A2L File", ".a2l", XdfFileChooserPreferences.lastDirectory)?.let { selected ->
-                    A2lFilePreferences.setFile(selected)
-                    XdfFileChooserPreferences.lastDirectory = selected.parent
-                }
-            },
-            modifier = Modifier.weight(1f)
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            // A2L as an alternative map definition source (MED9: use instead of or alongside XDF)
+            FileCard(
+                kind = "a2l",
+                label = "A2L Calibration File (MED9)",
+                fileName = when {
+                    a2lLoaded && a2lCharCount > 0 -> "${a2lFile.name}  ($a2lCharCount maps)"
+                    a2lLoaded -> a2lFile.name
+                    else -> "Optional \u2014 use without XDF"
+                },
+                isLoaded = a2lLoaded,
+                onOpen = {
+                    pick("Select A2L File", ".a2l", XdfFileChooserPreferences.lastDirectory)?.let { selected ->
+                        CurrentProject.switchDefinitionFile(a2l = selected, clearMapsOnNew = false)
+                        XdfFileChooserPreferences.lastDirectory = selected.parent
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
 
-        // A WinOLS KP: definitions on its own, or filling the gaps of an XDF.
-        FileCard(
-            kind = "kp",
-            label = "WinOLS KP File",
-            fileName = if (kpLoaded) kpFile.name else "Optional \u2014 use without XDF",
-            isLoaded = kpLoaded,
-            onOpen = {
-                pick("Open WinOLS KP File", ".kp", KpFileChooserPreferences.lastDirectory)?.let { selected ->
-                    MapPreferenceManager.clear()
-                    KpFilePreferences.setFile(selected)
-                    KpFileChooserPreferences.lastDirectory = selected.parent
-                }
-            },
-            modifier = Modifier.weight(1f)
-        )
+            // A WinOLS KP: definitions on its own, or filling the gaps of an XDF.
+            FileCard(
+                kind = "kp",
+                label = "WinOLS KP File",
+                fileName = if (kpLoaded) kpFile.name else "Optional \u2014 use without XDF",
+                isLoaded = kpLoaded,
+                onOpen = {
+                    pick("Open WinOLS KP File", ".kp", KpFileChooserPreferences.lastDirectory)?.let { selected ->
+                        CurrentProject.switchDefinitionFile(kp = selected, clearMapsOnNew = true)
+                        KpFileChooserPreferences.lastDirectory = selected.parent
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
@@ -429,7 +417,7 @@ private fun FilesNotLoadedPlaceholder() {
  * resets the guard via the key parameters.
  */
 @Composable
-private fun AutoApplyProfile(navState: NavigationState) {
+internal fun AutoApplyProfile(navState: NavigationState, onlyWhenRecorded: Boolean = false) {
     val mapList by BinParser.mapList.collectAsState()
     val allDefaultProfiles by ProfileManager.defaultProfiles.collectAsState()
     val platform = navState.ecuPlatform
@@ -439,23 +427,25 @@ private fun AutoApplyProfile(navState: NavigationState) {
     val profileName = car?.profileName
 
     // The profile the car recorded; a car with none recorded (migrated or adopted) keeps today's
-    // behaviour: the first bundled profile of its platform. "No profile" applies nothing.
-    val profileToApply = remember(allDefaultProfiles, allUserProfiles, platform, profileName) {
+    // behaviour on Setup (the first bundled profile of its platform), while Calibration/Optimizer
+    // only auto-apply when the car explicitly recorded a profile (so KP-only / unprofiled sessions
+    // let the user pick maps manually). "No profile" applies nothing.
+    val profileToApply = remember(allDefaultProfiles, allUserProfiles, platform, profileName, onlyWhenRecorded) {
         when (profileName) {
-            null -> allDefaultProfiles.firstOrNull { it.ecuPlatform == platform.name }
+            null -> if (onlyWhenRecorded) null else allDefaultProfiles.firstOrNull { it.ecuPlatform == platform.name }
             Car.NO_PROFILE -> null
             else -> (allDefaultProfiles + allUserProfiles)
                 .firstOrNull { it.name == profileName && it.ecuPlatform == platform.name }
         }
     }
-    val mapDefinitions = remember(platform) { mapDefinitionsForPlatform(platform) }
-
     LaunchedEffect(mapList, profileToApply) {
         if (mapList.isEmpty()) return@LaunchedEffect
         val profile = profileToApply ?: return@LaunchedEffect
 
-        // Only auto-apply when no maps are currently configured
-        val configuredCount = mapDefinitions.count { it.preference.getSelectedMap() != null }
+        // Only auto-apply when no maps are currently configured (check every registered
+        // MapPreference, including platform-extra maps like MLHFM on Motronic, so an
+        // already-configured car is never re-applied after a BIN re-parse/write).
+        val configuredCount = MapPreferenceManager.all().count { it.getSelectedMap() != null }
         if (configuredCount > 0) return@LaunchedEffect
 
         ProfileManager.applyProfile(profile)
@@ -465,6 +455,7 @@ private fun AutoApplyProfile(navState: NavigationState) {
 
 @Composable
 private fun QuickSetupSection(navState: NavigationState) {
+    val fileChooser = LocalFileChooser.current
     val allDefaultProfiles by ProfileManager.defaultProfiles.collectAsState()
     val allUserProfiles by ProfileManager.userProfiles.collectAsState()
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -528,14 +519,12 @@ private fun QuickSetupSection(navState: NavigationState) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(onClick = {
-                        val dialog = FileDialog(null as Frame?, "Load Profile", FileDialog.LOAD)
-                        dialog.setFilenameFilter { _, name -> name.endsWith(".mxtprofile.json", ignoreCase = true) }
-                        dialog.isVisible = true
-                        val dir = dialog.directory
-                        val file = dialog.file
-                        if (dir != null && file != null) {
+                        val picked = fileChooser.open("Load Profile") { name ->
+                            name.endsWith(".mxtprofile.json", ignoreCase = true)
+                        }
+                        if (picked != null) {
                             runCatching {
-                                val profile = ProfileManager.loadFromFile(File(dir, file))
+                                val profile = ProfileManager.loadFromFile(picked)
                                 val refusal = applyToCar(profile)
                                 if (refusal == null) ProfileManager.addUserProfile(profile)
                                 statusMessage = refusal ?: "Loaded and applied profile: ${profile.name}"
@@ -549,22 +538,19 @@ private fun QuickSetupSection(navState: NavigationState) {
 
                     OutlinedButton(onClick = {
                         SwingUtilities.invokeLater {
+                            val activeWindow = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
                             val name = JOptionPane.showInputDialog(
-                                null,
+                                activeWindow,
                                 "Profile name:",
                                 "Save Profile",
                                 JOptionPane.PLAIN_MESSAGE
                             )
                             if (name != null && name.isNotBlank()) {
-                                val dialog = FileDialog(null as Frame?, "Save Profile", FileDialog.SAVE)
-                                dialog.file = "${name.replace(Regex("[^a-zA-Z0-9_ -]"), "")}.mxtprofile.json"
-                                dialog.isVisible = true
-                                val dir = dialog.directory
-                                val fileName = dialog.file
-                                if (dir != null && fileName != null) {
+                                val safeName = name.replace(Regex("[^a-zA-Z0-9_ -]"), "").trim().trimEnd('.').ifBlank { "profile" }
+                                val targetFile = fileChooser.save("Save Profile", "$safeName.mxtprofile.json")
+                                if (targetFile != null) {
                                     runCatching {
                                         val profile = ProfileManager.exportCurrentProfile(name)
-                                        val targetFile = File(dir, fileName)
                                         ProfileManager.saveToFile(profile, targetFile)
                                         statusMessage = "Saved profile: $name"
                                     }.onFailure {
@@ -614,6 +600,7 @@ private fun ProfileRow(profile: data.profile.ConfigurationProfile, onApply: () -
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -714,7 +701,7 @@ private fun MapDefinitionsSection(navState: NavigationState, modifier: Modifier 
                 version
 
                 for (entry in mapDefinitions) {
-                    val selectedMap = remember(version, tableDefinitions, mapList) {
+                    val selectedMap = remember(entry, version, tableDefinitions, mapList) {
                         entry.preference.getSelectedMap()
                     }
                     val isConfigured = selectedMap != null
@@ -863,10 +850,11 @@ private fun ReasonText(text: String, modifier: Modifier) {
 @Composable
 private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Modifier) {
     val isMed17 = navState.ecuPlatform == EcuPlatform.MED17
+    val profileVersion by ProfileManager.profileVersion.collectAsState()
     var expanded by remember { mutableStateOf(false) }
     var headerVersion by remember { mutableStateOf(0) }
 
-    val customizedCount = remember(headerVersion) {
+    val customizedCount = remember(headerVersion, profileVersion) {
         Me7LogFileContract.Header.entries.count { header ->
             LogHeaderPreference.getHeader(header) != defaultHeaderValues[header]
         }
@@ -929,7 +917,7 @@ private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Mo
                     AnimatedVisibility(visible = expanded) {
                         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                             for (header in Me7LogFileContract.Header.entries) {
-                                LogHeaderRow(header) { headerVersion++ }
+                                LogHeaderRow(header, profileVersion) { headerVersion++ }
                             }
                         }
                     }
@@ -940,8 +928,8 @@ private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Mo
 }
 
 @Composable
-private fun LogHeaderRow(header: Me7LogFileContract.Header, onChanged: () -> Unit) {
-    var headerValue by remember {
+private fun LogHeaderRow(header: Me7LogFileContract.Header, profileVersion: Int, onChanged: () -> Unit) {
+    var headerValue by remember(header, profileVersion) {
         mutableStateOf(LogHeaderPreference.getHeader(header))
     }
 
@@ -1006,7 +994,7 @@ private fun LogHeaderRow(header: Me7LogFileContract.Header, onChanged: () -> Uni
             },
             singleLine = true,
             textStyle = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.weight(1f).height(48.dp)
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -1024,4 +1012,65 @@ private fun VinField() {
         singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("setup-vin"),
     )
+}
+
+/** Per-car ME7 5120-hack pressure scaling toggle with automatic BIN indicator detection. */
+@Composable
+private fun Hack5120Card() {
+    val car by CurrentProject.car.collectAsState()
+    val open = car ?: return
+    if (open.family != EcuPlatform.ME7) return
+    val mapList by BinParser.mapList.collectAsState()
+    val detectedHint = remember(mapList) { Hack5120Mode.detectHintFromBin(mapList) }
+
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("ME7 5120-Hack Mode", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Halves internal ECU pressure scaling (1 ECU hPa = 2 physical hPa) for 3–5 bar MAP sensors above 2560 hPa.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = open.hack5120,
+                    onCheckedChange = { CurrentProject.setHack5120(it) },
+                    modifier = Modifier.testTag("setup-5120-toggle")
+                )
+            }
+            if (detectedHint != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = detectedHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f).testTag("setup-5120-hint")
+                    )
+                    if (!open.hack5120) {
+                        TextButton(
+                            onClick = { CurrentProject.setHack5120(true) },
+                            modifier = Modifier.testTag("setup-5120-enable-hint")
+                        ) {
+                            Text("Enable 5120 Mode")
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

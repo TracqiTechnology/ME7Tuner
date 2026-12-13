@@ -66,13 +66,14 @@ class NavigationContractTest {
     @Test
     fun everySectionHighlightsItsRailItemAndTheRailOrderIsFixed() {
         assertEquals(
-            listOf("Revisions", "Logger", "Calibration", "Optimizer", "Tools", "Setup"),
+            listOf("Revisions", "Logger", "Calibration", "Optimizer", "Simulate", "Tools", "Setup"),
             CarRailItem.entries.map { it.label },
         )
         assertEquals(CarRailItem.REVISIONS, CarSection.Revisions.railItem)
         assertEquals(CarRailItem.LOGGER, CarSection.Logger.railItem)
         assertEquals(CarRailItem.CALIBRATION, CarSection.Calibration.railItem)
         assertEquals(CarRailItem.OPTIMIZER, CarSection.Optimizer.railItem)
+        assertEquals(CarRailItem.SIMULATE, CarSection.Simulate.railItem)
         assertEquals(CarRailItem.TOOLS, CarSection.Tools.railItem)
         assertEquals(CarRailItem.SETUP, CarSection.Setup.railItem)
     }

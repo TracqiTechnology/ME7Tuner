@@ -28,7 +28,7 @@ data class CanFrame(
     override fun hashCode(): Int = 31 * id + data.contentHashCode()
 
     override fun toString(): String =
-        "CanFrame(id=0x${String.format("%03X", id)}, data=[${data.joinToString(" ") { String.format("%02X", it) }}])"
+        "CanFrame(id=0x${String.format(java.util.Locale.ROOT, "%03X", id)}, data=[${data.joinToString(" ") { String.format(java.util.Locale.ROOT, "%02X", it) }}])"
 }
 
 /**

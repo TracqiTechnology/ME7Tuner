@@ -58,6 +58,55 @@ class LogDetectorTest {
         assertNull(facts.partNumber)
         assertTrue(facts.rows > 100)
         assertNotNull(facts.durationSeconds)
+        assertEquals(
+            listOf("Time", "Zt-2 AFR", "Zt-2 RPM", "Zt-2 Boost", "Zt-2 EGT", "Zt-2 TPS", "Zt-2 User1"),
+            facts.signals
+        )
+    }
+
+    @Test
+    fun `unquoted and reordered Zeitronix exports report real signal names and header lines`() {
+        val f = File(dir, "zeit_unquoted_reordered.csv")
+        f.writeText(
+            "Filename:C:\\logs\\pull.zdl\r\n" +
+                "Date Exported:3/18/2023 2:45:00 PM\r\n\r\n" +
+                "Time,Zt-2 Boost,Zt-2 TPS,Zt-2 RPM,Zt-2 AFR\r\n" +
+                "09:59:59.500,15.2,97,4200,11.8\r\n" +
+                "10:00:00.500,18.4,97,4600,11.5\r\n"
+        )
+        val facts = LogDetector.inspect(f)
+        assertEquals(LogKind.WIDEBAND_CSV, facts.kind)
+        assertEquals(
+            listOf("Time", "Zt-2 Boost", "Zt-2 TPS", "Zt-2 RPM", "Zt-2 AFR"),
+            facts.signals,
+            "unquoted header row must be used for signals, never Filename:"
+        )
+        assertEquals(2, facts.headerLines.size)
+        assertEquals(2, facts.rows)
+        assertEquals(1.0, facts.durationSeconds!!, 1e-6)
+    }
+
+    @Test
+    fun `Zeitronix export with UTF-8 BOM, non-first Time column, and midnight rollover reports duration`() {
+        val f = File(dir, "zeit_midnight_bom.csv")
+        f.writeText(
+            "\uFEFF\"Zt-2 AFR\",\"Time\",\"Zt-2 RPM\",\"Zt-2 Boost\",\"Zt-2 TPS\"\n" +
+                "11.8,\"23:59:59.250\",5200,18.0,98\n" +
+                "11.6,\"00:00:01.250\",5600,19.1,98\n"
+        )
+        val facts = LogDetector.inspect(f)
+        assertEquals(LogKind.WIDEBAND_CSV, facts.kind)
+        assertEquals(listOf("Zt-2 AFR", "Time", "Zt-2 RPM", "Zt-2 Boost", "Zt-2 TPS"), facts.signals)
+        assertEquals(2, facts.rows)
+        assertEquals(2.0, facts.durationSeconds!!, 1e-6)
+    }
+
+    @Test
+    fun `raw binary Zeitronix zdl file is rejected as binary`() {
+        val zdl = File(dir, "zeit.zdl").apply { writeBytes(byteArrayOf(0x5A, 0x44, 0x4C, 0x00, 0x01, 0x02)) }
+        val facts = LogDetector.inspect(zdl)
+        assertEquals(LogKind.UNKNOWN, facts.kind)
+        assertTrue(facts.reason!!.contains("binary", ignoreCase = true))
     }
 
     @Test
@@ -119,5 +168,59 @@ class LogDetectorTest {
     @Test
     fun `the 8D0907551M BIN is not a log`() {
         assertEquals(LogKind.UNKNOWN, LogDetector.inspect(File("example/me7/bin/8D0907551M-0002.bin")).kind)
+    }
+
+    @Test
+    fun `Excel-re-saved ME7Logger CSV with trailing commas parses clean partNumber and startedAt`() {
+        val pad = ",".repeat(18)
+        val f = File(dir, "excel_resaved_me7.csv")
+        f.writeText(
+            "$pad\r\n" +
+                "###################################################################################$pad\r\n" +
+                "Logfile created by ME7-Logger v1.20 (c) mki, 12/2010-07/2013$pad\r\n" +
+                "Used EcuDefinition file: my_8D0907551M-5120.ecu$pad\r\n" +
+                "ECU identified with following data:$pad\r\n" +
+                "HWNumber    = 0261207143       (requested was 0261207143)$pad\r\n" +
+                "SWNumber    = 1037360857       (requested was 1037360857)$pad\r\n" +
+                "PartNumber  = 8D0907551M       (requested was 8D0907551M)$pad\r\n" +
+                "SWVersion   = 0002             (requested was 0002)$pad\r\n" +
+                "Log started at:  30.08.2020 14:03:31.270$pad\r\n" +
+                "$pad\r\n" +
+                "TimeStamp, nmot, wdkba\r\n" +
+                "  sec.ms , rpm , DK\r\n" +
+                "0.050, 2400, 12.0\r\n" +
+                "0.100, 2450, 14.0\r\n"
+        )
+        val facts = LogDetector.inspect(f)
+        assertEquals(LogKind.ME7LOGGER_CSV, facts.kind)
+        assertEquals("8D0907551M", facts.partNumber)
+        assertEquals("0002", facts.swVersion)
+        assertEquals("0261207143", facts.hwNumber)
+        assertEquals("1037360857", facts.swNumber)
+        assertEquals("2020-08-30T14:03:31.27", facts.startedAt)
+        assertEquals(2, facts.rows)
+        assertEquals(0.05, facts.durationSeconds!!, 1e-9)
+        assertTrue(facts.headerLines.none { it.endsWith(",") }, "Excel comma padding must be stripped from headerLines")
+    }
+
+    @Test
+    fun `UTF-8 BOM prefixed DS1 and MxT exports are recognised cleanly`() {
+        val ds1 = File(dir, "2025-01-21_16.24.32_log.csv")
+        ds1.writeText(
+            "\uFEFFDS1 firmware:1.0,TESTVIN0000000001,VAG MED17_1_62 test,Modified,Last flash:/sd/flash.bin\n" +
+                "Time(s),nmot_w(rpm)\n1.0,2000\n2.0,3000\n"
+        )
+        val ds1Facts = LogDetector.inspect(ds1)
+        assertEquals(LogKind.DS1_CSV, ds1Facts.kind)
+        assertEquals("TESTVIN0000000001", ds1Facts.vin)
+        assertEquals(2, ds1Facts.rows)
+
+        val mxt = File(dir, "mxt_bom.csv")
+        mxt.writeText(
+            "\uFEFF; MxT Logger Export\n; Log started at: 2023-05-17 09:41:07\nTimeStamp,nmot_w\n0.0,2000\n0.5,2500\n"
+        )
+        val mxtFacts = LogDetector.inspect(mxt)
+        assertEquals(LogKind.MXT_LOGGER_CSV, mxtFacts.kind)
+        assertEquals("2023-05-17T09:41:07", mxtFacts.startedAt)
     }
 }

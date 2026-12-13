@@ -101,18 +101,28 @@ fun MapPickerDialog(
     }
 
     // Start with: KP-address-matched definition > existing selection >
-    // first recommended item (if predicate provided) > first filtered result
+    // first recommended item (if predicate provided) > first filtered result.
+    // Keep any valid selection when the user filters; only snap to a match within filteredDefinitions.
     val firstRecommended = remember(filteredDefinitions, recommendedPredicate) {
         if (recommendedPredicate != null) filteredDefinitions.firstOrNull { recommendedPredicate(it) }
         else null
     }
-    var selectedItem by remember(filteredDefinitions, kpPreferredDefinition, firstRecommended) {
+    var selectedItem by remember(tableDefinitions, kpPreferredDefinition, initialValue) {
         mutableStateOf(
             kpPreferredDefinition
                 ?: initialValue
                 ?: firstRecommended
                 ?: if (initialFilter.isNotBlank()) filteredDefinitions.firstOrNull() else null
         )
+    }
+    LaunchedEffect(filteredDefinitions) {
+        if (filterText.isNotBlank()) {
+            if (selectedItem == null || selectedItem !in filteredDefinitions) {
+                selectedItem = kpPreferredDefinition?.takeIf { it in filteredDefinitions }
+                    ?: firstRecommended
+                    ?: filteredDefinitions.firstOrNull()
+            }
+        }
     }
 
     val listState = rememberLazyListState()
@@ -190,13 +200,17 @@ fun MapPickerDialog(
                     value = filterField,
                     onValueChange = { new ->
                         filterField = new
-                        // When the user changes the filter, auto-select the first match
-                        // so pressing Set immediately picks the best result.
+                        // When the user changes the filter, auto-select the first match from all definitions
+                        // (respecting recommendation priority) so pressing Set immediately picks the best result.
                         val lc = new.text.lowercase()
-                        selectedItem = filteredDefinitions.firstOrNull {
+                        val matches = if (lc.isBlank()) tableDefinitions else tableDefinitions.filter {
                             it.tableName.lowercase().contains(lc) ||
                                 it.tableDescription.lowercase().contains(lc)
                         }
+                        val ordered = if (recommendedPredicate != null) {
+                            matches.sortedByDescending { recommendedPredicate(it) }
+                        } else matches
+                        selectedItem = ordered.firstOrNull()
                     },
                     label = { Text("Filter") },
                     singleLine = true,

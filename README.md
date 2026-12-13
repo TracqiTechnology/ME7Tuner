@@ -51,7 +51,7 @@ Your buddy who's been "meaning to install Java" for three years can finally just
 
 Download the latest release [here](https://github.com/TracqiTechnology/MxT/releases/latest).
 
-> **Windows users:** grab the **`.msi`** (installs) or the **`.zip`** (portable — unzip and run `MxT.exe`). Both include the correct Java runtime. **Do not use the `.jar`** unless you know you have Java 17+.
+> **Windows users:** grab the **`.msi`** (installs) or the **`.zip`** (portable — unzip and run `MxT.exe`). Both include the correct Java runtime. **Do not use the `.jar`** unless you know you have Java 17+. Because builds are currently unsigned, Windows Defender SmartScreen may prompt *"Windows protected your PC"* on first run — click **More info → Run anyway**.
 >
 > **JAR users:** The `.jar` needs [Java **17 or newer**](https://www.oracle.com/java/technologies/downloads/) — an older install (e.g. Java 8) will fail on launch with a bare *"A Java Exception has occurred"* dialog. If in doubt, use the native package for your platform instead.
 

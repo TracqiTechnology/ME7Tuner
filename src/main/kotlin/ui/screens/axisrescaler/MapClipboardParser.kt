@@ -1,6 +1,7 @@
 package ui.screens.axisrescaler
 
 import domain.math.map.Map3d
+import ui.components.parseDecimalOrNull
 
 /**
  * Parses TSV (tab-separated values) clipboard content into a [Map3d].
@@ -40,7 +41,7 @@ object MapClipboardParser {
         // Determine whether the top-left cell is empty/non-numeric (standard format)
         // or if the first row is entirely numeric (no Y-axis header column).
         val firstCellIsHeader = headerCells.isNotEmpty() &&
-            headerCells[0].toDoubleOrNull() == null
+            headerCells[0].parseDecimalOrNull() == null
 
         val xValues: List<Double>
         val dataLines: List<String>
@@ -48,7 +49,7 @@ object MapClipboardParser {
         if (firstCellIsHeader) {
             // Top-left cell is a label or empty — X-axis starts at index 1
             xValues = headerCells.drop(1).mapIndexed { index, value ->
-                value.toDoubleOrNull()
+                value.parseDecimalOrNull()
                     ?: throw IllegalArgumentException("Invalid X-axis value in column ${index + 1}: '$value'")
             }
             dataLines = lines.drop(1)
@@ -56,7 +57,7 @@ object MapClipboardParser {
             // Entire first row is numeric — treat it all as X-axis,
             // and data rows have Y value in first column
             xValues = headerCells.mapIndexed { index, value ->
-                value.toDoubleOrNull()
+                value.parseDecimalOrNull()
                     ?: throw IllegalArgumentException("Invalid X-axis value in column ${index + 1}: '$value'")
             }
             dataLines = lines.drop(1)
@@ -77,13 +78,13 @@ object MapClipboardParser {
                 "Row ${rowIndex + 1} has ${cells.size - 1} Z values; expected ${xValues.size}"
             }
 
-            val yVal = cells[0].toDoubleOrNull()
+            val yVal = cells[0].parseDecimalOrNull()
                 ?: throw IllegalArgumentException("Invalid Y-axis value in row ${rowIndex + 1}: '${cells[0]}'")
             yValues.add(yVal)
 
             val zRow = Array(xValues.size) { columnIndex ->
                 val raw = cells[columnIndex + 1]
-                raw.toDoubleOrNull() ?: throw IllegalArgumentException(
+                raw.parseDecimalOrNull() ?: throw IllegalArgumentException(
                     "Invalid Z value at row ${rowIndex + 1}, column ${columnIndex + 1}: '$raw'"
                 )
             }

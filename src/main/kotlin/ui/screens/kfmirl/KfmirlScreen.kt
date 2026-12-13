@@ -52,6 +52,7 @@ import ui.components.valueAboveMaximumText
 import ui.navigation.CalibrationTab
 import data.parser.xdf.SharedAxisQuery
 import ui.components.WriteTargetNote
+import ui.components.parseDecimalOrNull
 import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
@@ -86,17 +87,24 @@ fun KfmirlScreen() {
     LaunchedEffect(Unit) { KfmiopPreferences.mapChanged.collect { mapVersion++ } }
     LaunchedEffect(Unit) { KfmirlPreferences.mapChanged.collect { mapVersion++ } }
 
-    val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
-    val kfmirlPair = remember(mapList, mapVersion) { findMap(mapList, KfmirlPreferences) }
-
-    val inputKfmiop = kfmiopPair?.second
-
-    // Detect scalar KFMIOP (DS1: 1×1 map with empty axes)
-    val kfmiopIsScalar = inputKfmiop != null && inputKfmiop.xAxis.isEmpty() && inputKfmiop.yAxis.isEmpty()
-
     val platform = EcuPlatformPreference.platform
     val kfmiopLabel = CalibrationTab.KFMIOP.labelFor(platform)
     val kfmirlLabel = CalibrationTab.KFMIRL.labelFor(platform)
+
+    val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
+    val kfmirlPair = remember(mapList, mapVersion) { findMap(mapList, KfmirlPreferences) }
+
+    // Normalize KFMIOP to logical (xAxis = Load %, yAxis = RPM) so MED9's transposed
+    // stored-RPM-on-X KFMIOP does not invert (torque -> RPM) in KfmirlInverse.
+    val kfmiopStoredRpmOnX = remember(kfmiopPair, platform) {
+        kfmiopPair?.first?.let { ui.screens.kfmiop.KfmiopAxisConvention.storedRpmOnX(it, platform) } ?: false
+    }
+    val inputKfmiop = remember(kfmiopPair, kfmiopStoredRpmOnX) {
+        kfmiopPair?.second?.let { ui.screens.kfmiop.KfmiopAxisConvention.normalize(it, kfmiopStoredRpmOnX) }
+    }
+
+    // Detect scalar KFMIOP (DS1: 1×1 map with empty axes)
+    val kfmiopIsScalar = inputKfmiop != null && inputKfmiop.xAxis.isEmpty() && inputKfmiop.yAxis.isEmpty()
 
     // --- DS1 scalar mode: target max load input ---
     val kfmiopScalarValue = if (kfmiopIsScalar) {
@@ -106,6 +114,7 @@ fun KfmirlScreen() {
     var targetMaxLoad by remember(kfmiopScalarValue) {
         mutableStateOf(kfmiopScalarValue.toString())
     }
+    var scaleLoadZValues by remember { mutableStateOf(false) }
 
     // --- ME7 / non-DS1 mode: editable KFMIOP xAxis ---
     var editedXAxis by remember(inputKfmiop, kfmiopIsScalar) {
@@ -128,37 +137,67 @@ fun KfmirlScreen() {
         )
     }
 
-    // Calculate KFMIRL output — different path for scalar vs 2D KFMIOP
-    val outputKfmirl = remember(editedInputMap, editedXAxis, kfmirlPair, kfmiopIsScalar, targetMaxLoad) {
-        val kfmirlBase = kfmirlPair?.second
-
-        if (kfmiopIsScalar && kfmirlBase != null) {
-            // DS1 path: rescale KFMIRL's own xAxis to the target max load
-            val newMax = targetMaxLoad.toDoubleOrNull() ?: kfmiopScalarValue
-            RescaleMap.rescaleMapXAxis(kfmirlBase, newMax)
-        } else {
-            // ME7 path: inverse of KFMIOP
-            val kfmiop = editedInputMap
-            if (kfmiop != null && kfmirlBase != null && editedXAxis.isNotEmpty() && editedXAxis[0].isNotEmpty()) {
-                val kfmiopWithNewXAxis = Map3d(editedXAxis[0], kfmiop.yAxis, kfmiop.zAxis)
-                KfmirlInverse.calculate(kfmiopWithNewXAxis, kfmirlBase)
-            } else null
-        }
+    val scalarTargetRefusal: String? = remember(kfmiopIsScalar, targetMaxLoad, kfmirlPair) {
+        if (!kfmiopIsScalar) return@remember null
+        val newMax = targetMaxLoad.parseDecimalOrNull()
+        val axisStart = kfmirlPair?.second?.xAxis?.firstOrNull() ?: 0.0
+        if (newMax == null || !newMax.isFinite() || newMax <= axisStart) {
+            "Target max load must be a finite number greater than ${String.format(java.util.Locale.ROOT, "%.2f", axisStart)}%."
+        } else null
     }
 
-    // Rescale KFMIRL output when Y-axis is edited
-    val yAxisRescaleResult = remember(outputKfmirl, editedYAxis) {
-        val output = outputKfmirl ?: return@remember null
+    // Calculate KFMIRL output — different path for scalar vs 2D KFMIOP.
+    // In 2D mode, when the KFMIRL RPM Y-axis is edited (e.g. from "Apply to KFLMIRL" after editing
+    // KFMIOP's RPM axis to 9000 RPM), resample kfmirlBase onto editedYAxis FIRST and then invert
+    // KFMIOP directly at the edited RPM breakpoints instead of inverting at the old RPMs and clamping.
+    val computedResult = remember(editedInputMap, editedXAxis, editedYAxis, kfmirlPair, kfmiopIsScalar, targetMaxLoad, scalarTargetRefusal, scaleLoadZValues) {
+        val kfmirlBase = kfmirlPair?.second ?: return@remember Pair<Map3d?, AxisRescaler.RescaleResult?>(null, null)
         val hasYAxisEdit = editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()
-        if (!hasYAxisEdit) return@remember null
-        try {
-            AxisRescaler.rescaleMap(output, newYAxis = editedYAxis[0])
-        } catch (_: IllegalArgumentException) {
-            null
+
+        if (kfmiopIsScalar) {
+            if (scalarTargetRefusal != null) return@remember Pair(null, null)
+            val newMax = targetMaxLoad.parseDecimalOrNull()!!
+            val baseScaled = if (scaleLoadZValues) {
+                val currentMaxZ = kfmirlBase.zAxis.maxOfOrNull { row -> row.maxOfOrNull { it } ?: 0.0 } ?: 0.0
+                if (currentMaxZ <= 0.0) return@remember Pair(null, null)
+                val ratio = newMax / currentMaxZ
+                val scaledZ = Array(kfmirlBase.zAxis.size) { r ->
+                    Array(kfmirlBase.zAxis[r].size) { c ->
+                        (kfmirlBase.zAxis[r][c] * ratio).coerceAtLeast(0.0)
+                    }
+                }
+                Map3d(kfmirlBase.xAxis.copyOf(), kfmirlBase.yAxis.copyOf(), scaledZ)
+            } else {
+                RescaleMap.rescaleMapXAxis(kfmirlBase, newMax) ?: return@remember Pair(null, null)
+            }
+            val yRes = if (hasYAxisEdit) {
+                try {
+                    AxisRescaler.rescaleMap(baseScaled, newYAxis = editedYAxis[0])
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            } else null
+            Pair(yRes?.rescaledMap ?: baseScaled, yRes)
+        } else {
+            val kfmiop = editedInputMap
+            if (kfmiop != null && editedXAxis.isNotEmpty() && editedXAxis[0].isNotEmpty()) {
+                val kfmiopWithNewXAxis = Map3d(editedXAxis[0], kfmiop.yAxis, kfmiop.zAxis)
+                val yRes = if (hasYAxisEdit) {
+                    try {
+                        AxisRescaler.rescaleMap(kfmirlBase, newYAxis = editedYAxis[0])
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                } else null
+                val targetBase = yRes?.rescaledMap ?: kfmirlBase
+                val inverted = KfmirlInverse.calculate(kfmiopWithNewXAxis, targetBase)
+                Pair(inverted, yRes)
+            } else Pair(null, null)
         }
     }
 
-    val finalOutputKfmirl = yAxisRescaleResult?.rescaledMap ?: outputKfmirl
+    val yAxisRescaleResult = computedResult.second
+    val finalOutputKfmirl = computedResult.first
 
     // Refuse (rather than clamp, which would create duplicate breakpoints) a
     // torque x-axis above what the binary can encode; on DS1 the target max
@@ -172,7 +211,7 @@ fun KfmirlScreen() {
         val max = kfmirlXEncodableMax ?: return@remember null
         val above = finalOutputKfmirl?.xAxis?.filter { it > max + 1e-9 }.orEmpty()
         if (above.isEmpty()) null
-        else "$kfmirlLabel torque axis exceeds the maximum encodable ${"%.3f".format(max)} %: " +
+        else "$kfmirlLabel torque axis exceeds the maximum encodable ${"%.3f".format(java.util.Locale.ROOT, max)} %: " +
             "breakpoint(s) ${above.joinToString(", ") { "${valueAboveMaximumText(it, max)} %" }}. " +
             "The torque axis is normalised to MDNORM, which sets the torque scale: " +
             "check MDNORM or reduce the target max load."
@@ -195,7 +234,7 @@ fun KfmirlScreen() {
             "counted record for them), so their axes can't be trusted, and the $kfmirlLabel it would write is " +
             "calculated from them"
     }
-    val writeRefusal: String? = torqueAxisRefusal ?: unreliableKpAxesRefusal
+    val writeRefusal: String? = scalarTargetRefusal ?: torqueAxisRefusal ?: unreliableKpAxesRefusal
 
     // Emit Y-axis edits for cross-screen sync
     LaunchedEffect(editedYAxis) {
@@ -208,10 +247,9 @@ fun KfmirlScreen() {
     val kfmiopSyncYAxis by SharedAxisPreferences.kfmiopEditedYAxis.collectAsState(initial = null)
     val calculatedKfmiopResult by SharedAxisPreferences.kfmiopCalculatedMap
         .collectAsState(initial = WorkspaceResult.Empty)
-    var workspaceStatus by remember { mutableStateOf<String?>(null) }
-
     // Write prerequisites — scalar mode only needs KFMIRL configured
     val binFile by BinFilePreferences.file.collectAsState()
+    var workspaceStatus by remember(inputKfmiop, calculatedKfmiopResult, binFile.absolutePath) { mutableStateOf<String?>(null) }
     val writeTarget = rememberWriteTarget()
     val binLoaded = binFile.exists() && binFile.isFile
     val kfmiopMapConfigured = kfmiopPair != null
@@ -343,6 +381,14 @@ fun KfmirlScreen() {
                                         val calculated = calculatedResult.value
                                         editedInputMap = Map3d(calculated)
                                         editedXAxis = arrayOf(calculated.xAxis.copyOf())
+                                        if (calculated.yAxis.isNotEmpty() &&
+                                            editedYAxis.isNotEmpty() &&
+                                            calculated.yAxis.size == editedYAxis[0].size &&
+                                            inputKfmiop != null &&
+                                            !calculated.yAxis.contentEquals(inputKfmiop.yAxis)
+                                        ) {
+                                            editedYAxis = arrayOf(calculated.yAxis.copyOf())
+                                        }
                                         workspaceStatus = "Using calculated $kfmiopLabel output"
                                     }
                                 ) {
@@ -363,10 +409,10 @@ fun KfmirlScreen() {
                     ) {
                         Text(
                             if (kfmiopIsScalar)
-                                "ℹ DS1 Note: $kfmiopLabel is a scalar on this ECU. " +
+                                "DS1 Note: $kfmiopLabel is a scalar on this ECU. " +
                                     "$kfmirlLabel will be rescaled to the target max load using its own axis."
                             else
-                                "ℹ DS1 Note: DS1 reduces $kfmiopLabel/$kfmirlLabel to scalar values and bypasses " +
+                                "DS1 Note: DS1 reduces $kfmiopLabel/$kfmirlLabel to scalar values and bypasses " +
                                     "the native torque model. $kfmirlLabel here works as a simple inverse calculator " +
                                     "to convert between load and torque values.",
                             modifier = Modifier.padding(12.dp),
@@ -383,7 +429,9 @@ fun KfmirlScreen() {
                         kfmirlLabel = kfmirlLabel,
                         currentMaxLoad = kfmiopScalarValue,
                         targetMaxLoad = targetMaxLoad,
-                        onTargetMaxLoadChange = { targetMaxLoad = it }
+                        onTargetMaxLoadChange = { targetMaxLoad = it },
+                        scaleLoadZValues = scaleLoadZValues,
+                        onScaleLoadZValuesChange = { scaleLoadZValues = it }
                     )
                 } else {
                     // ME7 mode: full KFMIOP axis editor
@@ -496,7 +544,9 @@ private fun ScalarRescaleConfigCard(
     kfmirlLabel: String = "KFMIRL",
     currentMaxLoad: Double,
     targetMaxLoad: String,
-    onTargetMaxLoadChange: (String) -> Unit
+    onTargetMaxLoadChange: (String) -> Unit,
+    scaleLoadZValues: Boolean = false,
+    onScaleLoadZValuesChange: (Boolean) -> Unit = {}
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -522,7 +572,7 @@ private fun ScalarRescaleConfigCard(
             ) {
                 Text("$kfmiopLabel Value (current):", style = MaterialTheme.typography.bodySmall)
                 Text(
-                    "%.2f%%".format(currentMaxLoad),
+                    "%.2f%%".format(java.util.Locale.ROOT, currentMaxLoad),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -538,7 +588,20 @@ private fun ScalarRescaleConfigCard(
                         "Defaults to the $kfmiopLabel scalar. Increase for higher-power builds.",
                     readOnly = false,
                     textStyle = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.width(130.dp).height(56.dp)
+                    modifier = Modifier.width(130.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = scaleLoadZValues,
+                    onCheckedChange = onScaleLoadZValuesChange,
+                    modifier = Modifier.testTag("kfmirl-scalar-scale-z")
+                )
+                Text(
+                    text = "Scale Load Z-values (preserve 0–100% normalized torque X-axis)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

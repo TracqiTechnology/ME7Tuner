@@ -419,12 +419,18 @@ class LogDetailReplayTest : ReplayTestBase() {
 
     @Test
     @RequiresPrivateTestData
-    fun `a DS1 log's last-flashed file name is matched against the revisions - one match is lime, none is Unknown with a banner, several say which`() {
-        val one = ds1Screen({ car, f, bin -> nameRevisions(car, bin, f.flashBase, second = true, namedNumbers = setOf(1)) }, vin = null)
-        assertEquals("R0", one.revisionValue)
-        assertEquals("Last-flashed file has the name of R1's file", one.revisionVerdict)
-        assertEquals(listOf("lime", "lime"), listOf(one.revisionMark, one.revisionDot))
-        assertEquals(null, one.banner)
+    fun `a DS1 log's last-flashed file name is matched against the revisions - one match is lime, mismatch is coral, none is Unknown with a banner, several say which`() {
+        val matched = ds1Screen({ car, f, bin -> nameRevisions(car, bin, f.flashBase, second = true, namedNumbers = setOf(0)) }, vin = null)
+        assertEquals("R0", matched.revisionValue)
+        assertEquals("Last-flashed file has the name of R0's file", matched.revisionVerdict)
+        assertEquals(listOf("lime", "lime"), listOf(matched.revisionMark, matched.revisionDot))
+        assertEquals(null, matched.banner)
+
+        val mismatched = ds1Screen({ car, f, bin -> nameRevisions(car, bin, f.flashBase, second = true, namedNumbers = setOf(1)) }, vin = null)
+        assertEquals("R0", mismatched.revisionValue)
+        assertEquals("Filed under R0, but last-flashed file has the name of R1's file", mismatched.revisionVerdict)
+        assertEquals(listOf("coral", "coral"), listOf(mismatched.revisionMark, mismatched.revisionDot))
+        assertEquals(null, mismatched.banner)
 
         val none = ds1Screen({ _, _, _ -> }, vin = null)
         assertEquals("Unknown", none.revisionValue)

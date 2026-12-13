@@ -143,16 +143,32 @@ jobs:
           ./gradlew packageMsi "-Papp.version=${{ needs.check-version.outputs.version }}" "-Ppkg.version=${{ needs.check-version.outputs.pkg_version }}"
           ./gradlew packageUberJarForCurrentOS "-Papp.version=${{ needs.check-version.outputs.version }}"
 
-      - name: Rename uber JAR
+      - name: Rename MSI and uber JAR
         shell: bash
         run: |
           VERSION=${{ needs.check-version.outputs.version }}
+          MSI=$(ls build/compose/binaries/main/msi/*.msi | head -1)
+          TARGET_MSI="build/compose/binaries/main/msi/MxT-${VERSION}.msi"
+          if [ "$MSI" != "$TARGET_MSI" ]; then mv "$MSI" "$TARGET_MSI"; fi
           mv build/compose/jars/*.jar "build/compose/jars/MxT-${VERSION}-windows-x64.jar"
 
-      - name: Create portable ZIP (bundled runtime, no Java required)
+      - name: Create portable ZIP and smoke-test packaged MxT.exe
         shell: pwsh
         run: |
           ./gradlew createDistributable "-Papp.version=${{ needs.check-version.outputs.version }}" "-Ppkg.version=${{ needs.check-version.outputs.pkg_version }}"
+          $smokeRoot = Join-Path $env:TEMP "mxt-prerelease-smoke"
+          $smokeOut = Join-Path $smokeRoot "smoke.txt"
+          $env:APPDATA = Join-Path $smokeRoot "appdata"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+          $exe = (Resolve-Path "build/compose/binaries/main/app/MxT/MxT.exe").Path
+          $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test", "--smoke-out=$smokeOut" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "Packaged MxT.exe smoke test failed with exit code $($proc.ExitCode)"
+          }
+          if (-not (Test-Path $smokeOut) -or -not ((Get-Content $smokeOut -Raw) -match "MXT_SMOKE_TEST_OK")) {
+            throw "Packaged MxT.exe smoke test did not write MXT_SMOKE_TEST_OK"
+          }
+          Get-Content $smokeOut
           $Version = "${{ needs.check-version.outputs.version }}"
           Compress-Archive -Path build/compose/binaries/main/app/MxT -DestinationPath "MxT-$Version-windows-x64.zip"
 

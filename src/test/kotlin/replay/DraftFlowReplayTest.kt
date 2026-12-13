@@ -249,7 +249,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
             waitForMap(case.mapTitle) { _, m -> m.yAxis.getOrNull(12) == case.firstRpm || m.xAxis.getOrNull(12) == case.firstRpm }
             assertEquals(draft.canonicalFile, ReplayHarness.mapSource()?.value?.canonicalFile, "(c) the re-parse read the draft")
             waitForIdle()
-            onNodeWithTag(cell).assertTextEquals("%.2f".format(case.firstRpm))
+            onNodeWithTag(cell).assertTextEquals("%.2f".format(java.util.Locale.ROOT, case.firstRpm))
 
             // The same draft takes a second map: the filling map, calculated from the KFMIOP on screen
             case.irl?.let { writeFilling(case, it, draft, fixtureBytes) } ?: writeKrkate(draft)
@@ -258,7 +258,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
 
         reopenFinishFlash(
             root, carId, chooser, fixtureBytes,
-            showWritten = { openWriteTab(case); waitForCell("%.2f".format(case.firstRpm)) },
+            showWritten = { openWriteTab(case); waitForCell("%.2f".format(java.util.Locale.ROOT, case.firstRpm)) },
             assertViewOnly = {
                 waitUntil(timeoutMillis = WAIT_MS) { runCatching { text("write-target-reason") }.getOrNull() == "Create a draft from R1 to write" }
                 onNode(hasText("Write ${case.writeLabel}") and hasClickAction()).assertIsNotEnabled()

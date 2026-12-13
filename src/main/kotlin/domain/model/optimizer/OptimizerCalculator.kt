@@ -1,6 +1,7 @@
 package domain.model.optimizer
 
 import data.contract.Me7LogFileContract
+import data.model.EcuPlatform
 import domain.math.Index
 import domain.math.MonotoneCubicInterpolator
 import domain.math.map.Map3d
@@ -46,7 +47,9 @@ object OptimizerCalculator {
         /** The logged rl_w, which [actualLoad] is unless the log also has rl. The chain's headline averages it. */
         val engineLoadRlW: Double = actualLoad,
         /** The logged column [actualLoad] was read from: "rl" when the log has it, else "rl_w". */
-        val actualLoadSource: String = "rl_w"
+        val actualLoadSource: String = "rl_w",
+        /** Logged timestamp in seconds when present (used by PidSimulator for real dt integration). */
+        val timestampSec: Double? = null
     ) {
         /** plsolr_w, the relative boost setpoint (hPa): the logged value, else pssol_w - pus_w. */
         val relativeRequestedMbar: Double get() = loggedRelativeRequest ?: (requestedMap - barometricPressure)
@@ -138,7 +141,17 @@ object OptimizerCalculator {
         val baroPressures = values[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER] ?: return emptyResult
 
         val altLoads = values[Me7LogFileContract.Header.ACTUAL_LOAD_HEADER]
-        val useAltLoads = altLoads != null && altLoads.size == rpms.size
+        // ME7's 8-bit `rl` clips hard at 255 * 0.75 = 191.25%. On extreme 5120 / big-turbo builds
+        // (5120-halved baro or 16-bit `rl_w` climbing above 275%), automatically switch to 16-bit `rl_w`
+        // so VE/boost analysis sees true engine load while preserving the `rl` contract on classic logs.
+        val is5120Baro = domain.model.me7.Hack5120Mode.detectHintFromBaro(baroPressures) != null
+        val altSaturated = altLoads != null && altLoads.size == rpms.size &&
+            actualLoads.indices.any { i ->
+                throttleAngles[i] >= minThrottleAngle &&
+                    altLoads[i] >= 190.5 &&
+                    (actualLoads[i] > 275.0 || (is5120Baro && actualLoads[i] > altLoads[i] + 5.0))
+            }
+        val useAltLoads = altLoads != null && altLoads.size == rpms.size && !altSaturated
 
         val allMafValues = values[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER]
         val hasMaf = allMafValues != null && allMafValues.size == rpms.size
@@ -148,6 +161,8 @@ object OptimizerCalculator {
         val hasMafVoltage = allMafVoltages != null && allMafVoltages.size == rpms.size
 
         // Optional enrichment signals for enhanced diagnostics
+        val allTimestamps = values[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER]
+        val hasTimestamps = allTimestamps != null && allTimestamps.size == rpms.size
         val allIntakeTemps = values[Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER]
         val hasIntakeTemp = allIntakeTemps != null && allIntakeTemps.size == rpms.size
         val allMaxPressures = values[Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER]
@@ -165,6 +180,10 @@ object OptimizerCalculator {
 
         for (i in rpms.indices) {
             if (throttleAngles[i] >= minThrottleAngle) {
+                val iatVal = if (hasIntakeTemp) allIntakeTemps!![i].takeIf { it.isFinite() } ?: 20.0 else 20.0
+                val maxPVal = if (hasMaxPressure) allMaxPressures!![i].takeIf { it.isFinite() && it > 0.0 } else null
+                val gearVal = if (hasGear) allGears!![i].takeIf { it.isFinite() && it >= 1.0 }?.toInt() else null
+                val tsVal = if (hasTimestamps) allTimestamps!![i].takeIf { it.isFinite() } else null
                 entries.add(
                     WotLogEntry(
                         rpm = rpms[i],
@@ -175,12 +194,13 @@ object OptimizerCalculator {
                         barometricPressure = baroPressures[i],
                         wgdc = wgdcs[i],
                         throttleAngle = throttleAngles[i],
-                        intakeAirTemp = if (hasIntakeTemp) allIntakeTemps!![i] else 20.0,
-                        maxRequestedPressure = if (hasMaxPressure) allMaxPressures!![i] else null,
-                        gear = if (hasGear) allGears!![i].toInt() else null,
+                        intakeAirTemp = iatVal,
+                        maxRequestedPressure = maxPVal,
+                        gear = gearVal,
                         loggedRelativeRequest = if (hasRelativeRequest) allRelativeRequests!![i].takeUnless { it.isNaN() } else null,
                         engineLoadRlW = actualLoads[i],
-                        actualLoadSource = if (useAltLoads) Me7LogFileContract.ACTUAL_LOAD_LABEL else Me7LogFileContract.ENGINE_LOAD_LABEL
+                        actualLoadSource = if (useAltLoads) Me7LogFileContract.ACTUAL_LOAD_LABEL else Me7LogFileContract.ENGINE_LOAD_LABEL,
+                        timestampSec = tsVal
                     )
                 )
                 wotMaf?.add(allMafValues!![i])
@@ -313,7 +333,9 @@ object OptimizerCalculator {
         kfldimxMap: Map3d,
         overheadPercent: Double = 8.0,
         trackingToleranceMbar: Double = 50.0,
-        @Suppress("UNUSED_PARAMETER") kfldimxXUnit: String = "hPa" // ignored (#174): the axis is plsolr_w in hPa
+        @Suppress("UNUSED_PARAMETER") kfldimxXUnit: String = "hPa", // ignored (#174): the axis is plsolr_w in hPa
+        currentKfldrl: Map3d? = null,
+        invertThroughKfldrl: Boolean = false
     ): MapDelta {
         val suggestedKfldrl = suggestedKfldrlDelta?.suggested
         val sampleCounts = Array(kfldimxMap.yAxis.size) { IntArray(kfldimxMap.xAxis.size) }
@@ -325,17 +347,19 @@ object OptimizerCalculator {
         val suggestedZ: Array<Array<Double>>
 
         if (hasEnoughTrackingData) {
-            // H3: Steady-state method — use max observed WGDC from on-target samples per bin
             val steadyStateWgdc = Array(kfldimxMap.yAxis.size) { DoubleArray(kfldimxMap.xAxis.size) }
             val steadyCounts = Array(kfldimxMap.yAxis.size) { IntArray(kfldimxMap.xAxis.size) }
 
             for (entry in trackingEntries) {
                 val rpmIdx = Index.getInsertIndex(kfldimxMap.yAxis.toList(), entry.rpm)
-                // KFLDIMX is read at the boost setpoint plsolr_w (hPa), the axis quantity (#174: not the XDF's unit text).
                 val pressureIdx = Index.getInsertIndex(kfldimxMap.xAxis.toList(), entry.relativeRequestedMbar)
-                // Track maximum WGDC per bin (represents converged I-term)
-                if (entry.wgdc > steadyStateWgdc[rpmIdx][pressureIdx]) {
-                    steadyStateWgdc[rpmIdx][pressureIdx] = entry.wgdc
+                val dutyForImx = if (invertThroughKfldrl && currentKfldrl != null) {
+                    invertKfldrlDuty(currentKfldrl, entry.rpm, entry.wgdc)
+                } else {
+                    entry.wgdc
+                }
+                if (dutyForImx > steadyStateWgdc[rpmIdx][pressureIdx]) {
+                    steadyStateWgdc[rpmIdx][pressureIdx] = dutyForImx
                 }
                 steadyCounts[rpmIdx][pressureIdx]++
             }
@@ -370,6 +394,29 @@ object OptimizerCalculator {
 
         val suggestedMap = Map3d(kfldimxMap.xAxis, kfldimxMap.yAxis, suggestedZ)
         return MapDelta.build("KFLDIMX", kfldimxMap, suggestedMap, sampleCounts)
+    }
+
+    /**
+     * Invert post-linearization WGDC (ldtvm / tvldste_w) back through KFLDRL(rpm, ldtvr_w) -> ldtvm
+     * to recover the pre-KFLDRL controller duty (ldtvr_w) that KFLDIMX actually clamps.
+     */
+    fun invertKfldrlDuty(kfldrl: Map3d, rpm: Double, measuredActuatorDuty: Double): Double {
+        if (kfldrl.xAxis.size < 2 || kfldrl.yAxis.isEmpty() || kfldrl.zAxis.isEmpty()) return measuredActuatorDuty
+        val rpmIdx = Index.getInsertIndex(kfldrl.yAxis.toList(), rpm).coerceIn(0, kfldrl.zAxis.lastIndex)
+        val outRow = kfldrl.zAxis[rpmIdx]
+        val inAxis = kfldrl.xAxis
+        if (outRow.size != inAxis.size) return measuredActuatorDuty
+        if (measuredActuatorDuty <= outRow.first()) return inAxis.first().coerceIn(0.0, 100.0)
+        if (measuredActuatorDuty >= outRow.last()) return inAxis.last().coerceIn(0.0, 100.0)
+        for (i in 0 until outRow.size - 1) {
+            val y0 = outRow[i]
+            val y1 = outRow[i + 1]
+            if (y1 > y0 && measuredActuatorDuty in y0..y1) {
+                val t = (measuredActuatorDuty - y0) / (y1 - y0)
+                return (inAxis[i] + t * (inAxis[i + 1] - inAxis[i])).coerceIn(0.0, 100.0)
+            }
+        }
+        return measuredActuatorDuty.coerceIn(0.0, 100.0)
     }
 
     /** Look up KFLDRL value for a KFLDIMX bin, handling axis mismatch. */
@@ -545,10 +592,10 @@ object OptimizerCalculator {
         suggestKfmiopRows(simulationResults, kfmiopMap, ldrxnTarget, rpmTolerance, maxEncodable).delta
 
     private fun torqueRowAboveMaximum(rpm: Double, factor: Double, peak: Double, max: Double): String {
-        val rpmText = if (rpm % 1.0 == 0.0) rpm.toLong().toString() else "%.2f".format(rpm)
-        return "WARNING: KFMIOP row $rpmText rpm left unchanged: the logs ask for x${"%.3f".format(factor)}, " +
-            "which would take its largest torque to ${"%.1f".format(peak)} %, above the maximum encodable " +
-            "${"%.3f".format(max)} %. KFMIOP torque is normalised to MDNORM, which sets the torque scale: " +
+        val rpmText = if (rpm % 1.0 == 0.0) rpm.toLong().toString() else "%.2f".format(java.util.Locale.ROOT, rpm)
+        return "WARNING: KFMIOP row $rpmText rpm left unchanged: the logs ask for x${"%.3f".format(java.util.Locale.ROOT, factor)}, " +
+            "which would take its largest torque to ${"%.1f".format(java.util.Locale.ROOT, peak)} %, above the maximum encodable " +
+            "${"%.3f".format(java.util.Locale.ROOT, max)} %. KFMIOP torque is normalised to MDNORM, which sets the torque scale: " +
             "check MDNORM, or rescale KFMIOP with the KFMIOP tool, then run the Optimizer again."
     }
 
@@ -640,7 +687,8 @@ object OptimizerCalculator {
 
     fun checkInterventions(
         wotEntries: List<WotLogEntry>,
-        ldrxnTarget: Double
+        ldrxnTarget: Double,
+        isMed17: Boolean = false
     ): List<String> {
         val warnings = mutableListOf<String>()
         if (wotEntries.isEmpty()) return warnings
@@ -659,22 +707,25 @@ object OptimizerCalculator {
             if (ceilingPct > 50.0) {
                 warnings.add(
                     "Boost Ceiling Limiting: pvdxs_w (max requested pressure) ≈ pvds_w (requested pressure) in " +
-                        "${String.format("%.0f", ceilingPct)}% of load-limited samples. " +
+                        "${String.format(java.util.Locale.ROOT, "%.0f", ceilingPct)}% of load-limited samples. " +
                         "KFLDHBN / BGRLMXS is capping boost request, not the torque structure. " +
                         "Increase KFLDHBN pressure ratio limit (ME7) or check BGRLMXS paths (MED17)."
                 )
             } else {
                 warnings.add(
-                    "Torque Intervention Detected: rlsol is below LDRXN target (${ldrxnTarget.format()}) " +
-                        "in ${String.format("%.1f", pct)}% of WOT samples (avg rlsol = ${avgRlsol.format()}). " +
-                        "Check KFMIOP / KFMIZUFIL to ensure torque requests support this load."
+                    if (isMed17) {
+                        "Torque Intervention Detected: rlsol is below target load (${ldrxnTarget.format()}%) " +
+                            "in ${String.format(java.util.Locale.ROOT, "%.1f", pct)}% of WOT samples (avg rlsol = ${avgRlsol.format()}%). " +
+                            "Check KFMIOP/KFMIRL, KLMDMXNMOT, or DS1 torque/load limits."
+                    } else {
+                        "Torque Intervention Detected: rlsol is below LDRXN target (${ldrxnTarget.format()}) " +
+                            "in ${String.format(java.util.Locale.ROOT, "%.1f", pct)}% of WOT samples (avg rlsol = ${avgRlsol.format()}). " +
+                            "Check KFMIOP / KFMIZUFIL to ensure torque requests support this load."
+                    }
                 )
-                // Data-mining finding: high torque intervention correlates with MAF/MLHFM underscaling,
-                // not KFMIOP miscalibration alone. Empirical data from 4+ years of real tuning shows
-                // MLHFM is the most changed map in high-intervention versions.
-                if (pct > 5.0) {
+                if (!isMed17 && pct > 5.0) {
                     warnings.add(
-                        "INFO: MAF Scaling Check: >${String.format("%.0f", pct)}% torque intervention often " +
+                        "INFO: MAF Scaling Check: >${String.format(java.util.Locale.ROOT, "%.0f", pct)}% torque intervention often " +
                             "indicates MAF/MLHFM underscaling rather than KFMIOP miscalibration. " +
                             "An underscaled MAF causes actual torque (mibas) to read low, widening the gap " +
                             "between requested and actual torque. Verify MLHFM scaling before adjusting KFMIOP."
@@ -688,7 +739,7 @@ object OptimizerCalculator {
             val avgError = boostMissing.map { it.requestedMap - it.actualMap }.average()
             warnings.add(
                 "Boost Target Not Reached: Actual pressure is below requested pressure by an average of " +
-                    "${avgError.format()} mbar in ${String.format("%.1f", boostMissing.size.toDouble() / wotEntries.size * 100)}% " +
+                    "${avgError.format()} mbar in ${String.format(java.util.Locale.ROOT, "%.1f", boostMissing.size.toDouble() / wotEntries.size * 100)}% " +
                     "of WOT samples. This may indicate a mechanical limitation (turbo spool, wastegate, boost leak) " +
                     "or incorrect KFLDRL base duty cycle."
             )
@@ -837,11 +888,11 @@ object OptimizerCalculator {
             val sim = simulationResults[i]
             val entry = wotEntries[i]
 
-            // Estimate corrected pvdks:
-            // If KFLDRL correction says we need +X% WGDC, and we're providing it,
-            // assume the boost error gets proportionally reduced.
-            // Conservative: reduce boost error by 80% (not 100% due to PID dynamics)
-            val boostImprovement = if (suggestedMaps.kfldrl != null) 0.80 else 0.0
+            val boostImprovement = when {
+                suggestedMaps.kfldrl != null -> 0.80
+                suggestedMaps.kfldimx != null && suggestedMaps.kfldimx.cellsModified > 0 -> 0.45
+                else -> 0.0
+            }
             val correctedBoostError = sim.boostError * (1.0 - boostImprovement)
             val predictedPvdks = sim.actualPssol - correctedBoostError
 
@@ -918,9 +969,16 @@ object OptimizerCalculator {
         ldrxnTarget: Double,
         toleranceMbar: Double
     ): PredictionResult? {
-        if (wotEntries.isEmpty() || suggestedMaps.kfldrl == null) return null
+        val hasBoostSuggestion = suggestedMaps.kfldrl != null ||
+            (suggestedMaps.kfldimx != null && suggestedMaps.kfldimx.cellsModified > 0)
+        val hasTorqueSuggestion = suggestedMaps.kfmiop != null && suggestedMaps.kfmiop.cellsModified > 0
+        if (wotEntries.isEmpty() || (!hasBoostSuggestion && !hasTorqueSuggestion)) return null
 
-        val boostImprovement = 0.80
+        val boostImprovement = when {
+            suggestedMaps.kfldrl != null -> 0.80
+            suggestedMaps.kfldimx != null && suggestedMaps.kfldimx.cellsModified > 0 -> 0.45
+            else -> 0.0
+        }
         val predictedPressure = mutableListOf<Pair<Double, Double>>()
         val predictedLoad = mutableListOf<Pair<Double, Double>>()
         val predictedSimResults = mutableListOf<Me7Simulator.SimulationResult>()
@@ -1050,8 +1108,8 @@ object OptimizerCalculator {
                 torqueLimitedResults.map { it.torqueHeadroom }.average()
             } else 0.0
             recs.add(
-                "WARNING: Torque structure is capping load in ${String.format("%.0f", torquePct)}% of WOT samples (above 3500 RPM). " +
-                    "rlsol averages ${String.format("%.1f", avgHeadroom)}% below LDRXN (${ldrxnTarget.format()}%). " +
+                "WARNING: Torque structure is capping load in ${String.format(java.util.Locale.ROOT, "%.0f", torquePct)}% of WOT samples (above 3500 RPM). " +
+                    "rlsol averages ${String.format(java.util.Locale.ROOT, "%.1f", avgHeadroom)}% below LDRXN (${ldrxnTarget.format()}%). " +
                     "Increase KFMIOP/KFMIRL ranges to support the target load."
             )
         }
@@ -1060,7 +1118,7 @@ object OptimizerCalculator {
         if (lowRpmBelowLdrxn > 0 && lowRpmSamples > 0) {
             val lowRpmPct = lowRpmBelowLdrxn.toDouble() / total * 100
             recs.add(
-                "INFO: ${lowRpmBelowLdrxn} samples (${String.format("%.0f", lowRpmPct)}%) are below 3500 RPM where " +
+                "INFO: ${lowRpmBelowLdrxn} samples (${String.format(java.util.Locale.ROOT, "%.0f", lowRpmPct)}%) are below 3500 RPM where " +
                     "rlsol < LDRXN is expected (KFMIOP torque ramp limits load at low RPM). " +
                     "This is normal ECU behavior, not a calibration issue."
             )
@@ -1069,8 +1127,8 @@ object OptimizerCalculator {
         if (boostPct > 10) {
             val avgBoostError = simulationResults.filter { it.boostError > 0 }.map { it.boostError }.average()
             recs.add(
-                "BOOST: Boost shortfall in ${String.format("%.0f", boostPct)}% of WOT samples. " +
-                    "Actual pressure falls short of pssol by avg ${String.format("%.0f", avgBoostError)} mbar. " +
+                "BOOST: Boost shortfall in ${String.format(java.util.Locale.ROOT, "%.0f", boostPct)}% of WOT samples. " +
+                    "Actual pressure falls short of pvds_w by avg ${String.format(java.util.Locale.ROOT, "%.0f", avgBoostError)} mbar. " +
                     boostShortfallAdvice(kfldrlSuggested)
             )
         }
@@ -1079,8 +1137,8 @@ object OptimizerCalculator {
             val avgVeError = simulationResults.filter { abs(it.kfpbrkCorrectionFactor - 1.0) > 0.01 }
                 .map { (it.kfpbrkCorrectionFactor - 1.0) * 100 }.average()
             recs.add(
-                "VE: VE model mismatch in ${String.format("%.0f", vePct)}% of WOT samples. " +
-                    "KFPBRK is off by avg ${String.format("%+.1f", avgVeError)}%. " +
+                "VE: VE model mismatch in ${String.format(java.util.Locale.ROOT, "%.0f", vePct)}% of WOT samples. " +
+                    "KFPBRK is off by avg ${String.format(java.util.Locale.ROOT, "%+.1f", avgVeError)}%. " +
                     "Apply suggested KFPBRK corrections so the ECU correctly converts pressure to load."
             )
         }
@@ -1091,15 +1149,15 @@ object OptimizerCalculator {
                 .filter { it.isFinite() && abs(it) > 10 }
             val avgPssolError = if (validErrors.isNotEmpty()) validErrors.average() else 0.0
             recs.add(
-                "ERROR: PLSOL model predicts wrong pressure in ${String.format("%.0f", pssolPct)}% of WOT samples. " +
-                    "Simulated pssol deviates from logged pssol by avg ${String.format("%+.0f", avgPssolError)} mbar. " +
-                    "Check KFURL value (currently ${String.format("%.4f", kfurl)}) — it may not match your engine's VE."
+                "ERROR: PLSOL model predicts wrong pressure in ${String.format(java.util.Locale.ROOT, "%.0f", pssolPct)}% of WOT samples. " +
+                    "Simulated pssol deviates from logged pssol by avg ${String.format(java.util.Locale.ROOT, "%+.0f", avgPssolError)} mbar. " +
+                    "Check KFURL value (currently ${String.format(java.util.Locale.ROOT, "%.4f", kfurl)}) — it may not match your engine's VE."
             )
         }
 
         if (recs.isEmpty() && okPct > 80) {
             recs.add(
-                "OK: Signal chain is healthy: ${String.format("%.0f", okPct)}% of WOT samples are on-target. " +
+                "OK: Signal chain is healthy: ${String.format(java.util.Locale.ROOT, "%.0f", okPct)}% of WOT samples are on-target. " +
                     "LDRXN=${ldrxnTarget.format()}% is being achieved."
             )
         }
@@ -1191,16 +1249,16 @@ object OptimizerCalculator {
 
             if (ceilingPct > 50) {
                 recs.add(
-                    "WARNING: Boost ceiling (BGRLMXS/KFLDHBN) is limiting load in ${String.format("%.0f", torquePct)}% " +
-                        "of WOT samples. pvdxs_w (max allowed pressure) matches pvds_w in ${String.format("%.0f", ceilingPct)}% " +
+                    "WARNING: Boost ceiling (BGRLMXS/KFLDHBN) is limiting load in ${String.format(java.util.Locale.ROOT, "%.0f", torquePct)}% " +
+                        "of WOT samples. pvdxs_w (max allowed pressure) matches pvds_w in ${String.format(java.util.Locale.ROOT, "%.0f", ceilingPct)}% " +
                         "of torque-limited entries. The load cap is NOT from KFMIOP/KFMIRL — it is the " +
                         "pressure ratio ceiling (BGRLMXS on MED17, KFLDHBN on ME7). " +
                         "Increase the pressure limit or check turbo protection settings."
                 )
             } else {
                 recs.add(
-                    "WARNING: Torque structure is capping load in ${String.format("%.0f", torquePct)}% of WOT samples (above 3500 RPM). " +
-                        "rlsol averages ${String.format("%.1f", avgHeadroom)}% below LDRXN (${ldrxnTarget.format()}%). " +
+                    "WARNING: Torque structure is capping load in ${String.format(java.util.Locale.ROOT, "%.0f", torquePct)}% of WOT samples (above 3500 RPM). " +
+                        "rlsol averages ${String.format(java.util.Locale.ROOT, "%.1f", avgHeadroom)}% below LDRXN (${ldrxnTarget.format()}%). " +
                         "Increase KFMIOP/KFMIRL ranges to support the target load."
                 )
             }
@@ -1209,7 +1267,7 @@ object OptimizerCalculator {
         if (lowRpmBelowLdrxn > 0) {
             val lowRpmPct = lowRpmBelowLdrxn / total * 100
             recs.add(
-                "INFO: ${lowRpmBelowLdrxn} samples (${String.format("%.0f", lowRpmPct)}%) are below 3500 RPM where " +
+                "INFO: ${lowRpmBelowLdrxn} samples (${String.format(java.util.Locale.ROOT, "%.0f", lowRpmPct)}%) are below 3500 RPM where " +
                     "rlsol < LDRXN is expected (KFMIOP torque ramp limits load at low RPM). " +
                     "This is normal ECU behavior, not a calibration issue."
             )
@@ -1221,15 +1279,15 @@ object OptimizerCalculator {
                 .map { maxOf(it.requestedMap - it.actualMap, 0.0) }
             val avgBoostError = if (boostErrors.isNotEmpty()) boostErrors.average() else 0.0
             recs.add(
-                "BOOST: Boost shortfall in ${String.format("%.0f", boostPct)}% of WOT samples. " +
-                    "Actual pressure falls short of pssol by avg ${String.format("%.0f", avgBoostError)} mbar. " +
+                "BOOST: Boost shortfall in ${String.format(java.util.Locale.ROOT, "%.0f", boostPct)}% of WOT samples. " +
+                    "Actual pressure falls short of pvds_w by avg ${String.format(java.util.Locale.ROOT, "%.0f", avgBoostError)} mbar. " +
                     boostShortfallAdvice(kfldrlSuggested)
             )
         }
 
         if (recs.isEmpty() && okPct > 80) {
             recs.add(
-                "OK: Signal chain is healthy: ${String.format("%.0f", okPct)}% of WOT samples are on-target. " +
+                "OK: Signal chain is healthy: ${String.format(java.util.Locale.ROOT, "%.0f", okPct)}% of WOT samples are on-target. " +
                     "LDRXN=${ldrxnTarget.format()}% is being achieved."
             )
         }
@@ -1273,7 +1331,9 @@ object OptimizerCalculator {
         @Suppress("UNUSED_PARAMETER") kfldimxXUnit: String = "hPa",
         @Suppress("UNUSED_PARAMETER") kfldrlXUnit: String = "",
         /** The largest value KFMIOP's z can store (#170); null when not known. */
-        kfmiopMaxEncodable: Double? = null
+        kfmiopMaxEncodable: Double? = null,
+        /** When true, invert measured actuator duty (ldtvm) through KFLDRL⁻¹ to obtain pre-linearization I-limit. */
+        invertThroughKfldrl: Boolean = false
     ): OptimizerResult {
         val filteredData = filterWotEntriesWithOptionalData(values, minThrottleAngle)
         val wotEntries = filteredData.wotEntries
@@ -1307,7 +1367,11 @@ object OptimizerCalculator {
         val kfldrlDelta = pressureKfldrl?.let { suggestKfldrlDelta(wotEntries, it, toleranceMbar) }
 
         val kfldimxDelta = kfldimxMap?.let {
-            suggestKfldimxDelta(wotEntries, kfldrlDelta, it, kfldimxOverheadPercent)
+            suggestKfldimxDelta(
+                wotEntries, kfldrlDelta, it, kfldimxOverheadPercent,
+                currentKfldrl = kfldrlMap,
+                invertThroughKfldrl = invertThroughKfldrl
+            )
         }
 
         val kfpbrkDelta = if (kfpbrkMap != null) {
@@ -1442,31 +1506,31 @@ object OptimizerCalculator {
             v4Warnings.add("WARNING: Throttle restriction: ${throttleCheck.detail}")
         }
         if (kfurlSolverResult != null && kfurlSolverResult.errorReductionPercent > 10) {
-            v4Warnings.add("INFO: KFURL solver suggests ${String.format("%.4f", kfurlSolverResult.optimalKfurl)} " +
-                "(current: $kfurl) — would reduce pssol RMSE by ${String.format("%.0f", kfurlSolverResult.errorReductionPercent)}%")
+            v4Warnings.add("INFO: KFURL solver suggests ${String.format(java.util.Locale.ROOT, "%.4f", kfurlSolverResult.optimalKfurl)} " +
+                "(current: $kfurl) — would reduce pssol RMSE by ${String.format(java.util.Locale.ROOT, "%.0f", kfurlSolverResult.errorReductionPercent)}%")
         }
         // Finding 2: Report per-RPM KFURL improvement if significant
         if (kfurlSolverResult?.perRpmKfurl != null && kfurlSolverResult.perRpmKfurl.improvementPercent > 5) {
             val perRpm = kfurlSolverResult.perRpmKfurl
             val rpmRange = perRpm.rpmValues.joinToString(", ") {
-                "${it.first.toInt()}>${String.format("%.4f", it.second)}"
+                "${it.first.toInt()}>${String.format(java.util.Locale.ROOT, "%.4f", it.second)}"
             }
             v4Warnings.add("INFO: RPM-dependent KFURL would improve pssol RMSE by additional " +
-                "${String.format("%.1f", perRpm.improvementPercent)}% vs scalar. " +
+                "${String.format(java.util.Locale.ROOT, "%.1f", perRpm.improvementPercent)}% vs scalar. " +
                 "Per-RPM values: $rpmRange (me7-raw.txt line 54368)")
         }
         // Phase 26: KFPRG solver warnings
         if (kfprgSolverResult != null && kfprgSolverResult.errorReductionPercent > 5) {
-            v4Warnings.add("INFO: KFPRG solver suggests ${String.format("%.1f", kfprgSolverResult.optimalKfprg)} hPa " +
-                "(default: 70.0) — would reduce VE model RMSE by ${String.format("%.0f", kfprgSolverResult.errorReductionPercent)}%")
+            v4Warnings.add("INFO: KFPRG solver suggests ${String.format(java.util.Locale.ROOT, "%.1f", kfprgSolverResult.optimalKfprg)} hPa " +
+                "(default: 70.0) — would reduce VE model RMSE by ${String.format(java.util.Locale.ROOT, "%.0f", kfprgSolverResult.errorReductionPercent)}%")
         }
         if (kfprgSolverResult?.perRpmKfprg != null && kfprgSolverResult.perRpmKfprg.improvementPercent > 5) {
             val perRpm = kfprgSolverResult.perRpmKfprg
             val rpmRange = perRpm.rpmValues.joinToString(", ") {
-                "${it.first.toInt()}>${String.format("%.1f", it.second)}"
+                "${it.first.toInt()}>${String.format(java.util.Locale.ROOT, "%.1f", it.second)}"
             }
             v4Warnings.add("INFO: RPM-dependent KFPRG would improve VE model RMSE by additional " +
-                "${String.format("%.1f", perRpm.improvementPercent)}% vs scalar. " +
+                "${String.format(java.util.Locale.ROOT, "%.1f", perRpm.improvementPercent)}% vs scalar. " +
                 "Per-RPM values: $rpmRange hPa (me7-raw.txt line 54365)")
         }
         if (convergenceHistory != null && convergenceHistory.diverged) {
@@ -1485,7 +1549,7 @@ object OptimizerCalculator {
 
         // Physics-based boost diagnostics
         v4Warnings.addAll(buildHighRpmOverboostWarnings(wotEntries))
-        v4Warnings.addAll(buildCamChangoverWarnings(wotEntries))
+        v4Warnings.addAll(buildCamChangoverWarnings(wotEntries, isMed17 = false))
 
         val allWarningsV4 = allWarnings + v4Warnings
 
@@ -1523,7 +1587,7 @@ object OptimizerCalculator {
         )
     }
 
-    private fun Double.format(): String = String.format("%.2f", this)
+    private fun Double.format(): String = String.format(java.util.Locale.ROOT, "%.2f", this)
 
     /**
      * MED17 analysis path. Skips ME7-specific components (VE simulator, MAF-based
@@ -1554,7 +1618,9 @@ object OptimizerCalculator {
         @Suppress("UNUSED_PARAMETER") kfldimxXUnit: String = "hPa",
         @Suppress("UNUSED_PARAMETER") kfldrlXUnit: String = "",
         /** The largest value KFMIOP's z can store (#170); null when not known. */
-        kfmiopMaxEncodable: Double? = null
+        kfmiopMaxEncodable: Double? = null,
+        /** When true, invert measured actuator duty through KFLDRL⁻¹ to obtain pre-linearization I-limit. */
+        invertThroughKfldrl: Boolean = false
     ): OptimizerResult {
         val filteredData = filterWotEntriesWithOptionalData(values, minThrottleAngle)
         val wotEntries = filteredData.wotEntries
@@ -1565,7 +1631,11 @@ object OptimizerCalculator {
             ?.let { suggestKfldrlDelta(wotEntries, it, toleranceMbar) }
 
         val kfldimxDelta = kfldimxMap?.let {
-            suggestKfldimxDelta(wotEntries, kfldrlDelta, it, kfldimxOverheadPercent)
+            suggestKfldimxDelta(
+                wotEntries, kfldrlDelta, it, kfldimxOverheadPercent,
+                currentKfldrl = kfldrlMap,
+                invertThroughKfldrl = invertThroughKfldrl
+            )
         }
 
         // ── Synthetic torque-cap detection (MED17 — no ME7 simulator) ──
@@ -1633,7 +1703,7 @@ object OptimizerCalculator {
         val perRpmAnalysis = buildPerRpmAnalysis(syntheticSimResults, rpmBreakpoints)
 
         // ── Warnings ────────────────────────────────────────────────
-        val interventionWarnings = checkInterventions(wotEntries, ldrxnTarget)
+        val interventionWarnings = checkInterventions(wotEntries, ldrxnTarget, isMed17 = true)
 
         // ── v4: Advanced analysis ─────────────────────────────────
         val pulls = PullSegmenter.segmentPulls(wotEntries, ldrxnTarget = ldrxnTarget)
@@ -1668,7 +1738,8 @@ object OptimizerCalculator {
                     kfldrq1 = kfldrq1Map,
                     kfldrq2 = kfldrq2Map,
                     kfldrl = kfldrlMap,
-                    kfldimx = kfldimxMap
+                    kfldimx = kfldimxMap,
+                    platform = EcuPlatform.MED17
                 )
             } else null
         } else null
@@ -1696,7 +1767,7 @@ object OptimizerCalculator {
         // Altitude PID gain warning
         if (pidSimulation != null && environmental.avgBaroPressure < 950.0) {
             val altitudeM = (1 - Math.pow(environmental.avgBaroPressure / 1013.25, 0.190284)) * 44330
-            v4Warnings.add("INFO: PID: High altitude (~${String.format("%.0f", altitudeM)}m, baro ${String.format("%.0f", environmental.avgBaroPressure)} mbar): " +
+            v4Warnings.add("INFO: PID: High altitude (~${String.format(java.util.Locale.ROOT, "%.0f", altitudeM)}m, baro ${String.format(java.util.Locale.ROOT, "%.0f", environmental.avgBaroPressure)} mbar): " +
                 "PID gains may need altitude adjustment. Consider KFLDRQ0H/Q1H/Q2H if available in your ECU.")
         }
 
@@ -1706,7 +1777,7 @@ object OptimizerCalculator {
 
         // Physics-based boost diagnostics
         v4Warnings.addAll(buildHighRpmOverboostWarnings(wotEntries))
-        v4Warnings.addAll(buildCamChangoverWarnings(wotEntries))
+        v4Warnings.addAll(buildCamChangoverWarnings(wotEntries, isMed17 = true))
 
         val allWarnings = interventionWarnings + v4Warnings
 
@@ -1769,10 +1840,10 @@ object OptimizerCalculator {
 
         if (avgError > 100 && suggestedMaps.kfldrl != null) {
             warnings.add(
-                "INFO: Convergence Guidance: Average boost error is ${String.format("%.0f", avgError)} mbar. " +
+                "INFO: Convergence Guidance: Average boost error is ${String.format(java.util.Locale.ROOT, "%.0f", avgError)} mbar. " +
                     "Empirical data shows 3–5 KFLDRL iterations are typical to reach <50 mbar error, " +
                     "with each iteration reducing error by ~40 mbar on average. " +
-                    "Only ${String.format("%.0f", trackingPct)}% of WOT samples are on-target (tracking)."
+                    "Only ${String.format(java.util.Locale.ROOT, "%.0f", trackingPct)}% of WOT samples are on-target (tracking)."
             )
         }
 
@@ -1820,7 +1891,7 @@ object OptimizerCalculator {
                 val gearList = gearCounts.entries.sortedByDescending { it.value.size }
                     .joinToString(", ") { "G${it.key}=${it.value.size}" }
                 warnings.add(
-                    "INFO: Gear Bias: ${String.format("%.0f", dominantPct)}% of WOT samples are in gear ${dominantGear.key} ($gearList). " +
+                    "INFO: Gear Bias: ${String.format(java.util.Locale.ROOT, "%.0f", dominantPct)}% of WOT samples are in gear ${dominantGear.key} ($gearList). " +
                         "Boost error tends to be higher in underrepresented gears due to different load profiles."
                 )
             }
@@ -1835,20 +1906,21 @@ object OptimizerCalculator {
      * all pressure→load conversions unreliable.
      */
     private fun checkFupsrlsConvergence(fupsrlsValues: List<Double>?): List<String> {
-        if (fupsrlsValues.isNullOrEmpty()) return emptyList()
+        val valid = fupsrlsValues?.filter { it.isFinite() }.orEmpty()
+        if (valid.isEmpty()) return emptyList()
 
-        val mean = fupsrlsValues.average()
+        val mean = valid.average()
         if (mean == 0.0) return emptyList()
 
-        val variance = fupsrlsValues.map { (it - mean) * (it - mean) }.average()
+        val variance = valid.map { (it - mean) * (it - mean) }.average()
         val stddev = kotlin.math.sqrt(variance)
         val cv = stddev / kotlin.math.abs(mean)
 
         val warnings = mutableListOf<String>()
         if (cv > 0.05) {
             warnings.add("WARNING: VE adaptation (fupsrls_w) shows high variance — may not have converged. " +
-                "Mean: ${String.format("%.3f", mean)}, range: ${String.format("%.3f", fupsrlsValues.min())}–${String.format("%.3f", fupsrlsValues.max())}, " +
-                "CV: ${String.format("%.1f", cv * 100)}%. Allow more adaptation drives before tuning.")
+                "Mean: ${String.format(java.util.Locale.ROOT, "%.3f", mean)}, range: ${String.format(java.util.Locale.ROOT, "%.3f", valid.min())}–${String.format(java.util.Locale.ROOT, "%.3f", valid.max())}, " +
+                "CV: ${String.format(java.util.Locale.ROOT, "%.1f", cv * 100)}%. Allow more adaptation drives before tuning.")
         }
         return warnings
     }
@@ -1900,18 +1972,18 @@ object OptimizerCalculator {
 
         if (isTrending) {
             warnings.add(
-                "WARNING: High-RPM Overboost: ${String.format("%.0f", overboostPct)}% of samples above " +
-                    "${String.format("%.0f", highRpmThreshold)} RPM show overboosting by avg " +
-                    "${String.format("%.0f", avgOverboost)} mbar (avg WGDC: ${String.format("%.0f", avgWgdc)}%). " +
+                "WARNING: High-RPM Overboost: ${String.format(java.util.Locale.ROOT, "%.0f", overboostPct)}% of samples above " +
+                    "${String.format(java.util.Locale.ROOT, "%.0f", highRpmThreshold)} RPM show overboosting by avg " +
+                    "${String.format(java.util.Locale.ROOT, "%.0f", avgOverboost)} mbar (avg WGDC: ${String.format(java.util.Locale.ROOT, "%.0f", avgWgdc)}%). " +
                     "Error increases with RPM — turbos may be outrunning the wastegate. " +
-                    "Consider tapering LDRXN above ${String.format("%.0f", highRpmThreshold)} RPM or " +
+                    "Consider tapering LDRXN above ${String.format(java.util.Locale.ROOT, "%.0f", highRpmThreshold)} RPM or " +
                     "reviewing KFLDRL high-RPM columns to reduce base duty cycle."
             )
         } else {
             warnings.add(
-                "INFO: High-RPM Overboost: ${String.format("%.0f", overboostPct)}% of samples above " +
-                    "${String.format("%.0f", highRpmThreshold)} RPM show overboosting by avg " +
-                    "${String.format("%.0f", avgOverboost)} mbar. " +
+                "INFO: High-RPM Overboost: ${String.format(java.util.Locale.ROOT, "%.0f", overboostPct)}% of samples above " +
+                    "${String.format(java.util.Locale.ROOT, "%.0f", highRpmThreshold)} RPM show overboosting by avg " +
+                    "${String.format(java.util.Locale.ROOT, "%.0f", avgOverboost)} mbar. " +
                     "Review KFLDRL high-RPM columns and KFDLULS overboost protection threshold."
             )
         }
@@ -1931,7 +2003,7 @@ object OptimizerCalculator {
      *
      * This is universal to any ME7 ECU with variable valve timing.
      */
-    fun buildCamChangoverWarnings(wotEntries: List<WotLogEntry>): List<String> {
+    fun buildCamChangoverWarnings(wotEntries: List<WotLogEntry>, isMed17: Boolean = false): List<String> {
         if (wotEntries.size < 30) return emptyList()
 
         // Group by 200 RPM bins and compute mean signed boost error per bin
@@ -1963,12 +2035,20 @@ object OptimizerCalculator {
             if (signChange && magnitudeSwing) {
                 val notchRpm = curr.first
                 warnings.add(
-                    "INFO: VVT Cam Changeover Notch: Boost error sign flip at ~${notchRpm} RPM " +
-                        "(${String.format("%+.0f", prev.second)} → ${String.format("%+.0f", curr.second)} → " +
-                        "${String.format("%+.0f", next.second)} mbar). " +
-                        "This is likely caused by the KFPBRK/KFNW cam position change altering the " +
-                        "pressure→load conversion. Consider moving the cam changeover RPM (KFNW/KFNWWL) " +
-                        "above this region, or using KFLDHBN to limit boost request instead of LDRXN."
+                    if (isMed17) {
+                        "INFO: VVT Cam Changeover Notch: Boost error sign flip at ~${notchRpm} RPM " +
+                            "(${String.format(java.util.Locale.ROOT, "%+.0f", prev.second)} → ${String.format(java.util.Locale.ROOT, "%+.0f", curr.second)} → " +
+                            "${String.format(java.util.Locale.ROOT, "%+.0f", next.second)} mbar). " +
+                            "Cam phasing transition alters volumetric efficiency (fupsrls_w). " +
+                            "Review VVT cam changeover and KFLDRL/KFLDIMX around ${notchRpm} RPM."
+                    } else {
+                        "INFO: VVT Cam Changeover Notch: Boost error sign flip at ~${notchRpm} RPM " +
+                            "(${String.format(java.util.Locale.ROOT, "%+.0f", prev.second)} → ${String.format(java.util.Locale.ROOT, "%+.0f", curr.second)} → " +
+                            "${String.format(java.util.Locale.ROOT, "%+.0f", next.second)} mbar). " +
+                            "This is likely caused by the KFPBRK/KFNW cam position change altering the " +
+                            "pressure→load conversion. Consider moving the cam changeover RPM (KFNW/KFNWWL) " +
+                            "above this region, or using KFLDHBN to limit boost request instead of LDRXN."
+                    }
                 )
                 break
             }

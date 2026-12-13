@@ -25,24 +25,71 @@ object MonotoneCubicInterpolator {
      * @return Interpolated (or clamped) y value
      */
     fun interpolate(xs: DoubleArray, ys: DoubleArray, x: Double): Double {
-        val n = xs.size
-        require(n == ys.size) { "xs and ys must have the same length" }
+        require(xs.size == ys.size) { "xs and ys must have the same length" }
+        if (xs.isEmpty() || !x.isFinite()) return 0.0
+
+        // Collect finite (x, y) pairs, sort ascending by x (so descending or unsorted axes don't
+        // collapse into a single averaged point), then collapse exact duplicate x values by averaging y.
+        val finiteCount = (0 until xs.size).count { xs[it].isFinite() && ys[it].isFinite() }
+        if (finiteCount == 0) return 0.0
+
+        val order = IntArray(finiteCount)
+        var kOrder = 0
+        var alreadyNonDecreasing = true
+        var prevX = Double.NEGATIVE_INFINITY
+        for (idx in xs.indices) {
+            val xi = xs[idx]
+            val yi = ys[idx]
+            if (xi.isFinite() && yi.isFinite()) {
+                if (xi < prevX) alreadyNonDecreasing = false
+                prevX = xi
+                order[kOrder++] = idx
+            }
+        }
+        val sortedIndices = if (alreadyNonDecreasing) order else {
+            order.sortedBy { xs[it] }.toIntArray()
+        }
+
+        val cleanX = DoubleArray(finiteCount)
+        val cleanY = DoubleArray(finiteCount)
+        var n = 0
+        var i = 0
+        while (i < sortedIndices.size) {
+            val xi = xs[sortedIndices[i]]
+            var sumY = ys[sortedIndices[i]]
+            var count = 1
+            var j = i + 1
+            while (j < sortedIndices.size && xs[sortedIndices[j]] == xi) {
+                sumY += ys[sortedIndices[j]]
+                count++
+                j++
+            }
+            cleanX[n] = xi
+            cleanY[n] = sumY / count
+            n++
+            i = j
+        }
         if (n == 0) return 0.0
-        if (n == 1) return ys[0]
+        if (n == 1) return cleanY[0]
+
+        val ux = if (n == xs.size) cleanX else cleanX.copyOf(n)
+        val uy = if (n == ys.size) cleanY else cleanY.copyOf(n)
 
         // Clamp to axis boundaries
-        if (x <= xs[0]) return ys[0]
-        if (x >= xs[n - 1]) return ys[n - 1]
+        if (x <= ux[0]) return uy[0]
+        if (x >= ux[n - 1]) return uy[n - 1]
 
         // For 2-point data, use linear interpolation
         if (n == 2) {
-            val t = (x - xs[0]) / (xs[1] - xs[0])
-            return ys[0] + t * (ys[1] - ys[0])
+            val denom = ux[1] - ux[0]
+            if (denom == 0.0) return uy[0]
+            val t = (x - ux[0]) / denom
+            return uy[0] + t * (uy[1] - uy[0])
         }
 
         // Compute secant slopes between consecutive points
-        val delta = DoubleArray(n - 1) { i ->
-            (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i])
+        val delta = DoubleArray(n - 1) { idx ->
+            (uy[idx + 1] - uy[idx]) / (ux[idx + 1] - ux[idx])
         }
 
         // Compute initial tangent estimates
@@ -52,10 +99,10 @@ object MonotoneCubicInterpolator {
         applyMonotonicity(delta, m)
 
         // Find the interval containing x
-        val k = findInterval(xs, x)
+        val k = findInterval(ux, x)
 
         // Evaluate cubic Hermite basis
-        return evaluateHermite(xs[k], xs[k + 1], ys[k], ys[k + 1], m[k], m[k + 1], x)
+        return evaluateHermite(ux[k], ux[k + 1], uy[k], uy[k + 1], m[k], m[k + 1], x)
     }
 
     /**

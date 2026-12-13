@@ -25,13 +25,33 @@ object A2lParser {
         RegexOption.DOT_MATCHES_ALL
     )
 
-    // COEFFS line within COMPU_METHOD
+    // COEFFS line within COMPU_METHOD (RAT_FUNC: a b c d e f)
     private val COEFFS_PATTERN = Regex(
-        """COEFFS\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)"""
+        """(?<![A-Z_])COEFFS\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)"""
+    )
+    // COEFFS_LINEAR line within COMPU_METHOD (LINEAR: PHYS = a * INT + b)
+    private val COEFFS_LINEAR_PATTERN = Regex(
+        """COEFFS_LINEAR\s+([\d.eE+\-]+)\s+([\d.eE+\-]+)"""
     )
 
-    // Quoted strings in COMPU_METHOD block (desc, format, unit)
-    private val QUOTED_STRING_PATTERN = Regex(""""([^"]*)"""")
+    // Quoted strings in COMPU_METHOD block (desc, format, unit), honoring ASAP2 "" escapes
+    private val QUOTED_STRING_PATTERN = Regex(""""((?:[^"]|"")*+)"""")
+
+    // MOD_COMMON block for BYTE_ORDER and ALIGNMENT_*
+    private val MOD_COMMON_PATTERN = Regex("""/begin MOD_COMMON\b(.*?)/end MOD_COMMON""", RegexOption.DOT_MATCHES_ALL)
+    private val BYTE_ORDER_PATTERN = Regex("""BYTE_ORDER\s+(\S+)""")
+    private val ALIGN_BYTE_PATTERN = Regex("""ALIGNMENT_BYTE\s+(\d+)""")
+    private val ALIGN_WORD_PATTERN = Regex("""ALIGNMENT_WORD\s+(\d+)""")
+    private val ALIGN_LONG_PATTERN = Regex("""ALIGNMENT_LONG\s+(\d+)""")
+    private val ALIGN_FLOAT32_PATTERN = Regex("""ALIGNMENT_FLOAT32_IEEE\s+(\d+)""")
+
+    // FIX_AXIS descriptors inside AXIS_DESCR
+    private val FIX_AXIS_PAR_PATTERN = Regex("""FIX_AXIS_PAR\s+([+-]?\d+)\s+([+-]?\d+)\s+(\d+)""")
+    private val FIX_AXIS_PAR_DIST_PATTERN = Regex("""FIX_AXIS_PAR_DIST\s+([+-]?\d+)\s+([+-]?\d+)\s+(\d+)""")
+    private val FIX_AXIS_PAR_LIST_PATTERN = Regex(
+        """/begin FIX_AXIS_PAR_LIST\b(.*?)/end FIX_AXIS_PAR_LIST""",
+        RegexOption.DOT_MATCHES_ALL
+    )
 
     // MEASUREMENT block
     private val MEASUREMENT_PATTERN = Regex(
@@ -170,12 +190,36 @@ object A2lParser {
             "This is a WinOLS KP file, not an A2L. Import it through the KP map-pack workflow."
         }
         val clean          = stripComments(content)
+        val modCommon      = parseModCommon(clean)
         val methods        = parseCompuMethods(clean)
         val measurements   = parseMeasurements(clean)
         val recordLayouts  = parseRecordLayouts(clean)
         val axisPts        = parseAxisPts(clean)
         val characteristics = parseCharacteristics(clean)
-        return A2lParseResult(methods, measurements, characteristics, axisPts, recordLayouts)
+        return A2lParseResult(methods, measurements, characteristics, axisPts, recordLayouts, modCommon)
+    }
+
+    private fun parseAddressLong(token: String): Long? {
+        val t = token.trim()
+        return if (t.startsWith("0x", ignoreCase = true)) {
+            t.substring(2).toLongOrNull(16)
+        } else {
+            t.toLongOrNull(10)
+        }
+    }
+
+    fun parseModCommon(content: String): A2lModCommon {
+        val m = MOD_COMMON_PATTERN.find(content) ?: return A2lModCommon()
+        val body = m.groupValues[1]
+        val byteOrder = BYTE_ORDER_PATTERN.find(body)?.groupValues?.get(1)
+        val lsbFirst = byteOrder.equals("MSB_LAST", ignoreCase = true)
+        return A2lModCommon(
+            lsbFirst = lsbFirst,
+            alignmentByte = ALIGN_BYTE_PATTERN.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 1,
+            alignmentWord = ALIGN_WORD_PATTERN.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 1,
+            alignmentLong = ALIGN_LONG_PATTERN.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 1,
+            alignmentFloat32 = ALIGN_FLOAT32_PATTERN.find(body)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        )
     }
 
     /**
@@ -221,22 +265,33 @@ object A2lParser {
             val block = m.value
 
             // Unit is the 3rd quoted string (index 2); format is 2nd (index 1)
-            val quotedStrings = QUOTED_STRING_PATTERN.findAll(block).map { it.groupValues[1] }.toList()
+            val quotedStrings = QUOTED_STRING_PATTERN.findAll(block)
+                .map { it.groupValues[1].replace("\"\"", "\"") }.toList()
             val unit = if (quotedStrings.size > 2) quotedStrings[2] else ""
             val formatStr = if (quotedStrings.size > 1) quotedStrings[1] else ""
 
             val coeffsMatch = COEFFS_PATTERN.find(block)
-            val coeffs = if (coeffsMatch != null) {
-                doubleArrayOf(
-                    coeffsMatch.groupValues[1].toDouble(),
-                    coeffsMatch.groupValues[2].toDouble(),
-                    coeffsMatch.groupValues[3].toDouble(),
-                    coeffsMatch.groupValues[4].toDouble(),
-                    coeffsMatch.groupValues[5].toDouble(),
-                    coeffsMatch.groupValues[6].toDouble(),
-                )
-            } else {
-                doubleArrayOf(0.0, 1.0, 0.0, 0.0, 0.0, 1.0)  // identity
+            val linearMatch = if (coeffsMatch == null) COEFFS_LINEAR_PATTERN.find(block) else null
+            val coeffs = when {
+                coeffsMatch != null -> {
+                    val parsed = (1..6).map { coeffsMatch.groupValues[it].toDoubleOrNull() }
+                    if (parsed.all { it != null && it.isFinite() }) {
+                        DoubleArray(6) { parsed[it]!! }
+                    } else {
+                        doubleArrayOf(0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+                    }
+                }
+                linearMatch != null -> {
+                    // COEFFS_LINEAR a b: PHYS = a * INT + b  ==>  INT = (1*PHYS - b) / a
+                    val a = linearMatch.groupValues[1].toDoubleOrNull()
+                    val b = linearMatch.groupValues[2].toDoubleOrNull()
+                    if (a != null && b != null && a.isFinite() && b.isFinite() && a != 0.0) {
+                        doubleArrayOf(0.0, 1.0, -b, 0.0, 0.0, a)
+                    } else {
+                        doubleArrayOf(0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+                    }
+                }
+                else -> doubleArrayOf(0.0, 1.0, 0.0, 0.0, 0.0, 1.0)  // identity
             }
 
             methods[name] = A2lCompuMethod(
@@ -262,12 +317,12 @@ object A2lParser {
             val cmName = m.groupValues[4]
             val resolution = m.groupValues[5].toDoubleOrNull() ?: 0.0
             val accuracy = m.groupValues[6].toDoubleOrNull() ?: 0.0
-            val lo = m.groupValues[7].toDouble()
-            val hi = m.groupValues[8].toDouble()
+            val lo = m.groupValues[7].toDoubleOrNull() ?: 0.0
+            val hi = m.groupValues[8].toDoubleOrNull() ?: 0.0
             val rest = m.groupValues[9]
 
             val addrMatch = ECU_ADDRESS_PATTERN.find(rest) ?: continue
-            val addr = java.lang.Long.decode(addrMatch.groupValues[1])
+            val addr = parseAddressLong(addrMatch.groupValues[1]) ?: continue
 
             val arrayMatch = ARRAY_SIZE_PATTERN.find(rest)
             val arraySize = arrayMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -334,9 +389,9 @@ object A2lParser {
         val a = cm.coeffs[0]; val b = cm.coeffs[1]; val c = cm.coeffs[2]
         val d = cm.coeffs[3]; val e = cm.coeffs[4]; val f = cm.coeffs[5]
 
-        // Inverse: INT = c / (e*PHYS) → PHYS = c / (e*INT)
-        if (b == 0.0 && a == 0.0 && d == 0.0 && f == 0.0 && e != 0.0) {
-            return EcuConversion(factor = c / e, offset = 0.0, inverse = 1)
+        // Inverse: INT = c / (e*PHYS + f) → PHYS = (c/e)/INT - (f/e)
+        if (b == 0.0 && a == 0.0 && d == 0.0 && e != 0.0) {
+            return EcuConversion(factor = c / e, offset = 0.0, inverse = 1, inverseOffset = f / e)
         }
 
         // Linear: INT = (b*PHYS + c) / f → PHYS = INT * (f/b) - (c/b)
@@ -426,7 +481,7 @@ object A2lParser {
             val compuMethod = m.groupValues[7]
             val count       = m.groupValues[8].toIntOrNull() ?: 1
 
-            val address = try { java.lang.Long.decode(addrStr) } catch (e: Exception) { continue }
+            val address = parseAddressLong(addrStr) ?: continue
 
             result[name] = A2lAxisPts(
                 name             = name,
@@ -459,7 +514,7 @@ object A2lParser {
             val hi          = m.groupValues[9].toDoubleOrNull() ?: 0.0
             val rest        = m.groupValues[10]
 
-            val address = try { java.lang.Long.decode(addrStr) } catch (e: Exception) { continue }
+            val address = parseAddressLong(addrStr) ?: continue
 
             val axes = AXIS_DESCR_PATTERN.findAll(rest).map { ax ->
                 val axType   = ax.groupValues[1]
@@ -470,12 +525,40 @@ object A2lParser {
                 val axHi     = ax.groupValues[6].toDoubleOrNull() ?: 0.0
                 val axRest   = ax.groupValues[7]
                 val ptsRef   = AXIS_PTS_REF_PATTERN.find(axRest)?.groupValues?.get(1) ?: ""
-                A2lAxisDescr(axType, inputQty, axCm, count, axLo, axHi, ptsRef)
+                val fixVals  = if (axType == "FIX_AXIS") parseFixAxisValues(axRest, count) else emptyList()
+                A2lAxisDescr(axType, inputQty, axCm, count, axLo, axHi, ptsRef, fixVals)
             }.toList()
 
             result.add(A2lCharacteristic(name, desc, type, address, recLayout, compuMethod, lo, hi, axes))
         }
         return result
+    }
+
+    private fun parseFixAxisValues(axRest: String, count: Int): List<Pair<Int, Float>> {
+        val listMatch = FIX_AXIS_PAR_LIST_PATTERN.find(axRest)
+        if (listMatch != null) {
+            val nums = Regex("""[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?""")
+                .findAll(listMatch.groupValues[1])
+                .mapNotNull { it.value.toFloatOrNull() }
+                .toList()
+            if (nums.isNotEmpty()) return nums.take(maxOf(count, nums.size)).mapIndexed { i, v -> i to v }
+        }
+        val distMatch = FIX_AXIS_PAR_DIST_PATTERN.find(axRest)
+        if (distMatch != null) {
+            val offset = distMatch.groupValues[1].toDoubleOrNull() ?: 0.0
+            val dist = distMatch.groupValues[2].toDoubleOrNull() ?: 1.0
+            val n = distMatch.groupValues[3].toIntOrNull()?.takeIf { it > 0 } ?: count
+            return (0 until n).map { i -> i to (offset + i * dist).toFloat() }
+        }
+        val parMatch = FIX_AXIS_PAR_PATTERN.find(axRest)
+        if (parMatch != null) {
+            val offset = parMatch.groupValues[1].toDoubleOrNull() ?: 0.0
+            val shift = parMatch.groupValues[2].toIntOrNull() ?: 0
+            val n = parMatch.groupValues[3].toIntOrNull()?.takeIf { it > 0 } ?: count
+            val step = Math.pow(2.0, shift.toDouble())
+            return (0 until n).map { i -> i to (offset + i * step).toFloat() }
+        }
+        return (0 until maxOf(count, 1)).map { i -> i to i.toFloat() }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -484,82 +567,108 @@ object A2lParser {
 
     /**
      * Convert a list of A2L CHARACTERISTICs to [TableDefinition]s that BinParser
-     * can read directly.
-     *
-     * MED9 is Big-Endian (PowerPC/MPC562) → [lsbFirst] = false for all axes.
+     * can read directly, honoring [modCommon] byte order and alignment padding.
      */
     fun toTableDefinitions(
         characteristics: List<A2lCharacteristic>,
         compuMethods: Map<String, A2lCompuMethod>,
         recordLayouts: Map<String, A2lRecordLayout>,
-        axisPtsList: Map<String, A2lAxisPts>
+        axisPtsList: Map<String, A2lAxisPts>,
+        modCommon: A2lModCommon = A2lModCommon()
     ): List<TableDefinition> = characteristics.mapNotNull { char ->
-        characteristicToTableDef(char, compuMethods, recordLayouts, axisPtsList)
+        characteristicToTableDef(char, compuMethods, recordLayouts, axisPtsList, modCommon)
+    }
+
+    private fun alignOffset(offset: Long, align: Int): Long {
+        if (align <= 1) return offset
+        val rem = offset % align
+        return if (rem == 0L) offset else offset + (align - rem)
     }
 
     private fun characteristicToTableDef(
         char: A2lCharacteristic,
         compuMethods: Map<String, A2lCompuMethod>,
         recordLayouts: Map<String, A2lRecordLayout>,
-        axisPtsList: Map<String, A2lAxisPts>
+        axisPtsList: Map<String, A2lAxisPts>,
+        modCommon: A2lModCommon
     ): TableDefinition? {
         val layout  = recordLayouts[char.recordLayoutName]
         val zCm     = compuMethods[char.compuMethodName]
         val zEq     = zCm?.let { buildEquation(compuToEcuConversion(it)) } ?: "X"
         val zUnit   = zCm?.unit ?: ""
         val zSigned = layout?.fncValues?.let { isSignedType(it.dataType) } ?: false
+        val zFloat  = layout?.fncValues?.dataType == "FLOAT32_IEEE"
         val zBits   = layout?.fncValues?.let { dataTypeSizeBits(it.dataType) } ?: 16
         val isColMaj = layout?.isColumnDir ?: false
+        val lsbFirst = modCommon.lsbFirst
+
+        fun buildAxisDef(
+            axisId: String,
+            descr: A2lAxisDescr,
+            xCount: Int,
+            yCount: Int,
+            isX: Boolean
+        ): AxisDefinition {
+            val count = descr.count
+            val cm = compuMethods[descr.compuMethodName]
+            val eq = cm?.let { buildEquation(compuToEcuConversion(it)) } ?: "X"
+            val unit = cm?.unit ?: ""
+            if (descr.axisType == "FIX_AXIS") {
+                val vals = descr.fixAxisValues.ifEmpty { (0 until maxOf(count, 1)).map { i -> i to i.toFloat() } }
+                return AxisDefinition(
+                    id              = axisId,
+                    type            = 0,
+                    address         = 0,
+                    indexCount      = count,
+                    sizeBits        = 16,
+                    rowCount        = 1,
+                    columnCount     = count,
+                    unit            = unit,
+                    equation        = eq,
+                    varId           = "X",
+                    axisValues      = vals,
+                    majorStrideBits = -32,
+                    lsbFirst        = lsbFirst
+                )
+            }
+            val axLayout = resolveAxisField(descr, layout, axisPtsList, recordLayouts, isX = isX)
+            val bits = axLayout?.let { dataTypeSizeBits(it.dataType) } ?: 8
+            val signed = axLayout?.let { isSignedType(it.dataType) } ?: false
+            val isFloat = axLayout?.dataType == "FLOAT32_IEEE"
+            val addr = resolveAxisAddress(descr, layout, char, axisPtsList, recordLayouts, xCount, yCount, isX, modCommon)
+            return makeAxis(axisId, addr, 1, count, bits, signed, unit, eq, isFloat = isFloat, lsbFirst = lsbFirst)
+        }
 
         return when (char.type) {
             "VALUE" -> {
                 val zAxis = makeAxis(
-                    id = char.name, address = char.address.toInt(),
+                    id = "z", address = char.address.toInt(),
                     rows = 1, cols = 1, sizeBits = zBits, signed = zSigned,
-                    unit = zUnit, eq = zEq
+                    unit = zUnit, eq = zEq, isFloat = zFloat, lsbFirst = lsbFirst
                 )
                 TableDefinition(char.name, char.description, null, null, zAxis)
             }
 
             "CURVE" -> {
-                val xDescr  = char.axes.getOrNull(0) ?: return null
-                val xCount  = xDescr.count
-                val xBits   = layout?.axisPtsX?.let { dataTypeSizeBits(it.dataType) } ?: 8
-                val xCm     = compuMethods[xDescr.compuMethodName]
-                val xEq     = xCm?.let { buildEquation(compuToEcuConversion(it)) } ?: "X"
-                val xUnit   = xCm?.unit ?: ""
-
-                val xAddr = resolveAxisAddress(xDescr, layout, char, axisPtsList, recordLayouts, xCount, 1, isX = true)
-                val zAddr = resolveZDataAddress(layout, char, xCount, 1)
-
-                val xAxis = makeAxis("${char.name}_x", xAddr, 1, xCount, xBits, false, xUnit, xEq)
-                val zAxis = makeAxis(char.name, zAddr, 1, xCount, zBits, zSigned, zUnit, zEq,
-                    isColMaj = isColMaj)
+                val xDescr = char.axes.getOrNull(0) ?: return null
+                val xCount = xDescr.count
+                val zAddr  = resolveZDataAddress(layout, char, xCount, 1, modCommon)
+                val xAxis  = buildAxisDef("x", xDescr, xCount, 1, isX = true)
+                val zAxis  = makeAxis("z", zAddr, 1, xCount, zBits, zSigned, zUnit, zEq,
+                    isColMaj = isColMaj, isFloat = zFloat, lsbFirst = lsbFirst)
                 TableDefinition(char.name, char.description, xAxis, null, zAxis)
             }
 
             "MAP" -> {
-                val xDescr  = char.axes.getOrNull(0) ?: return null
-                val yDescr  = char.axes.getOrNull(1) ?: return null
-                val xCount  = xDescr.count
-                val yCount  = yDescr.count
-                val xBits   = layout?.axisPtsX?.let { dataTypeSizeBits(it.dataType) } ?: 8
-                val yBits   = layout?.axisPtsY?.let { dataTypeSizeBits(it.dataType) } ?: 8
-                val xCm     = compuMethods[xDescr.compuMethodName]
-                val yCm     = compuMethods[yDescr.compuMethodName]
-                val xEq     = xCm?.let { buildEquation(compuToEcuConversion(it)) } ?: "X"
-                val yEq     = yCm?.let { buildEquation(compuToEcuConversion(it)) } ?: "X"
-                val xUnit   = xCm?.unit ?: ""
-                val yUnit   = yCm?.unit ?: ""
-
-                val xAddr = resolveAxisAddress(xDescr, layout, char, axisPtsList, recordLayouts, xCount, yCount, isX = true)
-                val yAddr = resolveAxisAddress(yDescr, layout, char, axisPtsList, recordLayouts, xCount, yCount, isX = false)
-                val zAddr = resolveZDataAddress(layout, char, xCount, yCount)
-
-                val xAxis = makeAxis("${char.name}_x", xAddr, 1, xCount, xBits, false, xUnit, xEq)
-                val yAxis = makeAxis("${char.name}_y", yAddr, 1, yCount, yBits, false, yUnit, yEq)
-                val zAxis = makeAxis(char.name, zAddr, yCount, xCount, zBits, zSigned, zUnit, zEq,
-                    isColMaj = isColMaj)
+                val xDescr = char.axes.getOrNull(0) ?: return null
+                val yDescr = char.axes.getOrNull(1) ?: return null
+                val xCount = xDescr.count
+                val yCount = yDescr.count
+                val zAddr  = resolveZDataAddress(layout, char, xCount, yCount, modCommon)
+                val xAxis  = buildAxisDef("x", xDescr, xCount, yCount, isX = true)
+                val yAxis  = buildAxisDef("y", yDescr, xCount, yCount, isX = false)
+                val zAxis  = makeAxis("z", zAddr, yCount, xCount, zBits, zSigned, zUnit, zEq,
+                    isColMaj = isColMaj, isFloat = zFloat, lsbFirst = lsbFirst)
                 TableDefinition(char.name, char.description, xAxis, yAxis, zAxis)
             }
 
@@ -580,16 +689,17 @@ object A2lParser {
         recordLayouts: Map<String, A2lRecordLayout>,
         xCount: Int,
         yCount: Int,
-        isX: Boolean
+        isX: Boolean,
+        modCommon: A2lModCommon
     ): Int {
-        return if (descr.axisType == "COM_AXIS" && descr.axisPtsRef.isNotEmpty()) {
-            // Independent AXIS_PTS block — locate the actual array data within it
-            val pts     = axisPtsList[descr.axisPtsRef] ?: return 0
-            val ptsLayout = recordLayouts[pts.recordLayoutName]
-            computeAxisPtsDataOffset(pts, ptsLayout)
-        } else {
-            // STD_AXIS (or FIX_AXIS → virtual, address 0 OK): embedded in the record
-            computeEmbeddedAxisOffset(char.address, layout, xCount, yCount, isX)
+        return when {
+            descr.axisType == "FIX_AXIS" -> 0
+            descr.axisType == "COM_AXIS" && descr.axisPtsRef.isNotEmpty() -> {
+                val pts = axisPtsList[descr.axisPtsRef] ?: return 0
+                val ptsLayout = recordLayouts[pts.recordLayoutName]
+                computeAxisPtsDataOffset(pts, ptsLayout, modCommon)
+            }
+            else -> computeEmbeddedAxisOffset(char.address, layout, xCount, yCount, isX, modCommon)
         }
     }
 
@@ -598,14 +708,19 @@ object A2lParser {
         layout: A2lRecordLayout?,
         char: A2lCharacteristic,
         xCount: Int,
-        yCount: Int
-    ): Int = computeBlockOffset(char.address, layout, xCount, yCount, role = "z")
+        yCount: Int,
+        modCommon: A2lModCommon
+    ): Int = computeBlockOffset(char.address, layout, xCount, yCount, role = "z", modCommon = modCommon)
 
     /**
-     * Compute the offset of the actual axis values within an AXIS_PTS block.
-     * Typically: skip NO_AXIS_PTS_X (1 element), then AXIS_PTS_X data starts.
+     * Compute the offset of the actual axis values within an AXIS_PTS block,
+     * honoring MOD_COMMON alignment between NO_AXIS_PTS_X and AXIS_PTS_X.
      */
-    private fun computeAxisPtsDataOffset(pts: A2lAxisPts, layout: A2lRecordLayout?): Int {
+    private fun computeAxisPtsDataOffset(
+        pts: A2lAxisPts,
+        layout: A2lRecordLayout?,
+        modCommon: A2lModCommon
+    ): Int {
         if (layout == null) return pts.address.toInt()
 
         data class Entry(val pos: Int, val dtype: String, val count: Int, val isTarget: Boolean)
@@ -614,10 +729,11 @@ object A2lParser {
             layout.axisPtsX?.let   { add(Entry(it.position, it.dataType, pts.count, true)) }
         }.sortedBy { it.pos }
 
-        var offset = pts.address.toInt()
+        var offset = pts.address
         for (e in entries) {
-            if (e.isTarget) return offset
-            offset += dataTypeToSizeBytes(e.dtype) * e.count
+            offset = alignOffset(offset, modCommon.alignmentFor(e.dtype))
+            if (e.isTarget) return offset.toInt()
+            offset += dataTypeToSizeBytes(e.dtype).toLong() * e.count
         }
         return pts.address.toInt()
     }
@@ -628,22 +744,23 @@ object A2lParser {
         layout: A2lRecordLayout?,
         xCount: Int,
         yCount: Int,
-        isX: Boolean
-    ): Int = computeBlockOffset(baseAddress, layout, xCount, yCount, role = if (isX) "x" else "y")
+        isX: Boolean,
+        modCommon: A2lModCommon
+    ): Int = computeBlockOffset(baseAddress, layout, xCount, yCount, role = if (isX) "x" else "y", modCommon = modCommon)
 
     /**
-     * Walk the RECORD_LAYOUT in position order and return the byte address of
-     * the element with [role] ("x", "y", or "z").
+     * Walk the RECORD_LAYOUT in position order (with MOD_COMMON alignment padding)
+     * and return the byte address of the element with [role] ("x", "y", or "z").
      */
     private fun computeBlockOffset(
         baseAddress: Long,
         layout: A2lRecordLayout?,
         xCount: Int,
         yCount: Int,
-        role: String
+        role: String,
+        modCommon: A2lModCommon = A2lModCommon()
     ): Int {
         if (layout == null) {
-            // Fallback: assume axes immediately precede z-data (each UBYTE)
             return (baseAddress + when (role) {
                 "x"  -> 0L
                 "y"  -> xCount.toLong()
@@ -661,15 +778,30 @@ object A2lParser {
             layout.fncValues?.let  { add(Entry("z",    it.position, it.dataType, xCount * maxOf(yCount, 1))) }
         }.sortedBy { it.pos }
 
-        var offset = baseAddress.toInt()
+        var offset = baseAddress
         for (entry in entries) {
-            if (entry.role2 == role) return offset
-            offset += dataTypeToSizeBytes(entry.dtype) * entry.count
+            offset = alignOffset(offset, modCommon.alignmentFor(entry.dtype))
+            if (entry.role2 == role) return offset.toInt()
+            offset += dataTypeToSizeBytes(entry.dtype).toLong() * entry.count
         }
         return baseAddress.toInt()
     }
 
-    /** Build an AxisDefinition for Big-Endian MED9 data. */
+    private fun resolveAxisField(
+        descr: A2lAxisDescr,
+        layout: A2lRecordLayout?,
+        axisPtsList: Map<String, A2lAxisPts>,
+        recordLayouts: Map<String, A2lRecordLayout>,
+        isX: Boolean
+    ): A2lLayoutEntry? {
+        if (descr.axisType == "COM_AXIS" && descr.axisPtsRef.isNotEmpty()) {
+            val ptsLayout = axisPtsList[descr.axisPtsRef]?.let { recordLayouts[it.recordLayoutName] }
+            if (ptsLayout?.axisPtsX != null) return ptsLayout.axisPtsX
+        }
+        return if (isX) layout?.axisPtsX else layout?.axisPtsY
+    }
+
+    /** Build an AxisDefinition honoring the A2L's byte order and float flags. */
     private fun makeAxis(
         id: String,
         address: Int,
@@ -679,10 +811,12 @@ object A2lParser {
         signed: Boolean,
         unit: String,
         eq: String,
-        isColMaj: Boolean = false
+        isColMaj: Boolean = false,
+        isFloat: Boolean = false,
+        lsbFirst: Boolean = false
     ) = AxisDefinition(
         id            = id,
-        type          = if (signed) 1 else 0,
+        type          = (if (signed) 1 else 0) or (if (lsbFirst) 0x02 else 0) or (if (isFloat) 0x10000 else 0),
         address       = address,
         indexCount    = rows * cols,
         sizeBits      = sizeBits,
@@ -692,12 +826,14 @@ object A2lParser {
         equation      = eq,
         varId         = "X",
         axisValues    = emptyList(),
-        lsbFirst      = false,          // MED9 is PowerPC Big-Endian
+        lsbFirst      = lsbFirst,
+        isFloat       = isFloat,
         isColumnMajor = isColMaj
     )
 
     /** Build a JavaScript equation string from an EcuConversion (linear/inverse). */
     private fun buildEquation(conv: EcuConversion): String = when {
+        conv.inverse == 1 && conv.inverseOffset != 0.0 -> "${conv.factor} / X - ${conv.inverseOffset}"
         conv.inverse == 1               -> "${conv.factor} / X"
         conv.factor == 1.0 && conv.offset == 0.0 -> "X"
         conv.factor == 1.0              -> "X - ${conv.offset}"
@@ -756,12 +892,13 @@ data class A2lParseResult(
     val measurements: List<A2lMeasurement>,
     val characteristics: List<A2lCharacteristic> = emptyList(),
     val axisPts: Map<String, A2lAxisPts> = emptyMap(),
-    val recordLayouts: Map<String, A2lRecordLayout> = emptyMap()
+    val recordLayouts: Map<String, A2lRecordLayout> = emptyMap(),
+    val modCommon: A2lModCommon = A2lModCommon()
 ) {
     /**
      * Convert all CHARACTERISTICs to TableDefinitions for use in BinParser.
      * Only VALUE, CURVE, and MAP types are supported.
      */
     fun toTableDefinitions(): List<TableDefinition> =
-        A2lParser.toTableDefinitions(characteristics, compuMethods, recordLayouts, axisPts)
+        A2lParser.toTableDefinitions(characteristics, compuMethods, recordLayouts, axisPts, modCommon)
 }

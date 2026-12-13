@@ -1,11 +1,14 @@
 import androidx.compose.runtime.*
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.window.MenuBar
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import data.logger.protocol.JSerialCommProvider
 import data.parser.a2l.A2lCalibrationParser
 import data.parser.bin.BinParser
+import data.parser.bin.EquationEvaluator
 import data.parser.csv.WinOlsCsvParser
 import data.parser.kp.KpHintParser
 import data.parser.xdf.XdfParser
@@ -26,21 +29,31 @@ import data.project.CurrentProject
 import data.project.ProjectStore
 import data.diagnostics.DiagnosticCollector
 import ui.components.AlphaBetaDisclaimer
+import ui.components.AwtFileChooser
 import ui.components.EulaDialog
+import ui.components.LocalFileChooser
+import ui.components.WindowSizing
 import ui.navigation.MxTApp
 import ui.theme.MxTTheme
 import java.awt.Desktop
-import java.awt.FileDialog
-import java.awt.Frame
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.net.URI
 import java.util.Locale
+import javax.swing.UIManager
+import kotlin.math.abs
+import kotlin.system.exitProcess
 
-fun main() {
+fun main(args: Array<String>) {
+    val smokeTest = args.any { it == "--smoke-test" }
+    val smokeOut = args.firstOrNull { it.startsWith("--smoke-out=") }?.substringAfter("=")
+
     Locale.setDefault(Locale.ENGLISH)
     System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
+    if (System.getProperty("os.name", "").lowercase().contains("win")) {
+        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
+    }
 
     // Initialize data layer flows
     XdfParser.init()
@@ -54,14 +67,27 @@ fun main() {
     // car's record to the preferences before any screen reads them (the car wins).
     CurrentProject.startup(ProjectStore.atDefaultLocation())
 
+    if (smokeTest) {
+        val summary = runPackagedSmokeCheck()
+        if (!smokeOut.isNullOrBlank()) {
+            File(smokeOut).apply { parentFile?.mkdirs(); writeText(summary + "\n") }
+        }
+        println(summary)
+        exitProcess(0)
+    }
+
     application {
         var eulaAccepted by remember { mutableStateOf(EulaPreferences.accepted) }
 
         if (!eulaAccepted) {
+            val eulaSize = remember { WindowSizing.initialSize(800, 700) }
             Window(
                 onCloseRequest = ::exitApplication,
                 title = "TracQi MxT — License Agreement",
-                state = rememberWindowState(width = 800.dp, height = 700.dp),
+                state = rememberWindowState(
+                    size = eulaSize,
+                    position = WindowPosition.Aligned(Alignment.Center),
+                ),
             ) {
                 MxTTheme {
                     EulaDialog(
@@ -79,10 +105,14 @@ fun main() {
         var disclaimerAccepted by remember { mutableStateOf(AlphaBetaDisclaimerPreferences.accepted) }
 
         if (!disclaimerAccepted) {
+            val disclaimerSize = remember { WindowSizing.initialSize(800, 700) }
             Window(
                 onCloseRequest = ::exitApplication,
                 title = "TracQi MxT — Feature Stability",
-                state = rememberWindowState(width = 800.dp, height = 700.dp),
+                state = rememberWindowState(
+                    size = disclaimerSize,
+                    position = WindowPosition.Aligned(Alignment.Center),
+                ),
             ) {
                 MxTTheme {
                     AlphaBetaDisclaimer(
@@ -120,6 +150,7 @@ fun main() {
             }
         }
 
+        val mainSize = remember { WindowSizing.initialSize(1480, 1080) }
         Window(
             onCloseRequest = {
                 // A recording is stopped and saved first, and every logger connection is closed.
@@ -130,12 +161,16 @@ fun main() {
                 }
             },
             title = title,
-            state = rememberWindowState(width = 1480.dp, height = 1080.dp)
+            state = rememberWindowState(
+                size = mainSize,
+                position = WindowPosition.Aligned(Alignment.Center),
+            )
         ) {
+            val windowChooser = remember(window) { AwtFileChooser { window } }
             MenuBar {
                 Menu("File") {
                     Item("Open Bin...", enabled = carOpen) {
-                        val file = openFileDialog(window, "Open Bin File", "bin", BinFileChooserPreferences.lastDirectory)
+                        val file = openWithExtension(windowChooser, "Open Bin File", "bin", BinFileChooserPreferences.lastDirectory)
                         if (file != null) {
                             BinFilePreferences.setFile(file)
                             BinFileChooserPreferences.lastDirectory = file.parent
@@ -144,7 +179,7 @@ fun main() {
                 }
                 Menu("XDF") {
                     Item("Select XDF...", enabled = carOpen) {
-                        val file = openFileDialog(window, "Select XDF File", "xdf", XdfFileChooserPreferences.lastDirectory)
+                        val file = openWithExtension(windowChooser, "Select XDF File", "xdf", XdfFileChooserPreferences.lastDirectory)
                         if (file != null) {
                             MapPreferenceManager.clear()
                             XdfFilePreferences.setFile(file)
@@ -154,7 +189,7 @@ fun main() {
                 }
                 Menu("WinOLS") {
                     Item("Open KP File...", enabled = carOpen) {
-                        val file = openFileDialog(window, "Open WinOLS KP File", "kp", KpFileChooserPreferences.lastDirectory)
+                        val file = openWithExtension(windowChooser, "Open WinOLS KP File", "kp", KpFileChooserPreferences.lastDirectory)
                         if (file != null) {
                             KpFilePreferences.setFile(file)
                             KpFileChooserPreferences.lastDirectory = file.parent
@@ -164,7 +199,7 @@ fun main() {
                         KpFilePreferences.clear()
                     }
                     Item("Open WinOLS CSV Export...", enabled = carOpen) {
-                        val file = openFileDialog(window, "Open WinOLS CSV Export", "csv", WinOlsCsvFileChooserPreferences.lastDirectory)
+                        val file = openWithExtension(windowChooser, "Open WinOLS CSV Export", "csv", WinOlsCsvFileChooserPreferences.lastDirectory)
                         if (file != null) {
                             WinOlsCsvFilePreferences.setFile(file)
                             WinOlsCsvFileChooserPreferences.lastDirectory = file.parent
@@ -176,7 +211,7 @@ fun main() {
                 }
                 Menu("Profiles") {
                     Item("Load Profile...", enabled = carOpen) {
-                        val file = openFileDialog(window, "Load Profile", "mxtprofile.json", "")
+                        val file = openWithExtension(windowChooser, "Load Profile", "mxtprofile.json", "")
                         if (file != null) {
                             runCatching {
                                 val profile = ProfileManager.loadFromFile(file)
@@ -194,15 +229,12 @@ fun main() {
                                 javax.swing.JOptionPane.PLAIN_MESSAGE
                             )
                             if (name != null && name.isNotBlank()) {
-                                val dialog = FileDialog(window, "Save Profile", FileDialog.SAVE)
-                                dialog.file = "${name.replace(Regex("[^a-zA-Z0-9_ -]"), "")}.mxtprofile.json"
-                                dialog.isVisible = true
-                                val dir = dialog.directory
-                                val fileName = dialog.file
-                                if (dir != null && fileName != null) {
+                                val safeName = name.replace(Regex("[^a-zA-Z0-9_ -]"), "").trim().trimEnd('.').ifBlank { "profile" }
+                                val target = windowChooser.save("Save Profile", "$safeName.mxtprofile.json")
+                                if (target != null) {
                                     runCatching {
                                         val profile = ProfileManager.exportCurrentProfile(name)
-                                        ProfileManager.saveToFile(profile, File(dir, fileName))
+                                        ProfileManager.saveToFile(profile, target)
                                     }
                                 }
                             }
@@ -236,18 +268,38 @@ fun main() {
             }
 
             MxTTheme {
-                MxTApp()
+                CompositionLocalProvider(LocalFileChooser provides windowChooser) {
+                    MxTApp()
+                }
             }
         }
     }
 }
 
-private fun openFileDialog(parent: Frame, title: String, extension: String, initialDir: String): File? {
-    val dialog = FileDialog(parent, title, FileDialog.LOAD)
-    dialog.setFilenameFilter { _, name -> name.endsWith(".$extension", ignoreCase = true) }
-    if (initialDir.isNotEmpty()) dialog.directory = initialDir
-    dialog.isVisible = true
-    val dir = dialog.directory
-    val file = dialog.file
-    return if (dir != null && file != null) File(dir, file) else null
+private fun openWithExtension(
+    chooser: AwtFileChooser,
+    title: String,
+    extension: String,
+    initialDir: String,
+): File? = chooser.open(
+    title = title,
+    filter = { name -> name.endsWith(".$extension", ignoreCase = true) },
+    initialDirectory = initialDir.takeIf { it.isNotEmpty() }?.let(::File),
+)
+
+/**
+ * Verifies the packaged runtime end-to-end without opening a GUI window: bundled JRE modules,
+ * GraalVM Truffle JS `--add-opens`, ProjectStore appDataDir resolution, WindowSizing, serial
+ * library availability, and Windows wildcard filter inference.
+ */
+internal fun runPackagedSmokeCheck(): String {
+    val jsResult = EquationEvaluator.evaluate(16.0, "Math.sqrt(X) * 2.5")
+    check(abs(jsResult - 10.0) < 1e-9) { "GraalJS smoke check failed: expected 10.0, got $jsResult" }
+    val size = WindowSizing.initialSize(1480, 1080)
+    check(size.width.value >= 320f && size.height.value >= 240f) { "WindowSizing smoke check failed: $size" }
+    check(JSerialCommProvider.isAvailable()) { "jSerialComm library unavailable in packaged runtime" }
+    val mask = AwtFileChooser.inferWindowsWildcardFilter { it.endsWith(".bin", ignoreCase = true) }
+    check(mask == "*.bin") { "Windows filter mask smoke check failed: $mask" }
+    val appData = ProjectStore.appDataDir()
+    return "MXT_SMOKE_TEST_OK os=${System.getProperty("os.name")} appData=${appData.absolutePath} window=${size.width.value.toInt()}x${size.height.value.toInt()}"
 }

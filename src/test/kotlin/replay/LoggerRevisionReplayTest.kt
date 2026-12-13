@@ -116,7 +116,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
         val out = lines.take(namesAt + 3).toMutableList()
         for (i in 0 until rows) {
             val cells = template.toMutableList()
-            cells[0] = "%.3f".format(i * 0.05)
+            cells[0] = "%.3f".format(java.util.Locale.ROOT, i * 0.05)
             cells[names.indexOf("pvdks_w")] = (1000 + i).toString()
             cells[names.indexOf("plsol_w")] = (500 + i).toString()
             out += cells.joinToString(",")
@@ -359,7 +359,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
         var i = 0
         for (r in runs) for (k in 0 until r.rows) {
             val cells = template.toMutableList()
-            cells[0] = "%.3f".format(i++ * 0.05)
+            cells[0] = "%.3f".format(java.util.Locale.ROOT, i++ * 0.05)
             cells[names.indexOf("nmot")] = (r.start + k * r.step).toString()
             cells[names.indexOf("wdkba")] = r.throttle.toString()
             cells[names.indexOf("gangi")] = "3"

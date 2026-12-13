@@ -639,14 +639,14 @@ class ThrottleW10ReplayTest {
             importOnTool(chooser, logs.listFiles()!!.toList())
             awaitScreen("the end of the log load") { !textExists("Loading logs...") }
             Thread.sleep(2000) // time for a suggestion to appear, if the screen were still to make one
-            openTab("KFVPDKSD Table")
+            openTab("KFVPDKLD Table")
             assertTrue(
                 textExists(ThrottleW10.MED9_REFUSAL),
                 "the screen must refuse KFVPDKLD: \"${ThrottleW10.MED9_REFUSAL}\". Instead a suggestion is shown=" +
                     exists("kfvpdksd-suggested-cell-0-0")
             )
             onNodeWithText(NO_SUGGESTION).assertExists()
-            onNodeWithText("Write KFVPDKSD to R1").assertIsNotEnabled()
+            onNodeWithText("Write KFVPDKLD to R1").assertIsNotEnabled()
         }
         assertContentEquals(stock, s.bytes(), "nothing was written")
     }

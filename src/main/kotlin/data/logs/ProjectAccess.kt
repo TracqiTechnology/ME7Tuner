@@ -25,9 +25,13 @@ object ProjectAccess {
     /** The revision that is on the car, or null when none is marked. */
     fun onTheCar(car: Car): Revision? = car.revisions.firstOrNull { it.onTheCar }
 
+    /** The revision currently active for viewing/analyzing, or null when none was explicitly opened. */
+    fun activeRevision(car: Car): Revision? =
+        car.activeRevision?.let { n -> car.revisions.firstOrNull { it.number == n } }
+
     /**
-     * The revision a tool reads its logs from by default: the one on the car and, when none is marked,
-     * the newest. Null for a car without revisions.
+     * The revision a tool reads its logs from by default: the explicitly active revision, else the one
+     * on the car and, when none is marked, the newest. Null for a car without revisions.
      */
-    fun defaultRevision(car: Car): Revision? = onTheCar(car) ?: car.latestRevision
+    fun defaultRevision(car: Car): Revision? = activeRevision(car) ?: onTheCar(car) ?: car.latestRevision
 }

@@ -46,14 +46,15 @@ object FuelTrimBulkApply {
         sourceLoadBins: DoubleArray
     ): Map3d {
         val output = Map3d(targetMap)
+        if (sourceRpmBins.isEmpty() || sourceLoadBins.isEmpty() || corrections.isEmpty()) return output
         for (r in output.zAxis.indices) {
             val rpmVal = if (r < output.yAxis.size) output.yAxis[r] else continue
             for (c in output.zAxis[r].indices) {
                 val loadVal = if (c < output.xAxis.size) output.xAxis[c] else continue
                 val rpmIdx = FuelTrimAnalyzer.nearestBinIndex(rpmVal, sourceRpmBins)
                 val loadIdx = FuelTrimAnalyzer.nearestBinIndex(loadVal, sourceLoadBins)
-                val correction = corrections[rpmIdx][loadIdx]
-                if (correction != 0.0) {
+                val correction = corrections.getOrNull(rpmIdx)?.getOrNull(loadIdx) ?: continue
+                if (correction.isFinite() && correction != 0.0) {
                     output.zAxis[r][c] = targetMap.zAxis[r][c] * (1.0 + correction / 100.0)
                 }
             }

@@ -6,13 +6,15 @@ import kotlin.math.abs
 object Index {
 
     fun proportion(a: Double, b: Double, x: Double): Double {
-        if (a == b) return a
+        if (a == b) return 0.0
         require(a <= b) { "b must be greater than a! -> b: $b a: $a" }
         return (x - a) / (b - a)
     }
 
     fun getInsertIndex(values: List<Double>, value: Double): Int {
-        if (!isSorted(values)) {
+        if (values.isEmpty()) return -1
+        if (values.size == 1) return 0
+        if (!value.isFinite() || !isSorted(values)) {
             return linearScanNearest(values, value)
         }
 
@@ -35,6 +37,7 @@ object Index {
     }
 
     private fun isSorted(values: List<Double>): Boolean {
+        if (values.any { !it.isFinite() }) return false
         for (i in 1 until values.size) {
             if (values[i] < values[i - 1]) return false
         }
@@ -42,11 +45,12 @@ object Index {
     }
 
     private fun linearScanNearest(values: List<Double>, value: Double): Int {
+        if (values.isEmpty()) return -1
         var nearestIndex = 0
-        var nearestDistance = abs(values[0] - value)
+        var nearestDistance = abs(values[0] - value).let { if (it.isNaN()) Double.POSITIVE_INFINITY else it }
         for (i in 1 until values.size) {
             val distance = abs(values[i] - value)
-            if (distance < nearestDistance) {
+            if (!distance.isNaN() && distance < nearestDistance) {
                 nearestDistance = distance
                 nearestIndex = i
             }

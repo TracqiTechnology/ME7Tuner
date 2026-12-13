@@ -3,6 +3,8 @@ package data.logs
 import data.contract.Me7LogFileContract.Header
 import data.logger.LogSample
 import data.logger.LogVariable
+import data.parser.med17log.Med17LogParser
+import data.preferences.logheaderdefinition.LogHeaderPreference
 import domain.model.optimizer.OptimizerCalculator
 import domain.model.optimizer.PullSegmenter
 
@@ -28,12 +30,20 @@ object LogPulls {
     }
 
     private fun find(variables: List<LogVariable>, names: List<String>): LogVariable? =
-        names.firstNotNullOfOrNull { n -> variables.firstOrNull { it.name.equals(n, ignoreCase = true) } }
+        names.firstNotNullOfOrNull { n ->
+            variables.firstOrNull { v ->
+                v.name.equals(n, ignoreCase = true) ||
+                    Med17LogParser.extractSignalName(v.name).equals(n, ignoreCase = true)
+            }
+        }
 
     fun of(variables: List<LogVariable>, samples: List<LogSample>, minThrottle: Double): Result {
-        val rpm = find(variables, RPM) ?: return Result.MissingChannels
-        val throttle = find(variables, listOf(THROTTLE)) ?: return Result.MissingChannels
-        val gear = find(variables, listOf(GEAR))
+        val rpmCandidates = (listOf(LogHeaderPreference.getHeader(Header.RPM_COLUMN_HEADER)) + RPM).distinct()
+        val throttleCandidates = listOf(LogHeaderPreference.getHeader(Header.THROTTLE_PLATE_ANGLE_HEADER), THROTTLE).distinct()
+        val gearCandidates = listOf(LogHeaderPreference.getHeader(Header.SELECTED_GEAR_HEADER), GEAR).distinct()
+        val rpm = find(variables, rpmCandidates) ?: return Result.MissingChannels
+        val throttle = find(variables, throttleCandidates) ?: return Result.MissingChannels
+        val gear = find(variables, gearCandidates)
         val rows = samples.filter { s -> s.values.getOrNull(rpm.index) != null && s.values.getOrNull(throttle.index) != null }
         fun column(v: LogVariable) = rows.map { it.values[v.index] }
         val zeros = List(rows.size) { 0.0 }

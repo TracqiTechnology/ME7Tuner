@@ -110,12 +110,18 @@ object IterativeConvergence {
                 ldrxn = ldrxnTarget
             )
 
-            // Simulate
+            // Simulate with updated calibration maps
             val simResults = Me7Simulator.simulateAll(wotEntries, calibration)
 
-            // Compute error
-            val avgPressureError = simResults.map { abs(it.boostError) }.average()
-            val avgLoadDeficit = simResults.map { abs(it.totalLoadDeficit) }.average()
+            // Compute calibration-dependent residual error (pssol model error + VE load error + torque deficit)
+            // so totalError genuinely reflects convergence of KFPBRK/KFMIOP/KFMIRL/KFLDRL rather than static log diff.
+            val avgPressureError = simResults.map { abs(it.pssolError) }.average()
+            val avgVeLoadError = simResults.map {
+                if (it.simulatedRlFromPressure > 0.0) abs(it.simulatedRlFromPressure - it.actualRl)
+                else abs(it.totalLoadDeficit)
+            }.average()
+            val avgTorqueDeficit = simResults.map { if (it.torqueLimited) abs(it.torqueHeadroom) else 0.0 }.average()
+            val avgLoadDeficit = avgVeLoadError + avgTorqueDeficit
             val totalError = avgLoadDeficit + avgPressureError / 10.0
 
             // Compute suggestions from current simulation

@@ -23,6 +23,7 @@ import data.parser.med17log.Med17LogAdapter
 import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
 import data.preferences.MapPreference
+import data.preferences.MapPreferenceManager
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kfldimx.KfldimxPreferences
 import data.preferences.kfldrl.KfldrlPreferences
@@ -47,6 +48,7 @@ import ui.screens.logs.ToolLogsBar
 import ui.screens.logs.rememberToolLogs
 import ui.components.MapAxis
 import ui.components.MapTable
+import ui.components.SettingsAndComparison
 import ui.components.WriteTargetNote
 import ui.components.binWriteStatusOf
 import ui.components.binWriteStatusToDraft
@@ -98,10 +100,11 @@ private fun matchesBinaryShape(tableDefinition: TableDefinition, map: Map3d?): B
 @Composable
 fun LdrpidScreen() {
     val mapList by BinParser.mapList.collectAsState()
+    val mapPrefVersion by MapPreferenceManager.changeVersion.collectAsState()
     val scope = rememberCoroutineScope()
 
-    val kfldrlPair = remember(mapList) { findMap(mapList, KfldrlPreferences) }
-    val kfldimxPair = remember(mapList) { findMap(mapList, KfldimxPreferences) }
+    val kfldrlPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldrlPreferences) }
+    val kfldimxPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldimxPreferences) }
     // #173: another definition of KFLDIMX's load axis storage that reads it at another scale, and which reading
     // the tuner chose: 0 is KFLDIMX's own axis, i + 1 the i-th other definition's.
     val kfldimxConflicts = remember(mapList, kfldimxPair) {
@@ -129,32 +132,26 @@ fun LdrpidScreen() {
     // ME7: which column each log's boost setpoint came from (the PID analysis' error columns need it)
     var setpointLine by remember { mutableStateOf<String?>(null) }
 
-    // A definition/BIN change invalidates all outputs derived from the old inputs.
-    LaunchedEffect(kfldrlPair, kfldimxPair) {
-        kfldimxAxisChoice = 0
-        nonLinearMap = null
-        linearMap = null
-        kfldrlMap = null
-        kfldimxMap = null
-        kfldimxXAxis = null
-        nonLinearSampleCounts = null
-        kfldrlSampleCounts = null
-        kfldimxSampleCounts = null
-        logDiagnostics = emptyList()
-        rowOutcomes = emptyList()
-        setpointLine = null
-    }
+    // Optional advanced calibration controls (default off to preserve classic stock behavior)
+    var allowExpandKfldimxAxis by remember { mutableStateOf(false) }
+    var filterSpoolTransients by remember { mutableStateOf(false) }
+    var wastegateSpringPsiText by remember { mutableStateOf("") }
+    val parsedSpringPsi = wastegateSpringPsiText.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 && it.isFinite() }
 
     fun recomputeFromNonLinear(editedNonLinear: Map3d, kfldimxDef: Pair<TableDefinition, Map3d>? = kfldimxScaled) {
         val kfldrlDef = kfldrlPair ?: return
         kfldimxDef ?: return
+        val maxEncX = kfldimxDef.first.xAxis?.let { BinWriter.encodableRange(it)?.endInclusive }
         val result = LdrpidCalculator.recompute(
             previous = nonLinearMap ?: return,
             edited = editedNonLinear,
             counts = nonLinearSampleCounts ?: return,
             kfldrlMap = kfldrlDef.second,
             kfldimxMap = kfldimxDef.second,
-            storedLoad = { storedLoad(kfldimxDef.first, it) }
+            storedLoad = { storedLoad(kfldimxDef.first, it) },
+            wastegateSpringPsi = parsedSpringPsi,
+            allowExpandPastNative = allowExpandKfldimxAxis,
+            maxEncodableX = maxEncX
         )
         nonLinearMap = result.nonLinearOutput
         linearMap = result.linearOutput
@@ -268,8 +265,31 @@ fun LdrpidScreen() {
         )
     }
 
+    // Generation token so stale Dispatchers.IO parses never overwrite a newer revision or 0-log clear.
+    val loadRun = remember { longArrayOf(0L) }
+
+    // A definition/BIN change invalidates all outputs derived from the old inputs.
+    LaunchedEffect(kfldrlPair, kfldimxPair) {
+        loadRun[0]++
+        kfldimxAxisChoice = 0
+        nonLinearMap = null
+        linearMap = null
+        kfldrlMap = null
+        kfldimxMap = null
+        kfldimxXAxis = null
+        nonLinearSampleCounts = null
+        kfldrlSampleCounts = null
+        kfldimxSampleCounts = null
+        logDiagnostics = emptyList()
+        rowOutcomes = emptyList()
+        consistencyWarning = null
+        setpointLine = null
+        showProgress = false
+    }
+
     // Loads exactly [files] (a directory's logs, or the revision's chosen logs): the one path both sources use.
     fun loadLogFiles(files: List<File>, label: String, emptyMessage: String? = null) {
+        val runId = ++loadRun[0]
         val chosenAxis = kfldimxChosen
         val derivedChoice = kfldimxAxisChoice
         logDirName = label
@@ -289,38 +309,67 @@ fun LdrpidScreen() {
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
+                    var skippedNote: String? = null
                     val values = if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
-                        // Parse each file individually for consistency check
+                        // Parse each file individually for consistency check; skip incomplete logs
+                        // when at least one valid log is present (matching Optimizer & PLSOL).
                         require(files.isNotEmpty()) { emptyMessage ?: "No CSV log files to read" }
+                        val validFiles = mutableListOf<File>()
+                        val skipped = mutableListOf<Pair<String, String>>()
                         val perFileData = mutableListOf<Map<data.contract.Me7LogFileContract.Header, List<Double>>>()
                         files.forEachIndexed { idx, csvFile ->
-                            val parser = Med17LogParser()
-                            val fileData = parser.parseLogFile(
-                                Med17LogParser.LogType.LDRPID,
-                                csvFile
-                            )
-                            perFileData.add(Med17LogAdapter.toMe7LdrpidFormat(fileData))
+                            try {
+                                val parser = Med17LogParser()
+                                val fileData = parser.parseLogFile(
+                                    Med17LogParser.LogType.LDRPID,
+                                    csvFile
+                                )
+                                validFiles.add(csvFile)
+                                perFileData.add(Med17LogAdapter.toMe7LdrpidFormat(fileData))
+                            } catch (e: Exception) {
+                                skipped.add(csvFile.name to (e.message ?: e::class.simpleName ?: "unreadable"))
+                            }
                             withContext(Dispatchers.Main) {
+                                if (runId != loadRun[0]) return@withContext
                                 progressValue = idx + 1
                                 progressMax = files.size
                             }
                         }
+                        if (validFiles.isEmpty()) {
+                            throw IllegalArgumentException(
+                                "No usable log data in $label: " +
+                                    skipped.joinToString("; ") { "${it.first}: ${it.second}" }
+                            )
+                        }
+                        if (skipped.isNotEmpty()) {
+                            skippedNote = "$label (skipped ${skipped.size} incomplete log(s): " +
+                                skipped.joinToString("; ") { "${it.first} (${it.second})" } + ")"
+                        }
                         val warning = LdrpidCalculator.checkLogConsistency(perFileData)
-                        withContext(Dispatchers.Main) { consistencyWarning = warning }
+                        withContext(Dispatchers.Main) {
+                            if (runId != loadRun[0]) return@withContext
+                            consistencyWarning = warning
+                        }
 
                         val med17Parser = Med17LogParser()
                         val med17Values = med17Parser.parseLogFiles(
-                            Med17LogParser.LogType.LDRPID, files
+                            Med17LogParser.LogType.LDRPID, validFiles
                         ) { _, _ -> }
                         Med17LogAdapter.toMe7LdrpidFormat(med17Values)
                     } else {
-                        withContext(Dispatchers.Main) { consistencyWarning = null }
+                        withContext(Dispatchers.Main) {
+                            if (runId != loadRun[0]) return@withContext
+                            consistencyWarning = null
+                        }
                         val parser = Me7LogParser()
                         val parsed = parser.parseLogFiles(
                             Me7LogParser.LogType.LDRPID, files
                         ) { value, max ->
-                            progressValue = value
-                            progressMax = max
+                            scope.launch(Dispatchers.Main) {
+                                if (runId != loadRun[0]) return@launch
+                                progressValue = value
+                                progressMax = max
+                            }
                         }
                         // #180: a log the parser skipped for a missing column is a refusal to say, not a log of no WOT rows.
                         require(!parsed[data.contract.Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
@@ -328,7 +377,10 @@ fun LdrpidScreen() {
                         }
                         val folders = files.associate { it.name to it.parentFile }
                         val line = SetpointSource.describe(parser.setpointSources) { folders[it.file] }
-                        withContext(Dispatchers.Main) { setpointLine = line }
+                        withContext(Dispatchers.Main) {
+                            if (runId != loadRun[0]) return@withContext
+                            setpointLine = line
+                        }
                         parsed
                     }
                     val kfldimxDef = KfldimxPreferences.getSelectedMap()?.let { scaledKfldimx(it, chosenAxis) }
@@ -336,13 +388,47 @@ fun LdrpidScreen() {
                     require(kfldimxDef != null && kfldrlDef != null) {
                         "Select KFLDRL and KFLDIMX map definitions first"
                     }
+                    // Reconcile ME7 5120 pressure scaling between log pressures and KFLDIMX X-axis
+                    val isMed17Platform = (data.project.CurrentProject.ecuFamily.value
+                        ?: data.preferences.platform.EcuPlatformPreference.platform) == data.model.EcuPlatform.MED17
+                    val normalizedValues = if (!isMed17Platform) {
+                        val baroList = values[data.contract.Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER].orEmpty()
+                        val logIsRaw5120 = domain.model.me7.Hack5120Mode.detectHintFromBaro(baroList) != null
+                        val carIs5120 = data.project.CurrentProject.car.value?.hack5120 == true
+                        val kfldimxSlope = domain.model.me7.Hack5120Mode.linearSlope(kfldimxDef.first.xAxis) ?: 0.0
+                        val kfldimxIsPhysical5120 = kfldimxSlope >= 0.055
+                        val pScale = when {
+                            logIsRaw5120 && kfldimxIsPhysical5120 -> 2.0
+                            !logIsRaw5120 && carIs5120 && !kfldimxIsPhysical5120 -> 0.5
+                            else -> 1.0
+                        }
+                        if (pScale != 1.0) {
+                            val pressureHeaders = setOf(
+                                data.contract.Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER,
+                                data.contract.Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER,
+                                data.contract.Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER,
+                                data.contract.Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER,
+                                data.contract.Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER
+                            )
+                            values.mapValues { (hdr, list) ->
+                                if (hdr in pressureHeaders) list.map { if (it.isFinite()) it * pScale else it } else list
+                            }
+                        } else values
+                    } else values
+                    val maxEncX = kfldimxDef.first.xAxis?.let { BinWriter.encodableRange(it)?.endInclusive }
                     val result = LdrpidCalculator.calculateWithCounts(
-                        values,
+                        normalizedValues,
                         kfldrlDef.second,
                         kfldimxDef.second,
-                        storedLoad = { storedLoad(kfldimxDef.first, it) }
+                        storedLoad = { storedLoad(kfldimxDef.first, it) },
+                        wastegateSpringPsi = parsedSpringPsi,
+                        filterTransients = filterSpoolTransients,
+                        allowExpandPastNative = allowExpandKfldimxAxis,
+                        maxEncodableX = maxEncX
                     )
                     withContext(Dispatchers.Main) {
+                        if (runId != loadRun[0]) return@withContext
+                        if (skippedNote != null) logDirName = skippedNote!!
                         nonLinearMap = result.nonLinearOutput
                         linearMap = result.linearOutput
                         kfldrlMap = result.kfldrl
@@ -360,6 +446,8 @@ fun LdrpidScreen() {
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
+                        if (runId != loadRun[0]) return@withContext
+                        consistencyWarning = null
                         logDirName = "Error: ${e.message}"
                         showProgress = false
                     }
@@ -369,7 +457,7 @@ fun LdrpidScreen() {
     }
 
     val ldrpidFacts = logDiagnostics.takeIf { it.isNotEmpty() }?.sumOf { it.sampleCount }
-        ?.let { "%,d WOT rows".format(it) }
+        ?.let { "%,d WOT rows".format(java.util.Locale.ROOT, it) }
 
     // The open car's logs: the revision's logs are read as soon as the maps they need are known.
     val toolLogs = rememberToolLogs(LogTool.LDRPID)
@@ -377,9 +465,34 @@ fun LdrpidScreen() {
     // Keyed on whether the maps are known, not on their values: after its own write the screen drops the
     // tables it built from the old BIN and waits (Reload) rather than reading the logs against the new one.
     val mapsKnown = kfldrlPair != null && kfldimxPair != null
-    LaunchedEffect(logSignature, mapsKnown) {
+    LaunchedEffect(logSignature, mapsKnown, allowExpandKfldimxAxis, filterSpoolTransients, parsedSpringPsi) {
         val logs = toolLogs ?: return@LaunchedEffect
-        if (logs.logs.isEmpty() || !mapsKnown) return@LaunchedEffect
+        if (logs.logs.isEmpty()) {
+            loadRun[0]++
+            nonLinearMap = null
+            linearMap = null
+            kfldrlMap = null
+            kfldimxMap = null
+            kfldimxXAxis = null
+            nonLinearSampleCounts = null
+            kfldrlSampleCounts = null
+            kfldimxSampleCounts = null
+            logDiagnostics = emptyList()
+            rowOutcomes = emptyList()
+            consistencyWarning = null
+            setpointLine = null
+            logDirName = "No Directory Selected"
+            showProgress = false
+            return@LaunchedEffect
+        }
+        if (!mapsKnown) {
+            loadRun[0]++
+            consistencyWarning = null
+            setpointLine = null
+            logDirName = "No Directory Selected"
+            showProgress = false
+            return@LaunchedEffect
+        }
         loadLogFiles(logs.files, logs.label)
     }
 
@@ -388,66 +501,79 @@ fun LdrpidScreen() {
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // ── Configuration Card ────────────────────────────────────────
-        LdrpidConfigCard(
-            kfldrlName = kfldrlPair?.first?.tableName,
-            kfldimxName = kfldimxPair?.first?.tableName,
-            logDirName = logDirName,
-            showProgress = showProgress,
-            progressValue = progressValue,
-            progressMax = progressMax,
-            logLine = { toolLogs?.let { ToolLogsBar(it, facts = ldrpidFacts) } },
-        )
-
-        // ── Log Consistency Warning ───────────────────────────────────
-        AnimatedVisibility(visible = consistencyWarning != null) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        Icons.Default.Warning,
-                        contentDescription = "Warning",
-                        tint = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Text(
-                        consistencyWarning ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-            }
-        }
-
-        // ── Tabbed Comparison Area ────────────────────────────────────
-        LdrpidComparisonArea(
+        SettingsAndComparison(
             modifier = Modifier.weight(1f),
-            selectedTab = selectedTab,
-            onTabSelected = { selectedTab = it },
-            nonLinearMap = nonLinearMap,
-            linearMap = linearMap,
-            kfldrlMap = kfldrlMap,
-            kfldimxMap = kfldimxMap,
-            kfldimxXAxis = kfldimxXAxis,
-            kfldimxAxisNotices = kfldimxConflicts.map { it.notice },
-            kfldimxAxisOptions = listOf("KFLDIMX's own axis") + kfldimxConflicts.map { "'${it.other.tableName}'" },
-            kfldimxAxisChoice = kfldimxAxisChoice,
-            onKfldimxAxisChoice = { chooseKfldimxAxis(it) },
-            onNonLinearChanged = { recomputeFromNonLinear(it) },
-            nonLinearSampleCounts = nonLinearSampleCounts,
-            kfldrlSampleCounts = kfldrlSampleCounts,
-            kfldimxSampleCounts = kfldimxSampleCounts,
-            logDiagnostics = logDiagnostics,
-            setpointLine = setpointLine,
-            onExportToOptimizer = {
-                if (kfldrlMap != null) LdrpidOptimizerBridge.exportKfldrl(kfldrlMap!!)
-                if (kfldimxMap != null) LdrpidOptimizerBridge.exportKfldimx(kfldimxMap!!)
+            minComparisonHeight = 500.dp,
+            settings = {
+                // ── Configuration Card ────────────────────────────────────────
+                LdrpidConfigCard(
+                    kfldrlName = kfldrlPair?.first?.tableName,
+                    kfldimxName = kfldimxPair?.first?.tableName,
+                    logDirName = logDirName,
+                    showProgress = showProgress,
+                    progressValue = progressValue,
+                    progressMax = progressMax,
+                    logLine = { toolLogs?.let { ToolLogsBar(it, facts = ldrpidFacts) } },
+                    allowExpandKfldimxAxis = allowExpandKfldimxAxis,
+                    onAllowExpandKfldimxAxis = { allowExpandKfldimxAxis = it },
+                    filterSpoolTransients = filterSpoolTransients,
+                    onFilterSpoolTransients = { filterSpoolTransients = it },
+                    wastegateSpringPsiText = wastegateSpringPsiText,
+                    onWastegateSpringPsiChanged = { wastegateSpringPsiText = it }
+                )
+
+                // ── Log Consistency Warning ───────────────────────────────────
+                AnimatedVisibility(visible = consistencyWarning != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = "Warning",
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                consistencyWarning ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            },
+            comparison = {
+                // ── Tabbed Comparison Area ────────────────────────────────────
+                LdrpidComparisonArea(
+                    modifier = Modifier.fillMaxSize(),
+                    selectedTab = selectedTab,
+                    onTabSelected = { selectedTab = it },
+                    nonLinearMap = nonLinearMap,
+                    linearMap = linearMap,
+                    kfldrlMap = kfldrlMap,
+                    kfldimxMap = kfldimxMap,
+                    kfldimxXAxis = kfldimxXAxis,
+                    kfldimxAxisNotices = kfldimxConflicts.map { it.notice },
+                    kfldimxAxisOptions = listOf("KFLDIMX's own axis") + kfldimxConflicts.map { "'${it.other.tableName}'" },
+                    kfldimxAxisChoice = kfldimxAxisChoice,
+                    onKfldimxAxisChoice = { chooseKfldimxAxis(it) },
+                    onNonLinearChanged = { recomputeFromNonLinear(it) },
+                    nonLinearSampleCounts = nonLinearSampleCounts,
+                    kfldrlSampleCounts = kfldrlSampleCounts,
+                    kfldimxSampleCounts = kfldimxSampleCounts,
+                    logDiagnostics = logDiagnostics,
+                    setpointLine = setpointLine,
+                    onExportToOptimizer = {
+                        if (kfldrlMap != null) LdrpidOptimizerBridge.exportKfldrl(kfldrlMap!!)
+                        if (kfldimxMap != null) LdrpidOptimizerBridge.exportKfldimx(kfldimxMap!!)
+                    }
+                )
             }
         )
 
@@ -515,24 +641,44 @@ private fun LdrpidConfigCard(
     progressValue: Int,
     progressMax: Int,
     logLine: @Composable () -> Unit,
+    allowExpandKfldimxAxis: Boolean = false,
+    onAllowExpandKfldimxAxis: (Boolean) -> Unit = {},
+    filterSpoolTransients: Boolean = false,
+    onFilterSpoolTransients: (Boolean) -> Unit = {},
+    wastegateSpringPsiText: String = "",
+    onWastegateSpringPsiChanged: (String) -> Unit = {}
 ) {
+    var showOptions by remember { mutableStateOf(false) }
     Surface(
         shape = MaterialTheme.shapes.medium,
         tonalElevation = 2.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "LDRPID",
-                style = TqTheme.typography.headlineLarge, color = TqTheme.colors.text,
-                modifier = Modifier.testTag("ldrpid-title")
-            )
-            Text(
-                text = "Feed-forward boost control: wastegate pre-control (KFLDRL) and the PID I-limiter (KFLDIMX).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 12.dp).testTag("ldrpid-subtitle")
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "LDRPID",
+                        style = TqTheme.typography.headlineLarge, color = TqTheme.colors.text,
+                        modifier = Modifier.testTag("ldrpid-title")
+                    )
+                    Text(
+                        text = "Feed-forward boost control: wastegate pre-control (KFLDRL) and the PID I-limiter (KFLDIMX).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 12.dp).testTag("ldrpid-subtitle")
+                    )
+                }
+                TqOutlineButton(
+                    text = if (showOptions) "Hide options" else "Options",
+                    onClick = { showOptions = !showOptions },
+                    modifier = Modifier.testTag("ldrpid-options-toggle")
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -568,6 +714,46 @@ private fun LdrpidConfigCard(
                         modifier = Modifier.testTag("ldrpid-log-status"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (showOptions) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = allowExpandKfldimxAxis,
+                            onCheckedChange = onAllowExpandKfldimxAxis,
+                            modifier = Modifier.testTag("ldrpid-expand-kfldimx-axis")
+                        )
+                        Text(
+                            "Expand KFLDIMX axis past stock max",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = filterSpoolTransients,
+                            onCheckedChange = onFilterSpoolTransients,
+                            modifier = Modifier.testTag("ldrpid-filter-transients")
+                        )
+                        Text(
+                            "Filter spool transients",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    OutlinedTextField(
+                        value = wastegateSpringPsiText,
+                        onValueChange = onWastegateSpringPsiChanged,
+                        label = { Text("WG Spring (psi)") },
+                        placeholder = { Text("Auto") },
+                        singleLine = true,
+                        modifier = Modifier.width(150.dp).testTag("ldrpid-wg-spring-psi")
                     )
                 }
             }
@@ -915,12 +1101,12 @@ private fun PidAnalysisTab(
                     modifier = Modifier.width(90.dp).testTag("ldrpid-diagnostic-$rpm-duty-cells")
                 )
                 Text(
-                    row.averageAbsolutePressureErrorMbar?.let { "%.1f mbar".format(it) } ?: noError,
+                    row.averageAbsolutePressureErrorMbar?.let { "%.1f mbar".format(java.util.Locale.ROOT, it) } ?: noError,
                     style = numbers, color = if (row.averageAbsolutePressureErrorMbar == null) tq.text3 else tq.text,
                     modifier = Modifier.width(110.dp).testTag("ldrpid-diagnostic-$rpm-avg-error")
                 )
                 Text(
-                    row.maximumOvershootMbar?.let { "%.1f mbar".format(it) } ?: noError,
+                    row.maximumOvershootMbar?.let { "%.1f mbar".format(java.util.Locale.ROOT, it) } ?: noError,
                     style = numbers, color = if (row.maximumOvershootMbar == null) tq.text3 else tq.text,
                     modifier = Modifier.width(110.dp).testTag("ldrpid-diagnostic-$rpm-overshoot")
                 )
@@ -1048,7 +1234,7 @@ private fun PrerequisiteRow(label: String, detail: String, met: Boolean) {
             modifier = Modifier.size(16.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
-        Text(text = "$label:", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(100.dp))
+        Text(text = "$label:", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
         Text(text = detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

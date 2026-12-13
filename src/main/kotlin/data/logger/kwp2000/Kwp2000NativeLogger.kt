@@ -22,7 +22,8 @@ import java.io.File
  * - Falls back to standard 0x2C/0x21 if Bosch extensions unavailable
  */
 class Kwp2000NativeLogger(
-    private val portProvider: SerialPortProvider
+    private val portProvider: SerialPortProvider,
+    private val littleEndian: Boolean = false
 ) : LoggerManager {
 
     private val _status = MutableStateFlow(LoggerStatus.DISCONNECTED)
@@ -47,7 +48,8 @@ class Kwp2000NativeLogger(
     private var ecuFile: EcuFile? = null
     private var cfgFile: CfgFile? = null
     private var logEntries: List<EcuEntry> = emptyList()
-    private var recordIds: List<Byte> = emptyList()
+    private var recordGroups: List<Pair<Byte, List<EcuEntry>>> = emptyList()
+    private var pollScope: CoroutineScope? = null
 
     override suspend fun connect(config: LoggerConfig) {
         this.config = config
@@ -76,13 +78,13 @@ class Kwp2000NativeLogger(
                 throw Kwp2000Exception("No valid log variables found")
             }
 
-            // Build LogVariable list for UI
+            // Build LogVariable list for UI — index is 1-based because sample.values[0] is timestamp
             val vars = logEntries.mapIndexed { i, entry ->
                 LogVariable(
                     name = entry.name,
                     alias = entry.alias.ifEmpty { entry.name },
                     unit = entry.unit,
-                    index = i
+                    index = i + 1
                 )
             }
             _variables.value = vars
@@ -118,26 +120,30 @@ class Kwp2000NativeLogger(
             val targetAddress = parseTargetAddress(ecu.connectMethod)
             kline.slowInit(targetAddress)
 
-            _statusMessage.value = "Switching baud rate to ${ecu.logSpeed}..."
-            val baudRate = if (cfg.overrideBaudRate) cfg.baudRate else ecu.logSpeed
-            kline.switchBaudRate(baudRate)
-
-            // Start KWP2000 session
+            // Start KWP2000 diagnostic session at 10400 baud BEFORE switching host baud rate
             _statusMessage.value = "Starting diagnostic session..."
             val session = Kwp2000Session(kline)
             session.startSession()
             kwpSession = session
 
+            val baudRate = if (cfg.overrideBaudRate) cfg.baudRate else ecu.logSpeed
+            if (baudRate > 0 && baudRate != 10400) {
+                _statusMessage.value = "Switching baud rate to $baudRate..."
+                kline.switchBaudRate(baudRate)
+            }
+
             // Define variables
             _statusMessage.value = "Defining log variables..."
-            recordIds = defineVariables(session)
+            recordGroups = defineVariables(session)
 
             // Start poll loop
             _session.value = LogSession(variables = _variables.value)
             _status.value = LoggerStatus.LOGGING
             _statusMessage.value = "Logging ${logEntries.size} variables..."
 
-            pollJob = CoroutineScope(Dispatchers.IO).launch {
+            val pScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            pollScope = pScope
+            pollJob = pScope.launch {
                 pollLoop(session)
             }
         } catch (e: Exception) {
@@ -149,17 +155,19 @@ class Kwp2000NativeLogger(
 
     override suspend fun stopLogging() {
         _statusMessage.value = "Stopping..."
-        pollJob?.cancel()
+        pollJob?.cancelAndJoin()
         pollJob = null
+        pollScope?.cancel()
+        pollScope = null
 
-        // Clear dynamic definitions
+        // Clear dynamic definitions (ISO 14230-3: [0x2C, recordId, 0x04])
         try {
             kwpSession?.let { session ->
-                for (recordId in recordIds) {
+                for ((recordId, _) in recordGroups) {
                     val clearReq = byteArrayOf(
                         ProtocolConstants.KWP_DYNAMICALLY_DEFINE_LOCAL_ID,
-                        ProtocolConstants.KWP_CLEAR_DEFINITION,
-                        recordId
+                        recordId,
+                        ProtocolConstants.KWP_CLEAR_DEFINITION
                     )
                     session.sendService(clearReq)
                 }
@@ -167,6 +175,8 @@ class Kwp2000NativeLogger(
             kwpSession?.stopSession()
         } catch (_: Exception) {
             // Best effort cleanup
+        } finally {
+            cleanup()
         }
 
         _session.value?.endTime = System.currentTimeMillis()
@@ -206,10 +216,11 @@ class Kwp2000NativeLogger(
      * Variables are packed into record IDs (0xF0, 0xF1...), splitting across
      * multiple IDs if they exceed the max frame payload.
      */
-    private suspend fun defineVariables(session: Kwp2000Session): List<Byte> {
-        val ids = mutableListOf<Byte>()
+    private suspend fun defineVariables(session: Kwp2000Session): List<Pair<Byte, List<EcuEntry>>> {
+        val groups = mutableListOf<Pair<Byte, List<EcuEntry>>>()
         var currentId = ProtocolConstants.KWP_FIRST_RECORD_ID
-        var currentPayload = mutableListOf<Byte>()
+        val currentPayload = mutableListOf<Byte>()
+        val currentEntries = mutableListOf<EcuEntry>()
         var currentByteCount = 0
 
         // Each variable adds: 3 bytes (address) + 1 byte (size)
@@ -218,11 +229,11 @@ class Kwp2000NativeLogger(
 
         for (entry in logEntries) {
             if (currentByteCount + bytesPerVar > maxPayloadPerRecord && currentPayload.isNotEmpty()) {
-                // Send current record
                 sendDefineRecord(session, currentId, currentPayload.toByteArray())
-                ids.add(currentId)
+                groups.add(currentId to currentEntries.toList())
                 currentId = (currentId.toInt() + 1).toByte()
                 currentPayload.clear()
+                currentEntries.clear()
                 currentByteCount = 0
             }
 
@@ -232,16 +243,16 @@ class Kwp2000NativeLogger(
             currentPayload.add(((addr shr 8) and 0xFF).toByte())
             currentPayload.add((addr and 0xFF).toByte())
             currentPayload.add(entry.size.toByte())
+            currentEntries.add(entry)
             currentByteCount += bytesPerVar
         }
 
-        // Send last record
         if (currentPayload.isNotEmpty()) {
             sendDefineRecord(session, currentId, currentPayload.toByteArray())
-            ids.add(currentId)
+            groups.add(currentId to currentEntries.toList())
         }
 
-        return ids
+        return groups
     }
 
     private suspend fun sendDefineRecord(session: Kwp2000Session, recordId: Byte, payload: ByteArray) {
@@ -258,7 +269,7 @@ class Kwp2000NativeLogger(
      */
     private suspend fun pollLoop(session: Kwp2000Session) {
         val startTime = System.currentTimeMillis()
-        val samplesPerSecond = cfgFile?.samplesPerSecond ?: config?.samplesPerSecond ?: 20
+        val samplesPerSecond = (cfgFile?.samplesPerSecond ?: config?.samplesPerSecond ?: 20).coerceAtLeast(1)
         val intervalMs = 1000L / samplesPerSecond
 
         try {
@@ -266,8 +277,8 @@ class Kwp2000NativeLogger(
                 val sampleStart = System.currentTimeMillis()
                 val rawValues = mutableListOf<Int>()
 
-                // Read each record ID
-                for (recordId in recordIds) {
+                // Read each record ID and decode using THAT record's exact entry slice
+                for ((recordId, entries) in recordGroups) {
                     val request = byteArrayOf(
                         ProtocolConstants.KWP_BOSCH_READ_VARIABLES,
                         recordId
@@ -277,7 +288,7 @@ class Kwp2000NativeLogger(
                     // Response: [0xF8] [recordId] [data...]
                     if (response.size >= 2) {
                         val data = response.copyOfRange(2, response.size)
-                        rawValues.addAll(parseRawValues(data))
+                        rawValues.addAll(parseRawValues(data, entries))
                     }
                 }
 
@@ -292,7 +303,7 @@ class Kwp2000NativeLogger(
                 }
 
                 val sample = LogSample(timestamp = timestamp, values = physicalValues)
-                _session.value?.samples?.add(sample)
+                _session.value?.let { s -> synchronized(s.samples) { s.samples.add(sample) } }
                 _samples.tryEmit(sample)
 
                 // Pace to target sample rate
@@ -313,34 +324,48 @@ class Kwp2000NativeLogger(
      * Parse raw integer values from response data bytes.
      * Uses entry sizes to determine byte grouping.
      */
-    private fun parseRawValues(data: ByteArray): List<Int> {
+    private fun parseRawValues(data: ByteArray, entries: List<EcuEntry>): List<Int> {
         val values = mutableListOf<Int>()
         var offset = 0
 
-        for (entry in logEntries) {
+        for (entry in entries) {
             if (offset >= data.size) break
 
             val raw = when (entry.size) {
                 1 -> {
-                    if (offset < data.size) {
-                        val v = data[offset].toInt() and 0xFF
-                        offset++
-                        v
-                    } else 0
+                    val v = data[offset].toInt() and 0xFF
+                    offset++
+                    v
                 }
                 2 -> {
-                    if (offset + 1 < data.size) {
-                        val hi = (data[offset].toInt() and 0xFF) shl 8
-                        val lo = data[offset + 1].toInt() and 0xFF
-                        offset += 2
-                        hi or lo
-                    } else 0
+                    if (offset + 1 >= data.size) break
+                    val b0 = data[offset].toInt() and 0xFF
+                    val b1 = data[offset + 1].toInt() and 0xFF
+                    offset += 2
+                    if (littleEndian) (b1 shl 8) or b0 else (b0 shl 8) or b1
                 }
-                else -> { offset += entry.size; 0 }
+                4 -> {
+                    if (offset + 3 >= data.size) break
+                    val b0 = data[offset].toInt() and 0xFF
+                    val b1 = data[offset + 1].toInt() and 0xFF
+                    val b2 = data[offset + 2].toInt() and 0xFF
+                    val b3 = data[offset + 3].toInt() and 0xFF
+                    offset += 4
+                    if (littleEndian) (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+                    else (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+                }
+                else -> {
+                    if (entry.size <= 0 || offset + entry.size > data.size) break
+                    offset += entry.size
+                    0
+                }
             }
 
-            // Apply bitmask if non-zero
-            val masked = if (entry.bitmask != 0) raw and entry.bitmask else raw
+            // Apply bitmask and normalize single/multi-bit flags by shifting trailing zero bits
+            val masked = if (entry.bitmask != 0) {
+                val shift = entry.bitmask.countTrailingZeroBits()
+                (raw and entry.bitmask) ushr shift
+            } else raw
             values.add(masked)
         }
 
@@ -370,7 +395,15 @@ class Kwp2000NativeLogger(
          * Inverse: physical = factor / (raw - offset)
          */
         fun convert(raw: Int, entry: EcuEntry): Double {
-            val v = if (entry.signed == 1) raw.toShort().toDouble() else raw.toDouble()
+            val v = if (entry.signed == 1) {
+                when (entry.size) {
+                    1 -> raw.toByte().toDouble()
+                    2 -> raw.toShort().toDouble()
+                    else -> raw.toDouble()
+                }
+            } else {
+                raw.toDouble()
+            }
             return if (entry.inverse == 1) {
                 val denom = v - entry.offset
                 if (denom == 0.0) 0.0 else entry.factor / denom

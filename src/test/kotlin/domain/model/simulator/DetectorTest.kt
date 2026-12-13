@@ -192,17 +192,15 @@ class DetectorTest {
     // ════════════════════════════════════════════════════════════════
 
     @Test
-    fun `SafetyModeDetector - normal WOT data yields no exclusions`() {
-        // actualMap - barometricPressure = 2200 - 1013 = 1187 < 250? No, 1187 > 250.
-        // But wait — DPUPS checks overcharge = actualMap - barometricPressure.
-        // For this to NOT trigger, overcharge must be <= 250 mbar.
-        // Use actualMap only slightly above baro (naturally aspirated range).
+    fun `SafetyModeDetector - normal boosted WOT data yields no exclusions`() {
+        // Normal boosted WOT (2200 mbar absolute = ~17.2 PSI gauge) tracking target cleanly
+        // must NEVER trigger OVERLOAD (only overboost actual - requested > 250 mbar triggers it).
         val entries = rampPull(
             count = 20,
-            actualMap = 1200.0,       // 1200 - 1013 = 187 mbar < 250 threshold
-            requestedMap = 1200.0,
+            actualMap = 2200.0,
+            requestedMap = 2200.0,
             barometricPressure = 1013.0,
-            wgdc = 50.0
+            wgdc = 65.0
         )
         val result = SafetyModeDetector.detect(entries)
 
@@ -213,11 +211,11 @@ class DetectorTest {
     }
 
     @Test
-    fun `SafetyModeDetector - detects overload when overcharge exceeds DPUPS`() {
-        // DPUPS threshold: actualMap - barometricPressure > 250 mbar
-        // actualMap=1300, baro=1013 → overcharge=287 mbar > 250 → OVERLOAD
+    fun `SafetyModeDetector - detects overload when actual exceeds requested by more than KFDLULS`() {
+        // Overboost threshold (KFDLULS / overboost protection): actualMap - requestedMap > 250 mbar
+        // actualMap=2500, requestedMap=2200 → overboost=300 mbar > 250 → OVERLOAD
         val entries = (0 until 10).map {
-            entry(actualMap = 1300.0, barometricPressure = 1013.0, requestedMap = 1300.0)
+            entry(actualMap = 2500.0, barometricPressure = 1013.0, requestedMap = 2200.0)
         }
         val result = SafetyModeDetector.detect(entries)
 
@@ -225,18 +223,17 @@ class DetectorTest {
         assertTrue(result.excludedSamples.all {
             it.reason == SafetyModeDetector.ExclusionReason.OVERLOAD
         })
-        assertTrue(result.warnings.any { it.contains("overcharge") })
+        assertTrue(result.warnings.any { it.contains("overboost", ignoreCase = true) || it.contains("overload", ignoreCase = true) })
     }
 
     @Test
     fun `SafetyModeDetector - detects regulation error on sustained deviation`() {
-        // |requestedMap - actualMap| > 200 mbar for >= 15 consecutive samples
-        // Keep overcharge (actualMap - baro) below DPUPS (250 mbar) to avoid OVERLOAD masking
+        // |requestedMap - actualMap| > 200 mbar for >= 15 consecutive samples (underboost, not overboost)
         val entries = (0 until 20).map {
             entry(
-                requestedMap = 1450.0,
-                actualMap = 1200.0,         // |diff| = 250 > 200
-                barometricPressure = 1013.0 // overcharge = 1200 - 1013 = 187 < 250
+                requestedMap = 2450.0,
+                actualMap = 2200.0,         // underboost: |diff| = 250 > 200, actual - req = -250 (not OVERLOAD)
+                barometricPressure = 1013.0
             )
         }
         val result = SafetyModeDetector.detect(entries)
@@ -303,13 +300,13 @@ class DetectorTest {
 
     @Test
     fun `SafetyModeDetector - MED17 value range with no safety events`() {
-        // MED17 typical: higher MAP, different baro range
+        // MED17 typical boosted WOT: 2600 mbar tracking cleanly
         val entries = rampPull(
             count = 20,
-            actualMap = 1200.0,
-            requestedMap = 1210.0,
+            actualMap = 2600.0,
+            requestedMap = 2610.0,
             barometricPressure = 1010.0,
-            wgdc = 55.0
+            wgdc = 72.0
         )
         val result = SafetyModeDetector.detect(entries)
 

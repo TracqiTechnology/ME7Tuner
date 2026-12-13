@@ -107,9 +107,9 @@ class Med17KfzwScreenTest : Med17ScreenTestBase() {
     @Test
     fun nativeAxesAndIdentityRescaleRenderExactInputAndOutputValues() = runComposeUiTest {
         val input = KfzwPreferences.getSelectedMap()!!.second
-        val expectedCell = DecimalFormat("#.##").format(input.zAxis[0][0])
+        val expectedCell = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(input.zAxis[0][0])
         // #187: a zero breakpoint reads "0.00", the old "#.00" pattern showed ".00".
-        val expectedAxis = DecimalFormat("0.00").format(input.xAxis[0])
+        val expectedAxis = DecimalFormat("0.00", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(input.xAxis[0])
 
         setContent { ui.screens.kfzw.KfzwScreen() }
 

@@ -29,18 +29,12 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 import ui.theme.TqTheme
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 
 private val AXIS_CELL_WIDTH = 58.dp
 private val AXIS_CELL_HEIGHT = 24.dp
-private val axisFormatter = DecimalFormat("0.00")
-
-private fun axisHsbColor(value: Double): Color {
-    val h = (value * 0.4).toFloat()
-    val s = 0.9f
-    val b = 0.9f
-    val rgb = java.awt.Color.HSBtoRGB(h, s, b)
-    return Color(rgb or (0xFF shl 24))
-}
+private val axisFormatter = DecimalFormat("0.00", DecimalFormatSymbols(Locale.ROOT))
 
 @Composable
 fun MapAxis(
@@ -54,10 +48,7 @@ fun MapAxis(
     val rowCount = data.size
     val colCount = data[0].size
 
-    var minValue by remember { mutableStateOf(Double.POSITIVE_INFINITY) }
-    var maxValue by remember { mutableStateOf(Double.NEGATIVE_INFINITY) }
-
-    LaunchedEffect(data) {
+    val (minValue, maxValue) = remember(data) {
         var mn = Double.POSITIVE_INFINITY
         var mx = Double.NEGATIVE_INFINITY
         for (row in data) {
@@ -66,9 +57,10 @@ fun MapAxis(
                 if (v > mx) mx = v
             }
         }
-        minValue = mn
-        maxValue = mx
+        mn to mx
     }
+    val colors = TqTheme.colors
+    val selectedRing = if (colors.isDark) Color.White else colors.text
 
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -82,7 +74,11 @@ fun MapAxis(
     var validationError by remember { mutableStateOf<String?>(null) }
     val axisFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(rowCount, colCount) {
+    val dataContentKey = data.map { it.toList() }
+    LaunchedEffect(dataContentKey) {
+        debounceJob?.cancel()
+        debounceJob = null
+        validationError = null
         if (selectedRow !in 0 until rowCount || selectedCol !in 0 until colCount) {
             selectedRow = -1
             selectedCol = -1
@@ -117,7 +113,7 @@ fun MapAxis(
         val committedRow = editingRow
         val committedCol = editingCol
         if (editingRow >= 0 && editingCol >= 0) {
-            val newVal = editText.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val newVal = editText.parseDecimalOrNull()
             if (newVal == null) {
                 validationError = "Axis values must be finite numbers"
             } else {
@@ -144,14 +140,14 @@ fun MapAxis(
     }
 
     fun handlePaste() {
-        if (selectedRow < 0 || selectedCol < 0) return
+        if (!editable || selectedRow < 0 || selectedCol < 0) return
         val text = clipboardManager.getText()?.text ?: return
         val newData = Array(rowCount) { r -> Array(colCount) { c -> data[r][c] } }
         val values = text.trim().split("\t", "\n")
         for ((j, value) in values.withIndex()) {
             val c = selectedCol + j
             if (c < colCount) {
-                val parsed = value.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+                val parsed = value.parseDecimalOrNull()
                 if (parsed == null) {
                     validationError = "Clipboard contains a non-numeric axis value"
                     return
@@ -160,7 +156,12 @@ fun MapAxis(
             }
         }
         validationError = validateAxis(newData)
-        if (validationError == null) notifyChanged(newData, debounce = true)
+        if (validationError == null) {
+            editingRow = -1
+            editingCol = -1
+            editText = ""
+            notifyChanged(newData, debounce = true)
+        }
     }
 
     val horizontalScroll = rememberScrollState()
@@ -199,13 +200,7 @@ fun MapAxis(
                 val isEditing = editingRow == r && editingCol == c
                 val isSelected = selectedRow == r && selectedCol == c
 
-                val norm = if (maxValue - minValue != 0.0) {
-                    1.0 - (value - minValue) / (maxValue - minValue)
-                } else 0.5
-
-                val bgColor = when {
-                    else -> axisHsbColor(norm)
-                }
+                val bgColor = tqHeatFill(value, minValue, maxValue, colors)
 
                 // #159: a row wider than its window scrolls; the selected cell (Tab, click) is brought fully into view.
                 val bringIntoView = remember { BringIntoViewRequester() }
@@ -217,8 +212,8 @@ fun MapAxis(
                         .bringIntoViewRequester(bringIntoView)
                         .testTag("${testTagPrefix}_cell_${r}_${c}")
                         .drawBehind { drawRect(bgColor) }
-                        .border(0.5.dp, TqTheme.colors.bg)
-                        .then(if (isSelected) Modifier.border(2.dp, TqTheme.colors.violet) else Modifier)
+                        .border(1.dp, colors.bg)
+                        .then(if (isSelected) Modifier.border(2.dp, selectedRing) else Modifier)
                         .focusProperties { canFocus = false }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -247,9 +242,9 @@ fun MapAxis(
                             textStyle = TqTheme.typography.monoNumbers.copy(
                                 fontSize = 11.sp,
                                 textAlign = TextAlign.Center,
-                                color = Color.White
+                                color = colors.text
                             ),
-                            cursorBrush = SolidColor(Color.White),
+                            cursorBrush = SolidColor(colors.text),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(2.dp)
@@ -266,7 +261,7 @@ fun MapAxis(
                             style = TqTheme.typography.monoNumbers,
                             fontSize = 11.sp,
                             textAlign = TextAlign.Center,
-                            color = Color.White
+                            color = colors.text
                         )
                     }
                 }

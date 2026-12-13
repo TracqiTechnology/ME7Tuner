@@ -50,14 +50,10 @@ object KfzwSwitchMapPreferences {
         val n = count
         if (index < 0 || index >= n) return
 
-        // Shift all slots above index down by one
+        // Shift all slots above index down by one using raw persisted state so removal
+        // works even when no BIN is currently loaded or a parse is in flight.
         for (i in index until n - 1) {
-            val nextSelected = getSlot(i + 1).getSelectedMap()
-            if (nextSelected != null) {
-                getSlot(i).setSelectedMap(nextSelected.first)
-            } else {
-                getSlot(i).clear()
-            }
+            getSlot(i).restoreState(getSlot(i + 1).snapshotState())
         }
         // Clear the last slot
         getSlot(n - 1).clear()

@@ -29,6 +29,7 @@ object AlphaNLogParser {
         map[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] = mutableListOf()
         map[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER] = mutableListOf()
         map[Me7LogFileContract.Header.ENGINE_LOAD_HEADER] = mutableListOf()
+        map[Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER] = mutableListOf()
 
         try {
             FileReader(file).use { reader ->
@@ -43,6 +44,7 @@ object AlphaNLogParser {
                 var pvdksIdx = -1
                 var pusIdx = -1
                 var rlIdx = -1
+                var tansIdx = -1
                 var headersFound = false
 
                 while (iterator.hasNext() && !headersFound) {
@@ -57,6 +59,7 @@ object AlphaNLogParser {
                             Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER.header -> pvdksIdx = i
                             Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER.header -> pusIdx = i
                             Me7LogFileContract.Header.ENGINE_LOAD_HEADER.header -> rlIdx = i
+                            Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER.header -> tansIdx = i
                         }
                     }
                     // Minimum: RPM + mshfm + msdk
@@ -68,9 +71,10 @@ object AlphaNLogParser {
                 while (iterator.hasNext()) {
                     val record = iterator.next()
                     try {
-                        val rpm = record.get(rpmIdx).toDouble()
-                        val mshfm = record.get(mshfmIdx).toDouble()
-                        val msdk = record.get(msdkIdx).toDouble()
+                        val rpm = record.get(rpmIdx).trim().toDouble()
+                        val mshfm = record.get(mshfmIdx).trim().toDouble()
+                        val msdk = record.get(msdkIdx).trim().toDouble()
+                        if (!rpm.isFinite() || !mshfm.isFinite() || !msdk.isFinite()) continue
 
                         map[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!.add(rpm)
                         map[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER]!!.add(mshfm)
@@ -78,20 +82,24 @@ object AlphaNLogParser {
 
                         // Optional columns
                         if (wdkbaIdx != -1) {
-                            try { map[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!.add(record.get(wdkbaIdx).toDouble()) }
-                            catch (_: Exception) { map[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!.add(0.0) }
+                            val v = record.get(wdkbaIdx).trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+                            map[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!.add(v)
                         }
                         if (pvdksIdx != -1) {
-                            try { map[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER]!!.add(record.get(pvdksIdx).toDouble()) }
-                            catch (_: Exception) { map[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER]!!.add(0.0) }
+                            val v = record.get(pvdksIdx).trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+                            map[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER]!!.add(v)
                         }
                         if (pusIdx != -1) {
-                            try { map[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER]!!.add(record.get(pusIdx).toDouble()) }
-                            catch (_: Exception) { map[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER]!!.add(0.0) }
+                            val v = record.get(pusIdx).trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+                            map[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER]!!.add(v)
                         }
                         if (rlIdx != -1) {
-                            try { map[Me7LogFileContract.Header.ENGINE_LOAD_HEADER]!!.add(record.get(rlIdx).toDouble()) }
-                            catch (_: Exception) { map[Me7LogFileContract.Header.ENGINE_LOAD_HEADER]!!.add(0.0) }
+                            val v = record.get(rlIdx).trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+                            map[Me7LogFileContract.Header.ENGINE_LOAD_HEADER]!!.add(v)
+                        }
+                        if (tansIdx != -1) {
+                            val v = record.get(tansIdx).trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: 20.0
+                            map[Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER]!!.add(v)
                         }
                     } catch (_: NumberFormatException) {
                     } catch (_: ArrayIndexOutOfBoundsException) {

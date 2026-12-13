@@ -224,21 +224,40 @@ class Wdkugdn161ReplayTest {
     }
 
     @Test
-    fun `a loaded log without the configured cam column refuses the calculation and names the file, the column and Setup`() {
-        val good = log("good", listOf("wnwsrm_w"), wot(4000, 95, 20.0, 3))
+    fun `logs without the configured cam column are excluded while logs with it are included`() {
+        val good = log("good", listOf("wnwsrm_w"), wot(4000, 95, 20.0, 3) + wot(5000, 95, 20.0, 3) + wot(6000, 95, 20.0, 3))
         val bad = log("bad", listOf("wnwi_w"), wot(4000, 95, 10.0, 3))
+        // Mixed logs: good (with wnwsrm_w) is included and produces R3; bad (without wnwsrm_w) is excluded without refusing.
         session(File(XDF), logs = listOf(good, bad)) { s ->
             val stock = s.bytes()
             app {
                 openWdkugdn()
-                awaitScreen("the refusal") { tagTextOrNull("wdkugdn-refusal") != null }
-                val reason = tagText("wdkugdn-refusal")
-                assertTrue(bad.name in reason && "wnwsrm_w" in reason && "Setup → Log Headers" in reason, reason)
-                assertTrue(good.name !in reason, reason)
-                assertFalse(exists("wdkugdn-output-cell-0-0"), "no output is shown for a refused calculation")
-                onNodeWithText(WRITE).assertIsNotEnabled()
+                awaitScreen("cam 20.0 at 4000 rpm from good log only") { tagTextOrNull("wdkugdn-cam-9") == "4000: 20.0" }
+                assertFalse(exists("wdkugdn-refusal"), "excluded non-cam log must not refuse WDKUGDN")
+                assertEquals("5000: 20.0", tagText("wdkugdn-cam-10"))
+                assertEquals("6000: 20.0", tagText("wdkugdn-cam-11"))
+                assertOutput("R3 from good log with bad excluded", R3)
+                val excluded = tagText("wdkugdn-excluded-logs")
+                assertTrue(bad.name in excluded && "wnwsrm_w" in excluded && "Setup → Log Headers" in excluded, excluded)
+                assertTrue(good.name !in excluded, excluded)
+                onNodeWithText(WRITE).assertIsEnabled()
+                val after = write(s, stock)
+                assertContentEquals(R3_WORDS, words(after, WDKUGDN_Z))
+                assertChangedOnly(stock, after)
             }
-            assertContentEquals(stock, s.bytes(), "nothing was written")
+        }
+        // Only non-cam log: excluded cleanly -> falls back to first cam row (R1) and remains writable.
+        session(File(XDF), logs = listOf(bad)) {
+            app {
+                openWdkugdn()
+                awaitScreen("excluded-logs note") { tagTextOrNull("wdkugdn-excluded-logs") != null }
+                assertFalse(exists("wdkugdn-refusal"), "only non-cam logs must not refuse WDKUGDN")
+                assertOutput("R1 base cam row when all logs lack wnwsrm_w", R1)
+                val excluded = tagText("wdkugdn-excluded-logs")
+                assertTrue(bad.name in excluded && "wnwsrm_w" in excluded, excluded)
+                assertTrue("first cam row" in tagText("wdkugdn-cam"), tagText("wdkugdn-cam"))
+                onNodeWithText(WRITE).assertIsEnabled()
+            }
         }
     }
 

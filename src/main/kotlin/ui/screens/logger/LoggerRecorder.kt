@@ -88,7 +88,7 @@ internal object LoggerRecorder {
                 RecordingSave.Failed(null, "no revision was on the car when the recording started")
             } else {
                 val name = "mxt_log_" + Instant.ofEpochMilli(recording.startTime)
-                    .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")) + ".csv"
+                    .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", java.util.Locale.ROOT)) + ".csv"
                 val result = withContext(Dispatchers.IO) {
                     ProjectAccess.logs().saveRecording(saving.car, saving.revision, recording, name)
                 }
@@ -138,7 +138,14 @@ internal object LoggerRecorder {
      */
     suspend fun stopAndSaveAll(): String? {
         for (watch in active()) {
-            if (watch.logger.status.value == LoggerStatus.LOGGING) watch.logger.stopLogging()
+            if (watch.logger.status.value == LoggerStatus.LOGGING) {
+                // Ensure the watch has transitioned to RECORDING before stopLogging() fires,
+                // avoiding StateFlow conflation dropping a brief recording on quick stop/exit.
+                if (watch.phase.value == Phase.IDLE) {
+                    watch.onStatus(LoggerStatus.LOGGING)
+                }
+                watch.logger.stopLogging()
+            }
             val settled = withTimeoutOrNull(30_000) { watch.phase.first { it == Phase.IDLE } }
             if (settled == null) return "the recording did not finish writing"
             (watch.save.value as? RecordingSave.Failed)?.let { return it.reason }

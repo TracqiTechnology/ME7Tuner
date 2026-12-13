@@ -11,10 +11,23 @@ object FuelPresets {
 
     val all = listOf(E0, E85, E100, RACE_GAS_100, RACE_GAS_116)
 
-    /** Linear interpolation between E0 and E100 for a given ethanol percentage (0–100). */
+    /**
+     * Physical blend between [e0] and [e100] for volume-percent ethanol [ethPct] (0–100):
+     * density blends by volume fraction, and stoichiometric AFR blends by mass fraction
+     * (since AFR is mass air / mass fuel and ethanol is denser than gasoline).
+     */
     fun blend(ethPct: Double, e0: FuelPreset = E0, e100: FuelPreset = E100): FuelPreset {
-        val density = e0.densityGPerCc + (e100.densityGPerCc - e0.densityGPerCc) * ethPct / 100
-        val afr = e0.stoichAfr + (e100.stoichAfr - e0.stoichAfr) * ethPct / 100
+        val volEth = (ethPct / 100.0).coerceIn(0.0, 1.0)
+        val volGas = 1.0 - volEth
+        val density = volGas * e0.densityGPerCc + volEth * e100.densityGPerCc
+        val massEth = volEth * e100.densityGPerCc
+        val massGas = volGas * e0.densityGPerCc
+        val totalMass = massEth + massGas
+        val afr = if (totalMass > 0.0) {
+            (massGas * e0.stoichAfr + massEth * e100.stoichAfr) / totalMass
+        } else {
+            e0.stoichAfr
+        }
         return FuelPreset("E${ethPct.toInt()}", density, afr)
     }
 }

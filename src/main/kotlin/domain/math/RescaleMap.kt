@@ -24,6 +24,18 @@ object RescaleMap {
         if (oldXAxis.size < 2 || input.zAxis.isEmpty() || input.zAxis[0].isEmpty()) {
             return null
         }
+        if (!newMax.isFinite() || oldXAxis.any { !it.isFinite() } ||
+            oldXAxis.last() <= oldXAxis.first() || newMax <= oldXAxis.first()
+        ) {
+            return null
+        }
+        // Verify full strict monotonicity and matching row widths before interpolating
+        for (i in 1 until oldXAxis.size) {
+            if (oldXAxis[i] <= oldXAxis[i - 1]) return null
+        }
+        if (input.zAxis.any { it.size != oldXAxis.size }) {
+            return null
+        }
 
         val newXAxis = RescaleAxis.rescaleAxis(oldXAxis, newMax)
 

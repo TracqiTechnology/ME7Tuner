@@ -2,14 +2,18 @@ package data.parser.afrlog
 
 import data.contract.AfrLogFileContract
 import data.contract.Me7LogFileContract
+import data.logger.detectCsvDelimiter
+import data.logger.parseLogDouble
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.apache.commons.csv.CSVFormat
 import java.io.File
 import java.io.FileReader
+import java.util.concurrent.atomic.AtomicLong
 
 object AfrLogParser {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val generation = AtomicLong(0L)
 
     private val _logs = MutableSharedFlow<Map<String, List<Double>>>(extraBufferCapacity = 1)
     val logs: SharedFlow<Map<String, List<Double>>> = _logs.asSharedFlow()
@@ -19,12 +23,15 @@ object AfrLogParser {
      * earlier log stands in for it, and [onFailure] gets the reason to show.
      */
     fun load(file: File, onFailure: (String) -> Unit = {}) {
+        val gen = generation.incrementAndGet()
         scope.launch {
             try {
                 val logMap = parseFile(file)
+                if (gen != generation.get()) return@launch
                 _logs.emit(logMap)
                 if (logMap[AfrLogFileContract.TIMESTAMP].isNullOrEmpty()) onFailure(noDataReason(file))
             } catch (e: Exception) {
+                if (gen != generation.get()) return@launch
                 e.printStackTrace()
                 _logs.emit(emptyMap())
                 onFailure(noDataReason(file))
@@ -34,6 +41,7 @@ object AfrLogParser {
 
     /** Forgets the export read so far: nothing is chosen any more, so no earlier export stands in for it. */
     fun clear() {
+        generation.incrementAndGet()
         scope.launch { _logs.emit(emptyMap()) }
     }
 
@@ -42,17 +50,23 @@ object AfrLogParser {
         "${AfrLogFileContract.AFR_HEADER} and ${AfrLogFileContract.BOOST_HEADER}, and data rows that can be read."
 
     fun load(logs: Map<Me7LogFileContract.Header, List<Double>>) {
+        val gen = generation.incrementAndGet()
         scope.launch {
             try {
                 val logMap = parseMe7Log(logs)
+                if (gen != generation.get()) return@launch
                 _logs.emit(logMap)
             } catch (e: Exception) {
+                if (gen != generation.get()) return@launch
                 e.printStackTrace()
             }
         }
     }
 
-    internal fun parseMe7Log(log: Map<Me7LogFileContract.Header, List<Double>>): Map<String, List<Double>> {
+    internal fun parseMe7Log(
+        log: Map<Me7LogFileContract.Header, List<Double>>,
+        stoichAfr: Double = 14.7
+    ): Map<String, List<Double>> {
         val map = mutableMapOf<String, MutableList<Double>>()
 
         val wideBandO2 = log[Me7LogFileContract.Header.WIDE_BAND_O2_HEADER] ?: return emptyMap()
@@ -65,22 +79,25 @@ object AfrLogParser {
         map[AfrLogFileContract.TPS_HEADER] = mutableListOf()
         map[AfrLogFileContract.BOOST_HEADER] = mutableListOf()
 
-        val startTime = log[Me7LogFileContract.Header.START_TIME_HEADER]!!.first()
+        val startTime = log[Me7LogFileContract.Header.START_TIME_HEADER]?.firstOrNull() ?: 0.0
         map[AfrLogFileContract.START_TIME]!!.add(startTime)
 
         val absolutePressure = log[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER]
         val barometricPressure = log[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER]
-        val hasBoostData = absolutePressure != null && barometricPressure != null && absolutePressure.isNotEmpty()
 
-        val timestamps = log[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER]!!
-        val rpms = log[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!
-        val throttleAngles = log[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!
+        val timestamps = log[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER] ?: return emptyMap()
+        val rpms = log[Me7LogFileContract.Header.RPM_COLUMN_HEADER] ?: return emptyMap()
+        val throttleAngles = log[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] ?: return emptyMap()
+        val count = minOf(timestamps.size, rpms.size, wideBandO2.size, throttleAngles.size)
+        val hasBoostData = absolutePressure != null && barometricPressure != null &&
+            absolutePressure.size >= count && barometricPressure.size >= count
+        val safeStoich = if (stoichAfr.isFinite() && stoichAfr > 0.0) stoichAfr else 14.7
 
-        for (i in timestamps.indices) {
+        for (i in 0 until count) {
             map[AfrLogFileContract.TIMESTAMP]!!.add(timestamps[i])
             map[AfrLogFileContract.RPM_HEADER]!!.add(rpms[i])
-            // ME7.5 afr is normalized. Convert to stoichiometric gasoline ratio
-            map[AfrLogFileContract.AFR_HEADER]!!.add(wideBandO2[i] * 14.7)
+            // ME7.5 afr is normalized lambda; convert using configured stoich AFR (14.7 gasoline, ~9.765 E85)
+            map[AfrLogFileContract.AFR_HEADER]!!.add(wideBandO2[i] * safeStoich)
             map[AfrLogFileContract.TPS_HEADER]!!.add(throttleAngles[i])
             if (hasBoostData) {
                 val relativePressure = (absolutePressure!![i] - barometricPressure!![i]) * 0.0145038
@@ -111,44 +128,69 @@ object AfrLogParser {
         )
 
         try {
-            FileReader(file).use { reader ->
+            val delimiter = detectCsvDelimiter(file)
+            file.bufferedReader(Charsets.ISO_8859_1).use { reader ->
                 var headersFound = false
-                val records = CSVFormat.RFC4180.parse(reader)
+                val records = CSVFormat.RFC4180.withDelimiter(delimiter).parse(reader)
                 val iterator = records.iterator()
 
                 while (iterator.hasNext()) {
                     val record = iterator.next()
+                    var ti = -1
+                    var ri = -1
+                    var tpsi = -1
+                    var afri = -1
+                    var bi = -1
                     for (i in 0 until record.size()) {
-                        when (record.get(i).trim()) {
-                            AfrLogFileContract.TIMESTAMP -> timeColumnIndex = i
-                            AfrLogFileContract.TPS_HEADER -> tpsColumnIndex = i
-                            AfrLogFileContract.RPM_HEADER -> rpmColumnIndex = i
-                            AfrLogFileContract.AFR_HEADER -> afrColumnIndex = i
-                            AfrLogFileContract.BOOST_HEADER -> boostColumnIndex = i
+                        val header = record.get(i).trim()
+                            .removePrefix("\uFEFF")
+                            .removePrefix("\u00EF\u00BB\u00BF")
+                            .removeSurrounding("\"")
+                            .trim()
+                        when (header) {
+                            AfrLogFileContract.TIMESTAMP -> ti = i
+                            AfrLogFileContract.TPS_HEADER -> tpsi = i
+                            AfrLogFileContract.RPM_HEADER -> ri = i
+                            AfrLogFileContract.AFR_HEADER -> afri = i
+                            AfrLogFileContract.BOOST_HEADER -> bi = i
                         }
-
-                        headersFound = timeColumnIndex != -1 && rpmColumnIndex != -1 && tpsColumnIndex != -1 && afrColumnIndex != -1 && boostColumnIndex != -1
-                        if (headersFound) break
                     }
-
-                    if (headersFound) break
+                    if (ti != -1 && ri != -1 && tpsi != -1 && afri != -1 && bi != -1) {
+                        timeColumnIndex = ti
+                        rpmColumnIndex = ri
+                        tpsColumnIndex = tpsi
+                        afrColumnIndex = afri
+                        boostColumnIndex = bi
+                        headersFound = true
+                        break
+                    }
                 }
 
                 if (headersFound) {
+                    val minCol = maxOf(timeColumnIndex, rpmColumnIndex, tpsColumnIndex, afrColumnIndex, boostColumnIndex)
+                    var previousTimestamp: Double? = null
+                    var dayOffset = 0.0
+
                     while (iterator.hasNext()) {
                         val record = iterator.next()
+                        if (record.size() <= minCol) continue
 
-                        val split = record.get(timeColumnIndex).split(":")
-                        val minuteSeconds = split[1].toDouble() * 60
-                        val seconds = split[2].toDouble()
-                        val timestamp = minuteSeconds + seconds
+                        val split = record.get(timeColumnIndex).trim().split(":")
+                        if (split.size != 3) continue
+                        val hours = parseLogDouble(split[0], delimiter) ?: continue
+                        val minutes = parseLogDouble(split[1], delimiter) ?: continue
+                        val seconds = parseLogDouble(split[2], delimiter) ?: continue
+                        val tps = parseLogDouble(record.get(tpsColumnIndex), delimiter) ?: continue
+                        val rpm = parseLogDouble(record.get(rpmColumnIndex), delimiter) ?: continue
+                        val afr = parseLogDouble(record.get(afrColumnIndex), delimiter) ?: continue
+                        var psi = parseLogDouble(record.get(boostColumnIndex), delimiter) ?: continue
 
-                        map[AfrLogFileContract.TIMESTAMP]!!.add(timestamp)
-                        map[AfrLogFileContract.TPS_HEADER]!!.add(record.get(tpsColumnIndex).toDouble())
-                        map[AfrLogFileContract.RPM_HEADER]!!.add(record.get(rpmColumnIndex).toDouble())
-                        map[AfrLogFileContract.AFR_HEADER]!!.add(record.get(afrColumnIndex).toDouble())
-
-                        var psi = record.get(boostColumnIndex).toDouble()
+                        var timestamp = hours * 3600.0 + minutes * 60.0 + seconds
+                        if (previousTimestamp != null && timestamp + dayOffset < previousTimestamp - 43200.0) {
+                            dayOffset += 86400.0
+                        }
+                        timestamp += dayOffset
+                        previousTimestamp = timestamp
 
                         if (psi > 50) {
                             psi = lastPsi
@@ -163,13 +205,18 @@ object AfrLogParser {
                             psi * 33.8639
                         }
 
+                        map[AfrLogFileContract.TIMESTAMP]!!.add(timestamp)
+                        map[AfrLogFileContract.TPS_HEADER]!!.add(tps)
+                        map[AfrLogFileContract.RPM_HEADER]!!.add(rpm)
+                        map[AfrLogFileContract.AFR_HEADER]!!.add(afr)
                         map[AfrLogFileContract.BOOST_HEADER]!!.add(mbar)
                     }
                 }
 
-                val startTime = map[AfrLogFileContract.TIMESTAMP]!!.first()
-                map[AfrLogFileContract.START_TIME]!!.add(startTime)
+                val timestamps = map[AfrLogFileContract.TIMESTAMP]!!
+                if (timestamps.isEmpty()) return emptyMap()
 
+                map[AfrLogFileContract.START_TIME]!!.add(timestamps.first())
                 return map
             }
         } catch (e: Exception) {

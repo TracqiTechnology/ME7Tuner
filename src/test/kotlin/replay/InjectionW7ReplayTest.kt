@@ -398,8 +398,8 @@ class InjectionW7ReplayTest {
         assertEquals(
             listOf(InjectionW7.MEAN_BARO, InjectionW7.MEAN_TANS, InjectionW7.MEAN_FUPSRL, InjectionW7.MEAN_PBRINTS),
             listOf(
-                "%.1f".format(rows.map { it.baroHpa }.average()), "%.1f".format(rows.map { it.tans }.average()),
-                "%.4f".format(rows.map { it.fupsrl }.average()), "%.1f".format(rows.map { it.pbrints }.average())
+                "%.1f".format(java.util.Locale.ROOT, rows.map { it.baroHpa }.average()), "%.1f".format(java.util.Locale.ROOT, rows.map { it.tans }.average()),
+                "%.4f".format(java.util.Locale.ROOT, rows.map { it.fupsrl }.average()), "%.1f".format(java.util.Locale.ROOT, rows.map { it.pbrints }.average())
             ),
             "the means the literals claim"
         )

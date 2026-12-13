@@ -21,6 +21,17 @@ object MlhfmCurve {
         return Map3d(emptyArray(), voltage, Array(values.size) { arrayOf(values[it]) })
     }
 
+    /**
+     * Detect an un-subtracted Bosch HFM5 MLOFS offset (~200 kg/h) in a column or native MLHFM curve.
+     * Standard ME7 XDFs with `0.1*X - 200` start at 0 kg/h (returns 0.0); raw `0.1*X` XDFs start at ~200 kg/h.
+     */
+    fun detectMlofsKgH(mlhfm: Map3d): Double {
+        val values = runCatching { toColumn(mlhfm).zAxis.map { it[0] } }.getOrNull() ?: return 0.0
+        val first = values.firstOrNull() ?: return 0.0
+        val minVal = values.minOrNull() ?: return 0.0
+        return if (first in 180.0..220.0 && minVal in 150.0..220.0) 200.0 else 0.0
+    }
+
     fun forWrite(column: Map3d, native: Map3d): Map3d {
         val source = toColumn(native)
         val corrected = toColumn(column)

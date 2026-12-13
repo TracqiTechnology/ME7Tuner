@@ -121,6 +121,6 @@ class Med17KfmirlRealWiringE2ETest : KfmirlRealWiringTestBase(
         waitForIdle()
         onNodeWithTag("kfmirl-original-cell-0-13").assertTextEquals("409.41") // preserved past-top survives the round trip
         onNodeWithTag("kfmirl-original-cell-0-7")
-            .assertTextEquals(java.text.DecimalFormat("#.##").format(writtenLoad))
+            .assertTextEquals(java.text.DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(writtenLoad))
     }
 }

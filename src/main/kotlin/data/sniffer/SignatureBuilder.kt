@@ -102,8 +102,9 @@ object SignatureBuilder {
     /**
      * Encode a RAM address as the bytes that would appear in code.
      *
-     * C167 (ME7/Motronic): 16-bit DPP offset, little-endian (strip $38xxxx → $xxxx)
-     * TriCore (MED9/MED17): 32-bit absolute address, little-endian
+     * - C167 (ME7/Motronic): 16-bit DPP offset, little-endian (strip $38xxxx → $xxxx)
+     * - PowerPC (MED9): 32-bit absolute address, big-endian
+     * - TriCore (MED17): 32-bit absolute address, little-endian
      */
     internal fun encodeAddress(address: Long, platform: EcuPlatform): ByteArray {
         return when (platform.addressWidth) {
@@ -116,13 +117,21 @@ object SignatureBuilder {
                 )
             }
             4 -> {
-                // TriCore: full 32-bit address, little-endian
-                byteArrayOf(
-                    (address and 0xFF).toByte(),
-                    ((address shr 8) and 0xFF).toByte(),
-                    ((address shr 16) and 0xFF).toByte(),
-                    ((address shr 24) and 0xFF).toByte()
-                )
+                if (platform.isBigEndian) {
+                    byteArrayOf(
+                        ((address shr 24) and 0xFF).toByte(),
+                        ((address shr 16) and 0xFF).toByte(),
+                        ((address shr 8) and 0xFF).toByte(),
+                        (address and 0xFF).toByte()
+                    )
+                } else {
+                    byteArrayOf(
+                        (address and 0xFF).toByte(),
+                        ((address shr 8) and 0xFF).toByte(),
+                        ((address shr 16) and 0xFF).toByte(),
+                        ((address shr 24) and 0xFF).toByte()
+                    )
+                }
             }
             else -> throw IllegalArgumentException("Unsupported address width: ${platform.addressWidth}")
         }
@@ -152,10 +161,17 @@ object SignatureBuilder {
                 if (offset >= C167_ON_CHIP_BASE) offset.toLong() else platform.ramRangeStart + offset.toLong()
             }
             4 -> {
-                (bytes[0].toLong() and 0xFF) or
-                    ((bytes[1].toLong() and 0xFF) shl 8) or
-                    ((bytes[2].toLong() and 0xFF) shl 16) or
-                    ((bytes[3].toLong() and 0xFF) shl 24)
+                if (platform.isBigEndian) {
+                    ((bytes[0].toLong() and 0xFF) shl 24) or
+                        ((bytes[1].toLong() and 0xFF) shl 16) or
+                        ((bytes[2].toLong() and 0xFF) shl 8) or
+                        (bytes[3].toLong() and 0xFF)
+                } else {
+                    (bytes[0].toLong() and 0xFF) or
+                        ((bytes[1].toLong() and 0xFF) shl 8) or
+                        ((bytes[2].toLong() and 0xFF) shl 16) or
+                        ((bytes[3].toLong() and 0xFF) shl 24)
+                }
             }
             else -> throw IllegalArgumentException("Unsupported address width: ${platform.addressWidth}")
         }
@@ -188,12 +204,12 @@ object SignatureBuilder {
         val limit = bin.size - addressWidth
         if (limit < 0 || neededKeys.isEmpty()) return emptyMap()
 
-        val ranges = mergedCodeOffsetRanges(baseAddress, limit, platform.codeRanges)
+        val ranges = mergedCodeOffsetRanges(baseAddress, limit, platform.codeRanges, platform.dataRanges)
         if (ranges.isEmpty()) return emptyMap()
 
         return when (addressWidth) {
             2 -> indexCodeOccurrences16(bin, ranges, neededKeys)
-            4 -> indexCodeOccurrences32(bin, ranges, neededKeys)
+            4 -> indexCodeOccurrences32(bin, ranges, neededKeys, platform.isBigEndian)
             else -> throw IllegalArgumentException("Unsupported address width: $addressWidth")
         }
     }
@@ -201,7 +217,8 @@ object SignatureBuilder {
     private fun mergedCodeOffsetRanges(
         baseAddress: Long,
         limit: Int,
-        codeRanges: List<LongRange>
+        codeRanges: List<LongRange>,
+        dataRanges: List<LongRange> = emptyList()
     ): List<IntRange> {
         val clamped = codeRanges.mapNotNull { range ->
             val start = (range.first - baseAddress).coerceAtLeast(0L)
@@ -222,7 +239,27 @@ object SignatureBuilder {
             }
         }
         merged.add(current)
-        return merged
+
+        if (dataRanges.isEmpty()) return merged
+        // Subtract calibration/data ranges so data tables inside codeRanges are not scanned as code
+        val excluded = dataRanges.mapNotNull { range ->
+            val start = (range.first - baseAddress).coerceAtLeast(0L)
+            val end = (range.last - baseAddress).coerceAtMost(limit.toLong())
+            if (start <= end) start.toInt()..end.toInt() else null
+        }.sortedBy { it.first }
+        var remaining: List<IntRange> = merged
+        for (ex in excluded) {
+            remaining = remaining.flatMap { r ->
+                when {
+                    ex.last < r.first || ex.first > r.last -> listOf(r)
+                    ex.first <= r.first && ex.last >= r.last -> emptyList()
+                    ex.first <= r.first -> listOf((ex.last + 1)..r.last)
+                    ex.last >= r.last -> listOf(r.first..(ex.first - 1))
+                    else -> listOf(r.first..(ex.first - 1), (ex.last + 1)..r.last)
+                }
+            }
+        }
+        return remaining
     }
 
     private fun indexCodeOccurrences16(
@@ -267,16 +304,24 @@ object SignatureBuilder {
     private fun indexCodeOccurrences32(
         bin: ByteArray,
         ranges: List<IntRange>,
-        neededKeys: Set<Int>
+        neededKeys: Set<Int>,
+        isBigEndian: Boolean = false
     ): Map<Int, IntArray> {
         val activeKeys = neededKeys.filterTo(HashSet(neededKeys.size)) { !isDegenerateKey(it, 4) }
         val lists = HashMap<Int, MutableList<Int>>()
         for (range in ranges) {
             for (i in range) {
-                val key = (bin[i].toInt() and 0xFF) or
-                    ((bin[i + 1].toInt() and 0xFF) shl 8) or
-                    ((bin[i + 2].toInt() and 0xFF) shl 16) or
-                    ((bin[i + 3].toInt() and 0xFF) shl 24)
+                val key = if (isBigEndian) {
+                    ((bin[i].toInt() and 0xFF) shl 24) or
+                        ((bin[i + 1].toInt() and 0xFF) shl 16) or
+                        ((bin[i + 2].toInt() and 0xFF) shl 8) or
+                        (bin[i + 3].toInt() and 0xFF)
+                } else {
+                    (bin[i].toInt() and 0xFF) or
+                        ((bin[i + 1].toInt() and 0xFF) shl 8) or
+                        ((bin[i + 2].toInt() and 0xFF) shl 16) or
+                        ((bin[i + 3].toInt() and 0xFF) shl 24)
+                }
                 if (key in activeKeys) {
                     lists.getOrPut(key) { ArrayList() }.add(i)
                 }

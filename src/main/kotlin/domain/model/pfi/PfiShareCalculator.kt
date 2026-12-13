@@ -2,6 +2,7 @@ package domain.model.pfi
 
 import data.contract.Med17LogFileContract
 import data.contract.Med17LogFileContract.Header
+import domain.math.map.Map3d
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -386,7 +387,10 @@ object PfiShareCalculator {
         diMaxOnTimeMs: Double = 6.0,
         portFuelPressureBar: Double = 4.0,
         boostPressureBar: Double = 0.0,
-        pressureContext: InjectionPressureContext? = null
+        pressureContext: InjectionPressureContext? = null,
+        targetLambda: Double = 1.0,
+        portDeadTimeMs: Double = 0.0,
+        diWindowCrankDeg: Double? = null
     ): List<RpmSweepRow> {
         require(rpmStart.isFinite() && rpmStart > 0.0) { "rpmStart must be finite and positive" }
         require(rpmEnd.isFinite() && rpmEnd >= rpmStart) {
@@ -402,6 +406,15 @@ object PfiShareCalculator {
         }
         require(diMaxOnTimeMs.isFinite() && diMaxOnTimeMs > 0.0) {
             "diMaxOnTimeMs must be finite and positive"
+        }
+        require(targetLambda.isFinite() && targetLambda > 0.0) {
+            "targetLambda must be finite and positive"
+        }
+        require(portDeadTimeMs.isFinite() && portDeadTimeMs >= 0.0) {
+            "portDeadTimeMs must be finite and non-negative"
+        }
+        require(diWindowCrankDeg == null || (diWindowCrankDeg.isFinite() && diWindowCrankDeg > 0.0)) {
+            "diWindowCrankDeg must be finite and positive"
         }
         require(pfiShareCurve.rpmAxis.isNotEmpty() &&
             isStrictlyIncreasingFinite(pfiShareCurve.rpmAxis)) {
@@ -422,6 +435,7 @@ object PfiShareCalculator {
         )
         val effectivePortKrkte = context.effectivePortKrkte(portKrkte)
         val effectiveDirectKrkte = context.effectiveDirectKrkte(directKrkte)
+        val enrichmentFactor = 1.0 / targetLambda
 
         val rows = mutableListOf<RpmSweepRow>()
         var rpm = rpmStart
@@ -431,16 +445,20 @@ object PfiShareCalculator {
             ).coerceIn(0.0, 100.0)
             val pfiShare = pfiPercent / 100.0
 
-            // PFI on-time increases when ΔP drops (less flow per ms → need more ms)
-            val portOnTime = loadPercent * pfiShare * effectivePortKrkte
-            val directOnTime = loadPercent * (1.0 - pfiShare) * effectiveDirectKrkte
+            // te = (rk / targetLambda) * KRKTE * share; add PFI TVUB dead time when port share > 0
+            val pfiEffective = loadPercent * enrichmentFactor * pfiShare * effectivePortKrkte
+            val portOnTime = if (pfiShare > 0.0) pfiEffective + portDeadTimeMs else 0.0
+            val directOnTime = loadPercent * enrichmentFactor * (1.0 - pfiShare) * effectiveDirectKrkte
             val totalFuel = portOnTime + directOnTime
 
             val availableWindow = if (rpm > 0) 120_000.0 / rpm else Double.MAX_VALUE
+            val rpmDiLimit = if (diWindowCrankDeg != null && rpm > 0) {
+                minOf(diMaxOnTimeMs, (diWindowCrankDeg / (6.0 * rpm)) * 1000.0)
+            } else diMaxOnTimeMs
 
             val status = when {
-                directOnTime > diMaxOnTimeMs -> InjectorStatus.DI_OVER_LIMIT
-                directOnTime > diMaxOnTimeMs * DI_NEAR_LIMIT_FRACTION -> InjectorStatus.DI_NEAR_LIMIT
+                directOnTime > rpmDiLimit -> InjectorStatus.DI_OVER_LIMIT
+                directOnTime > rpmDiLimit * DI_NEAR_LIMIT_FRACTION -> InjectorStatus.DI_NEAR_LIMIT
                 portOnTime > availableWindow * PFI_NEAR_LIMIT_FRACTION -> InjectorStatus.PFI_NEAR_LIMIT
                 else -> InjectorStatus.OK
             }
@@ -490,7 +508,10 @@ object PfiShareCalculator {
         diMaxOnTimeMs: Double = 6.0,
         portFuelPressureBar: Double = 4.0,
         boostPressureBar: Double = 0.0,
-        pressureContext: InjectionPressureContext? = null
+        pressureContext: InjectionPressureContext? = null,
+        targetLambda: Double = 1.0,
+        portDeadTimeMs: Double = 0.0,
+        diWindowCrankDeg: Double? = null
     ): ReversePfiResult {
         require(targetDiOnTimeMs.isFinite() && targetDiOnTimeMs > 0) {
             "targetDiOnTimeMs must be finite and positive"
@@ -501,6 +522,15 @@ object PfiShareCalculator {
         }
         require(diMaxOnTimeMs.isFinite() && diMaxOnTimeMs > 0.0) {
             "diMaxOnTimeMs must be finite and positive"
+        }
+        require(targetLambda.isFinite() && targetLambda > 0.0) {
+            "targetLambda must be finite and positive"
+        }
+        require(portDeadTimeMs.isFinite() && portDeadTimeMs >= 0.0) {
+            "portDeadTimeMs must be finite and non-negative"
+        }
+        require(diWindowCrankDeg == null || (diWindowCrankDeg.isFinite() && diWindowCrankDeg > 0.0)) {
+            "diWindowCrankDeg must be finite and positive"
         }
         require(rpmBins.isNotEmpty() && isStrictlyIncreasingFinite(rpmBins) &&
             rpmBins.all { it > 0.0 }) {
@@ -518,32 +548,41 @@ object PfiShareCalculator {
         )
         val effectivePortKrkte = context.effectivePortKrkte(portKrkte)
         val effectiveDirectKrkte = context.effectiveDirectKrkte(directKrkte)
+        val enrichmentFactor = 1.0 / targetLambda
 
         val shares = Array(rpmBins.size) { DoubleArray(loadBins.size) }
         val flags = Array(rpmBins.size) { Array(loadBins.size) { InjectorStatus.OK } }
 
         for (r in rpmBins.indices) {
+            val rpm = rpmBins[r]
+            val rpmDiLimit = if (diWindowCrankDeg != null && rpm > 0) {
+                minOf(diMaxOnTimeMs, (diWindowCrankDeg / (6.0 * rpm)) * 1000.0)
+            } else diMaxOnTimeMs
+            val effectiveTargetDi = minOf(targetDiOnTimeMs, rpmDiLimit)
+
             for (l in loadBins.indices) {
                 val load = loadBins[l]
 
-                val totalFuel = load * effectiveDirectKrkte
+                val totalFuel = load * enrichmentFactor * effectiveDirectKrkte
                 if (totalFuel <= 0.0) {
                     shares[r][l] = 0.0
                     flags[r][l] = InjectorStatus.OK
                     continue
                 }
 
-                val requiredDi = min(targetDiOnTimeMs, totalFuel)
+                val requiredDi = min(effectiveTargetDi, totalFuel)
                 val pfiShareFraction = (1.0 - requiredDi / totalFuel).coerceIn(0.0, 1.0)
                 shares[r][l] = (pfiShareFraction * 100.0)
 
-                val actualDiOnTime = load * (1.0 - pfiShareFraction) * effectiveDirectKrkte
-                val pfiOnTime = load * pfiShareFraction * effectivePortKrkte
-                val availableWindow = if (rpmBins[r] > 0) 120_000.0 / rpmBins[r] else Double.MAX_VALUE
+                val actualDiOnTime = load * enrichmentFactor * (1.0 - pfiShareFraction) * effectiveDirectKrkte
+                val pfiOnTime = if (pfiShareFraction > 0.0) {
+                    load * enrichmentFactor * pfiShareFraction * effectivePortKrkte + portDeadTimeMs
+                } else 0.0
+                val availableWindow = if (rpm > 0) 120_000.0 / rpm else Double.MAX_VALUE
 
                 flags[r][l] = when {
-                    actualDiOnTime > diMaxOnTimeMs -> InjectorStatus.DI_OVER_LIMIT
-                    actualDiOnTime > diMaxOnTimeMs * DI_NEAR_LIMIT_FRACTION -> InjectorStatus.DI_NEAR_LIMIT
+                    actualDiOnTime > rpmDiLimit -> InjectorStatus.DI_OVER_LIMIT
+                    actualDiOnTime > rpmDiLimit * DI_NEAR_LIMIT_FRACTION -> InjectorStatus.DI_NEAR_LIMIT
                     pfiOnTime > availableWindow * PFI_NEAR_LIMIT_FRACTION -> InjectorStatus.PFI_NEAR_LIMIT
                     else -> InjectorStatus.OK
                 }
@@ -565,7 +604,10 @@ object PfiShareCalculator {
         portKrkte: Double,
         directKrkte: Double,
         pressureContext: InjectionPressureContext = InjectionPressureContext(),
-        diMaxOnTimeMs: Double = 6.0
+        diMaxOnTimeMs: Double = 6.0,
+        targetLambda: Double = 1.0,
+        portDeadTimeMs: Double = 0.0,
+        diWindowCrankDeg: Double? = null
     ): InjectionOnTimeResult {
         require(rpm.isFinite() && rpm > 0.0) { "RPM must be finite and positive" }
         require(loadPercent.isFinite() && loadPercent >= 0.0) {
@@ -583,16 +625,31 @@ object PfiShareCalculator {
         require(diMaxOnTimeMs.isFinite() && diMaxOnTimeMs > 0.0) {
             "diMaxOnTimeMs must be finite and positive"
         }
+        require(targetLambda.isFinite() && targetLambda > 0.0) {
+            "targetLambda must be finite and positive"
+        }
+        require(portDeadTimeMs.isFinite() && portDeadTimeMs >= 0.0) {
+            "portDeadTimeMs must be finite and non-negative"
+        }
+        require(diWindowCrankDeg == null || (diWindowCrankDeg.isFinite() && diWindowCrankDeg > 0.0)) {
+            "diWindowCrankDeg must be finite and positive"
+        }
 
         val effectivePort = pressureContext.effectivePortKrkte(portKrkte)
         val effectiveDirect = pressureContext.effectiveDirectKrkte(directKrkte)
         val share = pfiSharePercent / 100.0
-        val portOnTime = loadPercent * share * effectivePort
-        val directOnTime = loadPercent * (1.0 - share) * effectiveDirect
+        val enrichmentFactor = 1.0 / targetLambda
+        val portOnTime = if (share > 0.0) {
+            loadPercent * enrichmentFactor * share * effectivePort + portDeadTimeMs
+        } else 0.0
+        val directOnTime = loadPercent * enrichmentFactor * (1.0 - share) * effectiveDirect
         val availableWindow = 120_000.0 / rpm
+        val rpmDiLimit = if (diWindowCrankDeg != null) {
+            minOf(diMaxOnTimeMs, (diWindowCrankDeg / (6.0 * rpm)) * 1000.0)
+        } else diMaxOnTimeMs
         val status = when {
-            directOnTime > diMaxOnTimeMs -> InjectorStatus.DI_OVER_LIMIT
-            directOnTime > diMaxOnTimeMs * DI_NEAR_LIMIT_FRACTION -> InjectorStatus.DI_NEAR_LIMIT
+            directOnTime > rpmDiLimit -> InjectorStatus.DI_OVER_LIMIT
+            directOnTime > rpmDiLimit * DI_NEAR_LIMIT_FRACTION -> InjectorStatus.DI_NEAR_LIMIT
             portOnTime > availableWindow * PFI_NEAR_LIMIT_FRACTION -> InjectorStatus.PFI_NEAR_LIMIT
             else -> InjectorStatus.OK
         }
@@ -605,6 +662,39 @@ object PfiShareCalculator {
             effectiveDirectKrkte = effectiveDirect,
             status = status
         )
+    }
+
+    /**
+     * Resample a [ReversePfiResult] (RPM × Load → suggested PFI share %) onto a MED17 BIN's
+     * native `PFI_SPLIT_WARM` (`InjSys_facPrtnPfiGdiHomNrmWrm_GM`) table axes and return a
+     * Z-only [Map3d] in native 0.0..1.0 factor units (or 0..100 if the target map stores %)
+     * ready for [data.writer.BinWriter].
+     */
+    fun resampleForPfiSplitMap(reverseResult: ReversePfiResult, targetMap: Map3d): Map3d {
+        require(targetMap.zAxis.isNotEmpty() && targetMap.zAxis[0].isNotEmpty()) {
+            "Target PFI split map has empty Z data"
+        }
+        val surface = Map3d(
+            reverseResult.loadAxis.toTypedArray(),
+            reverseResult.rpmAxis.toTypedArray(),
+            reverseResult.suggestedPfiShare.map { row -> row.toTypedArray() }.toTypedArray()
+        )
+        val xMax = targetMap.xAxis.maxOrNull() ?: 0.0
+        val yMax = targetMap.yAxis.maxOrNull() ?: 0.0
+        val rpmOnX = xMax > yMax
+        val targetMaxZ = targetMap.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 1.0
+        val targetIsPercent = targetMaxZ > 1.5
+        val rows = targetMap.zAxis.size
+        val cols = targetMap.zAxis[0].size
+        val outZ = Array(rows) { r ->
+            Array(cols) { c ->
+                val rpm = if (rpmOnX) targetMap.xAxis[c] else targetMap.yAxis[r]
+                val load = if (rpmOnX) targetMap.yAxis[r] else targetMap.xAxis[c]
+                val pct = surface.lookup(load, rpm).coerceIn(0.0, 100.0)
+                if (targetIsPercent) pct else (pct / 100.0)
+            }
+        }
+        return Map3d(targetMap.xAxis.copyOf(), targetMap.yAxis.copyOf(), outZ)
     }
 
     // ── Internals ────────────────────────────────────────────────────────
@@ -644,6 +734,11 @@ object PfiShareCalculator {
     /** Load bins for 2D grid: 20–200 % @ 20 % steps. */
     val DEFAULT_2D_LOAD_BINS = doubleArrayOf(
         20.0, 40.0, 60.0, 80.0, 100.0, 120.0, 140.0, 160.0, 180.0, 200.0
+    )
+
+    /** Extended load bins covering big-turbo EA855 EVO builds up to 360 % load. */
+    val EXTENDED_2D_LOAD_BINS = doubleArrayOf(
+        20.0, 50.0, 80.0, 110.0, 140.0, 170.0, 200.0, 240.0, 280.0, 320.0, 360.0
     )
 
     /**

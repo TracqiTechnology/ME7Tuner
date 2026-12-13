@@ -1,0 +1,270 @@
+package domain.model.kfzw
+
+import data.model.EcuPlatform
+import domain.math.map.Map3d
+import domain.model.simulator.plant.EcuCalibrationSnapshot
+import domain.model.simulator.plant.EngineLogSample
+import domain.model.simulator.plant.PlantLogLoader
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.ceil
+
+/**
+ * Aggregated knock-retard evidence mapped directly onto a single cell of a KFZW table.
+ *
+ * @property rpm                 KFZW RPM breakpoint for this cell
+ * @property load                KFZW load (%) breakpoint for this cell
+ * @property sampleCount         Total logged samples binned into this cell
+ * @property knockEventCount     Samples in this cell where peak cylinder KR >= threshold
+ * @property maxKrDeg            Maximum observed knock retard magnitude (°KW, positive = pulled)
+ * @property meanKrDeg           Mean knock retard magnitude across knock-active samples (°KW)
+ * @property meanLoggedTimingDeg Mean logged ignition timing (`zwout`/`zwist`) in this cell, if logged
+ * @property suggestedRetardDeg  Recommended conservative timing pull (°KW, quantized to Bosch 0.75° steps)
+ */
+data class KfzwKnockCell(
+    val rpm: Double,
+    val load: Double,
+    val sampleCount: Int,
+    val knockEventCount: Int,
+    val maxKrDeg: Double,
+    val meanKrDeg: Double,
+    val meanLoggedTimingDeg: Double?,
+    val suggestedRetardDeg: Double
+)
+
+/**
+ * Full knock-retard overlay aligned 1:1 with the displayed KFZW table's `[row][col]` layout.
+ */
+data class KfzwKnockOverlayResult(
+    val rpmOnXAxis: Boolean,
+    val xAxis: DoubleArray,
+    val yAxis: DoubleArray,
+    val cells: Array<Array<KfzwKnockCell>>,
+    val totalSamples: Int,
+    val knockEventSamples: Int,
+    val maxKrObservedDeg: Double,
+    val affectedCellCount: Int
+) {
+    /** Builds a [Map3d] holding `maxKrDeg` at each `(row, col)` on the exact same axes as KFZW. */
+    fun toMaxKrMap3d(): Map3d = Map3d(
+        xAxis.toTypedArray(),
+        yAxis.toTypedArray(),
+        Array(cells.size) { r ->
+            Array(cells[r].size) { c -> cells[r][c].maxKrDeg }
+        }
+    )
+
+    /** Builds a [Map3d] holding `suggestedRetardDeg` (positive °KW to pull) at each `(row, col)`. */
+    fun toSuggestedRetardMap3d(): Map3d = Map3d(
+        xAxis.toTypedArray(),
+        yAxis.toTypedArray(),
+        Array(cells.size) { r ->
+            Array(cells[r].size) { c -> cells[r][c].suggestedRetardDeg }
+        }
+    )
+}
+
+/**
+ * Parses ME7 (`dwkrz_0..5`, `dwkrz_1..6`, `wkrdya`) and MED17 (`wkrv_0..4`, `wkrmav`)
+ * knock-retard channels from revision logs and bins them directly onto a KFZW table's
+ * RPM × Load grid so tuners can inspect knock hotspots and apply conservative timing pulls
+ * in one click before writing to the Draft BIN.
+ */
+object KfzwKnockOverlay {
+
+    /** Bosch ME7 / MED17 KFZW resolution step (0.75° KW per raw count). */
+    const val BOSCH_TIMING_STEP_DEG = 0.75
+
+    /** Default minimum knock retard magnitude (°KW) treated as an active knock event. */
+    const val DEFAULT_KNOCK_THRESHOLD_DEG = 0.75
+
+    /** Hard cap on automatic single-pass retard (°KW) to avoid extreme timing pulls from sensor spikes. */
+    const val MAX_AUTO_RETARD_DEG = 12.0
+
+    /** Minimum allowable KFZW timing floor (°BTDC) when applying automatic knock retard. */
+    const val MIN_TIMING_FLOOR_DEG = -13.5
+
+    /**
+     * Load [files] for [platform] and project all knock-retard events onto [targetMap]'s grid.
+     */
+    fun analyzeFiles(
+        files: List<File>,
+        platform: EcuPlatform,
+        targetMap: Map3d,
+        knockThresholdDeg: Double = DEFAULT_KNOCK_THRESHOLD_DEG,
+        safetyMarginFactor: Double = 1.0,
+        quantizeStepDeg: Double = BOSCH_TIMING_STEP_DEG,
+        minLoadPct: Double = 40.0
+    ): KfzwKnockOverlayResult {
+        val samples = PlantLogLoader.loadFiles(files, platform)
+        return analyzeSamples(
+            samples = samples,
+            targetMap = targetMap,
+            knockThresholdDeg = knockThresholdDeg,
+            safetyMarginFactor = safetyMarginFactor,
+            quantizeStepDeg = quantizeStepDeg,
+            minLoadPct = minLoadPct
+        )
+    }
+
+    /**
+     * Bin in-memory [samples] onto [targetMap]'s exact `[row][col]` layout.
+     */
+    fun analyzeSamples(
+        samples: List<EngineLogSample>,
+        targetMap: Map3d,
+        knockThresholdDeg: Double = DEFAULT_KNOCK_THRESHOLD_DEG,
+        safetyMarginFactor: Double = 1.0,
+        quantizeStepDeg: Double = BOSCH_TIMING_STEP_DEG,
+        minLoadPct: Double = 40.0
+    ): KfzwKnockOverlayResult {
+        require(knockThresholdDeg.isFinite() && knockThresholdDeg > 0.0) {
+            "knockThresholdDeg must be finite and positive"
+        }
+        require(safetyMarginFactor.isFinite() && safetyMarginFactor > 0.0) {
+            "safetyMarginFactor must be finite and positive"
+        }
+        require(quantizeStepDeg.isFinite() && quantizeStepDeg > 0.0) {
+            "quantizeStepDeg must be finite and positive"
+        }
+
+        val rows = targetMap.zAxis.size
+        val cols = targetMap.zAxis.firstOrNull()?.size ?: 0
+        val xAxis = DoubleArray(targetMap.xAxis.size) { targetMap.xAxis[it] }
+        val yAxis = DoubleArray(targetMap.yAxis.size) { targetMap.yAxis[it] }
+        if (rows == 0 || cols == 0 || xAxis.isEmpty() || yAxis.isEmpty()) {
+            return KfzwKnockOverlayResult(
+                rpmOnXAxis = false,
+                xAxis = xAxis,
+                yAxis = yAxis,
+                cells = emptyArray(),
+                totalSamples = 0,
+                knockEventSamples = 0,
+                maxKrObservedDeg = 0.0,
+                affectedCellCount = 0
+            )
+        }
+
+        val rpmOnX = EcuCalibrationSnapshot.isRpmOnXAxis(targetMap)
+        val rpmAxis = if (rpmOnX) xAxis else yAxis
+        val loadAxis = if (rpmOnX) yAxis else xAxis
+
+        val sampleCounts = Array(rows) { IntArray(cols) }
+        val knockCounts = Array(rows) { IntArray(cols) }
+        val maxKr = Array(rows) { DoubleArray(cols) }
+        val sumKr = Array(rows) { DoubleArray(cols) }
+        val sumTiming = Array(rows) { DoubleArray(cols) }
+        val timingCounts = Array(rows) { IntArray(cols) }
+
+        var totalUsed = 0
+        var totalKnockEvents = 0
+        var peakKr = 0.0
+
+        for (s in samples) {
+            if (!s.rpm.isFinite() || s.rpm < 600.0) continue
+            if (!s.actualLoadPct.isFinite() || s.actualLoadPct < minLoadPct) continue
+            if (s.throttlePct.isFinite() && s.throttlePct < 20.0 && s.actualLoadPct < 60.0) continue
+
+            val rIdx = nearestIndex(rpmAxis, s.rpm)
+            val lIdx = nearestIndex(loadAxis, s.actualLoadPct)
+            val row = if (rpmOnX) lIdx else rIdx
+            val col = if (rpmOnX) rIdx else lIdx
+            if (row !in 0 until rows || col !in 0 until cols) continue
+
+            totalUsed++
+            sampleCounts[row][col]++
+            val kr = if (s.maxKnockRetardDeg.isFinite()) abs(s.maxKnockRetardDeg) else 0.0
+            if (kr >= knockThresholdDeg) {
+                knockCounts[row][col]++
+                sumKr[row][col] += kr
+                totalKnockEvents++
+            }
+            if (kr > maxKr[row][col]) maxKr[row][col] = kr
+            if (kr > peakKr) peakKr = kr
+
+            if (s.timingDeg.isFinite()) {
+                sumTiming[row][col] += s.timingDeg
+                timingCounts[row][col]++
+            }
+        }
+
+        var affectedCells = 0
+        val cells = Array(rows) { r ->
+            Array(cols) { c ->
+                val rpmVal = if (rpmOnX) xAxis[c] else yAxis[r]
+                val loadVal = if (rpmOnX) yAxis[r] else xAxis[c]
+                val kMax = maxKr[r][c]
+                val kCnt = knockCounts[r][c]
+                val kMean = if (kCnt > 0) sumKr[r][c] / kCnt else 0.0
+                val tMean = if (timingCounts[r][c] > 0) sumTiming[r][c] / timingCounts[r][c] else null
+                val suggested = if (kMax >= knockThresholdDeg) {
+                    val raw = kMax * safetyMarginFactor
+                    val quantized = ceil(raw / quantizeStepDeg - 1e-9) * quantizeStepDeg
+                    quantized.coerceIn(quantizeStepDeg, MAX_AUTO_RETARD_DEG)
+                } else 0.0
+                if (suggested > 0.0) affectedCells++
+                KfzwKnockCell(
+                    rpm = rpmVal,
+                    load = loadVal,
+                    sampleCount = sampleCounts[r][c],
+                    knockEventCount = kCnt,
+                    maxKrDeg = kMax,
+                    meanKrDeg = kMean,
+                    meanLoggedTimingDeg = tMean,
+                    suggestedRetardDeg = suggested
+                )
+            }
+        }
+
+        return KfzwKnockOverlayResult(
+            rpmOnXAxis = rpmOnX,
+            xAxis = xAxis,
+            yAxis = yAxis,
+            cells = cells,
+            totalSamples = totalUsed,
+            knockEventSamples = totalKnockEvents,
+            maxKrObservedDeg = peakKr,
+            affectedCellCount = affectedCells
+        )
+    }
+
+    /**
+     * Returns a copy of [map] with every cell's ignition advance reduced by [overlay]'s
+     * conservative [KfzwKnockCell.suggestedRetardDeg], floored at [minFloorDeg].
+     * Cells with zero suggested retard remain bit-for-bit unchanged.
+     */
+    fun applySafeKnockRetard(
+        map: Map3d,
+        overlay: KfzwKnockOverlayResult,
+        minFloorDeg: Double = MIN_TIMING_FLOOR_DEG
+    ): Map3d {
+        val rows = map.zAxis.size
+        val cols = map.zAxis.firstOrNull()?.size ?: 0
+        val outZ = Array(rows) { r ->
+            Array(cols) { c ->
+                val current = map.zAxis[r][c]
+                val retard = overlay.cells.getOrNull(r)?.getOrNull(c)?.suggestedRetardDeg ?: 0.0
+                if (retard > 0.0 && current.isFinite()) {
+                    (current - retard).coerceAtLeast(minFloorDeg)
+                } else {
+                    current
+                }
+            }
+        }
+        return Map3d(map.xAxis.copyOf(), map.yAxis.copyOf(), outZ)
+    }
+
+    private fun nearestIndex(axis: DoubleArray, query: Double): Int {
+        if (axis.isEmpty()) return 0
+        var best = 0
+        var bestDist = abs(axis[0] - query)
+        for (i in 1 until axis.size) {
+            val d = abs(axis[i] - query)
+            if (d < bestDist) {
+                bestDist = d
+                best = i
+            }
+        }
+        return best
+    }
+}

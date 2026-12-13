@@ -1,0 +1,456 @@
+package replay
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SkikoComposeUiTest
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.runSkikoComposeUiTest
+import ui.components.FileChooser
+import ui.components.LocalFileChooser
+import ui.navigation.MxTApp
+import ui.navigation.NavigationState
+import ui.theme.MxTTheme
+import kotlin.time.Duration.Companion.minutes
+import data.parser.bin.BinParser
+import data.preferences.kfldimx.KfldimxPreferences
+import data.preferences.kfldrl.KfldrlPreferences
+import data.preferences.kfmiop.KfmiopPreferences
+import data.preferences.mlhfm.MlhfmPreferences
+import data.preferences.rkw.RkwPreferences
+import org.junit.jupiter.api.Tag
+import replay.RevisionLogsInteractions.importOnTool
+import replay.TunerSession404e.allTexts
+import support.GlobalTestStateSnapshot
+import support.PrivateTestData
+import support.RequiresPrivateTestData
+import java.io.File
+import javax.imageio.ImageIO
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertTrue
+
+/**
+ * Round 3C: Realistic laptop viewport (`1280x800`) layout sanity & visual verification screenshots
+ * across EVERY ME7 and MED17 workflow screen (populated with real BINs, XDFs, and logs).
+ *
+ * Catches UI issues that large-window semantics-only tests miss:
+ *  - Vertically crushed / clipped text fields (like the old clipped Polynomial Degree field)
+ *  - Zero-size or horizontally squished buttons
+ *  - Overflowing/unreadable write-target notes
+ *  - Saves PNG screenshots into `build/reports/ui-verification-screenshots/` (or `$MXT_SCREENSHOT_DIR`)
+ *    for direct visual inspection prior to release.
+ */
+@OptIn(ExperimentalTestApi::class)
+@Tag("replay")
+class LaptopViewportLayoutAndScreenshotsReplayTest : ProjectReplayTest() {
+
+    private companion object {
+        val LAPTOP_WINDOW = Size(1280f, 800f)
+        val DESKTOP_WINDOW = Size(1440f, 900f)
+        val PROJECT_ROOT = File(System.getProperty("user.dir"))
+        val SCREENSHOT_DIR: File
+            get() = File(
+                System.getenv("MXT_SCREENSHOT_DIR")
+                    ?: File(PROJECT_ROOT, "build/reports/ui-verification-screenshots").absolutePath
+            )
+    }
+
+    private lateinit var snapshot: GlobalTestStateSnapshot
+
+    @BeforeTest
+    fun captureGlobals() {
+        snapshot = GlobalTestStateSnapshot.capture()
+    }
+
+    @AfterTest
+    fun restoreGlobals() {
+        snapshot.restore()
+    }
+
+    private fun prepareMe7CarFiles(prefix: String): File {
+        val dir = tempDir(prefix)
+        val bin = File(dir, "8D0907551M-0002.bin")
+        val xdf = File(dir, "8D0907551M-20190711.xdf")
+        File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin").copyTo(bin)
+        File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").copyTo(xdf)
+        return bin
+    }
+
+    private fun prepareMed17CarFiles(prefix: String): File {
+        val dir = tempDir(prefix)
+        val bin = File(dir, "MED17_1_62_STOCK.bin")
+        val xdf = File(dir, "404E_normal.xdf")
+        PrivateTestData.file("example/med17/404E/MED17_1_62_STOCK.bin").copyTo(bin)
+        PrivateTestData.file("example/med17/404E/404E_normal.xdf").copyTo(xdf)
+        return bin
+    }
+
+    private fun themedApp(
+        chooser: FileChooser,
+        window: Size = LAPTOP_WINDOW,
+        darkTheme: Boolean = true,
+        test: SkikoComposeUiTest.() -> Unit
+    ) {
+        val navState = NavigationState()
+        runSkikoComposeUiTest(size = window, testTimeout = 10.minutes) {
+            setContent {
+                MxTTheme(darkTheme = darkTheme) {
+                    CompositionLocalProvider(LocalFileChooser provides chooser) { MxTApp(navState) }
+                }
+            }
+            waitForIdle()
+            test()
+        }
+    }
+
+    private fun SkikoComposeUiTest.assertTableUncollapsed(tableRootTag: String, screenId: String) {
+        waitForTag(tableRootTag)
+        val node = onNodeWithTag(tableRootTag).fetchSemanticsNode()
+        assertTrue(
+            node.size.height >= 180,
+            "[$screenId] Table '$tableRootTag' collapsed to height=${node.size.height}px at 1280x800"
+        )
+    }
+
+    private fun SkikoComposeUiTest.createDraftAndWait() {
+        waitForTag("draft-create")
+        click("draft-create")
+        waitForTag("draft-finish")
+    }
+
+    private fun SkikoComposeUiTest.captureAndAudit(screenId: String) {
+        waitForIdle()
+        // 1. No NaN / Infinity / raw JVM errors visible
+        val texts = allTexts()
+        for (badToken in listOf("NaN", "Infinity", "empty String", "For input string")) {
+            val hit = texts.firstOrNull { it.contains(badToken) }
+            assertTrue(hit == null, "[$screenId] Found forbidden text '$badToken' in '$hit'")
+        }
+
+        // 2. Visible editable TextFields must not be crushed vertically or horizontally
+        val textFields = onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
+        for (node in textFields) {
+            val b = node.boundsInRoot
+            if (b.width <= 0f || b.height <= 0f) continue // scrolled out of viewport
+            val w = node.size.width
+            val h = node.size.height
+            assertTrue(
+                w >= 36 && h >= 28,
+                "[$screenId] Crushed TextField size=${w}x${h} at $b (tag=${node.config.getOrNull(SemanticsProperties.TestTag)}, text=${node.config.getOrNull(SemanticsProperties.Text)})"
+            )
+        }
+
+        // 3. Visible Buttons must have sensible non-collapsed laid-out size
+        val buttons = onAllNodes(hasClickAction()).fetchSemanticsNodes()
+            .filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Button }
+        for (btn in buttons) {
+            val b = btn.boundsInRoot
+            if (b.width <= 0f || b.height <= 0f) continue
+            val w = btn.size.width
+            val h = btn.size.height
+            assertTrue(
+                w >= 20 && h >= 20,
+                "[$screenId] Collapsed Button size=${w}x${h} at $b (tag=${btn.config.getOrNull(SemanticsProperties.TestTag)}, text=${btn.config.getOrNull(SemanticsProperties.Text)})"
+            )
+        }
+
+        // 4. Write-target reason (when visible) must stay readable (not wrapped to 1 char/line)
+        val reasons = onAllNodesWithTag("write-target-reason").fetchSemanticsNodes()
+        for (note in reasons) {
+            val b = note.boundsInRoot
+            if (b.width <= 0f || b.height <= 0f) continue
+            assertTrue(
+                note.size.width >= 90 && note.size.height <= 48,
+                "[$screenId] Unreadable write-target-reason size=${note.size.width}x${note.size.height} at $b"
+            )
+        }
+
+        // 5. Save PNG screenshot for visual inspection
+        val outDir = SCREENSHOT_DIR
+        outDir.mkdirs()
+        ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(outDir, "$screenId.png"))
+    }
+
+    @Test
+    fun `ME7 workflow screens pass 1280x800 laptop layout audit and capture visual verification screenshots`() {
+        val bin = prepareMe7CarFiles("mxt-r3-layout-me7-car")
+        val clLog = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20200825_141742.csv")
+        val olMe7Log = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20190105_094614.csv")
+        val olAfrLog = File(PROJECT_ROOT, "example/me7/logs/ziet/zeitronix.csv")
+        val ldrLog = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20180722_131032.csv")
+        val storeRoot = tempDir("mxt-r3-layout-me7-store")
+        firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+
+        themedApp(chooser, window = LAPTOP_WINDOW) {
+            addCustomer("LayoutCustomer")
+            createCar(chooser, bin, "2000 Audi S4 (ME7)")
+            val markBtn = onNodeWithTag("revision-mark-0").fetchSemanticsNode()
+            assertTrue(
+                markBtn.size.width >= 165,
+                "Revisions 'Mark on the car' button too narrow (${markBtn.size.width}px) and will truncate!"
+            )
+            captureAndAudit("me7_01_revisions_readonly")
+
+            createDraftAndWait()
+            captureAndAudit("me7_02_revisions_draft")
+
+            openSection("Setup")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                BinParser.mapList.value.isNotEmpty() && KfmiopPreferences.getSelectedMap() != null
+            }
+            captureAndAudit("me7_03_setup")
+
+            openSection("Calibration")
+            openTab("Fueling")
+            captureAndAudit("me7_04_fueling_krkte")
+            click("fueling-tab-injector-scaling")
+            captureAndAudit("me7_04b_fueling_injector_scaling")
+            click("fueling-tab-fkkvs")
+            captureAndAudit("me7_04c_fueling_fkkvs")
+
+            openTab("Closed Loop")
+            importOnTool(chooser, listOf(clLog), revision = 0)
+            waitUntil(timeoutMillis = WAIT_MS) {
+                exists("cl-tab-2") && runCatching {
+                    assertEnabled("cl-tab-2", true); true
+                }.getOrDefault(false)
+            }
+            captureAndAudit("me7_05_closed_loop_logs")
+            click("cl-tab-2")
+            captureAndAudit("me7_06_closed_loop_correction")
+
+            // Open Loop on fresh R1 after creating R2? Or directly import AFR + select OL log on R0
+            openTab("Open Loop")
+            importOnTool(chooser, listOf(olMe7Log), revision = 0)
+            importOnTool(chooser, listOf(olAfrLog), revision = 0, prefix = "tool-logs-afr")
+            captureAndAudit("me7_07_open_loop_logs")
+
+            openTab("PLSOL")
+            captureAndAudit("me7_08_plsol")
+
+            openTab("KFMIOP")
+            assertTableUncollapsed("kfmiop-output-root", "me7_09_kfmiop")
+            captureAndAudit("me7_09_kfmiop")
+
+            openTab("KFMIRL")
+            assertTableUncollapsed("kfmirl-input-root", "me7_10_kfmirl")
+            captureAndAudit("me7_10_kfmirl")
+
+            openTab("KFZWOP")
+            assertTableUncollapsed("kfzwop-input-root", "me7_11_kfzwop")
+            captureAndAudit("me7_11_kfzwop")
+
+            openTab("KFZW")
+            assertTableUncollapsed("kfzw-input-root", "me7_12_kfzw")
+            captureAndAudit("me7_12_kfzw")
+            onNodeWithTag("kfzw-tab-knock-overlay").performScrollTo()
+            click("kfzw-tab-knock-overlay")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                exists("kfzw-knock-summary") || exists("kfzw-knock-empty")
+            }
+            captureAndAudit("me7_12b_kfzw_knock_overlay")
+
+            openTab("KFVPDKSD/E")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                allTexts().none { it.contains("Loading logs", ignoreCase = true) }
+            }
+            captureAndAudit("me7_13_kfvpdksd")
+
+            openTab("WDKUGDN")
+            captureAndAudit("me7_14_wdkugdn")
+
+            openTab("LDRPID")
+            importOnTool(chooser, listOf(ldrLog), revision = 0)
+            waitForTag("ldrpid-nonlinear-root", timeoutMs = WAIT_MS)
+            captureAndAudit("me7_15_ldrpid_boost")
+            click("ldrpid-view-2")
+            waitForTag("ldrpid-kfldimx-root", timeoutMs = WAIT_MS)
+            onNodeWithTag("ldrpid-kfldimx-root").performScrollTo()
+            assertTableUncollapsed("ldrpid-kfldimx-root", "me7_16_ldrpid_kfldimx")
+            captureAndAudit("me7_16_ldrpid_kfldimx")
+
+            openTab("Limits & MAP")
+            waitForTag("map-wizard-result", timeoutMs = WAIT_MS)
+            captureAndAudit("me7_19_me7_maps_sensor")
+            click("me7-maps-tab-protection")
+            waitForTag("me7-prot-write", timeoutMs = WAIT_MS)
+            captureAndAudit("me7_20_me7_maps_protection")
+            click("me7-maps-tab-fueling")
+            waitForTag("me7-fuelmap-write", timeoutMs = WAIT_MS)
+            captureAndAudit("me7_21_me7_maps_fueling")
+
+            openSection("Optimizer")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                BinParser.mapList.value.isNotEmpty() &&
+                    KfldrlPreferences.getSelectedMap() != null &&
+                    KfldimxPreferences.getSelectedMap() != null &&
+                    exists("opt-chain-headline")
+            }
+            captureAndAudit("me7_17_optimizer")
+
+            openSection("Simulate")
+            waitForTag("sim-plant-status", timeoutMs = WAIT_MS)
+            captureAndAudit("me7_22_simulate")
+
+            openSection("Tools")
+            openTab("Axis Rescaler")
+            captureAndAudit("me7_18_tools_axis_rescaler")
+        }
+    }
+
+    @Test
+    @RequiresPrivateTestData
+    fun `MED17 workflow screens pass 1280x800 laptop layout audit and capture visual verification screenshots`() {
+        val bin = prepareMed17CarFiles("mxt-r3-layout-med17-car")
+        val ftLog = PrivateTestData.file("example/med17/logs/2023-05-19_21.08.33_log.csv")
+        val ldrLog = PrivateTestData.file("example/med17/logs/2023-05-19_21.31.12_log.csv")
+        val storeRoot = tempDir("mxt-r3-layout-med17-store")
+        firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+
+        themedApp(chooser, window = LAPTOP_WINDOW) {
+            addCustomer("LayoutCustomer")
+            createCar(chooser, bin, "Audi RS3 (MED17)", chooseProfileOption = 0)
+            captureAndAudit("med17_01_revisions_readonly")
+
+            createDraftAndWait()
+
+            openSection("Setup")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                BinParser.mapList.value.isNotEmpty() && RkwPreferences.getSelectedMap() != null
+            }
+            captureAndAudit("med17_02_setup")
+
+            openSection("Calibration")
+            openTab("Fueling")
+            captureAndAudit("med17_03_fueling_krkate")
+            click("fueling-tab-injector-scaling")
+            captureAndAudit("med17_03b_fueling_injector_scaling")
+
+            openTab("Dual Injection")
+            captureAndAudit("med17_04_dual_injection_pfi")
+            openTab("Split Calculator")
+            captureAndAudit("med17_05_dual_injection_split")
+
+            openTab("Fuel Trim")
+            captureAndAudit("med17_06_fuel_trim_empty")
+            onNodeWithTag("tool-logs-import").performScrollTo()
+            importOnTool(chooser, listOf(ftLog, ldrLog), revision = 0)
+            waitUntil(timeoutMillis = WAIT_MS) {
+                exists("fuel-trim-status") && text("fuel-trim-status").contains("Loaded", ignoreCase = true)
+            }
+            captureAndAudit("med17_06_fuel_trim_loaded")
+
+            openTab("PLSOL")
+            captureAndAudit("med17_07_plsol")
+
+            openTab("KFLMIOP")
+            captureAndAudit("med17_08_kflmiop")
+
+            openTab("KFLMIRL")
+            captureAndAudit("med17_09_kflmirl")
+
+            openTab("KFZWOP")
+            captureAndAudit("med17_10_kfzwop")
+
+            openTab("KFZW")
+            captureAndAudit("med17_11_kfzw")
+            onNodeWithTag("kfzw-tab-knock-overlay").performScrollTo()
+            click("kfzw-tab-knock-overlay")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                exists("kfzw-knock-summary") || exists("kfzw-knock-empty")
+            }
+            captureAndAudit("med17_11b_kfzw_knock_overlay")
+
+            openTab("LDRPID")
+            waitForTag("ldrpid-nonlinear-root", timeoutMs = WAIT_MS)
+            captureAndAudit("med17_12_ldrpid")
+
+            openSection("Optimizer")
+            waitUntil(timeoutMillis = WAIT_MS) { exists("opt-chain-headline") }
+            captureAndAudit("med17_13_optimizer")
+
+            openSection("Simulate")
+            waitForTag("sim-plant-status", timeoutMs = WAIT_MS)
+            captureAndAudit("med17_14_simulate")
+        }
+    }
+
+    @Test
+    @RequiresPrivateTestData
+    fun `Light theme 1440x900 desktop sweep covers representative ME7 and MED17 screens`() {
+        val me7Bin = prepareMe7CarFiles("mxt-r3-light-me7-car")
+        val med17Bin = prepareMed17CarFiles("mxt-r3-light-med17-car")
+        val clLog = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20200825_141742.csv")
+        val ldrLog = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20180722_131032.csv")
+        val ftLog = PrivateTestData.file("example/med17/logs/2023-05-19_21.08.33_log.csv")
+        val med17LdrLog = PrivateTestData.file("example/med17/logs/2023-05-19_21.31.12_log.csv")
+        val storeRoot = tempDir("mxt-r3-light-store")
+        firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+
+        themedApp(chooser, window = DESKTOP_WINDOW, darkTheme = false) {
+            addCustomer("LightCustomer")
+            createCar(chooser, me7Bin, "2000 Audi S4 (ME7)")
+            captureAndAudit("light_1440_me7_revisions")
+            createDraftAndWait()
+
+            openSection("Setup")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                BinParser.mapList.value.isNotEmpty() && KfmiopPreferences.getSelectedMap() != null
+            }
+            captureAndAudit("light_1440_me7_setup")
+
+            openSection("Calibration")
+            openTab("Closed Loop")
+            importOnTool(chooser, listOf(clLog, ldrLog), revision = 0)
+            waitUntil(timeoutMillis = WAIT_MS) {
+                exists("cl-tab-2") && runCatching { assertEnabled("cl-tab-2", true); true }.getOrDefault(false)
+            }
+            click("cl-tab-2")
+            captureAndAudit("light_1440_me7_closed_loop")
+
+            openTab("Limits & MAP")
+            waitForTag("map-wizard-result", timeoutMs = WAIT_MS)
+            captureAndAudit("light_1440_me7_limits_map")
+
+            openSection("Simulate")
+            waitForTag("sim-plant-status", timeoutMs = WAIT_MS)
+            captureAndAudit("light_1440_me7_simulate")
+
+            // Add MED17 car in same Light 1440x900 session
+            click("rail-all-cars")
+            createCar(chooser, med17Bin, "Audi RS3 (MED17)", chooseProfileOption = 0)
+            createDraftAndWait()
+            openSection("Setup")
+            waitUntil(timeoutMillis = WAIT_MS) {
+                BinParser.mapList.value.isNotEmpty() && RkwPreferences.getSelectedMap() != null
+            }
+            openSection("Calibration")
+            openTab("Fuel Trim")
+            onNodeWithTag("tool-logs-import").performScrollTo()
+            importOnTool(chooser, listOf(ftLog, med17LdrLog), revision = 0)
+            waitUntil(timeoutMillis = WAIT_MS) {
+                exists("fuel-trim-status") && text("fuel-trim-status").contains("Loaded", ignoreCase = true)
+            }
+            captureAndAudit("light_1440_med17_fuel_trim")
+
+            openSection("Optimizer")
+            waitUntil(timeoutMillis = WAIT_MS) { exists("opt-chain-headline") }
+            captureAndAudit("light_1440_med17_optimizer")
+        }
+    }
+}

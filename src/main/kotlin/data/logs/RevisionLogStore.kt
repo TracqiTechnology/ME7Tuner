@@ -85,7 +85,7 @@ class RevisionLogStore(private val project: ProjectStore) {
     private fun indexFile(dir: File) = File(dir, INDEX)
 
     private fun readIndex(dir: File): Index = try {
-        indexFile(dir).takeIf { it.isFile }?.let { json.decodeFromString(Index.serializer(), it.readText()) } ?: Index()
+        indexFile(dir).takeIf { it.isFile }?.let { json.decodeFromString(Index.serializer(), ProjectStore.readSharedText(it)) } ?: Index()
     } catch (_: Exception) {
         Index()
     }
@@ -201,11 +201,11 @@ class RevisionLogStore(private val project: ProjectStore) {
 
     /**
      * `name.csv`, else `name (2).csv`, `name (3).csv`: an existing file is never replaced, and a name the store
-     * keeps for itself or hides from listings (`logs.json`, `*.tmp`, a leading dot) is never given to a log.
+     * keeps for itself or hides from listings (`logs.json`, `*.tmp`, a leading dot) or that Windows forbids
+     * (`<>:"/\|?*`, trailing dots/spaces, DOS device names) is never given to a log.
      */
     private fun freeName(dir: File, name: String): File {
-        val safe = name.replace('/', '_').replace('\\', '_').trimStart('.').ifBlank { "log.csv" }
-            .let { if (it.endsWith(".tmp", ignoreCase = true)) it.dropLast(4) + "-tmp" else it }
+        val safe = sanitizeFileName(name)
         var candidate = File(dir, safe)
         var n = 2
         val stem = safe.substringBeforeLast('.', safe)
@@ -219,5 +219,28 @@ class RevisionLogStore(private val project: ProjectStore) {
 
     companion object {
         const val INDEX = "logs.json"
+
+        private val WINDOWS_ILLEGAL_CHARS = Regex("""[<>:"/\\|?*\u0000-\u001F]""")
+        private val WINDOWS_RESERVED_STEMS = setOf(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        )
+
+        internal fun sanitizeFileName(name: String): String {
+            var cleaned = name
+                .replace(WINDOWS_ILLEGAL_CHARS, "_")
+                .trimStart('.')
+                .trimEnd(' ', '.')
+                .ifBlank { "log.csv" }
+            if (cleaned.endsWith(".tmp", ignoreCase = true)) {
+                cleaned = cleaned.dropLast(4) + "-tmp"
+            }
+            val stem = cleaned.substringBeforeLast('.', cleaned)
+            if (stem.uppercase(java.util.Locale.ROOT) in WINDOWS_RESERVED_STEMS) {
+                cleaned = "_$cleaned"
+            }
+            return cleaned
+        }
     }
 }

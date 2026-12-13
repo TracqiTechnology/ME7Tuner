@@ -32,8 +32,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import data.model.EcuPlatform
+import data.model.StabilityLevel
 import data.project.Car
 import data.project.CurrentProject
+import ui.components.StabilityBadge
 import ui.screens.projects.Avatar
 import ui.screens.logger.RecordingGuard
 import ui.screens.projects.ProjectType
@@ -108,7 +110,7 @@ fun ProjectRail(
                 if (openCar?.id == car.id) {
                     for (item in CarRailItem.entries) {
                         val enabled = when (item) {
-                            CarRailItem.CALIBRATION, CarRailItem.OPTIMIZER -> isConfigured
+                            CarRailItem.CALIBRATION, CarRailItem.OPTIMIZER, CarRailItem.SIMULATE -> isConfigured
                             else -> true
                         }
                         NavRailSubItem(
@@ -117,6 +119,9 @@ fun ProjectRail(
                             onClick = { navState.openCarSection(item.section()) },
                             modifier = Modifier.testTag("rail-sub-${item.label}"),
                             enabled = enabled,
+                            trailing = if (item.stability != StabilityLevel.STABLE) {
+                                { StabilityBadge(item.stability, compact = true) }
+                            } else null,
                         )
                     }
                 }
@@ -153,6 +158,7 @@ private fun CarRailItem.section(): CarSection = when (this) {
     CarRailItem.LOGGER -> CarSection.Logger
     CarRailItem.CALIBRATION -> CarSection.Calibration
     CarRailItem.OPTIMIZER -> CarSection.Optimizer
+    CarRailItem.SIMULATE -> CarSection.Simulate
     CarRailItem.TOOLS -> CarSection.Tools
     CarRailItem.SETUP -> CarSection.Setup
 }

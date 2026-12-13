@@ -12,7 +12,9 @@ import org.apache.commons.math3.stat.descriptive.moment.Mean
 class ClosedLoopFuelingCorrectionManager(
     private val minThrottleAngle: Double,
     private val minRpm: Double,
-    private val maxDerivative: Double
+    private val maxDerivative: Double,
+    private val mlofsKgH: Double = 0.0,
+    private val useRobustEstimator: Boolean = false
 ) {
     private val correctedMlhfm = Map3d()
     private val correctionsAfrMap = mutableMapOf<Double, MutableList<Double>>()
@@ -101,6 +103,10 @@ class ClosedLoopFuelingCorrectionManager(
 
         for (i in me7voltageDt.indices) {
             val idx = i + 1
+            // Multi-file concatenation: timestamp resets backwards at file boundaries.
+            if (me7Timestamps[idx] < me7Timestamps[idx - 1]) {
+                lastFuelCutEnd = Double.NEGATIVE_INFINITY
+            }
             // Fuel-cut state must advance for every sample, before any filter skips it.
             if (fuelCut.size == n && idx > 0 && fuelCut[idx] == 0.0 && fuelCut[idx - 1] != 0.0) {
                 lastFuelCutEnd = me7Timestamps[idx]
@@ -119,9 +125,12 @@ class ClosedLoopFuelingCorrectionManager(
                 }
 
                 val me7Voltage = me7Voltages[idx]
+                if (!me7Voltage.isFinite()) continue
                 val mlhfmVoltageIndex = Index.getInsertIndex(mlhfm.yAxis.toList(), me7Voltage)
                 val mlhfmVoltageKey = mlhfm.yAxis[mlhfmVoltageIndex]
-                val voltageScaler = me7Voltage / mlhfmVoltageKey
+                // Skip 0V dead-zone bin (or non-positive voltage keys) to prevent divide-by-zero NaN/Infinity poisoning
+                if (!mlhfmVoltageKey.isFinite() || mlhfmVoltageKey <= 0.0) continue
+                val voltageScaler = if (useRobustEstimator) 1.0 else me7Voltage / mlhfmVoltageKey
 
                 // fr_w (STFT) and fra_w (LTFT) are multiplicative factors on the same fuel
                 // mass (ME7 FR, me7-raw.txt: fr_w at 158184-158185, fra_w at
@@ -145,6 +154,7 @@ class ClosedLoopFuelingCorrectionManager(
                     separated
                 } else Me7FuelChain.trims(stft[idx], ltft[idx])
                 val afrCorrectionError = (totalFactor - 1) * voltageScaler
+                if (!afrCorrectionError.isFinite()) continue
 
                 correctionError[mlhfmVoltageKey]!!.add(afrCorrectionError)
                 filteredVoltageDt[mlhfmVoltageKey]!!.add(me7voltageDt[i])
@@ -171,20 +181,25 @@ class ClosedLoopFuelingCorrectionManager(
         for (voltage in mlhfm.yAxis) {
             val corrections = correctionErrorMap[voltage]!!
             if (corrections.size > MIN_SAMPLES_THRESHOLD) {
-                val meanValue = mean.evaluate(Util.toDoubleArray(corrections.toTypedArray()), 0, corrections.size)
-                val mode = StatUtils.mode(Util.toDoubleArray(corrections.toTypedArray()))
+                val arr = Util.toDoubleArray(corrections.toTypedArray())
+                val meanValue = mean.evaluate(arr, 0, arr.size)
+                val mode = StatUtils.mode(arr)
 
                 meanAfrMap[voltage] = meanValue
                 modeAfrMap[voltage] = mode
 
-                var correction = meanValue
-                for (v in mode) correction += v
-                correction /= 1 + mode.size
+                val correction = if (useRobustEstimator) {
+                    StatUtils.percentile(arr, 50.0)
+                } else {
+                    var c = meanValue
+                    for (v in mode) c += v
+                    c / (1 + mode.size)
+                }
 
                 if (!correction.isNaN()) maxCorrectionIndex = index
                 correctionErrorList.add(correction)
             } else {
-                correctionErrorList.add(0.0)
+                correctionErrorList.add(if (useRobustEstimator) Double.NaN else 0.0)
             }
             index++
         }
@@ -201,7 +216,21 @@ class ClosedLoopFuelingCorrectionManager(
             when {
                 value.isNaN() && !foundStart -> correctionErrorList[i] = 0.0
                 !value.isNaN() && !foundStart -> { foundStart = true; lastValidCorrectionIndex = i }
-                value.isNaN() -> correctionErrorList[i] = if (i < maxCorrectionIndex) correctionErrorList[lastValidCorrectionIndex] else 0.0
+                value.isNaN() -> {
+                    if (i < maxCorrectionIndex) {
+                        if (useRobustEstimator) {
+                            val nextValid = (i + 1..maxCorrectionIndex).firstOrNull { !correctionErrorList[it].isNaN() }
+                            correctionErrorList[i] = if (nextValid != null && nextValid > lastValidCorrectionIndex) {
+                                val t = (i - lastValidCorrectionIndex).toDouble() / (nextValid - lastValidCorrectionIndex)
+                                correctionErrorList[lastValidCorrectionIndex] + t * (correctionErrorList[nextValid] - correctionErrorList[lastValidCorrectionIndex])
+                            } else correctionErrorList[lastValidCorrectionIndex]
+                        } else {
+                            correctionErrorList[i] = correctionErrorList[lastValidCorrectionIndex]
+                        }
+                    } else {
+                        correctionErrorList[i] = 0.0
+                    }
+                }
                 else -> lastValidCorrectionIndex = i
             }
         }
@@ -211,7 +240,7 @@ class ClosedLoopFuelingCorrectionManager(
         val mean = Mean()
         val meanTempCorrections = Util.toDoubleArray(correctionErrorList.toTypedArray())
         for (i in meanTempCorrections.indices) {
-            if (i > 2 && i < meanTempCorrections.size - 2) {
+            if (i >= 2 && i < meanTempCorrections.size - 2) {
                 correctionErrorList[i] = mean.evaluate(meanTempCorrections, i - 2, 5)
             }
         }
@@ -229,7 +258,14 @@ class ClosedLoopFuelingCorrectionManager(
         correctedMlhfm.yAxis = voltage.toTypedArray()
         val oldKghr = mlhfm.zAxis.map { it[0] }
         val newKghr = Array(oldKghr.size) { i ->
-            arrayOf(maxOf(0.0, oldKghr[i] * (totalCorrectionError[voltage[i]]!! + 1)))
+            val old = oldKghr[i]
+            val factor = totalCorrectionError[voltage[i]]!! + 1.0
+            val updated = if (mlofsKgH > 0.0) {
+                if (old <= mlofsKgH) old else maxOf(mlofsKgH, (old - mlofsKgH) * factor + mlofsKgH)
+            } else {
+                maxOf(0.0, old * factor)
+            }
+            arrayOf(updated)
         }
         correctedMlhfm.zAxis = newKghr
     }

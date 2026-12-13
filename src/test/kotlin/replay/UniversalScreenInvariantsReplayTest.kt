@@ -1,0 +1,346 @@
+package replay
+
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SkikoComposeUiTest
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import data.parser.bin.BinParser
+import data.preferences.kfmiop.KfmiopPreferences
+import data.preferences.kfmirl.KfmirlPreferences
+import data.preferences.krkte.KrkteGdiPreferences
+import data.preferences.krkte.KrktePfiPreferences
+import data.preferences.krkte.KrktePreferences
+import data.project.ProjectStore
+import domain.math.map.Map3d
+import domain.model.ldrpid.LdrpidOptimizerBridge
+import org.junit.jupiter.api.Tag
+import replay.AxisRescalerKfzwSession.axisTexts
+import replay.TunerSession404e.clickWrite
+import replay.TunerSession404e.confirm
+import replay.TunerSession404e.textUnder
+import support.GlobalTestStateSnapshot
+import support.PrivateTestData
+import support.RequiresPrivateTestData
+import java.io.File
+import java.util.Locale
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/**
+ * Universal UI reactivity, post-write survival/idempotency, cross-car isolation, and
+ * European-locale (`sv_SE`) invariants verified end-to-end through the real Compose UI.
+ */
+@OptIn(ExperimentalTestApi::class)
+@Tag("replay")
+class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
+
+    private companion object {
+        val WINDOW = Size(1800f, 2200f)
+        val ME7_XDF = File("example/me7/xdf/8D0907551M-20190711.xdf")
+        val ME7_BIN = File("example/me7/bin/8D0907551M-0002.bin")
+        const val MED17_XDF_REL = "example/med17/404E/404E_normal.xdf"
+        const val MED17_BIN_REL = "example/med17/404E/MED17_1_62_STOCK.bin"
+    }
+
+    private lateinit var globalState: GlobalTestStateSnapshot
+
+    @BeforeTest
+    fun captureState() {
+        globalState = GlobalTestStateSnapshot.capture()
+    }
+
+    @AfterTest
+    fun restoreState() {
+        LdrpidOptimizerBridge.clear()
+        globalState.restore()
+    }
+
+    private fun prepare551mCarFiles(prefix: String): File {
+        val dir = tempDir(prefix)
+        ME7_XDF.copyTo(File(dir, ME7_XDF.name))
+        return ME7_BIN.copyTo(File(dir, ME7_BIN.name))
+    }
+
+    private fun prepare404eCarFiles(prefix: String): File {
+        val dir = tempDir(prefix)
+        val xdf = PrivateTestData.file(MED17_XDF_REL)
+        val bin = PrivateTestData.file(MED17_BIN_REL)
+        xdf.copyTo(File(dir, xdf.name))
+        return bin.copyTo(File(dir, bin.name))
+    }
+
+    private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
+        File(File(store.carDir(carId), "draft"), "R$number.bin")
+
+    private fun SkikoComposeUiTest.awaitMapParsed(predicate: () -> Boolean) {
+        waitUntil(timeoutMillis = WAIT_MS) { predicate() }
+        waitForIdle()
+    }
+
+    // ── 1. Dual Injection post-write non-double-scaling invariant ─────────
+
+    @Test
+    @RequiresPrivateTestData
+    fun `Dual Injection clears scaling result after Write so a second click cannot double-scale KRKTE_PFI or KRKTE_GDI`() {
+        val stockBin = prepare404eCarFiles("mxt-inv-dual")
+        val storeRoot = tempDir("mxt-inv-dual-store")
+        val store = firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+
+        app(chooser, window = WINDOW) {
+            addCustomer("Invariant Dual")
+            val car = createCar(chooser, stockBin, "RS3 Dual Inv", chooseProfileOption = 0)
+            openSection("Calibration")
+            awaitMapParsed { KrktePfiPreferences.getSelectedMap() != null && KrkteGdiPreferences.getSelectedMap() != null }
+
+            click("draft-create")
+            waitForTag("draft-banner")
+            val r1 = draftBin(store, car.id, 1)
+
+            // Port injector: calculate & write once -> Write button must immediately disable!
+            openTab("Dual Injection")
+            InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("440")
+            onNodeWithText("Calculate Port KRKTE Scale Factor").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("Write KRKTE_PFI to R1").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("Yes").performClick()
+            waitForIdle()
+            val afterPfiWrite = r1.readBytes()
+            onNodeWithText("Write KRKTE_PFI to R1").assertIsNotEnabled()
+            assertFalse(
+                onAllNodes(hasText("KRKTE_PFI scale factor:", substring = true)).fetchSemanticsNodes().isNotEmpty(),
+                "Port Result card must clear after Write instead of recomputing scaleFactor^2"
+            )
+
+            // Direct injector: calculate & write once -> Write button must immediately disable!
+            openTab("Direct Injector")
+            InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("570")
+            onNodeWithText("Calculate DI KRKTE Scale Factor").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("Write KRKTE_GDI to R1").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("Yes").performClick()
+            waitForIdle()
+            val afterGdiWrite = r1.readBytes()
+            assertFalse(afterGdiWrite.contentEquals(afterPfiWrite), "DI write must modify BIN")
+            onNodeWithText("Write KRKTE_GDI to R1").assertIsNotEnabled()
+            assertFalse(
+                onAllNodes(hasText("KRKTE_GDI scale factor:", substring = true)).fetchSemanticsNodes().isNotEmpty(),
+                "DI Result card must clear after Write instead of recomputing scaleFactor^2"
+            )
+        }
+    }
+
+    // ── 2. MapPickerDialog filter-typing selection invariant ────────────
+
+    @Test
+    fun `MapPickerDialog selects the filtered match when typing instead of snapping back to initialValue`() {
+        val stockBin = prepare551mCarFiles("mxt-inv-picker")
+        val storeRoot = tempDir("mxt-inv-picker-store")
+        firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+
+        app(chooser, window = WINDOW) {
+            addCustomer("Invariant Picker")
+            createCar(chooser, stockBin, "S4 Picker")
+            openSection("Calibration")
+            awaitMapParsed { KfmiopPreferences.getSelectedMap() != null }
+
+            openTab("KFMIOP")
+            val beforeMapName = KfmiopPreferences.getSelectedMap()!!.first.tableName
+            onNodeWithText("Select Map").performClick()
+            waitForTag("map-picker-set")
+
+            // Type a filter that excludes KFMIOP and matches KFMIRL -> pressing Set must pick the filtered match!
+            onNode(hasSetTextAction() and hasText("Filter", substring = true)).performTextReplacement("KFMIRL")
+            waitForIdle()
+            click("map-picker-set")
+            waitForIdle()
+
+            val afterMapName = KfmiopPreferences.getSelectedMap()?.first?.tableName
+            assertTrue(
+                afterMapName != null && afterMapName != beforeMapName && afterMapName.contains("KFMIRL", ignoreCase = true),
+                "MapPickerDialog must select the filtered KFMIRL match instead of snapping back to $beforeMapName (got $afterMapName)"
+            )
+        }
+    }
+
+    // ── 3. Cross-car isolation invariant (ME7 <-> MED17) ────────────────
+
+    @Test
+    @RequiresPrivateTestData
+    fun `switching between ME7 and MED17 cars clears LdrpidOptimizerBridge and refreshes profile-backed screens without leaks`() {
+        val me7Bin = prepare551mCarFiles("mxt-inv-xcar-me7")
+        val med17Bin = prepare404eCarFiles("mxt-inv-xcar-med17")
+        val storeRoot = tempDir("mxt-inv-xcar-store")
+        firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+
+        app(chooser, window = WINDOW) {
+            addCustomer("Two Car Shop")
+            val me7Car = createCar(chooser, me7Bin, "Shop S4 ME7")
+            openSection("Calibration")
+            awaitMapParsed { KrktePreferences.getSelectedMap() != null }
+            openTab("Fueling")
+            waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
+            assertEquals("0.45", text("krkte-cylinder-displacement"), "ME7 2.7T per-cylinder displacement")
+
+            // Simulate exporting KFLDRL from LDRPID on the ME7 car
+            LdrpidOptimizerBridge.exportKfldrl(Map3d(arrayOf(10.0), arrayOf(2000.0), arrayOf(arrayOf(15.0))))
+            assertTrue(LdrpidOptimizerBridge.importKfldrl() != null, "Bridge populated on ME7")
+
+            // Navigate back to Customer Home and create a MED17 car
+            click("rail-all-cars")
+            waitForTag("customer-home-new-car")
+            val med17Car = createCar(chooser, med17Bin, "Shop RS3 MED17", chooseProfileOption = 0)
+            // Switching cars must clear LdrpidOptimizerBridge
+            assertTrue(LdrpidOptimizerBridge.importKfldrl() == null, "Bridge must clear on car switch")
+
+            openSection("Calibration")
+            awaitMapParsed { KrktePfiPreferences.getSelectedMap() != null }
+            openTab("Fueling")
+            waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
+            assertEquals("0.496", text("krkte-cylinder-displacement"), "MED17 2.5T per-cylinder displacement (no ME7 leak)")
+
+            // Switch directly back to the ME7 car from the rail and verify Fueling immediately reflects ME7 again
+            click("rail-car-${me7Car.id}")
+            waitForTag("revisions-title")
+            openSection("Calibration")
+            awaitMapParsed { KrktePreferences.getSelectedMap() != null }
+            openTab("Fueling")
+            waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
+            assertEquals("0.45", text("krkte-cylinder-displacement"), "Returning to ME7 car restores ME7 displacement")
+
+            // Touch med17Car reference to verify both exist cleanly
+            assertTrue(med17Car.id != me7Car.id)
+        }
+    }
+
+    // ── 4. Post-write idempotency & zero-drift invariant ────────────────
+
+    @Test
+    fun `writing KRKTE and KFMIOP+KFMIRL twice in a row is idempotent on disk with zero byte drift`() {
+        val stockBin = prepare551mCarFiles("mxt-inv-idemp")
+        val storeRoot = tempDir("mxt-inv-idemp-store")
+        val store = firstStart(storeRoot)
+        val chooser = FakeFileChooser()
+
+        app(chooser, window = WINDOW) {
+            addCustomer("Invariant Idempotency")
+            val car = createCar(chooser, stockBin, "S4 Idempotent")
+            openSection("Calibration")
+            awaitMapParsed {
+                KrktePreferences.getSelectedMap() != null &&
+                    KfmiopPreferences.getSelectedMap() != null &&
+                    KfmirlPreferences.getSelectedMap() != null
+            }
+
+            click("draft-create")
+            waitForTag("draft-banner")
+            val r1 = draftBin(store, car.id, 1)
+
+            // KRKTE write twice -> identical bytes
+            openTab("Fueling")
+            waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-bin-value") }
+            InjectionW7.run { fieldHolding("349.0") }.performScrollTo().performTextReplacement("550")
+            waitForIdle()
+            onNodeWithText("Write KRKTE to R1").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("Yes").performClick()
+            waitForIdle()
+            val afterKrkte1 = r1.readBytes()
+            onNodeWithText("Write KRKTE to R1").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("Yes").performClick()
+            waitForIdle()
+            assertContentEquals(afterKrkte1, r1.readBytes(), "Second identical KRKTE write must produce identical BIN bytes")
+
+            // KFMIOP + KFMIRL write -> wait for re-parse -> KFMIRL write again -> identical bytes
+            openTab("KFMIOP")
+            onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement("3000")
+            onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement("2500")
+            waitForIdle()
+            clickWrite("kfmiop-write-button")
+            confirm("Write anyway")
+            assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"))
+            awaitMapParsed {
+                val iop = KfmiopPreferences.getSelectedMap()?.second
+                iop != null && iop.xAxis.last() > 240.0
+            }
+
+            openTab("KFMIRL")
+            onNodeWithTag("kfmirl-use-kfmiop").performClick()
+            waitForIdle()
+            clickWrite("kfmirl-write-button")
+            confirm("Yes")
+            assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"))
+            val afterIrl1 = r1.readBytes()
+
+            // Wait for re-parse and write KFMIRL again without editing -> exact byte match!
+            waitForIdle()
+            clickWrite("kfmirl-write-button")
+            confirm("Yes")
+            assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"))
+            assertContentEquals(afterIrl1, r1.readBytes(), "Second KFMIRL write after BIN re-parse must produce identical BIN bytes")
+        }
+    }
+
+    // ── 5. Swedish European Locale (sv_SE) Live UI Invariant ────────────
+
+    @Test
+    fun `ME7 Fueling, PLSOL, and KFMIOP format dot-decimals and write cleanly under Swedish locale (sv_SE)`() {
+        val prevLocale = Locale.getDefault()
+        Locale.setDefault(Locale("sv", "SE"))
+        try {
+            val stockBin = prepare551mCarFiles("mxt-inv-svse")
+            val storeRoot = tempDir("mxt-inv-svse-store")
+            val store = firstStart(storeRoot)
+            val chooser = FakeFileChooser()
+
+            app(chooser, window = WINDOW) {
+                addCustomer("Apollo Sweden")
+                val car = createCar(chooser, stockBin, "S4 Sweden")
+                openSection("Calibration")
+                awaitMapParsed { KrktePreferences.getSelectedMap() != null && KfmiopPreferences.getSelectedMap() != null }
+
+                click("draft-create")
+                waitForTag("draft-banner")
+                val r1 = draftBin(store, car.id, 1)
+
+                openTab("Fueling")
+                waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-bin-value") }
+                val binText = text("krkte-bin-value")
+                assertTrue("." in binText && "," !in binText, "krkte-bin-value must use dot decimal in sv_SE: '$binText'")
+                val resultText = text("krkte-result")
+                assertTrue(resultText.toDoubleOrNull() != null && "," !in resultText, "krkte-result must parse as dot-decimal in sv_SE: '$resultText'")
+
+                openTab("KFMIOP")
+                onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement("3000")
+                onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement("2500")
+                waitForIdle()
+                val shownX = axisTexts("kfmiop-shared-x", 11)
+                assertTrue(shownX.all { "," !in it && it.toDoubleOrNull() != null }, "KFMIOP axis cells must use dot decimals in sv_SE: $shownX")
+
+                clickWrite("kfmiop-write-button")
+                confirm("Write anyway")
+                assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "KFMIOP write must succeed in sv_SE")
+                assertFalse(r1.readBytes().contentEquals(stockBin.readBytes()), "KFMIOP write in sv_SE must modify BIN")
+            }
+        } finally {
+            Locale.setDefault(prevLocale)
+        }
+    }
+}

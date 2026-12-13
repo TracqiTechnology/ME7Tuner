@@ -27,6 +27,7 @@ open class MapPreference(
     internal val id: String get() = tableTitlePreference
 
     private val _mapChanged = MutableSharedFlow<Pair<TableDefinition, Map3d>?>(
+        replay = 1,
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
@@ -44,8 +45,10 @@ open class MapPreference(
         MapPreferenceManager.notifyChanged()
     }
 
-    fun getSelectedMap(): Pair<TableDefinition, Map3d>? {
-        val mapList = BinParser.mapList.value
+    fun getSelectedMap(): Pair<TableDefinition, Map3d>? = resolveIn(BinParser.mapList.value)
+
+    /** Resolves this map slot against an arbitrary parsed [mapList] without touching global state. */
+    fun resolveIn(mapList: List<Pair<TableDefinition, Map3d>>): Pair<TableDefinition, Map3d>? {
         val mapTitle = prefs.get(tableTitlePreference, "")
         val mapDescription = prefs.get(tableDescriptionPreference, "")
         val mapUnit = prefs.get(tableUnitPreference, "")
@@ -126,7 +129,9 @@ internal fun hasUsableBreakpoints(entry: Pair<TableDefinition, Map3d>): Boolean 
     fun usable(axis: AxisDefinition?, values: Array<Double>): Boolean {
         if (axis == null || axis.address == 0 || axis.indexCount <= 1) return true
         if (values.isEmpty() || !values.all { it.isFinite() }) return false
-        return (1 until values.size).all { values[it] >= values[it - 1] } && values.any { it > values[0] }
+        val nonDecreasing = (1 until values.size).all { values[it] >= values[it - 1] } && values.any { it > values[0] }
+        val nonIncreasing = (1 until values.size).all { values[it] <= values[it - 1] } && values.any { it < values[0] }
+        return nonDecreasing || nonIncreasing
     }
     return usable(def.xAxis, map.xAxis) && usable(def.yAxis, map.yAxis)
 }

@@ -85,7 +85,13 @@ data class FuelTrimCellDiagnostic(
      * and received fra_w-sourced LTFT samples whose additive adaptation (rka_w)
      * was not logged — the shown correction may carry un-modelled additive error.
      */
-    val additiveAdaptationSuspect: Boolean = false
+    val additiveAdaptationSuspect: Boolean = false,
+    /**
+     * Weighted average PFI fuel share (%) observed in this cell when
+     * `InjSys_facPrtnPfiTar` was logged, or null if absent. Helps diagnose
+     * whether a trim error lives on PFI, GDI, or a blended region.
+     */
+    val avgPfiSharePercent: Double? = null
 )
 
 /**
@@ -126,7 +132,19 @@ data class FuelTrimSettings(
      * ECU's adaptation range LAMGAMN 0.98 .. LAMGAMX 1.02, start values
      * (Funktionsrahmen MED17.1.62 text export, lines 1124045 and 1124436-1124452).
      */
-    val maximumLambdaDeviation: Double = 0.02
+    val maximumLambdaDeviation: Double = 0.02,
+    /**
+     * When true, include enriched / WOT samples (`lamsbg_w < 1.0`, `B_vl == 1`)
+     * and multiply trim by actual/target wideband residual (`lamsoni_w / lamsbg_w`)
+     * so WOT fueling errors are captured even when `frm_w` clips or is inactive.
+     * Defaults to false to preserve closed-loop-only stoichiometry adaptation.
+     */
+    val includeWotWideband: Boolean = false,
+    /**
+     * Optional DS1 map-switch index filter. When non-null and `mapswitch` is
+     * logged, only samples recorded on this map switch are included.
+     */
+    val targetMapSwitch: Int? = null
 ) {
     init {
         require(trimThresholdPercent.isFinite() && trimThresholdPercent >= 0.0) {
@@ -175,7 +193,9 @@ data class FuelTrimDiagnosticResult(
      * Bug #6: DS1 variable names of filter/adaptation channels absent from the
      * loaded log — the names to add to the DS1 log configuration.
      */
-    val missingChannels: List<String> = emptyList()
+    val missingChannels: List<String> = emptyList(),
+    /** Distinct DS1 map-switch indices observed in the log (sorted), empty when unlogged. */
+    val detectedMapSwitches: List<Int> = emptyList()
 ) {
     /** True when every correction bin is zero. */
     val isEmpty: Boolean

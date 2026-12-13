@@ -1,0 +1,318 @@
+package replay
+
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SkikoComposeUiTest
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.runSkikoComposeUiTest
+import data.logs.LogKind
+import data.logs.ProjectAccess
+import data.model.EcuPlatform
+import data.parser.bin.BinParser
+import data.preferences.mlhfm.MlhfmPreferences
+import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
+import data.profile.ProfileManager
+import org.apache.commons.csv.CSVFormat
+import org.junit.jupiter.api.Tag
+import replay.RevisionLogsInteractions.keepOnly
+import replay.RevisionLogsInteractions.screenText
+import replay.RevisionLogsInteractions.tagExists
+import replay.RevisionLogsInteractions.toolLogsLabel
+import support.GlobalTestStateSnapshot
+import ui.navigation.CalibrationTab
+import ui.navigation.CarSection
+import ui.navigation.NavigationState
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+
+/**
+ * End-to-end UI replay tests for Zeitronix wideband log auto-detection, pairing, Open Loop
+ * correction, and MLHFM binary write-back through the real project/revision log store.
+ *
+ * Covers real-world Zeitronix export formats seen in tuner logs:
+ *  - Unquoted, reordered 5-column headers (`Time,Zt-2 Boost,Zt-2 TPS,Zt-2 RPM,Zt-2 AFR`)
+ *    crossing an hour boundary (`09:59 -> 10:00`) imported alongside an ME7Logger CSV
+ *  - Revisions with multiple ME7 logs + 1 Zeitronix CSV (auto-loading Zeitronix while prompting
+ *    the user to pick 1 ME7 log via `Change logs`)
+ *  - Rejecting raw binary `.zdl` files alongside valid `.csv` exports on import
+ */
+@OptIn(ExperimentalTestApi::class)
+@Tag("replay")
+class ZeitronixOpenLoopReplayTest : ReplayTestBase() {
+
+    private val bin = File("example/me7/bin/8D0907551M-0002.bin")
+    private val xdf = File("example/me7/xdf/8D0907551M-20190711.xdf")
+    private val me7OpenLoopLog = File("example/me7/logs/me7/me7logger.csv")
+    private val me7SecondaryLog = File("example/me7/logs/me7/log_typical_20190714_085416.csv")
+    private val stockZeitronixLog = File("example/me7/logs/ziet/zeitronix.csv")
+
+    private lateinit var snapshot: GlobalTestStateSnapshot
+    private lateinit var savedFilter: DoubleArray
+
+    @BeforeTest
+    fun captureState() {
+        snapshot = GlobalTestStateSnapshot.capture()
+        savedFilter = doubleArrayOf(
+            OpenLoopFuelingLogFilterPreferences.minThrottleAngle,
+            OpenLoopFuelingLogFilterPreferences.minRpm,
+            OpenLoopFuelingLogFilterPreferences.minMe7Points.toDouble(),
+            OpenLoopFuelingLogFilterPreferences.minAfrPoints.toDouble(),
+            OpenLoopFuelingLogFilterPreferences.maxAfr,
+        )
+        OpenLoopFuelingLogFilterPreferences.minThrottleAngle = 80.0
+        OpenLoopFuelingLogFilterPreferences.minRpm = 2000.0
+        OpenLoopFuelingLogFilterPreferences.minMe7Points = 75
+        OpenLoopFuelingLogFilterPreferences.minAfrPoints = 150
+        OpenLoopFuelingLogFilterPreferences.maxAfr = 16.0
+    }
+
+    @AfterTest
+    fun restoreState() {
+        OpenLoopFuelingLogFilterPreferences.minThrottleAngle = savedFilter[0]
+        OpenLoopFuelingLogFilterPreferences.minRpm = savedFilter[1]
+        OpenLoopFuelingLogFilterPreferences.minMe7Points = savedFilter[2].toInt()
+        OpenLoopFuelingLogFilterPreferences.minAfrPoints = savedFilter[3].toInt()
+        OpenLoopFuelingLogFilterPreferences.maxAfr = savedFilter[4]
+        snapshot.restore()
+    }
+
+    private fun SkikoComposeUiTest.onUi(block: () -> Unit) {
+        runOnUiThread(block)
+        waitForIdle()
+    }
+
+    private fun SkikoComposeUiTest.awaitTag(tag: String) =
+        waitUntil(timeoutMillis = 30_000) { tagExists(tag) }
+
+    /**
+     * Rewrites the committed public Zeitronix fixture into the unquoted, reordered 5-column
+     * export format (`Time,Zt-2 Boost,Zt-2 TPS,Zt-2 RPM,Zt-2 AFR`) and shifts its clock times
+     * so the recording crosses `09:59:59 -> 10:00:00` while preserving every sensor sample.
+     */
+    private fun writeUnquotedReorderedHourCrossZeitronix(destDir: File, name: String = "zeit.csv"): File {
+        val out = File(destDir, name)
+        stockZeitronixLog.bufferedReader(Charsets.ISO_8859_1).use { reader ->
+            val records = CSVFormat.RFC4180.parse(reader).iterator()
+            var ti = -1; var afri = -1; var rpmi = -1; var boosti = -1; var tpsi = -1
+            while (records.hasNext()) {
+                val r = records.next()
+                for (i in 0 until r.size()) {
+                    when (r.get(i).trim()) {
+                        "Time" -> ti = i
+                        "Zt-2 AFR" -> afri = i
+                        "Zt-2 RPM" -> rpmi = i
+                        "Zt-2 Boost" -> boosti = i
+                        "Zt-2 TPS" -> tpsi = i
+                    }
+                }
+                if (ti >= 0 && afri >= 0 && rpmi >= 0 && boosti >= 0 && tpsi >= 0) break
+            }
+            var firstSec: Double? = null
+            out.bufferedWriter(Charsets.ISO_8859_1).use { w ->
+                w.write("Filename:C:\\logs\\pull.zdl\r\n")
+                w.write("Date Exported:3/19/2023 2:34:04 PM\r\n\r\n")
+                w.write("Time,Zt-2 Boost,Zt-2 TPS,Zt-2 RPM,Zt-2 AFR\r\n")
+                while (records.hasNext()) {
+                    val r = records.next()
+                    val sp = r.get(ti).trim().split(":")
+                    if (sp.size != 3) continue
+                    val sec = sp[0].toDouble() * 3600 + sp[1].toDouble() * 60 + sp[2].toDouble()
+                    if (firstSec == null) firstSec = sec
+                    // Start 60 s before 10:00:00 so the log crosses 09:59:59 -> 10:00:00.
+                    val shifted = (9 * 3600 + 59 * 60) + (sec - firstSec!!)
+                    val hh = (shifted / 3600).toInt()
+                    val mm = ((shifted % 3600) / 60).toInt()
+                    val ss = shifted % 60.0
+                    val ts = String.format(java.util.Locale.ROOT, "%02d:%02d:%06.3f", hh, mm, ss)
+                    w.write("$ts,${r.get(boosti)},${r.get(tpsi)},${r.get(rpmi)},${r.get(afri)}\r\n")
+                }
+            }
+        }
+        return out
+    }
+
+    @Test
+    fun `unquoted reordered hour-crossing Zeitronix CSV auto-detects, auto-loads in Open Loop, and writes MLHFM`() {
+        val tmpDir = Files.createTempDirectory("mxt-zeit-e2e").toFile()
+        try {
+            val zeitCsv = writeUnquotedReorderedHourCrossZeitronix(tmpDir)
+            val car = LogsCar.install(EcuPlatform.ME7, bin, xdf, partNumber = "8D0907551M")
+            val mbox = ProfileManager.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.ME7.name }
+            car.edit { it.copy(profileName = mbox.name) }
+
+            val chooser = FakeFileChooser()
+            val nav = NavigationState()
+
+            runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
+                showCarApp(chooser, nav)
+
+                // Import ME7 log + unquoted/reordered Zeitronix CSV together in one action on R0.
+                onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
+                awaitTag("revision-logs-import")
+                chooser.queueOpenMultiple(listOf(me7OpenLoopLog, zeitCsv))
+                onNodeWithTag("revision-logs-import").performClick()
+                waitForIdle()
+
+                // Verify automatic classification & real signal names (never Filename:...).
+                val stored = ProjectAccess.logs().list(car.id, 0)
+                assertEquals(2, stored.size, "both ME7 and Zeitronix logs must be stored in R0")
+                val me7Stored = stored.single { it.facts.kind == LogKind.ME7LOGGER_CSV }
+                val wbStored = stored.single { it.facts.kind == LogKind.WIDEBAND_CSV }
+                assertEquals(me7OpenLoopLog.name, me7Stored.name)
+                assertEquals(zeitCsv.name, wbStored.name)
+                assertEquals(
+                    listOf("Time", "Zt-2 Boost", "Zt-2 TPS", "Zt-2 RPM", "Zt-2 AFR"),
+                    wbStored.facts.signals,
+                    "unquoted Zeitronix header must expose the 5 real column names"
+                )
+                assertNotNull(wbStored.facts.durationSeconds)
+                assertTrue(wbStored.facts.durationSeconds!! > 100.0, "hour-crossing duration must be positive")
+
+                // Create draft R1 so we can write corrected MLHFM to disk.
+                onUi { nav.navigateToCalibration(CalibrationTab.OPEN_LOOP) }
+                waitUntil(timeoutMillis = 30_000) { MlhfmPreferences.getSelectedMap() != null }
+                awaitTag("draft-create")
+                onNodeWithTag("draft-create").performClick()
+                awaitTag("draft-banner")
+
+                // Both ME7 and Zeitronix logs must auto-load from R0 with zero manual picking.
+                waitUntil(timeoutMillis = 30_000) {
+                    toolLogsLabel("tool-logs") == "1 log from R0" &&
+                        toolLogsLabel("tool-logs-afr") == "1 log from R0"
+                }
+                waitUntil(timeoutMillis = 30_000) {
+                    me7OpenLoopLog.name in screenText() && zeitCsv.name in screenText()
+                }
+                // Wait for Open Loop calculation to enable the Correction tab.
+                val correctionTab = hasText("Correction") and hasClickAction()
+                waitUntil(timeoutMillis = 60_000) {
+                    runCatching { onNode(correctionTab).assertIsEnabled(); true }.getOrDefault(false)
+                }
+
+                // Snapshot original MLHFM bytes before write.
+                val mlhfmBefore = MlhfmPreferences.getSelectedMap()!!.second.zAxis.map { it[0] }
+                val draftFile = data.preferences.bin.BinFilePreferences.file.value
+                val bytesBefore = draftFile.readBytes()
+
+                // Switch to Correction tab and write MLHFM to R1.
+                onNode(correctionTab).performClick()
+                waitForIdle()
+                val writeBtn = hasText("Write MLHFM to R1") and hasClickAction()
+                waitUntil(timeoutMillis = 30_000) {
+                    runCatching { onNode(writeBtn).assertIsEnabled(); true }.getOrDefault(false)
+                }
+                onNode(writeBtn).performClick()
+                waitForIdle()
+
+                // Verify BIN bytes changed on disk and re-parsed MLHFM reflects the Open Loop correction.
+                waitUntil(timeoutMillis = 30_000) {
+                    !draftFile.readBytes().contentEquals(bytesBefore)
+                }
+                waitUntil(timeoutMillis = 30_000) {
+                    val after = MlhfmPreferences.getSelectedMap()?.second?.zAxis?.map { it[0] } ?: return@waitUntil false
+                    after != mlhfmBefore && after.all { it.isFinite() && it >= 0.0 }
+                }
+                val afterWrite = MlhfmPreferences.getSelectedMap()!!.second.zAxis.map { it[0] }
+                val changedBins = mlhfmBefore.indices.count { kotlin.math.abs(mlhfmBefore[it] - afterWrite[it]) > 0.1 }
+                assertTrue(changedBins > 20, "Open Loop MLHFM write must update high-voltage MAF bins (changed=$changedBins)")
+                // Independently re-parse from disk with BinParser.parseToList and verify exact match with live map.
+                val mlhfmDef = MlhfmPreferences.getSelectedMap()!!.first
+                val diskParsed = BinParser.mapList.value.single { it.first == mlhfmDef }
+                assertEquals(afterWrite, diskParsed.second.zAxis.map { it[0] })
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `multiple ME7 logs with one Zeitronix CSV auto-loads Zeitronix and enables Correction after picking ME7 log`() {
+        val tmpDir = Files.createTempDirectory("mxt-zeit-multi-me7").toFile()
+        try {
+            val zeitCsv = writeUnquotedReorderedHourCrossZeitronix(tmpDir, "zeit_r315_style.csv")
+            val car = LogsCar.install(EcuPlatform.ME7, bin, xdf, partNumber = "8D0907551M")
+            val mbox = ProfileManager.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.ME7.name }
+            car.edit { it.copy(profileName = mbox.name) }
+
+            val chooser = FakeFileChooser()
+            val nav = NavigationState()
+
+            runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
+                showCarApp(chooser, nav)
+
+                // Import 2 ME7 logs + 1 Zeitronix CSV (just like R315 on Kaleb's S4).
+                onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
+                awaitTag("revision-logs-import")
+                chooser.queueOpenMultiple(listOf(me7OpenLoopLog, me7SecondaryLog, zeitCsv))
+                onNodeWithTag("revision-logs-import").performClick()
+                waitForIdle()
+                assertEquals(3, ProjectAccess.logs().count(car.id, 0))
+
+                onUi { nav.navigateToCalibration(CalibrationTab.OPEN_LOOP) }
+                waitUntil(timeoutMillis = 30_000) { MlhfmPreferences.getSelectedMap() != null }
+                // Zeitronix auto-loads immediately, while ME7 prompts to pick 1 of 2 logs.
+                waitUntil(timeoutMillis = 30_000) {
+                    toolLogsLabel("tool-logs-afr") == "1 log from R0" &&
+                        toolLogsLabel("tool-logs") == "Pick one of R0's 2 logs"
+                }
+                waitUntil(timeoutMillis = 30_000) { zeitCsv.name in screenText() }
+                val correctionTab = hasText("Correction") and hasClickAction()
+                onNode(correctionTab).assertIsNotEnabled()
+
+                // Pick the matching ME7 log via Change logs -> Correction enables automatically.
+                keepOnly(me7OpenLoopLog.name)
+                waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "1 log from R0" }
+                waitUntil(timeoutMillis = 60_000) {
+                    runCatching { onNode(correctionTab).assertIsEnabled(); true }.getOrDefault(false)
+                }
+                assertFalse("Not loaded" in screenText(), "both ME7 and Zeitronix rows must be loaded")
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `importing binary zdl alongside valid Zeitronix CSV rejects zdl and stores only the CSV`() {
+        val tmpDir = Files.createTempDirectory("mxt-zeit-zdl").toFile()
+        try {
+            val zdl = File(tmpDir, "zeit.zdl").apply { writeBytes(byteArrayOf(0x5A, 0x44, 0x4C, 0x00, 0x10, 0x20)) }
+            val csv = writeUnquotedReorderedHourCrossZeitronix(tmpDir, "zeit.csv")
+            val car = LogsCar.install(EcuPlatform.ME7, bin, xdf, partNumber = "8D0907551M")
+
+            val chooser = FakeFileChooser()
+            val nav = NavigationState()
+
+            runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
+                showCarApp(chooser, nav)
+                onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
+                awaitTag("revision-logs-import")
+                chooser.queueOpenMultiple(listOf(zdl, csv))
+                onNodeWithTag("revision-logs-import").performClick()
+                waitForIdle()
+
+                val stored = ProjectAccess.logs().list(car.id, 0)
+                assertEquals(1, stored.size, "only the valid CSV should be stored, not the binary .zdl")
+                assertEquals(LogKind.WIDEBAND_CSV, stored.single().facts.kind)
+                assertEquals("zeit.csv", stored.single().name)
+                assertTrue("binary" in screenText().lowercase(), "import feedback must explain why zeit.zdl was rejected")
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+}

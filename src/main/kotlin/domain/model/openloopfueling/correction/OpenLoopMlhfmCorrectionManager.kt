@@ -16,7 +16,12 @@ class OpenLoopMlhfmCorrectionManager(
     private val minRpm: Double,
     private val minPointsMe7: Int,
     private val minPointsAfr: Int,
-    private val maxAfr: Double
+    private val maxAfr: Double,
+    private val mlofsKgH: Double = 0.0,
+    private val stoichAfr: Double = 14.7,
+    private val transportLagMs: Double = 0.0,
+    private val widebandMe75Mode: Boolean = false,
+    private val cleanBinning: Boolean = false
 ) {
     private val correctedMlhfm = Map3d()
     private val correctionsAfrMap = mutableMapOf<Double, MutableList<Double>>()
@@ -34,7 +39,8 @@ class OpenLoopMlhfmCorrectionManager(
 
     fun correct(me7Log: Map<Me7LogFileContract.Header, List<Double>>, afrLog: Map<String, List<Double>>, nativeMlhfm: Map3d) {
         val mlhfm = MlhfmCurve.toColumn(nativeMlhfm)
-        val me7LogList = Me7LogUtil.findMe7Logs(me7Log, minThrottleAngle, LAMBDA_CONTROL_ENABLED, minRpm, minPointsMe7)
+        val lambdaFilter: Double? = if (widebandMe75Mode) null else LAMBDA_CONTROL_ENABLED
+        val me7LogList = Me7LogUtil.findMe7Logs(me7Log, minThrottleAngle, lambdaFilter, minRpm, minPointsMe7)
         val afrLogList = AfrLogUtil.findAfrLogs(afrLog, minThrottleAngle, minRpm, maxAfr, minPointsAfr)
         generateMlhfm(mlhfm, me7LogList, afrLogList)
         openLoopCorrection = OpenLoopMlhfmCorrection(
@@ -68,7 +74,14 @@ class OpenLoopMlhfmCorrectionManager(
         correctedMlhfm.yAxis = voltage.toTypedArray()
         val oldKghr = mlhfm.zAxis.map { it[0] }
         val newKghr = Array(oldKghr.size) { i ->
-            arrayOf(maxOf(0.0, oldKghr[i] * (totalCorrectionError[voltage[i]]!! + 1)))
+            val old = oldKghr[i]
+            val factor = totalCorrectionError[voltage[i]]!! + 1.0
+            val updated = if (mlofsKgH > 0.0) {
+                if (old <= mlofsKgH) old else maxOf(mlofsKgH, (old - mlofsKgH) * factor + mlofsKgH)
+            } else {
+                maxOf(0.0, old * factor)
+            }
+            arrayOf(updated)
         }
         correctedMlhfm.zAxis = newKghr
     }
@@ -78,7 +91,7 @@ class OpenLoopMlhfmCorrectionManager(
         val meanTempCorrections = correctedAfrList.map { it }.toDoubleArray()
         val mean = Mean()
         for (i in meanTempCorrections.indices) {
-            if (i > halfWindow && i < meanTempCorrections.size - halfWindow) {
+            if (i >= halfWindow && i < meanTempCorrections.size - halfWindow) {
                 correctedAfrList[i] = mean.evaluate(meanTempCorrections, i - halfWindow, window)
             }
         }
@@ -102,14 +115,20 @@ class OpenLoopMlhfmCorrectionManager(
         val correctedAfrList = arrayListOf<Double>()
         val mean = Mean()
         for (voltage in mlhfmVoltage) {
-            val corrections = correctionsAfrMap[voltage]!!
-            val meanValue = mean.evaluate(corrections.toDoubleArray(), 0, corrections.size)
+            val rawCorrections = correctionsAfrMap[voltage]!!
+            val corrections = if (cleanBinning) rawCorrections.filter { it.isFinite() } else rawCorrections
+            val arr = corrections.toDoubleArray()
+            val meanValue = mean.evaluate(arr, 0, arr.size)
             meanAfrMap[voltage] = meanValue
-            val mode = StatUtils.mode(corrections.toDoubleArray())
+            val mode = StatUtils.mode(arr)
             modeAfrMap[voltage] = mode
-            var correction = meanValue
-            for (v in mode) correction += v
-            correction /= 1 + mode.size
+            val correction = if (cleanBinning) {
+                if (arr.isEmpty()) Double.NaN else StatUtils.percentile(arr, 50.0)
+            } else {
+                var c = meanValue
+                for (v in mode) c += v
+                c / (1 + mode.size)
+            }
             correctedAfrList.add(correction)
         }
         return correctedAfrList
@@ -176,30 +195,75 @@ class OpenLoopMlhfmCorrectionManager(
                 }
             }
 
-            for (j in mlhfmVoltageList.indices) {
-                val mlhfmVoltage = mlhfmVoltageList[j]
-                val me7VoltageList = me7Log[Me7LogFileContract.Header.MAF_VOLTAGE_HEADER]!!
-                val me7VoltageIndices = getVoltageToMatchIndices(j, mlhfmVoltageList, me7VoltageList)
+            val me7VoltageList = me7Log[Me7LogFileContract.Header.MAF_VOLTAGE_HEADER]!!
+            val me7RpmList = me7Log[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!
+            val me7ReqLambdaList = me7Log[Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER]!!
+            val me7WidebandList = me7Log[Me7LogFileContract.Header.WIDE_BAND_O2_HEADER].orEmpty()
+            val me7TimeList = me7Log[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].orEmpty()
+            val afrRpmList = afrLog[AfrLogFileContract.RPM_HEADER].orEmpty()
+            val afrList = afrLog[AfrLogFileContract.AFR_HEADER].orEmpty()
+            val afrTimeList = afrLog[AfrLogFileContract.TIMESTAMP].orEmpty()
+            val safeStoich = if (stoichAfr.isFinite() && stoichAfr > 0.0) stoichAfr else 14.7
 
-                for (me7Index in me7VoltageIndices) {
+            fun lookupMeasuredLambda(me7Index: Int): Double? {
+                // Direct embedded wideband path (ME7.5 lamsoni_w already in lambda)
+                if (widebandMe75Mode && me7WidebandList.size == pullSize) {
+                    val targetIdx = if (transportLagMs > 0.0 && me7TimeList.size == pullSize) {
+                        val targetT = me7TimeList[me7Index] + transportLagMs / 1000.0
+                        Index.getInsertIndex(me7TimeList, targetT).coerceIn(0, pullSize - 1)
+                    } else me7Index
+                    val lam = me7WidebandList[targetIdx]
+                    return if (lam.isFinite() && lam > 0.0) lam else null
+                }
+                if (afrList.isEmpty() || afrRpmList.isEmpty()) return null
+                val rpm = me7RpmList[me7Index]
+                val baseAfrIdx = Index.getInsertIndex(afrRpmList, rpm).coerceIn(0, afrList.size - 1)
+                if (cleanBinning && kotlin.math.abs(afrRpmList[minOf(baseAfrIdx, afrRpmList.size - 1)] - rpm) > 350.0) {
+                    return null
+                }
+                val shiftedIdx = if (transportLagMs > 0.0 && afrTimeList.size == afrList.size) {
+                    val targetT = afrTimeList[baseAfrIdx] + transportLagMs / 1000.0
+                    Index.getInsertIndex(afrTimeList, targetT).coerceIn(0, afrList.size - 1)
+                } else baseAfrIdx
+                val afr = afrList[shiftedIdx] / safeStoich
+                return if (afr.isFinite() && afr > 0.0) afr else null
+            }
+
+            if (cleanBinning) {
+                for (me7Index in 1 until me7VoltageList.size - 1) {
                     if (transientActive && transientInPull[me7Index] != 0.0) continue
-                    if (me7Index != 0 && me7Index != me7VoltageList.size - 1) {
-                        val rpm = me7Log[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!![me7Index]
-                        val targetAfr = me7Log[Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER]!![me7Index]
+                    val targetAfr = me7ReqLambdaList[me7Index]
+                    if (!targetAfr.isFinite() || targetAfr <= 0.0) continue
+                    val measuredLambda = lookupMeasuredLambda(me7Index) ?: continue
+                    val totalFactor = chainFactor(me7Index) ?: continue
+                    val rawLambda = measuredLambda * totalFactor
+                    val afrCorrection = (rawLambda / targetAfr) - 1.0
+                    if (!afrCorrection.isFinite()) continue
+                    val nearestIdx = Index.getInsertIndex(mlhfmVoltageList, me7VoltageList[me7Index])
+                    correctionsAfrMap[mlhfmVoltageList[nearestIdx]]!!.add(afrCorrection)
+                }
+            } else {
+                for (j in mlhfmVoltageList.indices) {
+                    val mlhfmVoltage = mlhfmVoltageList[j]
+                    val me7VoltageIndices = getVoltageToMatchIndices(j, mlhfmVoltageList, me7VoltageList)
 
-                        val afrIndex = Index.getInsertIndex(afrLog[AfrLogFileContract.RPM_HEADER]!!, rpm)
-                        val afrList = afrLog[AfrLogFileContract.AFR_HEADER]!!
-                        val afr = afrList[minOf(afrIndex, afrList.size - 1)] / 14.7
-                        // rawAfr = afr · chain factor (see above). The old code computed
-                        // afr / (1 − ((fr−1) + (ltft−1))) — a sum of the trim deviations,
-                        // wrong beyond first order.
-                        val totalFactor = chainFactor(me7Index) ?: continue
-                        val rawAfr = afr * totalFactor
-                        val afrCorrection = (rawAfr / targetAfr) - 1
+                    for (me7Index in me7VoltageIndices) {
+                        if (transientActive && transientInPull[me7Index] != 0.0) continue
+                        if (me7Index != 0 && me7Index != me7VoltageList.size - 1) {
+                            val targetAfr = me7ReqLambdaList[me7Index]
+                            if (!targetAfr.isFinite() || targetAfr <= 0.0) continue
 
-                        correctionsAfrMap[mlhfmVoltage]!!.add(afrCorrection)
-                    } else {
-                        correctionsAfrMap[mlhfmVoltage]!!.add(Double.NaN)
+                            val afr = lookupMeasuredLambda(me7Index) ?: continue
+                            // rawAfr = afr · chain factor (see above).
+                            val totalFactor = chainFactor(me7Index) ?: continue
+                            val rawAfr = afr * totalFactor
+                            val afrCorrection = (rawAfr / targetAfr) - 1
+                            if (!afrCorrection.isFinite()) continue
+
+                            correctionsAfrMap[mlhfmVoltage]!!.add(afrCorrection)
+                        } else {
+                            correctionsAfrMap[mlhfmVoltage]!!.add(Double.NaN)
+                        }
                     }
                 }
             }

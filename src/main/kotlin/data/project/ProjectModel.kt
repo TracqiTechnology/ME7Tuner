@@ -27,6 +27,32 @@ data class CarDefinitions(
 ) {
     /** True when any map-definition source (XDF, KP or A2L) is recorded. */
     val hasDefinitionSource: Boolean get() = xdf != null || kp != null || a2l != null
+
+    /** Display name of the primary definition file (XDF, else KP, A2L, or WinOLS CSV). */
+    val primaryFileName: String?
+        get() = (xdf ?: kp ?: a2l ?: winOlsCsv)?.let { java.io.File(it).name }
+
+    /** Normalized copy for deduplication across revisions (blank paths cleared, paths normalized). */
+    fun normalized(): CarDefinitions {
+        fun norm(p: String?): String? = p?.trim()?.takeIf { it.isNotEmpty() }?.let { java.io.File(it).absolutePath }
+        return CarDefinitions(xdf = norm(xdf), kp = norm(kp), a2l = norm(a2l), winOlsCsv = norm(winOlsCsv))
+    }
+}
+
+/**
+ * One registered definition set on a car: stored by reference once (never duplicated per revision)
+ * and selected by revisions via [id]. Carries its own map-slot assignments so each definition file
+ * (e.g. 8-bit KFZW vs 16-bit KFZW) is configured once.
+ */
+@Serializable
+data class DefinitionEntry(
+    val id: String,
+    val name: String,
+    val definitions: CarDefinitions = CarDefinitions(),
+    val maps: Map<String, MapAssignment> = emptyMap(),
+    val kfzwSwitchMaps: List<MapDefinitionRef> = emptyList(),
+) {
+    val displayName: String get() = name.trim().ifEmpty { definitions.primaryFileName ?: "No definition" }
 }
 
 /** One map slot's assignment: the (title, description, unit) triple a [data.preferences.MapPreference] stores. */
@@ -62,6 +88,8 @@ data class Revision(
     /** At most one per car (the store enforces it). */
     val onTheCar: Boolean = false,
     val createdAt: String,
+    /** ID of the [DefinitionEntry] in [Car.definitionLibrary] used by this binary; null = car default. */
+    val definitionId: String? = null,
 ) {
     val locked: Boolean get() = number == 0
 }
@@ -88,10 +116,19 @@ data class Car(
     val setup: CarSetup = CarSetup(),
     val revisions: List<Revision> = emptyList(),
     val createdAt: String,
+    /** The set of definition files registered on this car (stored once; revisions pick by [DefinitionEntry.id]). */
+    val definitionLibrary: List<DefinitionEntry> = emptyList(),
+    /** Revision currently active for viewing/analyzing/drafting; null falls back to onTheCar / latest. */
+    val activeRevision: Int? = null,
+    /** ME7 5120-hack mode: ECU operates on halved pressure space (1 ECU hPa = 2 physical hPa). */
+    val hack5120: Boolean = false,
 ) {
     companion object {
         /** [profileName] of a car whose user chose "No profile". */
         const val NO_PROFILE = ""
+
+        /** Synthetic ID used when projecting legacy cars whose [definitionLibrary] is empty. */
+        const val LEGACY_DEFINITION_ID = "default"
 
         /** The only normalisation a VIN gets: trim and upper-case; blank means none. */
         fun normalizeVin(raw: String?): String? = raw?.trim()?.uppercase()?.ifEmpty { null }
@@ -99,6 +136,37 @@ data class Car(
 
     /** The newest revision (highest number), or null before R0 exists. */
     val latestRevision: Revision? get() = revisions.maxByOrNull { it.number }
+
+    /** The car's definition library, synthesizing one entry from [definitions] for legacy car records. */
+    fun effectiveLibrary(): List<DefinitionEntry> = when {
+        definitionLibrary.isNotEmpty() -> definitionLibrary
+        definitions.hasDefinitionSource -> listOf(
+            DefinitionEntry(
+                id = LEGACY_DEFINITION_ID,
+                name = definitions.primaryFileName ?: "Default",
+                definitions = definitions,
+                maps = setup.maps,
+                kfzwSwitchMaps = setup.kfzwSwitchMaps,
+            )
+        )
+        else -> emptyList()
+    }
+
+    /** The [DefinitionEntry] paired with revision [revisionNumber], falling back to the car's active definition. */
+    fun definitionFor(revisionNumber: Int?): DefinitionEntry? {
+        val lib = effectiveLibrary()
+        if (lib.isEmpty()) return null
+        val rev = revisionNumber?.let { n -> revisions.firstOrNull { it.number == n } }
+        rev?.definitionId?.let { id -> lib.firstOrNull { it.id == id } }?.let { return it }
+        val activeNorm = definitions.normalized()
+        return lib.firstOrNull { it.definitions.normalized() == activeNorm } ?: lib.firstOrNull()
+    }
+
+    /** The revision currently open for viewing/analysis (explicit active, else on-the-car, else latest). */
+    fun resolvedActiveRevision(): Revision? =
+        activeRevision?.let { n -> revisions.firstOrNull { it.number == n } }
+            ?: revisions.firstOrNull { it.onTheCar }
+            ?: latestRevision
 }
 
 /** A car folder whose `car.json` could not be read; listed, never silently dropped. */

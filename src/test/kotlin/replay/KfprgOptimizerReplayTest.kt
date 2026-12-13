@@ -47,7 +47,11 @@ import kotlin.time.Duration.Companion.minutes
 @OptIn(ExperimentalTestApi::class)
 class KfprgOptimizerReplayTest {
 
-    private val ftbr = 273.0 / (20.0 + 76.0 * 0.02 + 273.0) * (20.0 + 673.425) / 731.334
+    private fun ftbr(tans: Double): Double {
+        val evtmod = tans + (96.0 - tans) * 0.02
+        val fwft = (tans + 673.425) / 731.334
+        return 273.0 / (evtmod + 273.0) * fwft
+    }
 
     private fun stockKfpbrk(): Map3d {
         val loads = arrayOf(40.0, 60.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 170.0)
@@ -76,14 +80,15 @@ class KfprgOptimizerReplayTest {
 
     private fun closedFormKfprg(entries: List<OptimizerCalculator.WotLogEntry>, kfurl: Double): Double {
         val kfpbrk = stockKfpbrk()
-        val c = kfurl * ftbr
         var num = 0.0
         var den = 0.0
         for (e in entries) {
+            val c = kfurl * ftbr(e.intakeAirTemp)
             val fho = e.barometricPressure / 1013.0
             val fp = bilinear(kfpbrk, e.actualLoad, e.rpm)
-            num += fho * (e.actualMap * fp * c - e.actualLoad)
-            den += c * fho * fho
+            val a = fho * c
+            num += a * (e.actualMap * fp * c - e.actualLoad)
+            den += a * a
         }
         return num / den
     }
@@ -93,7 +98,7 @@ class KfprgOptimizerReplayTest {
         val kfpbrk = stockKfpbrk()
         val sum = entries.sumOf { e ->
             val fp = bilinear(kfpbrk, e.actualLoad, e.rpm)
-            val rl = (e.actualMap * fp - kfprg * e.barometricPressure / 1013.0) * kfurl * ftbr
+            val rl = (e.actualMap * fp - kfprg * e.barometricPressure / 1013.0) * kfurl * ftbr(e.intakeAirTemp)
             (rl - e.actualLoad) * (rl - e.actualLoad)
         }
         return Math.sqrt(sum / entries.size)
@@ -105,7 +110,7 @@ class KfprgOptimizerReplayTest {
 
     @Test
     fun `551M Optimizer KFPRG suggestion is the closed-form fit for the shown KFURL, past the old limit when it is`() {
-        val pair = OptimizerW9.me7Pairs.single { "5120" in it.bin }
+        val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
         val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null
@@ -142,9 +147,9 @@ class KfprgOptimizerReplayTest {
                     val suggestion = textContaining("KFPRG solver suggests")
                     val shown = suggestion?.let { Regex("""KFPRG solver suggests ([0-9.]+) hPa""").find(it)?.groupValues?.get(1)?.toDouble() }
                     if (reduction > 5.0) {
-                        assertEquals(expected, shown, "KFPRG shown for KFURL $kfurl, oracle ${"%.2f".format(exact)}, $reduction % cut")
+                        assertEquals(expected, shown, "KFPRG shown for KFURL $kfurl, oracle ${"%.2f".format(java.util.Locale.ROOT, exact)}, $reduction % cut")
                     } else {
-                        assertEquals(null, shown, "no KFPRG line below the 5 % gate (KFURL $kfurl, oracle ${"%.2f".format(exact)}, $reduction % cut): $suggestion")
+                        assertEquals(null, shown, "no KFPRG line below the 5 % gate (KFURL $kfurl, oracle ${"%.2f".format(java.util.Locale.ROOT, exact)}, $reduction % cut): $suggestion")
                     }
                 }
             }

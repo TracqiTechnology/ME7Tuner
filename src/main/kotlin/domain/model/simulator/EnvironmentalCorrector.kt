@@ -56,12 +56,12 @@ object EnvironmentalCorrector {
 
         val avgBaro = wotEntries.map { it.barometricPressure }.average()
         // Barometric formula approximation: altitude ≈ (1 - (P/1013.25)^0.190284) × 44330
-        val altitudeM = (1 - Math.pow(avgBaro / 1013.25, 0.190284)) * 44330
+        val altitudeM = (1 - Math.pow((avgBaro / 1013.25).coerceAtLeast(0.0), 0.190284)) * 44330
 
         val altitudeDeviation = abs(avgBaro - STANDARD_BARO_MBAR) > 30 // >30 mbar = ~250m altitude
         if (altitudeDeviation) {
-            warnings.add("🏔️ Altitude detected: avg barometric pressure ${String.format("%.0f", avgBaro)} mbar " +
-                "(≈${String.format("%.0f", altitudeM)}m / ${String.format("%.0f", altitudeM * 3.281)}ft). " +
+            warnings.add("🏔️ Altitude detected: avg barometric pressure ${String.format(java.util.Locale.ROOT, "%.0f", avgBaro)} mbar " +
+                "(≈${String.format(java.util.Locale.ROOT, "%.0f", altitudeM)}m / ${String.format(java.util.Locale.ROOT, "%.0f", altitudeM * 3.281)}ft). " +
                 "KFLDRL suggestions may need KFLDIOPU altitude correction.")
         }
 
@@ -80,33 +80,33 @@ object EnvironmentalCorrector {
         if (hasIat && avgIat != null) {
             tempDeviation = abs(avgIat - STANDARD_INTAKE_TEMP_C) > 15.0
 
-            if (tempDeviation) {
+            if (tempDeviation && avgIat > -273.0) {
                 // Quantify ftbr impact: ftbr ≈ √(273/(evtmod+273)), evtmod ≈ tans for turbo (KFFWTBR≈0)
                 val ftbrStandard = kotlin.math.sqrt(273.0 / (STANDARD_INTAKE_TEMP_C + 273.0))
                 val ftbrActual = kotlin.math.sqrt(273.0 / (avgIat + 273.0))
                 val pssolShiftPct = ((ftbrStandard / ftbrActual) - 1.0) * 100.0
-                warnings.add("🌡️ IAT deviation: avg charge air temp ${String.format("%.0f", avgIat)}°C " +
-                    "(range ${String.format("%.0f", iatRange!!.first)}–${String.format("%.0f", iatRange.second)}°C). " +
-                    "pssol shifts ${String.format("%+.1f", pssolShiftPct)}% vs 20°C reference. " +
+                warnings.add("🌡️ IAT deviation: avg charge air temp ${String.format(java.util.Locale.ROOT, "%.0f", avgIat)}°C " +
+                    "(range ${String.format(java.util.Locale.ROOT, "%.0f", iatRange!!.first)}–${String.format(java.util.Locale.ROOT, "%.0f", iatRange.second)}°C). " +
+                    "pssol shifts ${String.format(java.util.Locale.ROOT, "%+.1f", pssolShiftPct)}% vs 20°C reference. " +
                     "KFLDRL/KFPBRK suggestions account for this via ftbr correction.")
             }
 
             val maxIat = wotEntries.maxOf { it.intakeAirTemp }
             if (maxIat > 75.0) {
                 kftarxWarning = true
-                warnings.add("⚠️ CRITICAL: Peak IAT ${String.format("%.0f", maxIat)}°C exceeds KFTARX threshold (75°C). " +
+                warnings.add("⚠️ CRITICAL: Peak IAT ${String.format(java.util.Locale.ROOT, "%.0f", maxIat)}°C exceeds KFTARX threshold (75°C). " +
                     "ECU is reducing max load (rlmx) via KFTARX (me7-raw.txt line 142587). " +
                     "rlsol may not reach LDRXN even with correct KFMIOP/KFMIRL. " +
                     "Improve intercooling or adjust KFTARX calibration.")
             } else if (maxIat > 60.0) {
-                warnings.add("🌡️ Elevated IAT: peak ${String.format("%.0f", maxIat)}°C approaching KFTARX " +
+                warnings.add("🌡️ Elevated IAT: peak ${String.format(java.util.Locale.ROOT, "%.0f", maxIat)}°C approaching KFTARX " +
                     "threshold (75°C). Consider intercooler capacity at sustained WOT.")
             }
         } else {
             tempDeviation = false
             // Fall back to barometric inference (original behavior)
             if (altitudeDeviation && avgBaro < 950) {
-                warnings.add("🌡️ High altitude (${String.format("%.0f", altitudeM)}m) with low baro pressure — " +
+                warnings.add("🌡️ High altitude (${String.format(java.util.Locale.ROOT, "%.0f", altitudeM)}m) with low baro pressure — " +
                     "charge air temperatures may be elevated. KFTARX (me7-raw.txt line 142587) " +
                     "reduces effective LDRXN above tans > 75°C. Monitor intake air temps.")
             }
@@ -169,11 +169,17 @@ object EnvironmentalCorrector {
         load: Double,
         kffwtbr: Map3d? = null
     ): Double {
-        // KFFWTBR blending factor (0 = pure intake temp, 1 = pure coolant temp)
-        val blendFactor = kffwtbr?.lookup(load, rpm) ?: 0.02  // default from ME7 docs
+        // KFFWTBR blending factor (0 = pure intake temp, 1 = pure coolant temp).
+        // ME7 XDFs store KFFWTBR with x = RPM (Upm) and y = Load (%); detect axis orientation defensively.
+        val blendFactor = kffwtbr?.let { map ->
+            val xIsRpm = (map.xAxis.maxOrNull() ?: 0.0) > 500.0
+            if (xIsRpm) map.lookup(rpm, load) else map.lookup(load, rpm)
+        } ?: 0.02  // default from ME7 docs
         val evtmod = intakeAirTemp + (coolantTemp - intakeAirTemp) * blendFactor
         val fwft = (intakeAirTemp + 673.425) / 731.334
-        return 273.0 / (evtmod + 273.0) * fwft
+        val denom = evtmod + 273.0
+        if (!denom.isFinite() || denom <= 0.0) return 1.0
+        return 273.0 / denom * fwft
     }
 
     /**

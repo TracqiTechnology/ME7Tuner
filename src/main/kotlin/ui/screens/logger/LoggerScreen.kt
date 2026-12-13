@@ -120,6 +120,18 @@ fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: Logg
         }
     }
 
+    // When the screen owns a standalone logger (no active car and not injected), ensure we release
+    // its process / serial port / CAN handle if the user navigates away or switches logger mode.
+    DisposableEffect(modeLogger, carId, injectedLogger) {
+        onDispose {
+            if (carId == null && injectedLogger == null) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    try { modeLogger.stopLogging() } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
     // Dev mode state — Ctrl+Shift+D toggles mock replay
     var devMode by remember { mutableStateOf(false) }
     var devLogger by remember { mutableStateOf<MockLoggerProcess?>(null) }
@@ -171,29 +183,30 @@ fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: Logg
     var parsedEcuFile by remember { mutableStateOf<EcuFile?>(null) }
     var selectedVariableNames by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Refresh serial ports on mode change
-    LaunchedEffect(loggerMode) {
+    // Refresh serial ports on mode change or manual refresh
+    var portRefreshTrigger by remember { mutableStateOf(0) }
+    LaunchedEffect(loggerMode, portRefreshTrigger) {
         if (loggerMode != LoggerMode.ME7LOGGER_EXE) {
-            withContext(Dispatchers.IO) {
-                val ports = SerialPortEnumerator.listPorts().map { it.displayName }
-                serialPorts.clear()
-                serialPorts.addAll(ports)
+            val ports = withContext(Dispatchers.IO) {
+                SerialPortEnumerator.listPorts().map { it.displayName }
             }
+            serialPorts.clear()
+            serialPorts.addAll(ports)
         }
     }
 
     // Parse .ecu file when path changes
     LaunchedEffect(ecuFile) {
         if (ecuFile.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                try {
+            parsedEcuFile = try {
+                withContext(Dispatchers.IO) {
                     val f = File(ecuFile)
-                    if (f.exists()) {
-                        parsedEcuFile = EcuFileParser.parse(f)
-                    }
-                } catch (_: Exception) {
-                    parsedEcuFile = null
+                    if (f.exists()) EcuFileParser.parse(f) else null
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
         } else {
             parsedEcuFile = null
@@ -203,17 +216,17 @@ fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: Logg
     // Pre-select variables when .cfg file is loaded
     LaunchedEffect(cfgFile) {
         if (cfgFile.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                try {
+            val loaded = try {
+                withContext(Dispatchers.IO) {
                     val f = File(cfgFile)
-                    if (f.exists()) {
-                        val cfg = CfgFileParser.parse(f)
-                        selectedVariableNames = cfg.variables.map { it.name }.toSet()
-                    }
-                } catch (_: Exception) {
-                    // Keep existing selection
+                    if (f.exists()) CfgFileParser.parse(f).variables.map { it.name }.toSet() else null
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
+            if (loaded != null) selectedVariableNames = loaded
         }
     }
 
@@ -226,15 +239,35 @@ fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: Logg
     val recentSamples = remember { mutableStateListOf<LogSample>() }
     val maxRecentSamples = 500
 
-    // Collect samples
-    LaunchedEffect(loggerStatus) {
+    // Collect samples — keyed on logger too so switching mode/adapter/dev-mode while logging subscribes cleanly
+    LaunchedEffect(loggerStatus, logger) {
         if (loggerStatus == LoggerStatus.LOGGING) {
             openedLogVariables = null
+            // Reset or re-seed from the active session so samples from a prior run don't bleed into a new one,
+            // while returning to the screen mid-recording preserves the live buffer.
+            val existing = logger.session.value?.let { s ->
+                synchronized(s.samples) { s.samples.takeLast(maxRecentSamples) }
+            }.orEmpty()
+            recentSamples.clear()
+            recentSamples.addAll(existing)
+            latestSample = existing.lastOrNull()
             logger.samples.collect { sample ->
                 latestSample = sample
                 recentSamples.add(sample)
                 if (recentSamples.size > maxRecentSamples) {
                     recentSamples.removeAt(0)
+                }
+            }
+        }
+    }
+
+    // Release dev-mode mock logger if the screen is disposed while replaying
+    DisposableEffect(devLogger) {
+        val currentDev = devLogger
+        onDispose {
+            if (currentDev != null) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    try { currentDev.stopLogging() } catch (_: Exception) {}
                 }
             }
         }
@@ -249,7 +282,11 @@ fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: Logg
     // Every sample of the recording, not only the 500 the charts keep: a pull of a long recording is counted whole.
     var openedSamples by remember { mutableStateOf<List<LogSample>>(emptyList()) }
     val pullSamples = remember(latestSample, loggerStatus, currentSession, openedLogVariables, openedSamples) {
-        if (openedLogVariables != null) openedSamples else currentSession?.samples?.toList() ?: recentSamples.toList()
+        if (openedLogVariables != null) {
+            openedSamples
+        } else {
+            currentSession?.let { s -> synchronized(s.samples) { s.samples.toList() } } ?: recentSamples.toList()
+        }
     }
     val canStartLogging = car?.let { ProjectAccess.onTheCar(it) != null } ?: true
 
@@ -291,7 +328,7 @@ fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: Logg
                             if (session != null && session.sampleCount > 0) {
                                 withContext(Dispatchers.IO) {
                                     val ts = LocalDateTime.now().format(
-                                        DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
+                                        DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", java.util.Locale.ROOT)
                                     )
                                     val desktop = File(System.getProperty("user.home"), "Desktop")
                                     val outDir = if (desktop.exists()) desktop else File(".")
@@ -452,6 +489,7 @@ fun LoggerScreen(ecuPlatform: EcuPlatform = EcuPlatform.ME7, loggerManager: Logg
                     onCanBitrateChange = { canBitrate = it },
                     onCanTxIdChange = { canTxId = it },
                     onCanRxIdChange = { canRxId = it },
+                    onRefreshPorts = { portRefreshTrigger++ },
                     onConnect = {
                         scope.launch {
                             val ftdiIdentifier = when (ftdiMode) {
@@ -612,6 +650,7 @@ private fun ConnectionTab(
     onCanBitrateChange: (String) -> Unit,
     onCanTxIdChange: (String) -> Unit,
     onCanRxIdChange: (String) -> Unit,
+    onRefreshPorts: () -> Unit,
     onConnect: () -> Unit,
     canStartLogging: Boolean,
     onStartLogging: () -> Unit,
@@ -660,7 +699,8 @@ private fun ConnectionTab(
                 label = "ME7Logger.exe",
                 value = me7loggerPath,
                 onValueChange = onMe7loggerPathChange,
-                filterDescription = "ME7Logger executable"
+                filterDescription = "ME7Logger executable",
+                filter = { it.endsWith(".exe", ignoreCase = true) }
             )
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -669,7 +709,8 @@ private fun ConnectionTab(
             label = ".ecu File",
             value = ecuFile,
             onValueChange = onEcuFileChange,
-            filterDescription = "ECU characteristics"
+            filterDescription = "ECU characteristics",
+            filter = { it.endsWith(".ecu", ignoreCase = true) }
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -679,14 +720,16 @@ private fun ConnectionTab(
                 label = ".cfg File",
                 value = cfgFile,
                 onValueChange = onCfgFileChange,
-                filterDescription = "Log configuration"
+                filterDescription = "Log configuration",
+                filter = { it.endsWith(".cfg", ignoreCase = true) }
             )
         } else {
             FilePickerRow(
                 label = ".cfg File (optional)",
                 value = cfgFile,
                 onValueChange = onCfgFileChange,
-                filterDescription = "Log configuration"
+                filterDescription = "Log configuration",
+                filter = { it.endsWith(".cfg", ignoreCase = true) }
             )
         }
 
@@ -749,44 +792,53 @@ private fun ConnectionTab(
             LoggerMode.NATIVE_KWP2000 -> {
                 // Serial port dropdown for K-line
                 Text("Serial Port", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(bottom = 4.dp))
-                if (serialPorts.isEmpty()) {
-                    OutlinedTextField(
-                        value = comPort,
-                        onValueChange = onComPortChange,
-                        label = { Text("Port name (e.g. /dev/ttyUSB0, COM3)") },
-                        singleLine = true,
-                        modifier = Modifier.width(350.dp),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-                    )
-                } else {
-                    var expanded by remember { mutableStateOf(false) }
-                    Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (serialPorts.isEmpty()) {
                         OutlinedTextField(
                             value = comPort,
                             onValueChange = onComPortChange,
-                            label = { Text("Serial Port") },
+                            label = { Text("Port name (e.g. /dev/ttyUSB0, COM3)") },
                             singleLine = true,
-                            readOnly = true,
                             modifier = Modifier.width(350.dp),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            trailingIcon = {
-                                IconButton(onClick = { expanded = !expanded }) {
-                                    Icon(
-                                        if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                        )
+                    } else {
+                        var expanded by remember { mutableStateOf(false) }
+                        Box {
+                            OutlinedTextField(
+                                value = comPort,
+                                onValueChange = onComPortChange,
+                                label = { Text("Serial Port") },
+                                singleLine = true,
+                                modifier = Modifier.width(350.dp),
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                trailingIcon = {
+                                    IconButton(onClick = { expanded = !expanded }) {
+                                        Icon(
+                                            if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            )
+                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                serialPorts.forEach { port ->
+                                    DropdownMenuItem(
+                                        text = { Text(port, style = MaterialTheme.typography.bodySmall) },
+                                        onClick = { onComPortChange(port.substringBefore(" -")); expanded = false }
                                     )
                                 }
                             }
-                        )
-                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                            serialPorts.forEach { port ->
-                                DropdownMenuItem(
-                                    text = { Text(port, style = MaterialTheme.typography.bodySmall) },
-                                    onClick = { onComPortChange(port.substringBefore(" -")); expanded = false }
-                                )
-                            }
                         }
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    IconButton(onClick = onRefreshPorts) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Refresh serial ports",
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -810,54 +862,71 @@ private fun ConnectionTab(
                 }
 
                 if (canAdapterType == CanAdapterType.PCAN) {
+                    val pcanAvailable by produceState<Boolean?>(initialValue = null, canAdapterType) {
+                        value = withContext(Dispatchers.IO) { PcanTransport.isAvailable() }
+                    }
+                    val (pcanHint, pcanColor) = when (pcanAvailable) {
+                        true -> "PCAN-Basic JNI bridge detected." to TqTheme.colors.lime
+                        false -> PcanTransport.MISSING_NATIVE_BRIDGE_MESSAGE to MaterialTheme.colorScheme.onSurfaceVariant
+                        null -> "Checking PCAN-Basic native library..." to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Text(
-                        "Requires Peak PCAN-USB drivers — peak-system.com",
+                        pcanHint,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = pcanColor,
                         modifier = Modifier.padding(bottom = 4.dp)
                     )
                 }
 
                 // Port selection (SLCAN uses serial port)
                 if (canAdapterType == CanAdapterType.SLCAN) {
-                    if (serialPorts.isEmpty()) {
-                        OutlinedTextField(
-                            value = comPort,
-                            onValueChange = onComPortChange,
-                            label = { Text("SLCAN Port (e.g. /dev/ttyACM0, COM3)") },
-                            singleLine = true,
-                            modifier = Modifier.width(350.dp),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-                        )
-                    } else {
-                        var expanded by remember { mutableStateOf(false) }
-                        Box {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (serialPorts.isEmpty()) {
                             OutlinedTextField(
                                 value = comPort,
                                 onValueChange = onComPortChange,
-                                label = { Text("SLCAN Serial Port") },
+                                label = { Text("SLCAN Port (e.g. /dev/ttyACM0, COM3)") },
                                 singleLine = true,
-                                readOnly = true,
                                 modifier = Modifier.width(350.dp),
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                trailingIcon = {
-                                    IconButton(onClick = { expanded = !expanded }) {
-                                        Icon(
-                                            if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                            )
+                        } else {
+                            var expanded by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedTextField(
+                                    value = comPort,
+                                    onValueChange = onComPortChange,
+                                    label = { Text("SLCAN Serial Port") },
+                                    singleLine = true,
+                                    modifier = Modifier.width(350.dp),
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    trailingIcon = {
+                                        IconButton(onClick = { expanded = !expanded }) {
+                                            Icon(
+                                                if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                )
+                                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                    serialPorts.forEach { port ->
+                                        DropdownMenuItem(
+                                            text = { Text(port, style = MaterialTheme.typography.bodySmall) },
+                                            onClick = { onComPortChange(port.substringBefore(" -")); expanded = false }
                                         )
                                     }
                                 }
-                            )
-                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                                serialPorts.forEach { port ->
-                                    DropdownMenuItem(
-                                        text = { Text(port, style = MaterialTheme.typography.bodySmall) },
-                                        onClick = { onComPortChange(port.substringBefore(" -")); expanded = false }
-                                    )
-                                }
                             }
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        IconButton(onClick = onRefreshPorts) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Refresh serial ports",
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -1038,7 +1107,9 @@ private fun ConnectionTab(
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = {
-                val picked = fileChooser.open("Open Log File")
+                val picked = fileChooser.open("Open Log File") {
+                    it.endsWith(".csv", ignoreCase = true) || it.endsWith(".log", ignoreCase = true)
+                }
                 if (picked != null) {
                     onLoadLogFile(picked)
                 }
@@ -1070,7 +1141,8 @@ private fun FilePickerRow(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
-    filterDescription: String
+    filterDescription: String,
+    filter: ((String) -> Boolean)? = null
 ) {
     val fileChooser = LocalFileChooser.current
     Row(
@@ -1087,7 +1159,7 @@ private fun FilePickerRow(
         )
         Spacer(modifier = Modifier.width(8.dp))
         IconButton(onClick = {
-            val picked = fileChooser.open("Select $filterDescription")
+            val picked = fileChooser.open("Select $filterDescription", filter)
             if (picked != null) {
                 onValueChange(picked.absolutePath)
             }
@@ -1308,7 +1380,7 @@ private fun VariablesTab(
                             maxLines = 1
                         )
                         Text(
-                            "0x${String.format("%06X", entry.address)}",
+                            "0x${String.format(java.util.Locale.ROOT, "%06X", entry.address)}",
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp
@@ -1659,7 +1731,7 @@ private fun CombinedChart(
             val chartH = size.height - topMarginPx - bottomMarginPx
             if (chartW <= 0 || chartH <= 0) return@Canvas
 
-            val formatter = DecimalFormat("#.##")
+            val formatter = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT))
             val tickLabelStyle = TextStyle(color = tq.chartAxis, fontSize = 10.sp)
 
             // Time axis
@@ -1763,5 +1835,5 @@ private fun formatLiveValue(value: Double): String {
     if (value == value.toLong().toDouble() && kotlin.math.abs(value) < 1e9) {
         return value.toLong().toString()
     }
-    return String.format("%.2f", value)
+    return String.format(java.util.Locale.ROOT, "%.2f", value)
 }

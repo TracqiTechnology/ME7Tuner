@@ -31,6 +31,7 @@ import ui.components.MapAxis
 import ui.components.MapPickerDialog
 import ui.components.BinWriteStatus
 import ui.components.MapTable
+import ui.components.SettingsAndComparison
 import data.writer.SharedAxisBatch
 import ui.components.SharedAxisConfirmationText
 import ui.components.confirmResamplesListedMaps
@@ -120,6 +121,25 @@ fun KfzwopScreen() {
     val kfzwopPair = remember(mapList, mapVersion) { findMap(mapList, KfzwopPreferences) }
     val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
 
+    // On MED17, resolve all 4 torque-model optimal ignition variants (Native, GDI, PFI, GDI+PFI)
+    val med17Variants: List<Pair<String, TableDefinition?>> = remember(mapList, isMed17) {
+        if (!isMed17) emptyList()
+        else {
+            fun resolveVariant(descToken: String, nameHint: String): TableDefinition? =
+                mapList.firstOrNull { (def, _) ->
+                    def.tableDescription.contains(descToken, ignoreCase = true)
+                }?.first ?: mapList.firstOrNull { (def, _) ->
+                    def.tableName.equals(nameHint, ignoreCase = true)
+                }?.first
+            listOf(
+                "Native" to resolveVariant("TrqMod_agOpt_GM", "Opt model ref ignition"),
+                "GDI" to resolveVariant("TrqMod_agOptGDI_GM", "Opt model ref ignition BDE op"),
+                "PFI" to resolveVariant("TrqMod_agOptPFI_GM", "Opt model ref ignition SRE op"),
+                "GDI+PFI" to resolveVariant("TrqMod_agOptGDIPFI_GM", "Opt model ref ignition BDE must be able to SRE")
+            )
+        }
+    }
+
     val inputKfzwop = kfzwopPair?.second
 
     // Editable X-axis (KFZWOP load axis)
@@ -163,7 +183,7 @@ fun KfzwopScreen() {
 
         // Same composition SharedAxisBatch uses for shared-axis siblings —
         // both orders of the KFMIOP/KFZWOP write flow must produce identical bytes.
-        SharedAxisResample.resample(input, newXAxis, newYAxis)
+        runCatching { SharedAxisResample.resample(input, newXAxis, newYAxis) }.getOrNull()
     }
 
     val outputKfzwop = rescaleResult?.rescaledMap
@@ -280,65 +300,76 @@ fun KfzwopScreen() {
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // DS1 note for MED17 users
-        if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                tonalElevation = 1.dp,
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    "ℹ DS1 Note: DS1 overwrites native KFZWOP with map-switch ignition tables. " +
-                        "You can still use this tool to rescale the DS1 ignition map — select the " +
-                        "appropriate map-switch table from your XDF instead of the native KFZWOP.",
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer
+        SettingsAndComparison(
+            modifier = Modifier.weight(1f),
+            settings = {
+                // DS1 note for MED17 users
+                if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        tonalElevation = 1.dp,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "DS1 Note — MED17 Optimal Ignition (KFZWOP / TrqMod_agOpt): MED17 maintains 4 mode-specific " +
+                                "optimal ignition reference maps (Native, GDI, PFI, GDI+PFI) for torque-model efficiency " +
+                                "η_zw. Unlike KFZW, DS1 does not replace these with map-switch tables — select any mode below " +
+                                "to inspect or rescale it (shared-axis siblings are resampled together on write).",
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+                ConfigurationCard(
+                    kfzwopMapName = kfzwopPair?.first?.tableName,
+                    onSelectKfzwop = { showKfzwopPicker = true },
+                    med17Variants = med17Variants,
+                    selectedTableDef = kfzwopPair?.first,
+                    onSelectVariant = { def -> KfzwopPreferences.setSelectedMap(def) },
+                    editedXAxis = editedXAxis,
+                    onXAxisChanged = { newData -> editedXAxis = newData },
+                    editedYAxis = editedYAxis,
+                    onYAxisChanged = { newData -> editedYAxis = newData },
+                    extrapolatedCount = rescaleResult?.extrapolatedCount ?: 0,
+                    totalCells = rescaleResult?.totalCells ?: 0,
+                    syncYAxis = kfmiopSyncYAxis,
+                    onApplySyncYAxis = { syncAxis -> editedYAxis = arrayOf(syncAxis) },
+                    syncXAxis = kfmiopSyncXAxis,
+                    // Bug #15: on MED17, KFZWOP sits on the 12-point SRLOPUW axis ~18
+                    // maps share — stretching it to KFMIOP's 14-point max broke those
+                    // maps, so a size mismatch shows KFMIOP's axis as a read-only
+                    // reference there. Same-size axes are copied directly (ME7 551M
+                    // shared storage); other platforms keep the stretch unchanged.
+                    stretchLoadAxis = !isMed17,
+                    // #281: a legacy-read KP KFMIOP has axes MxT cannot read reliably (#138); refuse applying them, as KFZW does.
+                    syncRefusal = if (kfmiopPair?.first?.kpAddressNote == true) {
+                        "Not applied: MxT reads this KP's KFMIOP only by guessing its layout (the KP stores no counted record for it), so its axes can't be trusted"
+                    } else null,
+                    onApplySyncXAxis = { syncAxis ->
+                        val native = inputKfzwop?.xAxis
+                        if (native == null || syncAxis.size == native.size) {
+                            editedXAxis = arrayOf(syncAxis.copyOf())
+                        } else if (!isMed17 && syncAxis.isNotEmpty() && native.size >= 2 &&
+                            native.last() > native.first() && syncAxis.last().isFinite() && syncAxis.last() > native.first()
+                        ) {
+                            editedXAxis = arrayOf(domain.math.RescaleAxis.rescaleAxis(native, syncAxis.last()))
+                        }
+                    }
+                )
+            },
+            comparison = {
+                ComparisonArea(
+                    modifier = Modifier.fillMaxSize(),
+                    selectedTab = selectedTab,
+                    onTabSelected = { selectedTab = it },
+                    editedInputMap = editedInputMap,
+                    onInputMapChanged = { editedInputMap = it },
+                    originalKfzwop = kfzwopPair?.second,
+                    outputKfzwop = outputKfzwop
                 )
             }
-        }
-
-        ConfigurationCard(
-            kfzwopMapName = kfzwopPair?.first?.tableName,
-            onSelectKfzwop = { showKfzwopPicker = true },
-            editedXAxis = editedXAxis,
-            onXAxisChanged = { newData -> editedXAxis = newData },
-            editedYAxis = editedYAxis,
-            onYAxisChanged = { newData -> editedYAxis = newData },
-            extrapolatedCount = rescaleResult?.extrapolatedCount ?: 0,
-            totalCells = rescaleResult?.totalCells ?: 0,
-            syncYAxis = kfmiopSyncYAxis,
-            onApplySyncYAxis = { syncAxis -> editedYAxis = arrayOf(syncAxis) },
-            syncXAxis = kfmiopSyncXAxis,
-            // Bug #15: on MED17, KFZWOP sits on the 12-point SRLOPUW axis ~18
-            // maps share — stretching it to KFMIOP's 14-point max broke those
-            // maps, so a size mismatch shows KFMIOP's axis as a read-only
-            // reference there. Same-size axes are copied directly (ME7 551M
-            // shared storage); other platforms keep the stretch unchanged.
-            stretchLoadAxis = !isMed17,
-            // #281: a legacy-read KP KFMIOP has axes MxT cannot read reliably (#138); refuse applying them, as KFZW does.
-            syncRefusal = if (kfmiopPair?.first?.kpAddressNote == true) {
-                "Not applied: MxT reads this KP's KFMIOP only by guessing its layout (the KP stores no counted record for it), so its axes can't be trusted"
-            } else null,
-            onApplySyncXAxis = { syncAxis ->
-                val native = inputKfzwop?.xAxis
-                if (native == null || syncAxis.size == native.size) {
-                    editedXAxis = arrayOf(syncAxis.copyOf())
-                } else if (!isMed17) {
-                    editedXAxis = arrayOf(domain.math.RescaleAxis.rescaleAxis(native, syncAxis.last()))
-                }
-            }
-        )
-
-        ComparisonArea(
-            modifier = Modifier.weight(1f),
-            selectedTab = selectedTab,
-            onTabSelected = { selectedTab = it },
-            editedInputMap = editedInputMap,
-            onInputMapChanged = { editedInputMap = it },
-            originalKfzwop = kfzwopPair?.second,
-            outputKfzwop = outputKfzwop
         )
 
         WriteToBinarySection(
@@ -359,6 +390,9 @@ fun KfzwopScreen() {
 private fun ConfigurationCard(
     kfzwopMapName: String?,
     onSelectKfzwop: () -> Unit,
+    med17Variants: List<Pair<String, TableDefinition?>> = emptyList(),
+    selectedTableDef: TableDefinition? = null,
+    onSelectVariant: (TableDefinition) -> Unit = {},
     editedXAxis: Array<Array<Double>>,
     onXAxisChanged: (Array<Array<Double>>) -> Unit,
     editedYAxis: Array<Array<Double>>,
@@ -394,6 +428,32 @@ private fun ConfigurationCard(
                 mapName = kfzwopMapName,
                 onSelectMap = onSelectKfzwop
             )
+
+            if (med17Variants.any { it.second != null }) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "MED17 Mode:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    for ((label, def) in med17Variants) {
+                        val isSelected = def != null && selectedTableDef != null &&
+                            def.tableName == selectedTableDef.tableName &&
+                            def.tableDescription == selectedTableDef.tableDescription
+                        FilterChip(
+                            selected = isSelected,
+                            enabled = def != null,
+                            onClick = { def?.let(onSelectVariant) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("kfzwop-variant-${label.lowercase().replace("+", "-")}")
+                        )
+                    }
+                }
+            }
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 

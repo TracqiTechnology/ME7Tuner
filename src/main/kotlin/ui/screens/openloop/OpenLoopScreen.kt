@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import data.contract.AfrLogFileContract
 import data.contract.Me7LogFileContract
@@ -52,6 +53,7 @@ import java.awt.Desktop
 import java.io.File
 import java.net.URI
 import ui.components.WriteTargetNote
+import ui.components.parseDecimalOrNull
 import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
@@ -76,25 +78,34 @@ fun OpenLoopScreen(
     val me7LogMap by OpenLoopLogParser.logs.collectAsState(initial = emptyMap())
     val externalAfrLogs by AfrLogParser.logs.collectAsState(initial = emptyMap())
     // Embedded wideband data belongs to this ME7 log, never to a previous load.
-    val afrLogMap = remember(me7LogMap, externalAfrLogs) {
+    var filterVersion by remember { mutableStateOf(0) }
+    val afrLogMap = remember(me7LogMap, externalAfrLogs, filterVersion) {
         if (!me7LogMap[Me7LogFileContract.Header.WIDE_BAND_O2_HEADER].isNullOrEmpty()) {
-            AfrLogParser.parseMe7Log(me7LogMap)
+            AfrLogParser.parseMe7Log(me7LogMap, OpenLoopFuelingLogFilterPreferences.stoichAfr)
         } else externalAfrLogs
     }
-    val calculation by rememberFuelingCalculation(mlhfmPair, me7LogMap, afrLogMap) {
+    val profileVersion by data.profile.ProfileManager.profileVersion.collectAsState()
+    val calculation by rememberFuelingCalculation(mlhfmPair, me7LogMap, afrLogMap, filterVersion, profileVersion) {
         val pair = mlhfmPair
         if (pair == null || me7LogMap.isEmpty() || afrLogMap.isEmpty()) null else {
             val prefs = OpenLoopFuelingLogFilterPreferences
             val manager = OpenLoopMlhfmCorrectionManager(
                 prefs.minThrottleAngle, prefs.minRpm,
-                prefs.minMe7Points, prefs.minAfrPoints, prefs.maxAfr
+                prefs.minMe7Points, prefs.minAfrPoints, prefs.maxAfr,
+                mlofsKgH = prefs.mlofsKgH,
+                stoichAfr = prefs.stoichAfr,
+                transportLagMs = prefs.transportLagMs,
+                widebandMe75Mode = prefs.widebandMe75Mode,
+                cleanBinning = prefs.cleanBinning
             )
             manager.correct(me7LogMap, afrLogMap, pair.second)
             val afManager = AirflowEstimationManager(
                 prefs.minThrottleAngle, prefs.minRpm,
                 prefs.minMe7Points, prefs.minAfrPoints,
                 prefs.maxAfr, prefs.fuelInjectorSize,
-                prefs.numFuelInjectors, prefs.gasolineGramsPerCubicCentimeter
+                prefs.numFuelInjectors, prefs.gasolineGramsPerCubicCentimeter,
+                tvubDeadTimeMs = prefs.tvubDeadTimeMs,
+                widebandMe75Mode = prefs.widebandMe75Mode
             )
             afManager.estimate(me7LogMap, afrLogMap)
             manager.openLoopCorrection to afManager.airflowEstimation
@@ -110,6 +121,43 @@ fun OpenLoopScreen(
 
     var selectedTab by remember { mutableStateOf(initialTab) }
     val tabTitles = listOf("ME7 Logs", "MLHFM", "Correction")
+
+    // Held at the screen level so finishing a draft or switching revisions while on the Correction/MLHFM tab
+    // still clears stale logs and brings the user back to the Logs tab.
+    var me7FileName by remember { mutableStateOf<String?>(null) }
+    var logProblem by remember { mutableStateOf<String?>(null) }
+    var afrFileName by remember { mutableStateOf<String?>(null) }
+    var afrProblem by remember { mutableStateOf<String?>(null) }
+
+    val me7Logs = rememberToolLogs(LogTool.OPEN_LOOP)
+    val afrLogs = rememberToolLogs(LogTool.OPEN_LOOP_AFR)
+    LaunchedEffect(me7Logs?.signature) {
+        val logs = me7Logs ?: return@LaunchedEffect
+        val log = logs.logs.singleOrNull() ?: run {
+            // Nothing (or several to pick from): the log read before is not the chosen one.
+            me7FileName = null
+            logProblem = null
+            selectedTab = 0
+            OpenLoopLogParser.clear()
+            return@LaunchedEffect
+        }
+        me7FileName = log.name
+        logProblem = null
+        OpenLoopLogParser.loadFile(log.file) { logProblem = it }
+    }
+    LaunchedEffect(afrLogs?.signature) {
+        val logs = afrLogs ?: return@LaunchedEffect
+        val log = logs.logs.singleOrNull() ?: run {
+            afrFileName = null
+            afrProblem = null
+            selectedTab = 0
+            AfrLogParser.clear()
+            return@LaunchedEffect
+        }
+        afrFileName = log.name
+        afrProblem = null
+        AfrLogParser.load(log.file) { afrProblem = it }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -168,7 +216,14 @@ fun OpenLoopScreen(
                 me7LogMap = me7LogMap,
                 afrLogMap = afrLogMap,
                 airflowEstimation = airflowEstimation,
-                correction = correction,
+                me7Logs = me7Logs,
+                afrLogs = afrLogs,
+                me7FileName = me7FileName,
+                logProblem = logProblem,
+                afrFileName = afrFileName,
+                afrProblem = afrProblem,
+                filterVersion = filterVersion + profileVersion,
+                onFilterChanged = { filterVersion++ },
                 initialLogSubTab = initialLogSubTab
             )
             1 -> OpenLoopMlhfmTab(correction = correction)
@@ -189,45 +244,19 @@ private fun OpenLoopLogsTab(
     me7LogMap: Map<Me7LogFileContract.Header, List<Double>>?,
     afrLogMap: Map<String, List<Double>>?,
     airflowEstimation: AirflowEstimation?,
-    correction: OpenLoopMlhfmCorrection?,
+    me7Logs: ui.screens.logs.ToolLogs?,
+    afrLogs: ui.screens.logs.ToolLogs?,
+    me7FileName: String?,
+    logProblem: String?,
+    afrFileName: String?,
+    afrProblem: String?,
+    filterVersion: Int,
+    onFilterChanged: () -> Unit,
     initialLogSubTab: Int = 0
 ) {
-    var me7FileName by remember { mutableStateOf<String?>(null) }
-    var logProblem by remember { mutableStateOf<String?>(null) }
-    var afrFileName by remember { mutableStateOf<String?>(null) }
-    var afrProblem by remember { mutableStateOf<String?>(null) }
     var showFilterDialog by remember { mutableStateOf(false) }
     var logSubTab by remember { mutableStateOf(initialLogSubTab) }
     val logSubTabs = listOf("Fueling", "Airflow")
-
-    // The open car's logs: the revision's one ME7 log and one Zeitronix log are read when the tab opens.
-    val me7Logs = rememberToolLogs(LogTool.OPEN_LOOP)
-    val afrLogs = rememberToolLogs(LogTool.OPEN_LOOP_AFR)
-    LaunchedEffect(me7Logs?.signature) {
-        val logs = me7Logs ?: return@LaunchedEffect
-        val log = logs.logs.singleOrNull() ?: run {
-            // Nothing (or several to pick from): the log read before is not the chosen one.
-            me7FileName = null
-            logProblem = null
-            OpenLoopLogParser.clear()
-            return@LaunchedEffect
-        }
-        me7FileName = log.name
-        logProblem = null
-        OpenLoopLogParser.loadFile(log.file) { logProblem = it }
-    }
-    LaunchedEffect(afrLogs?.signature) {
-        val logs = afrLogs ?: return@LaunchedEffect
-        val log = logs.logs.singleOrNull() ?: run {
-            afrFileName = null
-            afrProblem = null
-            AfrLogParser.clear()
-            return@LaunchedEffect
-        }
-        afrFileName = log.name
-        afrProblem = null
-        AfrLogParser.load(log.file) { afrProblem = it }
-    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Sub-tab row
@@ -243,7 +272,7 @@ private fun OpenLoopLogsTab(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (logSubTab) {
-                0 -> FuelingChart(me7LogMap, afrLogMap)
+                0 -> FuelingChart(me7LogMap, afrLogMap, filterVersion)
                 1 -> AirflowChart(airflowEstimation)
             }
         }
@@ -306,29 +335,6 @@ private fun OpenLoopLogsTab(
                         Text("Configure Filter")
                     }
                 }
-
-                if (correction != null) {
-                    val report = correction.transientFilterReport
-                    Text(
-                        text = if (report.applied)
-                            "${report.name} (${report.channel}): removed ${report.removed} samples"
-                        else
-                            "${report.name} (${report.channel}): not applied: channel missing",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp).testTag("ol-filter-report-${report.channel}")
-                    )
-                    if (correction.additiveAdaptationLogged) {
-                        Text(
-                            text = "Additive adaptation (rka_w): excluded ${correction.additiveNotCorrectedSamples} samples " +
-                                "(purge active or no lamsbg_w)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (correction.additiveNotCorrectedSamples > 0) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("ol-additive-not-corrected")
-                        )
-                    }
-                }
             }
         }
     }
@@ -336,7 +342,10 @@ private fun OpenLoopLogsTab(
     if (showFilterDialog) {
         OpenLoopFilterDialog(
             onDismiss = { showFilterDialog = false },
-            onApply = { showFilterDialog = false }
+            onApply = {
+                onFilterChanged()
+                showFilterDialog = false
+            }
         )
     }
 }
@@ -346,23 +355,25 @@ private fun isCsv(name: String) = name.endsWith(".csv", ignoreCase = true)
 @Composable
 private fun FuelingChart(
     me7LogMap: Map<Me7LogFileContract.Header, List<Double>>?,
-    afrLogMap: Map<String, List<Double>>?
+    afrLogMap: Map<String, List<Double>>?,
+    filterVersion: Int
 ) {
     val tq = TqTheme.colors
     val prefs = OpenLoopFuelingLogFilterPreferences
 
-    val series = remember(me7LogMap, afrLogMap) {
+    val series = remember(me7LogMap, afrLogMap, filterVersion) {
         val allSeries = mutableListOf<ChartSeries>()
 
         if (me7LogMap != null && me7LogMap.isNotEmpty()) {
+            val lambdaFilter: Double? = if (prefs.widebandMe75Mode) null else 0.0
             val me7LogList = Me7LogUtil.findMe7Logs(
-                me7LogMap, prefs.minThrottleAngle, 0.0, prefs.minRpm, prefs.minMe7Points
+                me7LogMap, prefs.minThrottleAngle, lambdaFilter, prefs.minRpm, prefs.minMe7Points
             )
             var logCount = 1
             for (log in me7LogList) {
                 val requestedAfr = log[Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER] ?: continue
                 val rpm = log[Me7LogFileContract.Header.RPM_COLUMN_HEADER] ?: continue
-                val points = rpm.indices.map { i -> rpm[i] to requestedAfr[i] * 14.7 }
+                val points = rpm.indices.map { i -> rpm[i] to requestedAfr[i] * prefs.stoichAfr }
                 allSeries.add(
                     ChartSeries("Desired AFR ${logCount++}", points, tq.violet, showLine = true, showPoints = false)
                 )
@@ -447,6 +458,12 @@ private fun OpenLoopFilterDialog(
     var fuelInjSize by remember { mutableStateOf(prefs.fuelInjectorSize.toString()) }
     var fuelDensity by remember { mutableStateOf(prefs.gasolineGramsPerCubicCentimeter.toString()) }
     var numInjectors by remember { mutableStateOf(prefs.numFuelInjectors.toString()) }
+    var stoichAfrText by remember { mutableStateOf(prefs.stoichAfr.toString()) }
+    var transportLagText by remember { mutableStateOf(prefs.transportLagMs.toString()) }
+    var mlofsText by remember { mutableStateOf(prefs.mlofsKgH.toString()) }
+    var tvubText by remember { mutableStateOf(prefs.tvubDeadTimeMs.toString()) }
+    var widebandMe75 by remember { mutableStateOf(prefs.widebandMe75Mode) }
+    var cleanBinning by remember { mutableStateOf(prefs.cleanBinning) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -486,20 +503,70 @@ private fun OpenLoopFilterDialog(
                     modifier = Modifier.fillMaxWidth())
                 ParameterField(value = numInjectors, onValueChange = { numInjectors = it },
                     label = "Fuel Injectors",
-                    tooltip = "Number of fuel injectors. Typically 4 for inline-4, 5 for inline-5 (e.g. S4/RS4 2.7T), or 6 for V6/V8 engines.",
+                    tooltip = "Number of fuel injectors. Typically 4 for inline-4, 5 for inline-5, or 6 for V6 (e.g. S4/RS4 2.7T).",
                     modifier = Modifier.fillMaxWidth())
+                ParameterField(value = stoichAfrText, onValueChange = { stoichAfrText = it },
+                    label = "Stoich AFR (14.7 Gas / 9.77 E85)",
+                    tooltip = "Stoichiometric AFR used to convert external wideband AFR to lambda (14.7 for gasoline, 9.765 for E85).",
+                    modifier = Modifier.fillMaxWidth().testTag("ol-filter-stoich"))
+                ParameterField(value = transportLagText, onValueChange = { transportLagText = it },
+                    label = "Wideband Transport Lag (ms)",
+                    tooltip = "Exhaust transport delay between cylinder combustion and wideband sensor reading (0 = off, typically 150–250 ms).",
+                    modifier = Modifier.fillMaxWidth().testTag("ol-filter-lag"))
+                ParameterField(value = mlofsText, onValueChange = { mlofsText = it },
+                    label = "MLOFS Offset (kg/h)",
+                    tooltip = "HFM5 zero-flow offset (0 when XDF already subtracts 200; 200 for raw 0.1*X XDFs).",
+                    modifier = Modifier.fillMaxWidth().testTag("ol-filter-mlofs"))
+                ParameterField(value = tvubText, onValueChange = { tvubText = it },
+                    label = "Injector Dead Time TVUB (ms)",
+                    tooltip = "Dead time subtracted from logged injector pulse width ti_b1 when estimating fuel-based airflow.",
+                    modifier = Modifier.fillMaxWidth().testTag("ol-filter-tvub"))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = widebandMe75,
+                        onCheckedChange = { widebandMe75 = it },
+                        modifier = Modifier.testTag("ol-filter-wideband-me75")
+                    )
+                    Text("Wideband ME7.5 mode (allow B_lr=1 WOT with lamsoni_w)", style = MaterialTheme.typography.bodySmall)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = cleanBinning,
+                        onCheckedChange = { cleanBinning = it },
+                        modifier = Modifier.testTag("ol-filter-clean-binning")
+                    )
+                    Text("Nearest-bin median estimator (no double-binning)", style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
             TextButton(modifier = Modifier.testTag("ol-filter-apply"), onClick = {
-                prefs.minThrottleAngle = minTps.toDoubleOrNull() ?: return@TextButton
-                prefs.minRpm = minRpm.toDoubleOrNull() ?: return@TextButton
-                prefs.minMe7Points = minMe7Pts.toIntOrNull() ?: return@TextButton
-                prefs.minAfrPoints = minAfrPts.toIntOrNull() ?: return@TextButton
-                prefs.maxAfr = maxAfr.toDoubleOrNull() ?: return@TextButton
-                prefs.fuelInjectorSize = fuelInjSize.toDoubleOrNull() ?: return@TextButton
-                prefs.gasolineGramsPerCubicCentimeter = fuelDensity.toDoubleOrNull() ?: return@TextButton
-                prefs.numFuelInjectors = numInjectors.toDoubleOrNull() ?: return@TextButton
+                val tps = minTps.parseDecimalOrNull()?.takeIf { it in 0.0..100.0 } ?: return@TextButton
+                val rpm = minRpm.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: return@TextButton
+                val me7Pts = minMe7Pts.toIntOrNull()?.takeIf { it > 0 } ?: return@TextButton
+                val afrPts = minAfrPts.toIntOrNull()?.takeIf { it > 0 } ?: return@TextButton
+                val afrMax = maxAfr.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@TextButton
+                val injSize = fuelInjSize.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@TextButton
+                val density = fuelDensity.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@TextButton
+                val nInj = numInjectors.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@TextButton
+                val stoich = stoichAfrText.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@TextButton
+                val lag = transportLagText.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: return@TextButton
+                val mlofs = mlofsText.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: return@TextButton
+                val tvub = tvubText.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: return@TextButton
+                prefs.minThrottleAngle = tps
+                prefs.minRpm = rpm
+                prefs.minMe7Points = me7Pts
+                prefs.minAfrPoints = afrPts
+                prefs.maxAfr = afrMax
+                prefs.fuelInjectorSize = injSize
+                prefs.gasolineGramsPerCubicCentimeter = density
+                prefs.numFuelInjectors = nInj
+                prefs.stoichAfr = stoich
+                prefs.transportLagMs = lag
+                prefs.mlofsKgH = mlofs
+                prefs.tvubDeadTimeMs = tvub
+                prefs.widebandMe75Mode = widebandMe75
+                prefs.cleanBinning = cleanBinning
                 onApply()
             }) { Text("OK") }
         },
@@ -518,9 +585,12 @@ private fun OpenLoopCorrectionTab(
     initialSubTab: Int = 0,
     autoFitDegree: Int? = null
 ) {
-    // Above the early return: re-reading a written BIN drops the correction for a moment, and the
-    // result of that write has to survive it.
+    // Above the early return: re-reading a written BIN drops the correction for a moment, so
+    // write status, active sub-tab, and polynomial degree must survive the transient null.
     var writeStatus by rememberBinWriteStatus()
+    var polynomialDegree by remember { mutableStateOf(autoFitDegree ?: 6) }
+    var degreeText by remember { mutableStateOf(polynomialDegree.toString()) }
+    var correctionSubTab by remember { mutableStateOf(initialSubTab) }
     val writeTarget = rememberWriteTarget()
 
     if (correction == null) {
@@ -529,9 +599,6 @@ private fun OpenLoopCorrectionTab(
         }
         return
     }
-
-    var polynomialDegree by remember { mutableStateOf(autoFitDegree ?: 6) }
-    var correctionSubTab by remember { mutableStateOf(initialSubTab) }
 
     // Auto-fit for screenshot harness
     LaunchedEffect(autoFitDegree, correction) {
@@ -562,45 +629,119 @@ private fun OpenLoopCorrectionTab(
 
         if (correctionSubTab == 0) {
             // Polynomial fit + write controls
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Polynomial Degree: ", style = MaterialTheme.typography.bodyMedium)
-                var degreeText by remember { mutableStateOf(polynomialDegree.toString()) }
-                OutlinedTextField(
-                    value = degreeText,
-                    onValueChange = {
-                        degreeText = it
-                        it.toIntOrNull()?.let { v -> polynomialDegree = v }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.width(60.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = {
-                    val fitMlhfm = MlhfmFitter.fitMlhfm(correction.correctedMlhfm, polynomialDegree)
-                    onCorrectionUpdated(
-                        correction.copy(fitMlhfm = fitMlhfm)
-                    )
-                }) {
-                    Text("Fit MLHFM")
-                }
-                Spacer(Modifier.width(16.dp))
-                Button(
-                    modifier = Modifier.testTag("ol-correction-mlhfm-write"),
-                    enabled = writeTarget.isWritable,
-                    onClick = { writeStatus = writeMlhfm(correction.fitMlhfm) }
+            var fitError by remember { mutableStateOf<String?>(null) }
+            var enforceMonotone by remember { mutableStateOf(false) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(writeTarget.writeLabel("MLHFM"))
+                    Text("Polynomial Degree:", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.width(4.dp))
+                    InfoTooltip(
+                        title = "Polynomial Degree",
+                        text = "Degree of the polynomial curve fit applied to the MLHFM correction. Higher values fit more closely but may overfit noise. 5–7 is typical for a smooth result."
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    val currentInt = degreeText.toIntOrNull()
+                    OutlinedButton(
+                        onClick = {
+                            val next = ((currentInt ?: polynomialDegree) - 1).coerceAtLeast(1)
+                            degreeText = next.toString()
+                            polynomialDegree = next
+                            fitError = null
+                        },
+                        enabled = (currentInt ?: polynomialDegree) > 1,
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(40.dp).testTag("ol-poly-degree-dec")
+                    ) {
+                        Text("−", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedTextField(
+                        value = degreeText,
+                        onValueChange = {
+                            degreeText = it
+                            fitError = null
+                            it.toIntOrNull()?.let { v -> polynomialDegree = v }
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
+                        modifier = Modifier.width(68.dp).testTag("ol-poly-degree")
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val next = ((currentInt ?: polynomialDegree) + 1)
+                                .coerceAtMost(domain.math.CurveFitter.MAX_POLYNOMIAL_DEGREE)
+                            degreeText = next.toString()
+                            polynomialDegree = next
+                            fitError = null
+                        },
+                        enabled = (currentInt ?: polynomialDegree) < domain.math.CurveFitter.MAX_POLYNOMIAL_DEGREE,
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(40.dp).testTag("ol-poly-degree-inc")
+                    ) {
+                        Text("+", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = enforceMonotone,
+                            onCheckedChange = { enforceMonotone = it },
+                            modifier = Modifier.testTag("ol-fit-monotone")
+                        )
+                        Text("Monotone", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val parsedDegree = degreeText.toIntOrNull()
+                            if (parsedDegree == null) {
+                                fitError = "Polynomial degree must be an integer between 1 and ${domain.math.CurveFitter.MAX_POLYNOMIAL_DEGREE}."
+                            } else {
+                                try {
+                                    val fitMlhfm = MlhfmFitter.fitMlhfm(
+                                        correction.correctedMlhfm,
+                                        parsedDegree,
+                                        enforceMonotone = enforceMonotone,
+                                        mlofsKgH = OpenLoopFuelingLogFilterPreferences.mlofsKgH
+                                    )
+                                    fitError = null
+                                    onCorrectionUpdated(correction.copy(fitMlhfm = fitMlhfm))
+                                } catch (e: IllegalArgumentException) {
+                                    fitError = e.message ?: "Invalid polynomial degree."
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("ol-fit-mlhfm")
+                    ) {
+                        Text("Fit MLHFM")
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(
+                        modifier = Modifier.testTag("ol-correction-mlhfm-write"),
+                        enabled = writeTarget.isWritable,
+                        onClick = { writeStatus = writeMlhfm(correction.fitMlhfm) }
+                    ) {
+                        Text(writeTarget.writeLabel("MLHFM"))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    WriteStatusLine(writeStatus, Modifier.testTag("ol-correction-mlhfm-write-status"))
+                    Spacer(Modifier.width(12.dp))
+                    WriteTargetNote(writeTarget)
                 }
-                Spacer(Modifier.width(12.dp))
-                WriteStatusLine(writeStatus, Modifier.testTag("ol-correction-mlhfm-write-status"))
-                Spacer(Modifier.width(12.dp))
-                WriteTargetNote(writeTarget)
+                fitError?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(bottom = 6.dp).testTag("ol-fit-error")
+                    )
+                }
             }
         }
     }

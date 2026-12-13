@@ -72,6 +72,26 @@ data class A2lRecordLayout(
 )
 
 /**
+ * Module-wide defaults parsed from A2L `/begin MOD_COMMON ... /end MOD_COMMON`.
+ * Defaults match tightly-packed big-endian layout when MOD_COMMON is omitted.
+ */
+data class A2lModCommon(
+    val lsbFirst: Boolean = false,
+    val alignmentByte: Int = 1,
+    val alignmentWord: Int = 1,
+    val alignmentLong: Int = 1,
+    val alignmentFloat32: Int = 1
+) {
+    fun alignmentFor(dtype: String): Int = when (dtype) {
+        "UBYTE", "SBYTE" -> maxOf(1, alignmentByte)
+        "UWORD", "SWORD" -> maxOf(1, alignmentWord)
+        "ULONG", "SLONG" -> maxOf(1, alignmentLong)
+        "FLOAT32_IEEE"   -> maxOf(1, alignmentFloat32)
+        else             -> 1
+    }
+}
+
+/**
  * A2L AXIS_DESCR within a CHARACTERISTIC block.
  * - STD_AXIS: axis data is embedded in the CHARACTERISTIC record (requires RECORD_LAYOUT).
  * - COM_AXIS: axis data lives in a separate AXIS_PTS block (referenced by [axisPtsRef]).
@@ -84,7 +104,8 @@ data class A2lAxisDescr(
     val count: Int,
     val lowerLimit: Double,
     val upperLimit: Double,
-    val axisPtsRef: String = ""
+    val axisPtsRef: String = "",
+    val fixAxisValues: List<Pair<Int, Float>> = emptyList()
 )
 
 /**
@@ -138,5 +159,7 @@ data class EcuEntry(
 data class EcuConversion(
     val factor: Double,
     val offset: Double,
-    val inverse: Int
+    val inverse: Int,
+    /** Optional non-zero denominator offset for inverse RAT_FUNC: PHYS = factor / X - inverseOffset. */
+    val inverseOffset: Double = 0.0
 )

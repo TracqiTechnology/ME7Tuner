@@ -1,0 +1,406 @@
+name: Windows Verification
+
+# Deep Windows-only verification on GitHub-hosted windows-latest runners:
+#   1. Full unit suite on Windows in both default (en-US) and Swedish (sv-SE) comma-decimal locales
+#   2. Full 428-test UI replay suite on Windows NTFS (sharded across 2 runners) + UI screenshots
+#   3. Real-file BIN write/reopen sweep on Windows NTFS
+#   4. Real MSI lifecycle test (install beta.1 -> in-place upgrade beta.2 -> upgrade stable ->
+#      verify single Uninstall registry entry -> uninstall) + portable ZIP launch from a path with
+#      spaces and Nordic Unicode characters
+#   5. Windows-rendered dark and light documentation screenshots uploaded for visual inspection
+#
+# Runs on demand (workflow_dispatch on any branch once on master), on PRs carrying the
+# `windows-verify` label (same-repo PRs only), on every push to master, and as a release gate
+# via workflow_call from release.yml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sweep_scope:
+        description: binSweepTest scope on Windows (quick or full)
+        required: true
+        default: quick
+        type: choice
+        options: [quick, full]
+  workflow_call:
+    inputs:
+      sweep_scope:
+        description: binSweepTest scope on Windows (quick or full)
+        required: false
+        default: quick
+        type: string
+    secrets:
+      ME7_INTERNAL_DEPLOY_KEY:
+        required: true
+  pull_request:
+    branches: [develop, master]
+    types: [labeled, synchronize, reopened]
+  push:
+    branches: [master]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SWEEP_SCOPE: ${{ inputs.sweep_scope || 'quick' }}
+
+jobs:
+  windows-unit-and-locale:
+    name: Unit suite (Windows en-US & sv-SE)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify'))
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+
+      - name: Private MED17 test data
+        uses: ./.github/actions/private-test-data
+        with:
+          ssh-key: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
+
+      - name: Run unit suite on Windows (en-US)
+        shell: bash
+        run: |
+          ./gradlew test \
+            "-PmxtInternalFixtures=${MXT_PRIVATE_TEST_DATA_ROOT:-$GITHUB_WORKSPACE/no-private-test-data}" \
+            "-PrequirePrivateTestData=${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}"
+
+      - name: Run unit suite on Windows (sv-SE decimal-comma locale)
+        shell: bash
+        run: |
+          ./gradlew test -PmxtTestLocale=sv-SE --rerun-tasks \
+            "-PmxtInternalFixtures=${MXT_PRIVATE_TEST_DATA_ROOT:-$GITHUB_WORKSPACE/no-private-test-data}" \
+            "-PrequirePrivateTestData=${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}"
+
+      - name: Upload Windows unit test report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-unit-report-${{ github.run_attempt }}
+          path: |
+            build/reports/tests/test/
+            build/test-results/test/
+
+  windows-replay:
+    name: Full UI replay suite (Windows shard ${{ matrix.shard }})
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify'))
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+
+      - name: Private MED17 test data
+        uses: ./.github/actions/private-test-data
+        with:
+          ssh-key: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
+
+      - name: Run full real-wiring replay suite on Windows
+        shell: bash
+        run: |
+          if [ "${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}" = "true" ]; then
+            export MXT_REPLAY_STRICT=true
+          fi
+          ./gradlew replayTest -PreplayShard=${{ matrix.shard }} \
+            "-PmxtInternalFixtures=${MXT_PRIVATE_TEST_DATA_ROOT:-$GITHUB_WORKSPACE/no-private-test-data}" \
+            "-PrequirePrivateTestData=${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}"
+
+      - name: Upload Windows replay report and UI screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-replay-shard${{ matrix.shard }}-${{ github.run_attempt }}
+          path: |
+            build/reports/tests/replayTest/
+            build/test-results/replayTest/
+            build/reports/ui-verification-screenshots/
+
+  windows-bin-sweep:
+    name: Real-file BIN write sweep (Windows ${{ inputs.sweep_scope || 'quick' }})
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify'))
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+
+      - name: Private MED17 test data
+        uses: ./.github/actions/private-test-data
+        with:
+          ssh-key: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
+
+      - name: Run binSweepTest on Windows NTFS
+        shell: bash
+        run: |
+          if [ "${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}" = "true" ]; then
+            export MXT_REPLAY_STRICT=true
+          fi
+          ./gradlew binSweepTest "-PsweepScope=$SWEEP_SCOPE" \
+            "-PmxtInternalFixtures=${MXT_PRIVATE_TEST_DATA_ROOT:-$GITHUB_WORKSPACE/no-private-test-data}" \
+            "-PrequirePrivateTestData=${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}"
+
+      - name: Upload Windows BIN sweep report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-bin-sweep-${{ github.run_attempt }}
+          path: |
+            build/reports/tests/binSweepTest/
+            build/test-results/binSweepTest/
+
+  windows-installer-and-portable:
+    name: MSI install/upgrade/uninstall & Unicode portable launch (Windows)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify'))
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+
+      - name: Build beta.1, beta.2, and stable MSIs plus portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $msiOut = Join-Path $env:RUNNER_TEMP "mxt-msis"
+          New-Item -ItemType Directory -Force -Path $msiOut | Out-Null
+
+          foreach ($spec in @(
+            @{ app = "9.9.1-beta.1"; pkg = "9.9.1"; name = "MxT-9.9.1-beta.1.msi" },
+            @{ app = "9.9.1-beta.2"; pkg = "9.9.1"; name = "MxT-9.9.1-beta.2.msi" },
+            @{ app = "9.9.1";        pkg = "9.9.1"; name = "MxT-9.9.1.msi" }
+          )) {
+            Remove-Item -Force -ErrorAction SilentlyContinue "build/compose/binaries/main/msi/*.msi"
+            ./gradlew packageMsi "-Papp.version=$($spec.app)" "-Ppkg.version=$($spec.pkg)"
+            if ($LASTEXITCODE -ne 0) { throw "packageMsi failed for $($spec.app)" }
+            $built = Get-ChildItem "build/compose/binaries/main/msi/*.msi" | Select-Object -First 1
+            if (-not $built) { throw "No MSI found after packageMsi for $($spec.app)" }
+            Copy-Item $built.FullName (Join-Path $msiOut $spec.name)
+            Write-Host "Built $($spec.name) from $($built.Name)"
+          }
+
+          ./gradlew createDistributable "-Papp.version=9.9.1" "-Ppkg.version=9.9.1"
+          if ($LASTEXITCODE -ne 0) { throw "createDistributable failed" }
+          $zipPath = Join-Path $env:RUNNER_TEMP "MxT-9.9.1-windows-x64.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "build/compose/binaries/main/app/MxT" -DestinationPath $zipPath
+
+      - name: Verify MSI install -> beta upgrade -> stable upgrade -> uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $msiDir = Join-Path $env:RUNNER_TEMP "mxt-msis"
+          $logDir = Join-Path $env:RUNNER_TEMP "mxt-msi-logs"
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "mxt-msi-smoke"
+          New-Item -ItemType Directory -Force -Path $logDir, $smokeRoot | Out-Null
+
+          function Invoke-Msi([string]$action, [string]$target, [string]$logName) {
+            $logFile = Join-Path $logDir $logName
+            $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList $action, "`"$target`"", "/qn", "/norestart", "/l*v", "`"$logFile`"" -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              if (Test-Path $logFile) { Get-Content $logFile -Tail 60 }
+              throw "msiexec $action $target failed with exit code $($proc.ExitCode)"
+            }
+          }
+
+          function Get-MxtUninstallEntries {
+            $paths = @(
+              "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+              "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+            )
+            Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq "MxT" }
+          }
+
+          function Invoke-Smoke([string]$exePath, [string]$appData, [string]$outFile) {
+            if (-not (Test-Path $exePath)) { throw "Missing launcher: $exePath" }
+            New-Item -ItemType Directory -Force -Path $appData | Out-Null
+            if (Test-Path $outFile) { Remove-Item -Force $outFile }
+            $prevAppData = $env:APPDATA
+            try {
+              $env:APPDATA = $appData
+              $proc = Start-Process -FilePath $exePath -ArgumentList "--smoke-test", "--smoke-out=$outFile" -Wait -PassThru
+              if ($proc.ExitCode -ne 0) {
+                throw "MxT.exe --smoke-test failed with exit code $($proc.ExitCode)"
+              }
+              if (-not (Test-Path $outFile)) { throw "Smoke output file not created: $outFile" }
+              $text = Get-Content $outFile -Raw
+              Write-Host $text.Trim()
+              if ($text -notmatch "MXT_SMOKE_TEST_OK") {
+                throw "Unexpected smoke output: $text"
+              }
+            } finally {
+              $env:APPDATA = $prevAppData
+            }
+          }
+
+          $installedExe = "C:\Program Files\MxT\MxT.exe"
+
+          Write-Host "=== 1. Fresh install 9.9.1-beta.1 (MSI 9.9.501) ==="
+          Invoke-Msi "/i" (Join-Path $msiDir "MxT-9.9.1-beta.1.msi") "install-beta1.log"
+          Invoke-Smoke $installedExe (Join-Path $smokeRoot "appdata-beta1") (Join-Path $smokeRoot "smoke-beta1.txt")
+
+          Write-Host "=== 2. In-place upgrade to 9.9.1-beta.2 (MSI 9.9.502) ==="
+          Invoke-Msi "/i" (Join-Path $msiDir "MxT-9.9.1-beta.2.msi") "upgrade-beta2.log"
+          Invoke-Smoke $installedExe (Join-Path $smokeRoot "appdata-beta2") (Join-Path $smokeRoot "smoke-beta2.txt")
+
+          Write-Host "=== 3. In-place upgrade to stable 9.9.1 (MSI 9.9.1000) ==="
+          Invoke-Msi "/i" (Join-Path $msiDir "MxT-9.9.1.msi") "upgrade-stable.log"
+          Invoke-Smoke $installedExe (Join-Path $smokeRoot "appdata-stable") (Join-Path $smokeRoot "smoke-stable.txt")
+
+          $entries = @(Get-MxtUninstallEntries)
+          Write-Host "Uninstall registry entries found: $($entries.Count)"
+          if ($entries.Count -ne 1) {
+            throw "Expected exactly 1 MxT Uninstall registry entry after upgrades, found $($entries.Count)"
+          }
+          if ($entries[0].DisplayVersion -ne "9.9.1000") {
+            throw "Expected final DisplayVersion 9.9.1000, got '$($entries[0].DisplayVersion)'"
+          }
+
+          Write-Host "=== 4. Clean uninstall ==="
+          $productCode = $entries[0].PSChildName
+          Invoke-Msi "/x" $productCode "uninstall.log"
+          if (Test-Path $installedExe) {
+            throw "MxT.exe still exists after uninstall: $installedExe"
+          }
+          $remaining = @(Get-MxtUninstallEntries)
+          if ($remaining.Count -ne 0) {
+            throw "Uninstall registry entry still present after uninstall"
+          }
+
+      - name: Verify portable ZIP launch from path with spaces and Nordic Unicode
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $aRing = [char]0x00C5
+          $unicodeBase = Join-Path $env:RUNNER_TEMP "${aRing}ke Tuning Tools"
+          $extractDir = Join-Path $unicodeBase "Portable App"
+          $appDataDir = Join-Path $unicodeBase "AppData Roaming"
+          $outFile = Join-Path $env:RUNNER_TEMP "portable-unicode-smoke.txt"
+          New-Item -ItemType Directory -Force -Path $extractDir, $appDataDir | Out-Null
+
+          Expand-Archive -Path (Join-Path $env:RUNNER_TEMP "MxT-9.9.1-windows-x64.zip") -DestinationPath $extractDir -Force
+          $portableExe = Join-Path $extractDir "MxT\MxT.exe"
+          if (-not (Test-Path $portableExe)) { throw "Portable launcher missing: $portableExe" }
+
+          $env:APPDATA = $appDataDir
+          $proc = Start-Process -FilePath $portableExe -ArgumentList "--smoke-test", "--smoke-out=$outFile" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "Portable Unicode-path smoke test failed with exit code $($proc.ExitCode)"
+          }
+          $text = Get-Content $outFile -Raw
+          Write-Host $text.Trim()
+          if ($text -notmatch "MXT_SMOKE_TEST_OK") {
+            throw "Unexpected portable smoke output: $text"
+          }
+          if (-not (Test-Path (Join-Path $appDataDir "MxT\projects.json"))) {
+            throw "ProjectStore did not initialize inside Unicode APPDATA path"
+          }
+
+      - name: Upload MSI installer logs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-msi-logs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mxt-msi-logs/
+
+  windows-screenshots:
+    name: Render dark & light UI screenshots (Windows)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify'))
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+
+      - name: Private MED17 test data
+        uses: ./.github/actions/private-test-data
+        with:
+          ssh-key: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
+
+      - name: Render dark theme screenshots on Windows
+        shell: bash
+        run: |
+          ./gradlew screenshots \
+            -Pscreenshots.out=build/windows-screenshots/dark \
+            -Pscreenshots.theme=dark \
+            "-PmxtInternalFixtures=${MXT_PRIVATE_TEST_DATA_ROOT:-$GITHUB_WORKSPACE/no-private-test-data}" \
+            "-PrequirePrivateTestData=${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}"
+
+      - name: Render light theme screenshots on Windows
+        shell: bash
+        run: |
+          ./gradlew screenshots \
+            -Pscreenshots.out=build/windows-screenshots/light \
+            -Pscreenshots.theme=light \
+            "-PmxtInternalFixtures=${MXT_PRIVATE_TEST_DATA_ROOT:-$GITHUB_WORKSPACE/no-private-test-data}" \
+            "-PrequirePrivateTestData=${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}"
+
+      - name: Upload Windows screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-screenshots-${{ github.run_attempt }}
+          path: build/windows-screenshots/
+
+  windows-verification-gate:
+    name: Windows Verification Gate
+    if: always() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify')))
+    needs:
+      - windows-unit-and-locale
+      - windows-replay
+      - windows-bin-sweep
+      - windows-installer-and-portable
+      - windows-screenshots
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all Windows verification jobs to pass
+        env:
+          UNIT_RESULT: ${{ needs.windows-unit-and-locale.result }}
+          REPLAY_RESULT: ${{ needs.windows-replay.result }}
+          SWEEP_RESULT: ${{ needs.windows-bin-sweep.result }}
+          INSTALLER_RESULT: ${{ needs.windows-installer-and-portable.result }}
+          SCREENSHOTS_RESULT: ${{ needs.windows-screenshots.result }}
+        run: |
+          test "$UNIT_RESULT" = "success"
+          test "$REPLAY_RESULT" = "success"
+          test "$SWEEP_RESULT" = "success"
+          test "$INSTALLER_RESULT" = "success"
+          test "$SCREENSHOTS_RESULT" = "success"

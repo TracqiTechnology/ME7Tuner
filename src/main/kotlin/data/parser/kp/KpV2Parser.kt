@@ -81,7 +81,7 @@ internal object KpV2Parser {
             r.take(9 + 48) // ID state and raw display ranges
             val reciprocal = r.flag(); val signed = r.flag(); r.flag(); r.flag()
             val cols = r.int(); val rows = r.int()
-            require(cols in 1..1000 && rows in 1..1000)
+            require(cols in 1..8192 && rows in 1..8192)
             r.take(12) // cursor and precision
             val value = r.value()
             val address = r.int(); val end = r.int(); val imageSize = r.int()
@@ -94,7 +94,10 @@ internal object KpV2Parser {
             // WinOLS keeps unnamed entries (often a map's axis on its own); there is no name to
             // offer or merge them by, so they are read past and left out.
             if (name.isBlank()) return@repeat
-            require(name.isNotBlank() && imageSize > 0 && address > 0 && end > address && end <= imageSize)
+            if (imageSize <= 0 || address <= 0 || end <= address || end > imageSize) {
+                if (address > 0) entries += Entry(KpMapHint(name, description, address), null)
+                return@repeat
+            }
             val hint = KpMapHint(name, description, address)
             // Keep unsupported encodings as hints, never fabricate writable definitions.
             if (organization !in 2..5 || reciprocal || !encoding(type, width) || !valid(value) ||

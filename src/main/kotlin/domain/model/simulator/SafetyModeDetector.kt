@@ -47,8 +47,8 @@ object SafetyModeDetector {
 
     // ── Thresholds ─────────────────────────────────────────────────
 
-    /** DPUPS threshold: pvdks − pus ≥ 250 hPa (me7-raw.txt line 130642) */
-    private const val DPUPS_THRESHOLD_MBAR = 250.0
+    /** Overboost deviation threshold (KFDLULS typical): actualMap − requestedMap > 250 hPa */
+    private const val OVERBOOST_THRESHOLD_MBAR = 250.0
 
     /** Sustained regulation error: |pssol − pvdks| > this for consecutive samples */
     private const val REGULATION_ERROR_THRESHOLD_MBAR = 200.0
@@ -71,22 +71,26 @@ object SafetyModeDetector {
         val excluded = mutableListOf<ExcludedSample>()
         val warnings = mutableListOf<String>()
 
-        // ── Overload detection ─────────────────────────────────
+        // ── Overload / overboost detection (KFDLULS: actual > requested + threshold) ──
+        // Note: DPUPS (pvdks - pus > 250 hPa) is a zero-flow / engine-off baro-sensor plausibility
+        // diagnostic, NOT a WOT boost limit. Checking actual - baro at WOT falsely flags every
+        // normal pull above 3.6 PSI gauge! Real WOT overcharge protection triggers when actual
+        // boost overshoots the requested target beyond KFDLULS.
         var overloadCount = 0
         for ((i, entry) in wotEntries.withIndex()) {
-            val overcharge = entry.actualMap - entry.barometricPressure
-            if (overcharge > DPUPS_THRESHOLD_MBAR) {
+            val overcharge = entry.actualMap - entry.requestedMap
+            if (overcharge > OVERBOOST_THRESHOLD_MBAR) {
                 excluded.add(ExcludedSample(
                     index = i,
                     reason = ExclusionReason.OVERLOAD,
-                    detail = "pvdks − pus = ${String.format("%.0f", overcharge)} mbar > DPUPS ($DPUPS_THRESHOLD_MBAR)"
+                    detail = "pvdks − target = +${String.format(java.util.Locale.ROOT, "%.0f", overcharge)} mbar > KFDLULS ($OVERBOOST_THRESHOLD_MBAR)"
                 ))
                 overloadCount++
             }
         }
         if (overloadCount > 0) {
-            warnings.add("WARNING: $overloadCount samples show overcharge (pvdks - pus > ${DPUPS_THRESHOLD_MBAR.toInt()} mbar). " +
-                "These may trigger LDORXN protection and are excluded from calibration.")
+            warnings.add("WARNING: $overloadCount samples show overboost / overload (actual − requested > ${OVERBOOST_THRESHOLD_MBAR.toInt()} mbar). " +
+                "These may trigger LDORXN/KFDLULS protection and are excluded from calibration.")
         }
 
         // ── Regulation error detection ─────────────────────────
@@ -102,7 +106,7 @@ object SafetyModeDetector {
                         excluded.add(ExcludedSample(
                             index = i,
                             reason = ExclusionReason.REGULATION_ERROR,
-                            detail = "|pssol − pvdks| = ${String.format("%.0f", regError)} mbar for $consecutiveRegError+ samples"
+                            detail = "|pssol − pvdks| = ${String.format(java.util.Locale.ROOT, "%.0f", regError)} mbar for $consecutiveRegError+ samples"
                         ))
                         regErrorCount++
                     }
@@ -140,7 +144,7 @@ object SafetyModeDetector {
                                 excluded.add(ExcludedSample(
                                     index = k,
                                     reason = ExclusionReason.FALLBACK,
-                                    detail = "WGDC step to ${String.format("%.1f", baseWgdc)}% then flat for $flatCount samples (B_lds suspected)"
+                                    detail = "WGDC step to ${String.format(java.util.Locale.ROOT, "%.1f", baseWgdc)}% then flat for $flatCount samples (B_lds suspected)"
                                 ))
                                 fallbackCount++
                             }

@@ -190,10 +190,10 @@ object ReportExporter {
             "<td>${f0(delta.coverage * 100)}%</td><td>${f2(delta.avgAbsoluteDelta)}</td></tr>")
     }
 
-    private fun f0(v: Double) = String.format("%.0f", v)
-    private fun f1(v: Double) = String.format("%.1f", v)
-    private fun f2(v: Double) = String.format("%.2f", v)
-    private fun fp(v: Double) = String.format("%+.0f", v)
+    private fun f0(v: Double) = String.format(java.util.Locale.ROOT, "%.0f", v)
+    private fun f1(v: Double) = String.format(java.util.Locale.ROOT, "%.1f", v)
+    private fun f2(v: Double) = String.format(java.util.Locale.ROOT, "%.2f", v)
+    private fun fp(v: Double) = String.format(java.util.Locale.ROOT, "%+.0f", v)
 
     private val CSS = """
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 1200px; margin: 0 auto; padding: 20px; background: #1a1a2e; color: #e0e0e0; }

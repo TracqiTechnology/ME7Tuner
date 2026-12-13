@@ -21,8 +21,8 @@ fun Map3d.snappedTo(reference: Map3d, tolerance: Double = COPY_PRECISION): Map3d
     val y = snapAxis(yAxis, reference.yAxis)
     val z = Array(zAxis.size) { r ->
         Array(zAxis[r].size) { c ->
-            val refRow = reference.yAxis.indexOf(y[r])
-            val refCol = reference.xAxis.indexOf(x[c])
+            val refRow = if (r < y.size && reference.yAxis.isNotEmpty()) reference.yAxis.indexOf(y[r]) else r
+            val refCol = if (c < x.size && reference.xAxis.isNotEmpty()) reference.xAxis.indexOf(x[c]) else c
             val known = reference.zAxis.getOrNull(refRow)?.getOrNull(refCol)
             if (known != null && abs(known - zAxis[r][c]) <= tolerance) known else zAxis[r][c]
         }

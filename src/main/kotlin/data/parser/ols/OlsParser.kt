@@ -88,12 +88,16 @@ object OlsParser {
 
         // Inner subfields start at innerBlockLenPos + 4 (skip inner block length) + 4 (skip inner header)
         var pos = innerBlockLenPos + 4 + 4
-        val innerEnd = innerBlockLenPos + 4 + innerBlockLen
+        val innerEnd = minOf(innerBlockLenPos + 4 + innerBlockLen, raw.size)
 
         repeat(15) {
             if (pos + 4 >= innerEnd) return@repeat
             val fieldLen = readU32LE(raw, pos)
-            if (fieldLen in 1..200 && pos + 4 + fieldLen < innerEnd) {
+            if (fieldLen == 0) {
+                fields.add("")
+                pos += 4
+                if (pos < innerEnd && raw[pos].toInt() == 0) pos++
+            } else if (fieldLen in 1..200 && pos + 4 + fieldLen < innerEnd) {
                 val str = readLatin1String(raw, pos + 4, fieldLen)
                 fields.add(str)
                 pos += 4 + fieldLen + 1 // +1 for null terminator
@@ -135,15 +139,12 @@ object OlsParser {
      * from map metadata to raw binary code patterns.
      */
     private fun findEmbeddedBin(raw: ByteArray): Int {
-        // The BIN is typically at a fixed offset that can be detected by
-        // looking for the last NAME_MARKER occurrence + some gap
-        // A simpler heuristic: BIN is 256KB (262144 bytes) at end of file
-        val expectedBinSizes = listOf(262144, 524288, 1048576) // 256K, 512K, 1MB
+        // Check largest embedded BIN sizes first so 512KB/1MB/2MB/4MB OLS files
+        // are not mis-sliced at their trailing 256KB tail.
+        val expectedBinSizes = listOf(4194304, 2097152, 1048576, 524288, 262144)
         for (binSize in expectedBinSizes) {
             if (raw.size > binSize + 10000) {
-                // The BIN ends at or near the file end
                 val candidateOffset = raw.size - binSize
-                // Verify: there should be no NAME_MARKERs in the BIN region
                 if (!containsNameMarker(raw, candidateOffset, raw.size)) {
                     return candidateOffset
                 }
@@ -176,6 +177,7 @@ object OlsParser {
 
         while (pos < binOffset - NAME_MARKER.size) {
             pos = findNextNameMarker(raw, pos, binOffset) ?: break
+            if (pos + 12 > binOffset) break
 
             val nameLen = readU32LE(raw, pos + 8)
             if (nameLen !in 1..50 || pos + 12 + nameLen >= binOffset) {
@@ -294,27 +296,34 @@ object OlsParser {
             val sortedUnits = unitIndices.sortedDescending()
             val sortedLabels = labelIndices.sortedDescending()
 
-            if (sortedUnits.isNotEmpty()) {
+            if (sortedUnits.size == 1) {
+                // Single unit in a 1D/scalar record belongs to z-data, not x-axis
+                zUnit = beforeDesc[sortedUnits[0]].text
+                if (sortedLabels.isNotEmpty()) {
+                    val nearestLabel = sortedLabels.firstOrNull { it < sortedUnits[0] || it == sortedUnits[0] - 1 }
+                        ?: sortedLabels.firstOrNull()
+                    if (nearestLabel != null) zLabel = beforeDesc[nearestLabel].text.trim()
+                }
+            } else {
                 xUnit = beforeDesc[sortedUnits[0]].text
                 if (sortedLabels.isNotEmpty()) {
-                    // Find the label that's closest to (and before) this unit
                     val nearestLabel = sortedLabels.firstOrNull { it < sortedUnits[0] || it == sortedUnits[0] - 1 }
                         ?: sortedLabels.firstOrNull()
                     if (nearestLabel != null) xLabel = beforeDesc[nearestLabel].text.trim()
                 }
-            }
-            if (sortedUnits.size >= 2) {
-                yUnit = beforeDesc[sortedUnits[1]].text
-                if (sortedLabels.size >= 2) {
-                    val nearestLabel = sortedLabels.firstOrNull { it < sortedUnits[1] }
-                        ?: sortedLabels.getOrNull(1)
-                    if (nearestLabel != null) yLabel = beforeDesc[nearestLabel].text.trim()
+                if (sortedUnits.size >= 2) {
+                    yUnit = beforeDesc[sortedUnits[1]].text
+                    if (sortedLabels.size >= 2) {
+                        val nearestLabel = sortedLabels.firstOrNull { it < sortedUnits[1] }
+                            ?: sortedLabels.getOrNull(1)
+                        if (nearestLabel != null) yLabel = beforeDesc[nearestLabel].text.trim()
+                    }
                 }
-            }
-            if (sortedUnits.size >= 3) {
-                zUnit = beforeDesc[sortedUnits[2]].text
-                if (sortedLabels.size >= 3) {
-                    zLabel = sortedLabels.getOrNull(2)?.let { beforeDesc[it].text.trim() } ?: ""
+                if (sortedUnits.size >= 3) {
+                    zUnit = beforeDesc[sortedUnits[2]].text
+                    if (sortedLabels.size >= 3) {
+                        zLabel = sortedLabels.getOrNull(2)?.let { beforeDesc[it].text.trim() } ?: ""
+                    }
                 }
             }
         }
@@ -349,8 +358,10 @@ object OlsParser {
     }
 
     private fun readAsciiString(raw: ByteArray, offset: Int, maxLen: Int): String {
+        if (offset < 0 || offset >= raw.size || maxLen <= 0) return ""
+        val limit = minOf(maxLen, raw.size - offset)
         val sb = StringBuilder()
-        for (i in 0 until maxLen) {
+        for (i in 0 until limit) {
             val b = raw[offset + i].toInt() and 0xFF
             if (b == 0) break
             if (b in 0x20..0x7E) sb.append(b.toChar())
@@ -359,6 +370,7 @@ object OlsParser {
     }
 
     private fun readLatin1String(raw: ByteArray, offset: Int, maxLen: Int): String {
+        if (offset < 0 || offset >= raw.size || maxLen <= 0) return ""
         val end = minOf(offset + maxLen, raw.size)
         val bytes = raw.copyOfRange(offset, end)
         val nullIdx = bytes.indexOf(0)

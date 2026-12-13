@@ -52,12 +52,16 @@ class Plsol private constructor(val points: Array<Point>) {
         fun plsol(
             pu: Double, ps: Double, tans: Double, tmot: Double, kfurl: Double, rlsol: Double,
             kfprg: Double = 70.0,
-            fpbrkds: Double = 1.016
+            fpbrkds: Double = 1.016,
+            kffwtbr: Double = KFFWTBR,
+            vpsspls: Double = VPSSPLS
         ): Double {
-            // Guard: if fupsrl is zero/near-zero, the VE model can't invert — return baro
-            val pssol = unclampedPssol(pu, tans, tmot, kfurl, rlsol, kfprg, fpbrkds) ?: return pu
+            val fallback = if (pu.isFinite()) pu.coerceIn(0.0, 6000.0) else 0.0
+            // Guard: if fupsrl is zero/near-zero or any input is non-finite, return safe baro
+            val pssol = unclampedPssol(pu, tans, tmot, kfurl, rlsol, kfprg, fpbrkds, kffwtbr) ?: return fallback
             // Clamp to physically reasonable range (0 to 6000 mBar ≈ 87 PSI abs)
-            return (pssol / VPSSPLS).coerceIn(0.0, 6000.0)
+            val safeVps = if (vpsspls.isFinite() && vpsspls > 0.01) vpsspls else VPSSPLS
+            return (pssol / safeVps).coerceIn(0.0, 6000.0)
         }
 
         /**
@@ -73,9 +77,11 @@ class Plsol private constructor(val points: Array<Point>) {
         fun pssol(
             pu: Double, ps: Double, tans: Double, tmot: Double, kfurl: Double, rlsol: Double,
             kfprg: Double = 70.0,
-            fpbrkds: Double = 1.016
+            fpbrkds: Double = 1.016,
+            kffwtbr: Double = KFFWTBR
         ): Double {
-            val pssol = unclampedPssol(pu, tans, tmot, kfurl, rlsol, kfprg, fpbrkds) ?: return pu
+            val fallback = if (pu.isFinite()) pu.coerceIn(0.0, 6000.0) else 0.0
+            val pssol = unclampedPssol(pu, tans, tmot, kfurl, rlsol, kfprg, fpbrkds, kffwtbr) ?: return fallback
             // Clamp to physically reasonable range (0 to 6000 mBar ≈ 87 PSI abs)
             return pssol.coerceIn(0.0, 6000.0)
         }
@@ -111,21 +117,28 @@ class Plsol private constructor(val points: Array<Point>) {
          * @return hPa absolute clamped to 0..6000; 0 for a zero/near-zero [fupsrls], which can't be inverted
          */
         fun psrs(rlsol: Double, fupsrls: Double, pbrints: Double): Double {
-            if (fupsrls < 1e-6) return 0.0
-            return (rlsol / fupsrls + pbrints).coerceIn(0.0, 6000.0)
+            if (!rlsol.isFinite() || !fupsrls.isFinite() || !pbrints.isFinite() || fupsrls < 1e-6) return 0.0
+            val res = rlsol / fupsrls + pbrints
+            return if (res.isFinite()) res.coerceIn(0.0, 6000.0) else 0.0
         }
 
-        /** (rlsol / fupsrl + pirg) / fpbrkds, or null when fupsrl is zero/near-zero (the VE model can't invert). */
+        /** (rlsol / fupsrl + pirg) / fpbrkds, or null when fupsrl is zero/near-zero or inputs are non-finite. */
         private fun unclampedPssol(
             pu: Double, tans: Double, tmot: Double, kfurl: Double, rlsol: Double,
-            kfprg: Double, fpbrkds: Double
+            kfprg: Double, fpbrkds: Double, kffwtbr: Double = KFFWTBR
         ): Double? {
+            if (!pu.isFinite() || !tans.isFinite() || !tmot.isFinite() ||
+                !kfurl.isFinite() || !rlsol.isFinite() || !kfprg.isFinite() || !fpbrkds.isFinite() || !kffwtbr.isFinite()
+            ) return null
             val pirg = pu / 1013.0 * kfprg
-            val evtmod = tans + (tmot - tans) * KFFWTBR
+            val evtmod = tans + (tmot - tans) * kffwtbr
+            val tempDenom = evtmod + 273.0
+            if (tempDenom <= 1e-6) return null
             val fwft = (tans + 673.425) / 731.334
-            val fupsrl = kfurl * (273.0 / (evtmod + 273.0) * fwft)
-            if (fupsrl < 1e-6) return null
-            return (rlsol / fupsrl + pirg) / maxOf(fpbrkds, 0.001)
+            val fupsrl = kfurl * (273.0 / tempDenom * fwft)
+            if (!fupsrl.isFinite() || fupsrl < 1e-6) return null
+            val res = (rlsol / fupsrl + pirg) / maxOf(fpbrkds, 0.001)
+            return if (res.isFinite()) res else null
         }
 
         private const val KFFWTBR = 0.02

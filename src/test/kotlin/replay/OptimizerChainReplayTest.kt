@@ -102,7 +102,7 @@ class OptimizerChainReplayTest {
      */
     @Test
     fun `551M with KFURL defined twice and none assigned does not judge PLSOL or VE`() {
-        val pair = OptimizerW9.me7Pairs.single { "5120" in it.bin }
+        val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
         val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null
@@ -154,7 +154,7 @@ class OptimizerChainReplayTest {
      */
     @Test
     fun `551M logs with no WOT rows offer no map and no write button`() {
-        val pair = OptimizerW9.me7Pairs.single { "5120" in it.bin }
+        val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
         val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null

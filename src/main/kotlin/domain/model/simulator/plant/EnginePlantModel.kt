@@ -1,0 +1,589 @@
+package domain.model.simulator.plant
+
+import data.model.EcuPlatform
+import domain.model.mlhfm.MlhfmCurve
+import domain.model.pfi.PfiShareCalculator
+import domain.model.rlsol.Rlsol
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+/**
+ * Physical engine, turbocharger, airflow, fueling, dyno, and knock-envelope plant model
+ * identified directly from a car's real logs + baseline BIN calibration.
+ *
+ * Unlike a static lookup, this represents the **physical hardware** of the car (turbo
+ * spool/flow, engine volumetric efficiency, true injector/MAF response, drivetrain inertia,
+ * and observed knock threshold) so that ANY candidate/draft BIN can be simulated in closed
+ * loop against the car's real behavior before flashing.
+ */
+data class EnginePlantModel(
+    val platform: EcuPlatform,
+    val baseCalibration: EcuCalibrationSnapshot,
+    val turbo: TurboPlantModel,
+    val airflow: AirflowPlantModel,
+    val fueling: FuelingPlantModel,
+    val dyno: DynoPlantModel,
+    val knock: KnockEnvelopeModel,
+    val summary: PlantCalibrationSummary
+)
+
+/** Summary of calibration data coverage and model fit residuals. */
+data class PlantCalibrationSummary(
+    val totalSamples: Int,
+    val wotSamples: Int,
+    val wotPullCount: Int,
+    val fuelSamples: Int,
+    val knockActiveSamples: Int,
+    val boostRmseMbar: Double,
+    val loadRmsePct: Double,
+    val minLoggedRpm: Double,
+    val maxLoggedRpm: Double,
+    val maxLoggedBoostMbar: Double,
+    val refBaroMbar: Double,
+    val refIatC: Double,
+    val dominantGear: Int,
+    val warnings: List<String> = emptyList()
+) {
+    /** Qualitative confidence rating based on sample count and turbo/load residuals. */
+    val confidenceLabel: String
+        get() = when {
+            wotSamples >= 150 && boostRmseMbar.isFinite() && boostRmseMbar <= 150.0 -> "High"
+            wotSamples >= 40 -> "Moderate"
+            totalSamples > 0 -> "Low (limited WOT data)"
+            else -> "Uncalibrated (physics defaults)"
+        }
+}
+
+/**
+ * Identified turbocharger boost delivery and transient spool dynamics:
+ * `dp/dt = (p_ss(RPM, WGDC) - p) / tau(RPM)`
+ */
+data class TurboPlantModel(
+    val rpmGrid: DoubleArray,
+    /** Steady-state relative boost intercept at WGDC = 0% (wastegate spring pressure, mbar). */
+    val springBoostMbar: DoubleArray,
+    /** Steady-state boost slope vs WGDC (mbar per % WGDC), strictly positive. */
+    val wgdcGainMbarPerPct: DoubleArray,
+    /** Physical ceiling relative boost (mbar) at each RPM to prevent non-physical extrapolation. */
+    val maxRelBoostMbar: DoubleArray,
+    /** Low-RPM (<3500) spool time constant (seconds). */
+    val spoolTauLowRpmSec: Double,
+    /** High-RPM (>=3500) response time constant (seconds). */
+    val spoolTauHighRpmSec: Double,
+    val refBaroMbar: Double,
+    val refIatC: Double,
+    val boostRmseMbar: Double,
+    /** True when logged WGDC stays ~0%/constant under boost (external/manual boost controller or spring-only). */
+    val isExternalBoostControl: Boolean = false
+) {
+    /** Steady-state absolute pressure (mbar) at given [rpm], [wgdcPct], [baroMbar], and [iatC]. */
+    fun steadyStateAbsPressure(
+        rpm: Double,
+        wgdcPct: Double,
+        baroMbar: Double = refBaroMbar,
+        iatC: Double = refIatC
+    ): Double {
+        val u = wgdcPct.coerceIn(0.0, 100.0)
+        val p0 = interpolateGrid(rpmGrid, springBoostMbar, rpm)
+        val ku = interpolateGrid(rpmGrid, wgdcGainMbarPerPct, rpm)
+        val pMax = interpolateGrid(rpmGrid, maxRelBoostMbar, rpm)
+        // Ambient density effect: thinner air reduces compressor pressure build modestly
+        val baroRatio = (baroMbar / refBaroMbar.coerceAtLeast(700.0)).coerceIn(0.7, 1.15)
+        val tempRatio = ((refIatC + 273.15) / (iatC + 273.15).coerceAtLeast(220.0)).coerceIn(0.8, 1.15)
+        val densityScale = sqrt(baroRatio * tempRatio)
+        val rawRel = (p0 + ku * u) * densityScale
+        val cappedRel = rawRel.coerceIn(0.0, pMax * baroRatio)
+        return baroMbar + cappedRel
+    }
+
+    /** First-order turbo time constant (seconds) smoothly transitioning between low and high RPM. */
+    fun tauSec(rpm: Double): Double {
+        val blend = ((rpm - 2600.0) / 1400.0).coerceIn(0.0, 1.0)
+        return spoolTauLowRpmSec + (spoolTauHighRpmSec - spoolTauLowRpmSec) * blend
+    }
+}
+
+/**
+ * Identified physical engine volumetric efficiency and MAF airflow plant.
+ */
+data class AirflowPlantModel(
+    val rpmGrid: DoubleArray,
+    /** Empirical ratio `actualLoad / Rlsol(actualPressure, baseCal)` by RPM (or residual VE on MED17). */
+    val veScaleByRpm: DoubleArray,
+    /** Nominal WOT requested-load envelope from logs (fallback when LDRXN isn't mapped in XDF). */
+    val loggedWotRlsolByRpm: DoubleArray,
+    val hasLoggedWotRlsol: Boolean,
+    val loadRmsePct: Double,
+    val displacementLiters: Double,
+    /** MED17 native logged `fupsrls_w` (%/hPa) by RPM, when present in DS1 logs. */
+    val med17FupsrlsByRpm: DoubleArray? = null,
+    /** MED17 native logged `pbrints_w` (hPa) residual-gas pressure by RPM, when present in DS1 logs. */
+    val med17PbrintsByRpm: DoubleArray? = null
+) {
+    /** Native MED17 VE slope `fupsrls_w` (%/hPa) at [rpm], or null if not logged. */
+    fun med17FupsrlsAt(rpm: Double): Double? =
+        med17FupsrlsByRpm?.let { interpolateGrid(rpmGrid, it, rpm).takeIf { v -> v.isFinite() && v > 0.01 } }
+
+    /** Native MED17 residual-gas partial pressure `pbrints_w` (hPa) at [rpm], or null if not logged. */
+    fun med17PbrintsAt(rpm: Double): Double? =
+        med17PbrintsByRpm?.let { interpolateGrid(rpmGrid, it, rpm).takeIf { v -> v.isFinite() && v >= 0.0 } }
+
+    /** Physical engine cylinder load (%) for a given absolute manifold pressure. */
+    fun trueLoadPct(
+        rpm: Double,
+        absPressureMbar: Double,
+        baroMbar: Double,
+        iatC: Double,
+        coolantC: Double,
+        baseCal: EcuCalibrationSnapshot
+    ): Double {
+        val pSafe = absPressureMbar.coerceAtLeast(100.0)
+        val ve = interpolateGrid(rpmGrid, veScaleByRpm, rpm).coerceIn(0.50, 1.85)
+        // MED17 native VE model: rl = (ps - pbrints_w) * fupsrls_w (FR BGRLSOL Bild PSRS)
+        val fups = med17FupsrlsAt(rpm)
+        if (baseCal.platform == EcuPlatform.MED17 && fups != null) {
+            val pbrints = med17PbrintsAt(rpm) ?: 0.0
+            val nominalRl = ((pSafe - pbrints).coerceAtLeast(0.0)) * fups
+            return (nominalRl * ve).coerceIn(5.0, 500.0)
+        }
+        val me7Cal = baseCal.toMe7CalibrationSet()
+        val kfurl = me7Cal.kfurlAt(rpm)
+        val kfprg = me7Cal.kfprgAt(rpm)
+        val initialRl = Rlsol.rlsol(
+            pu = baroMbar,
+            ps = pSafe,
+            tans = iatC,
+            tmot = coolantC,
+            kfurl = kfurl,
+            plsol = pSafe,
+            kfprg = kfprg,
+            fpbrkds = me7Cal.kfpbrkAt(100.0, rpm)
+        )
+        val nominalRl = Rlsol.rlsol(
+            pu = baroMbar,
+            ps = pSafe,
+            tans = iatC,
+            tmot = coolantC,
+            kfurl = kfurl,
+            plsol = pSafe,
+            kfprg = kfprg,
+            fpbrkds = me7Cal.kfpbrkAt(initialRl.coerceIn(0.0, 480.0), rpm)
+        )
+        return (nominalRl * ve).coerceIn(5.0, 500.0)
+    }
+
+    /** Approximate true mass airflow in kg/h from physical cylinder load and RPM. */
+    fun trueAirflowKgH(rpm: Double, trueLoadPct: Double): Double {
+        // 100% Bosch relative load = theoretical dry air filling at 1013 mbar, 273 K (~1.2929 g/L)
+        // 4-stroke cycle = 1 intake volume per 2 revolutions: m_dot(g/s) = (rl/100) * V_L * 1.2929 * (RPM/120)
+        val gs = (trueLoadPct / 100.0) * displacementLiters * 1.2929 * (rpm / 120.0)
+        return (gs * 3.6).coerceAtLeast(0.0)
+    }
+
+    /** Baseline WOT requested load envelope at [rpm]. */
+    fun baselineWotLoadAt(rpm: Double): Double =
+        interpolateGrid(rpmGrid, loggedWotRlsolByRpm, rpm)
+}
+
+/**
+ * Identified fueling & lambda baseline error surface so edits to MLHFM, KRKTE, TVUB, or RKW
+ * predict closed-loop STFT (%) and open-loop WOT lambda accurately.
+ */
+data class FuelingPlantModel(
+    val rpmGrid: DoubleArray,
+    val loadGrid: DoubleArray,
+    /** Observed multiplicative fuel correction needed on the base BIN (`1.0` = spot-on, `1.08` = +8% lean). */
+    val baseTrimFactorGrid: Array<DoubleArray>,
+    /** Observed target lambda (`lamsbg_w`) grid. */
+    val targetLambdaGrid: Array<DoubleArray>,
+    /** Overall median trim factor fallback. */
+    val globalMedianTrimFactor: Double,
+    val fuelSampleCount: Int,
+    /** True when the ECU runs closed-loop wideband control at WOT (MED17 or wideband ME7.5). */
+    val hasWidebandClosedLoopWot: Boolean = false,
+    /** Observed or default MED17 PFI fuel share (0..1) on [rpmGrid]. */
+    val pfiShareByRpm: DoubleArray? = null,
+    /** Median logged battery voltage (V) for TVUB dead-time evaluation. */
+    val refBatteryVolts: Double = 14.0
+) {
+    /** Baseline fuel trim factor (`> 1.0` means base tune ran lean and needed ECU to add fuel). */
+    fun baseTrimFactorAt(rpm: Double, loadPct: Double): Double =
+        lookup2d(rpmGrid, loadGrid, baseTrimFactorGrid, rpm, loadPct).coerceIn(0.65, 1.45)
+
+    /** Target lambda (`lamsbg_w`) at operating point `(rpm, loadPct)`. */
+    fun targetLambdaAt(rpm: Double, loadPct: Double): Double =
+        lookup2d(rpmGrid, loadGrid, targetLambdaGrid, rpm, loadPct).coerceIn(0.68, 1.05)
+
+    /** Physical PFI share fraction (0..1) for MED17 dual-injection weighting. */
+    fun pfiShareAt(rpm: Double, loadPct: Double, candidate: EcuCalibrationSnapshot): Double {
+        candidate.pfiShareAt(rpm, loadPct)?.let { return it.coerceIn(0.0, 1.0) }
+        pfiShareByRpm?.let { return interpolateGrid(rpmGrid, it, rpm).coerceIn(0.0, 1.0) }
+        return (PfiShareCalculator.interpolateClamped(
+            rpm,
+            PfiShareCalculator.DEFAULT_RPM_AXIS,
+            PfiShareCalculator.DEFAULT_PFI_SHARE
+        ) / 100.0).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Computes MLHFM airflow-reading ratio `candFlow / baseFlow` at the MAF voltage corresponding
+     * to [trueAirflowKgH] on [base], subtracting detected MLOFS zero-flow offset when present.
+     */
+    fun mlhfmAirflowRatio(
+        base: EcuCalibrationSnapshot,
+        candidate: EcuCalibrationSnapshot,
+        trueAirflowKgH: Double
+    ): Double {
+        if (base.mlhfm == null || candidate.mlhfm == null) return 1.0
+        val baseMaxFlow = base.mlhfm.zAxis.maxOfOrNull { row -> row.maxOrNull() ?: 0.0 } ?: 0.0
+        val isGs = baseMaxFlow in 1.0..500.0
+        val mlofsBase = MlhfmCurve.detectMlofsKgH(base.mlhfm).let { if (isGs) it / 3.6 else it }
+        val mlofsCand = MlhfmCurve.detectMlofsKgH(candidate.mlhfm).let { if (isGs) it / 3.6 else it }
+        val nativeFlow = (if (isGs) trueAirflowKgH / 3.6 else trueAirflowKgH) + mlofsBase
+        val voltage = base.mlhfmVoltageForFlow(nativeFlow) ?: return 1.0
+        val fBase = ((base.mlhfmAt(voltage) ?: return 1.0) - mlofsBase).coerceAtLeast(0.0)
+        val fCand = ((candidate.mlhfmAt(voltage) ?: return 1.0) - mlofsCand).coerceAtLeast(0.0)
+        return if (fBase > 1e-3 && fCand > 1e-3) (fCand / fBase).coerceIn(0.4, 2.5) else 1.0
+    }
+
+    /**
+     * Computes how much more (or less) fuel [candidate] commands compared to [base] at `(rpm, load, airflow)`
+     * taking into account KRKTE (plus MED17 PFI+GDI split weighting), TVUB dead-time delta, MLHFM (ME7),
+     * RKW (MED17), and any physical injector swap ratio.
+     *
+     * Value > 1.0 means the candidate injects MORE fuel -> richer -> lower lambda & lower STFT.
+     */
+    fun commandedFuelRatio(
+        base: EcuCalibrationSnapshot,
+        candidate: EcuCalibrationSnapshot,
+        rpm: Double,
+        loadPct: Double,
+        trueAirflowKgH: Double,
+        hardwareInjectorFlowRatio: Double = 1.0,
+        targetLambda: Double = 0.85,
+        batteryVolts: Double = refBatteryVolts
+    ): Double {
+        var ratio = 1.0
+
+        // 1) KRKTE scalar ratio — weighted PFI + GDI on MED17 when both scalars exist!
+        val hasMed17Dual = base.platform == EcuPlatform.MED17 &&
+            base.krktePfi != null && candidate.krktePfi != null &&
+            base.krkteGdi != null && candidate.krkteGdi != null &&
+            base.krktePfi > 1e-6 && base.krkteGdi > 1e-6
+        val refKrkteForTe: Double?
+        if (hasMed17Dual) {
+            val pfiShare = pfiShareAt(rpm, loadPct, candidate)
+            val pfiRatio = candidate.krktePfi!! / base.krktePfi!!
+            val gdiRatio = candidate.krkteGdi!! / base.krkteGdi!!
+            ratio *= (pfiShare * pfiRatio + (1.0 - pfiShare) * gdiRatio)
+            refKrkteForTe = base.krktePfi
+        } else {
+            val baseKrkte = base.effectiveKrkte
+            val candKrkte = candidate.effectiveKrkte
+            if (baseKrkte != null && candKrkte != null && baseKrkte > 1e-6 && candKrkte > 1e-6) {
+                ratio *= (candKrkte / baseKrkte)
+            }
+            refKrkteForTe = baseKrkte
+        }
+
+        // 2) TVUB dead-time change: ti_delivered = te + (TVUB_cand - TVUB_base)
+        val tvubBase = base.tvubAt(batteryVolts)
+        val tvubCand = candidate.tvubAt(batteryVolts)
+        if (tvubBase != null && tvubCand != null && abs(tvubCand - tvubBase) > 1e-4 && refKrkteForTe != null && refKrkteForTe > 1e-6) {
+            val pfiWeight = if (hasMed17Dual) pfiShareAt(rpm, loadPct, candidate) else 1.0
+            val teBaseMs = (loadPct * refKrkteForTe / targetLambda.coerceIn(0.65, 1.1)).coerceAtLeast(0.5)
+            val pfiTvubRatio = ((teBaseMs + (tvubCand - tvubBase)) / teBaseMs).coerceIn(0.5, 2.0)
+            ratio *= (pfiWeight * pfiTvubRatio + (1.0 - pfiWeight))
+        }
+
+        // 3) MLHFM curve ratio (MAF-based ECUs: same physical airflow hits the same MAF voltage V)
+        ratio *= mlhfmAirflowRatio(base, candidate, trueAirflowKgH)
+
+        // 4) MED17 RKW multiplicative trim map ratio
+        val rkwBase = base.rkwAt(rpm, loadPct)
+        val rkwCand = candidate.rkwAt(rpm, loadPct)
+        if (rkwBase != null && rkwCand != null && rkwBase > 0.1 && rkwCand > 0.1) {
+            ratio *= (rkwCand / rkwBase)
+        }
+
+        // 5) Physical hardware injector swap (e.g., 750cc / 550cc = 1.364× more fuel per ms pulse)
+        if (hardwareInjectorFlowRatio.isFinite() && hardwareInjectorFlowRatio > 0.1) {
+            ratio *= hardwareInjectorFlowRatio
+        }
+
+        return ratio.coerceIn(0.25, 4.0)
+    }
+}
+
+/**
+ * Identified virtual dyno and in-gear acceleration dynamics.
+ */
+data class DynoPlantModel(
+    val rpmGrid: DoubleArray,
+    /** Wheel/engine torque per % load (`Nm / % load`) calibrated from logs or displacement. */
+    val torqueNmPerLoadPct: DoubleArray,
+    /** Effective rotational inertia in the calibrated pull gear (`Nm / (RPM/s)`). */
+    val effectiveInertiaNmPerRpmSec: Double,
+    /** Quadratic aero/rolling drag torque at the crank (`dragBaseNm + dragQuadCoeff * (RPM/1000)^2`). */
+    val dragBaseNm: Double,
+    val dragQuadCoeff: Double,
+    val calibratedGear: Int,
+    val calibratedFromLoggedTorque: Boolean,
+    val calibratedFromLoggedPulls: Boolean,
+    val platform: EcuPlatform = EcuPlatform.ME7
+) {
+    /**
+     * Predicts brake torque (Nm) from cylinder load and ignition timing relative to MBT (`KFZWOP`).
+     * Uses Bosch's parabolic spark efficiency curve `eta_ign = 1 - 0.00055 * (zwop - zw)^2`.
+     */
+    fun predictTorqueNm(
+        rpm: Double,
+        actualLoadPct: Double,
+        timingDeg: Double?,
+        optimalTimingDeg: Double?,
+        baseTimingDeg: Double?
+    ): Double {
+        val baseTq = interpolateGrid(rpmGrid, torqueNmPerLoadPct, rpm) * actualLoadPct.coerceAtLeast(0.0)
+        if (timingDeg == null || !timingDeg.isFinite()) return baseTq
+        val refOpt = optimalTimingDeg?.takeIf { it.isFinite() }
+            ?: baseTimingDeg?.takeIf { it.isFinite() }?.plus(6.0)
+            ?: (timingDeg + 6.0)
+        val etaCand = ignitionEfficiency(timingDeg, refOpt)
+        val etaBase = if (baseTimingDeg != null && baseTimingDeg.isFinite()) {
+            ignitionEfficiency(baseTimingDeg, refOpt)
+        } else {
+            etaCand
+        }
+        val ignScale = if (etaBase > 0.5) (etaCand / etaBase).coerceIn(0.75, 1.20) else 1.0
+        return (baseTq * ignScale).coerceAtLeast(0.0)
+    }
+
+    /** Predicts `d(RPM)/dt` (RPM/s) during a WOT pull in [gear]. */
+    fun predictRpmAccel(rpm: Double, torqueNm: Double, gear: Int = calibratedGear): Double {
+        val rpmK = rpm / 1000.0
+        val ratioScale = gearRatioScale(platform, calibratedGear, gear)
+        // Reflected aero drag torque at crank scales as (r_ref / r_gear)^3 (v^2 * 1/r), rolling as (r_ref / r_gear)
+        val dragNm = dragBaseNm * ratioScale + dragQuadCoeff * rpmK * rpmK * ratioScale.pow(3)
+        val netTorque = (torqueNm - dragNm).coerceAtLeast(15.0)
+        // Reflected vehicle inertia at crank scales with (r_ref / r_gear)^2
+        val gearScale = ratioScale.pow(2).coerceIn(0.20, 4.0)
+        val effInertia = (effectiveInertiaNmPerRpmSec * gearScale).coerceIn(0.15, 3.5)
+        return (netTorque / effInertia).coerceIn(120.0, 3500.0)
+    }
+
+    companion object {
+        /** Converts torque (Nm) and engine speed (RPM) to mechanical horsepower (HP). */
+        fun torqueToHp(torqueNm: Double, rpm: Double): Double =
+            (torqueNm * rpm) / 7120.9
+
+        /**
+         * Symmetric parabolic spark-advance efficiency relative to MBT (`KFZWOP`), capped at [0.75, 1.0].
+         * Both retarding below MBT and over-advancing past MBT lose cylinder work symmetrically.
+         */
+        fun ignitionEfficiency(actualDeg: Double, optimalDeg: Double): Double {
+            val delta = abs(optimalDeg - actualDeg)
+            return (1.0 - 0.00055 * delta * delta).coerceIn(0.75, 1.0)
+        }
+
+        /** Returns `r_ref / r_target` using platform-authentic 01E 6-speed (ME7) or DQ500 dual-final-drive 7-speed (MED17) ratios. */
+        internal fun gearRatioScale(platform: EcuPlatform, refGear: Int, targetGear: Int): Double {
+            if (refGear <= 0 || targetGear <= 0 || refGear == targetGear) return 1.0
+            val ratios = when (platform) {
+                // Audi RS3 / TTRS DQ500 7-speed DSG total drive ratios (FD1=4.769 for G1/4/5; FD2=3.444 for G2/3/6/7)
+                EcuPlatform.MED17 -> doubleArrayOf(5.78, 16.99, 8.70, 5.78, 4.87, 3.76, 2.62, 2.19)
+                // Audi B5 S4 01E 6-speed manual ratios
+                else -> doubleArrayOf(1.23, 3.50, 1.89, 1.23, 0.97, 0.81, 0.68)
+            }
+            val rRef = ratios.getOrElse(refGear) { ratios[0] }
+            val rTgt = ratios.getOrElse(targetGear) { ratios[0] }
+            return (rRef / rTgt).coerceIn(0.35, 2.8)
+        }
+    }
+}
+
+/** Qualitative knock risk classification for an operating point or KFZW cell. */
+enum class KnockRiskLevel { LOW, MODERATE, HIGH }
+
+/** Logged knock-retard evidence in one `(RPM, Load)` cell. */
+data class KnockCellStats(
+    val rpm: Double,
+    val loadPct: Double,
+    val sampleCount: Int,
+    val knockActiveCount: Int,
+    val maxKnockRetardDeg: Double,
+    val medianLoggedTimingDeg: Double
+)
+
+/** Risk assessment for a specific operating point under a Draft BIN's ignition table. */
+data class KnockRiskAssessment(
+    val rpm: Double,
+    val loadPct: Double,
+    val baseTimingDeg: Double,
+    val draftTimingDeg: Double,
+    val timingDeltaDeg: Double,
+    val loggedMaxKrDeg: Double,
+    val loggedSampleCount: Int,
+    val level: KnockRiskLevel,
+    val reason: String
+)
+
+/**
+ * Empirical knock-retard & timing envelope built from the car's historical logs.
+ */
+data class KnockEnvelopeModel(
+    val rpmGrid: DoubleArray,
+    val loadGrid: DoubleArray,
+    val cells: Array<Array<KnockCellStats>>,
+    val maxLoggedLoadByRpm: DoubleArray
+) {
+    /** Evaluates knock risk for a candidate ignition angle at `(rpm, loadPct)`. */
+    fun assess(
+        rpm: Double,
+        loadPct: Double,
+        baseTimingDeg: Double,
+        draftTimingDeg: Double
+    ): KnockRiskAssessment {
+        val rIdx = nearestIndex(rpmGrid, rpm)
+        val lIdx = nearestIndex(loadGrid, loadPct)
+        val cell = cells[rIdx][lIdx]
+        val delta = draftTimingDeg - baseTimingDeg
+        val maxLoggedLoad = interpolateGrid(rpmGrid, maxLoggedLoadByRpm, rpm)
+        val exceedsLoggedLoad = maxLoggedLoad > 20.0 && loadPct > maxLoggedLoad + 15.0
+
+        val (level, reason) = when {
+            delta > 0.5 && cell.maxKnockRetardDeg >= 1.5 ->
+                KnockRiskLevel.HIGH to "Advances +${fmt1(delta)}° in a cell that already logged ${fmt1(cell.maxKnockRetardDeg)}° KR"
+            delta > 2.5 && loadPct >= 120.0 ->
+                KnockRiskLevel.HIGH to "Large +${fmt1(delta)}° timing advance at high load (${fmt0(loadPct)}%) with no knock-free precedent"
+            delta > 0.5 && exceedsLoggedLoad && loadPct >= 110.0 ->
+                KnockRiskLevel.HIGH to "Advances +${fmt1(delta)}° while pushing ${fmt0(loadPct - maxLoggedLoad)}% above max logged load"
+            delta > 0.5 && cell.maxKnockRetardDeg >= 0.5 ->
+                KnockRiskLevel.MODERATE to "Advances +${fmt1(delta)}° in a cell with mild logged KR (${fmt1(cell.maxKnockRetardDeg)}°)"
+            delta > 1.25 && loadPct >= 100.0 ->
+                KnockRiskLevel.MODERATE to "Advances +${fmt1(delta)}° under boost (${fmt0(loadPct)}% load) — monitor knock channels"
+            exceedsLoggedLoad && loadPct >= 120.0 && delta >= -0.25 ->
+                KnockRiskLevel.MODERATE to "Load (${fmt0(loadPct)}%) exceeds max logged load (${fmt0(maxLoggedLoad)}%) without retarding timing"
+            delta < -0.5 && cell.maxKnockRetardDeg >= 1.0 ->
+                KnockRiskLevel.LOW to "Retards ${fmt1(abs(delta))}° in previously knock-active cell (${fmt1(cell.maxKnockRetardDeg)}° KR) — adds margin"
+            else ->
+                KnockRiskLevel.LOW to "Within logged knock-safe envelope"
+        }
+
+        return KnockRiskAssessment(
+            rpm = rpm,
+            loadPct = loadPct,
+            baseTimingDeg = baseTimingDeg,
+            draftTimingDeg = draftTimingDeg,
+            timingDeltaDeg = delta,
+            loggedMaxKrDeg = cell.maxKnockRetardDeg,
+            loggedSampleCount = cell.sampleCount,
+            level = level,
+            reason = reason
+        )
+    }
+
+    /** Scans the entire KFZW table and returns all cells with MODERATE or HIGH knock risk (sorted worst first). */
+    fun auditKfzwTable(
+        base: EcuCalibrationSnapshot,
+        candidate: EcuCalibrationSnapshot
+    ): List<KnockRiskAssessment> {
+        val kfzwBase = base.kfzw ?: return emptyList()
+        val kfzwCand = candidate.kfzw ?: return emptyList()
+        if (kfzwBase.zAxis.isEmpty() || kfzwCand.zAxis.isEmpty()) return emptyList()
+
+        val flagged = mutableListOf<KnockRiskAssessment>()
+        val rpmOnX = EcuCalibrationSnapshot.isRpmOnXAxis(kfzwCand)
+        val rpms = if (rpmOnX) kfzwCand.xAxis else kfzwCand.yAxis
+        val loads = if (rpmOnX) kfzwCand.yAxis else kfzwCand.xAxis
+        for (rpm in rpms) {
+            if (!rpm.isFinite() || rpm < 1800.0) continue
+            for (load in loads) {
+                if (!load.isFinite() || load < 50.0) continue
+                val baseZw = base.kfzwAt(rpm, load) ?: continue
+                val candZw = candidate.kfzwAt(rpm, load) ?: continue
+                val assessment = assess(rpm, load, baseZw, candZw)
+                if (assessment.level != KnockRiskLevel.LOW) {
+                    flagged += assessment
+                }
+            }
+        }
+        return flagged.sortedWith(
+            compareByDescending<KnockRiskAssessment> { it.level.ordinal }
+                .thenByDescending { it.loggedMaxKrDeg }
+                .thenByDescending { it.timingDeltaDeg }
+        )
+    }
+
+    private fun fmt1(v: Double): String = String.format(java.util.Locale.ROOT, "%.1f", v)
+    private fun fmt0(v: Double): String = String.format(java.util.Locale.ROOT, "%.0f", v)
+}
+
+// ── Shared fast interpolation helpers ────────────────────────────────────
+
+internal fun interpolateGrid(grid: DoubleArray, values: DoubleArray, query: Double): Double {
+    val n = min(grid.size, values.size)
+    if (n == 0) return 0.0
+    if (n == 1 || query <= grid[0]) return values[0]
+    if (query >= grid[n - 1]) return values[n - 1]
+    for (i in 0 until n - 1) {
+        if (query in grid[i]..grid[i + 1]) {
+            val span = grid[i + 1] - grid[i]
+            return if (span <= 0.0) values[i] else values[i] + (values[i + 1] - values[i]) * ((query - grid[i]) / span)
+        }
+    }
+    return values[n - 1]
+}
+
+internal fun lookup2d(
+    rpmGrid: DoubleArray,
+    loadGrid: DoubleArray,
+    values: Array<DoubleArray>,
+    rpm: Double,
+    load: Double
+): Double {
+    if (rpmGrid.isEmpty() || loadGrid.isEmpty() || values.isEmpty()) return 1.0
+    val rClamped = rpm.coerceIn(rpmGrid.first(), rpmGrid.last())
+    val lClamped = load.coerceIn(loadGrid.first(), loadGrid.last())
+    var r0 = 0
+    for (i in 0 until rpmGrid.size - 1) {
+        if (rClamped >= rpmGrid[i]) r0 = i
+    }
+    val r1 = min(r0 + 1, rpmGrid.size - 1)
+    var l0 = 0
+    for (j in 0 until loadGrid.size - 1) {
+        if (lClamped >= loadGrid[j]) l0 = j
+    }
+    val l1 = min(l0 + 1, loadGrid.size - 1)
+    val rf = if (r1 == r0 || rpmGrid[r1] == rpmGrid[r0]) 0.0 else (rClamped - rpmGrid[r0]) / (rpmGrid[r1] - rpmGrid[r0])
+    val lf = if (l1 == l0 || loadGrid[l1] == loadGrid[l0]) 0.0 else (lClamped - loadGrid[l0]) / (loadGrid[l1] - loadGrid[l0])
+    val v00 = values[r0][l0]
+    val v01 = values[r0][l1]
+    val v10 = values[r1][l0]
+    val v11 = values[r1][l1]
+    val v0 = v00 + (v01 - v00) * lf
+    val v1 = v10 + (v11 - v10) * lf
+    return v0 + (v1 - v0) * rf
+}
+
+internal fun nearestIndex(grid: DoubleArray, query: Double): Int {
+    if (grid.isEmpty()) return 0
+    var best = 0
+    var bestDist = abs(grid[0] - query)
+    for (i in 1 until grid.size) {
+        val d = abs(grid[i] - query)
+        if (d < bestDist) {
+            bestDist = d
+            best = i
+        }
+    }
+    return best
+}
+
+internal fun gaussianWeight(delta: Double, sigma: Double): Double {
+    val z = delta / sigma
+    return exp(-0.5 * z * z)
+}

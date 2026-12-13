@@ -243,17 +243,17 @@ class RamSnifferReplayTest : ReplayTestBase() {
     @Test
     fun unsupportedReferenceAndEmptyImageShowTheirReason() {
         val dam = tempCopy(damosSource, ".dam")
-        val a2l = File.createTempFile("mxt-w12-", ".a2l").also { temps += it; it.writeText("ASAP2_VERSION 1 51\n") }
+        val unsupported = File.createTempFile("mxt-w12-", ".txt").also { temps += it; it.writeText("unsupported\n") }
         val bin = tempCopy(stockBin, ".bin")
         val empty = File.createTempFile("mxt-w12-", ".bin").also { temps += it }
         assertEquals(0L, empty.length())
-        val chooser = FakeFileChooser(openAnswers = listOf(a2l, bin, dam, empty, bin))
+        val chooser = FakeFileChooser(openAnswers = listOf(unsupported, bin, dam, empty, bin))
         runComposeUiTest(testTimeout = 6.minutes) {
             setContentWithChooser(chooser) { RamSnifferScreen() }
             click("Load Reference")
             click("Load Ref BIN/HEX")
             click("Build Signatures")
-            awaitText("Unsupported reference format: .a2l")
+            awaitText("Unsupported reference format: .txt")
 
             click("Load Reference")          // now the DAMOS
             click("Load Ref BIN/HEX")        // now a zero-byte image

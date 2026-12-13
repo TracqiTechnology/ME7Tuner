@@ -125,10 +125,8 @@ class RamSnifferEngine {
             val ecu = EcuFileParser.parse(ecuFile)
             _state.value = _state.value.copy(progress = 0.2f, statusMessage = "Parsed ${ecu.entries.size} entries from .ecu file")
 
-            val binData = binFile.readBytes()
-            _state.value = _state.value.copy(progress = 0.4f, statusMessage = "Loaded ${binData.size / 1024}KB BIN image")
-
-            val baseAddress = platform.codeRanges.firstOrNull()?.first ?: 0L
+            val (baseAddress, binData) = loadReferenceImage(binFile, platform)
+            _state.value = _state.value.copy(progress = 0.4f, statusMessage = "Loaded ${binData.size / 1024}KB reference image at 0x${baseAddress.toString(16)}")
 
             val variables = ecu.entries.values.map { entry ->
                 RamVariable(
@@ -141,7 +139,8 @@ class RamSnifferEngine {
                     offset = entry.offset,
                     signed = entry.signed == 1,
                     inverse = entry.inverse == 1,
-                    description = entry.comment
+                    description = entry.comment,
+                    bitmask = entry.bitmask
                 )
             }
 
@@ -163,6 +162,55 @@ class RamSnifferEngine {
         }
     }
 
+    /**
+     * Build signatures from an ASAP2 .a2l file + BIN/HEX reference binary.
+     */
+    suspend fun buildFromA2l(
+        a2lFile: File,
+        binFile: File,
+        platform: EcuPlatform
+    ): SignatureDatabase = withContext(Dispatchers.IO) {
+        _state.value = _state.value.copy(phase = SnifferPhase.BUILDING, progress = 0f)
+        try {
+            val parsed = data.parser.a2l.A2lParser.parse(a2lFile)
+            val entries = data.parser.a2l.A2lParser.buildEcuEntries(parsed.measurements, parsed.compuMethods)
+            _state.value = _state.value.copy(progress = 0.2f, statusMessage = "Parsed ${entries.size} measurement entries from A2L")
+
+            val (baseAddress, binData) = loadReferenceImage(binFile, platform)
+            _state.value = _state.value.copy(progress = 0.4f, statusMessage = "Loaded ${binData.size / 1024}KB reference image at 0x${baseAddress.toString(16)}")
+
+            val variables = entries.map { entry ->
+                RamVariable(
+                    name = entry.name,
+                    alias = entry.alias,
+                    address = entry.address,
+                    size = entry.size,
+                    unit = entry.unit,
+                    factor = entry.factor,
+                    offset = entry.offset,
+                    signed = entry.signed == 1,
+                    inverse = entry.inverse == 1,
+                    description = entry.comment,
+                    bitmask = entry.bitmask
+                )
+            }
+
+            _state.value = _state.value.copy(progress = 0.5f, statusMessage = "Building signatures for ${variables.size} variables...")
+            val database = SignatureBuilder.build(binData, baseAddress, variables, platform, a2lFile.nameWithoutExtension)
+
+            _state.value = _state.value.copy(
+                phase = SnifferPhase.READY,
+                progress = 1f,
+                statusMessage = "Built ${database.signatures.size} signature sets from ${variables.size} variables",
+                database = database
+            )
+            database
+        } catch (e: Exception) {
+            failBuild()
+            throw e
+        }
+    }
+
     /** A refused or failed build leaves the engine where it was before: the user can pick other files and build again. */
     private fun failBuild() {
         _state.value = _state.value.copy(phase = SnifferPhase.IDLE, progress = 0f)
@@ -176,24 +224,32 @@ class RamSnifferEngine {
         database: SignatureDatabase
     ): List<SniffResult> = withContext(Dispatchers.IO) {
         _state.value = _state.value.copy(phase = SnifferPhase.SCANNING, progress = 0f)
+        try {
+            val (_, targetBin) = loadReferenceImage(targetBinFile, database.platform)
+            _state.value = _state.value.copy(progress = 0.3f, statusMessage = "Scanning ${targetBin.size / 1024}KB target binary...")
 
-        val targetBin = targetBinFile.readBytes()
-        _state.value = _state.value.copy(progress = 0.3f, statusMessage = "Scanning ${targetBin.size / 1024}KB target binary...")
+            val results = SignatureScanner.scan(targetBin, database)
 
-        val results = SignatureScanner.scan(targetBin, database)
+            val highConfidence = results.count { it.confidence >= 0.9 }
+            val medConfidence = results.count { it.confidence >= 0.6 && it.confidence < 0.9 }
 
-        val highConfidence = results.count { it.confidence >= 0.9 }
-        val medConfidence = results.count { it.confidence in 0.6..0.9 }
+            _state.value = _state.value.copy(
+                phase = SnifferPhase.COMPLETE,
+                progress = 1f,
+                statusMessage = "Discovered ${results.size}/${database.variables.size} variables " +
+                    "(${highConfidence} high, ${medConfidence} medium confidence)",
+                results = results
+            )
 
-        _state.value = _state.value.copy(
-            phase = SnifferPhase.COMPLETE,
-            progress = 1f,
-            statusMessage = "Discovered ${results.size}/${database.variables.size} variables " +
-                "(${highConfidence} high, ${medConfidence} medium confidence)",
-            results = results
-        )
-
-        results
+            results
+        } catch (e: Exception) {
+            _state.value = _state.value.copy(
+                phase = SnifferPhase.READY,
+                progress = 0f,
+                statusMessage = "Scan failed: ${e.message}"
+            )
+            throw e
+        }
     }
 
     /**
@@ -207,7 +263,7 @@ class RamSnifferEngine {
                 alias = variable.alias,
                 address = result.discoveredAddress,
                 size = variable.size,
-                bitmask = if (variable.size == 1) 0xFF else if (variable.size == 2) 0xFFFF else -1,
+                bitmask = variable.bitmask,
                 unit = variable.unit,
                 signed = if (variable.signed) 1 else 0,
                 inverse = if (variable.inverse) 1 else 0,

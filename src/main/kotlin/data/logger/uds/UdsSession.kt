@@ -3,22 +3,27 @@ package data.logger.uds
 import data.logger.protocol.NegativeResponseCode
 import data.logger.protocol.ProtocolConstants
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * UDS (ISO 14229) session layer over ISO-TP.
  *
  * Manages:
  * - DiagnosticSessionControl (extended session)
- * - TesterPresent keepalive
- * - Negative response handling
+ * - Mutex-serialized TesterPresent keepalive (0x3E 0x80 suppressPosRspMsgIndicationBit)
+ * - Negative response handling (retry on busy, loop on repeated NRC 0x78)
  * - SecurityAccess if needed for RAM reads
  */
 class UdsSession(
     private val transport: IsoTpTransport,
     private val keepaliveIntervalMs: Long = 4000L  // Must be < S3 (5000ms)
 ) {
+    private val ioMutex = Mutex()
+    private var keepaliveScope: CoroutineScope? = null
     private var keepaliveJob: Job? = null
-    private var _isActive = false
+    @Volatile private var lastActivityMs: Long = 0L
+    @Volatile private var _isActive = false
     val isActive: Boolean get() = _isActive
 
     /**
@@ -33,7 +38,7 @@ class UdsSession(
 
         val expectedSid = (ProtocolConstants.UDS_DIAGNOSTIC_SESSION_CONTROL.toInt() + ProtocolConstants.POSITIVE_RESPONSE_OFFSET).toByte()
         if (response.isEmpty() || response[0] != expectedSid) {
-            throw UdsException("Unexpected session response: ${if (response.isNotEmpty()) "0x${String.format("%02X", response[0])}" else "empty"}")
+            throw UdsException("Unexpected session response: ${if (response.isNotEmpty()) "0x${String.format(java.util.Locale.ROOT, "%02X", response[0])}" else "empty"}")
         }
 
         _isActive = true
@@ -103,13 +108,27 @@ class UdsSession(
         }
     }
 
-    private suspend fun sendWithRetry(request: ByteArray, maxRetries: Int = 3): ByteArray {
+    private suspend fun sendWithRetry(request: ByteArray, maxRetries: Int = 3): ByteArray = ioMutex.withLock {
         var retries = 0
+        var finalResponse: ByteArray
         while (true) {
             transport.send(request)
-            val response = transport.receive(ProtocolConstants.UDS_P2_DEFAULT_MS * 20)
+            var response = transport.receive(ProtocolConstants.UDS_P2_DEFAULT_MS * 20)
+            lastActivityMs = System.currentTimeMillis()
 
-            // Check for negative response
+            // Loop while ECU responds with NRC 0x78 (RESPONSE_PENDING)
+            var pendingCount = 0
+            while (response.size >= 3 &&
+                response[0] == ProtocolConstants.UDS_NEGATIVE_RESPONSE &&
+                NegativeResponseCode.fromCode(response[2].toInt() and 0xFF) == NegativeResponseCode.RESPONSE_PENDING
+            ) {
+                pendingCount++
+                if (pendingCount > 10) throw UdsException("ECU exceeded maximum ResponsePending frames")
+                response = transport.receive(ProtocolConstants.UDS_P2_STAR_MS)
+                lastActivityMs = System.currentTimeMillis()
+            }
+
+            // Validate final response for negative response codes
             if (response.isNotEmpty() && response[0] == ProtocolConstants.UDS_NEGATIVE_RESPONSE) {
                 if (response.size >= 3) {
                     val nrc = response[2].toInt() and 0xFF
@@ -122,15 +141,10 @@ class UdsSession(
                             delay(100)
                             continue
                         }
-                        NegativeResponseCode.RESPONSE_PENDING -> {
-                            // Wait for the real response
-                            val extended = transport.receive(ProtocolConstants.UDS_P2_STAR_MS)
-                            return extended
-                        }
                         else -> {
                             val code = NegativeResponseCode.fromCode(nrc)
                             throw UdsException(
-                                "Negative response: ${code?.description ?: "unknown"} (0x${String.format("%02X", nrc)})"
+                                "Negative response: ${code?.description ?: "unknown"} (0x${String.format(java.util.Locale.ROOT, "%02X", nrc)})"
                             )
                         }
                     }
@@ -138,21 +152,30 @@ class UdsSession(
                 throw UdsException("Malformed negative response")
             }
 
-            return response
+            finalResponse = response
+            break
         }
+        finalResponse
     }
 
     private fun startKeepalive() {
-        keepaliveJob = CoroutineScope(Dispatchers.IO).launch {
-            while (isActive) {
+        stopKeepalive()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        keepaliveScope = scope
+        keepaliveJob = scope.launch {
+            while (isActive && _isActive) {
                 delay(keepaliveIntervalMs)
+                if (System.currentTimeMillis() - lastActivityMs < keepaliveIntervalMs) continue
                 try {
-                    val request = byteArrayOf(
-                        ProtocolConstants.UDS_TESTER_PRESENT,
-                        0x00 // sub-function: no response expected (suppressPosRspMsgIndicationBit)
-                    )
-                    transport.send(request)
-                    // Don't wait for response when suppress bit is set
+                    ioMutex.withLock {
+                        if (!_isActive) return@withLock
+                        val request = byteArrayOf(
+                            ProtocolConstants.UDS_TESTER_PRESENT,
+                            0x80.toByte() // ISO 14229-1 bit 7 = suppressPosRspMsgIndicationBit
+                        )
+                        transport.send(request)
+                        lastActivityMs = System.currentTimeMillis()
+                    }
                 } catch (_: Exception) {
                     // Keepalive failure
                 }
@@ -163,6 +186,8 @@ class UdsSession(
     private fun stopKeepalive() {
         keepaliveJob?.cancel()
         keepaliveJob = null
+        keepaliveScope?.cancel()
+        keepaliveScope = null
     }
 }
 

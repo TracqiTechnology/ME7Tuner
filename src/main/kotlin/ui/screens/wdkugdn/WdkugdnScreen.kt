@@ -46,8 +46,6 @@ import ui.components.LocalFileChooser
 import ui.components.MapTable
 import ui.components.WriteStatusLine
 import ui.components.binWriteStatusOf
-import java.awt.FileDialog
-import java.awt.Frame
 import java.io.File
 import ui.components.WriteTargetNote
 import ui.components.binWriteStatusToDraft
@@ -55,6 +53,7 @@ import ui.components.isWritable
 import ui.components.rememberWriteTarget
 import ui.components.writeLabel
 import ui.components.writeQuestion
+import data.project.CurrentProject
 import data.project.draft.WriteTarget
 import ui.theme.TqTheme
 
@@ -81,14 +80,14 @@ fun WdkugdnScreen() {
     val definitionTitle = wdkugdnPair?.first?.tableName
     val breakpoints = wdkugdnPair?.second?.xAxis?.toList().orEmpty()
 
-    // The cam angle of every breakpoint comes from the logs of this tool, through the column Setup -> Log Headers names;
-    // the output is shown at once with the first cam row and recomputed when the logs have been read. Write waits for that.
-    // A log without one of the columns refuses the calculation.
+    // The cam angle of every breakpoint comes from the logs of this tool that carry the column Setup -> Log Headers names;
+    // logs without that cam column are excluded so regular tuning logs do not block WDKUGDN. Write waits for logs to load.
+    val profileVersion by data.profile.ProfileManager.profileVersion.collectAsState()
     val toolLogs = rememberToolLogs(LogTool.WDKUGDN)
-    val camColumn = Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.header
+    val camColumn = remember(profileVersion) { Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.header }
     var parsedLogs by remember { mutableStateOf<WdkugdnLogParser.Parsed?>(null) }
     var parsedKey by remember { mutableStateOf<String?>(null) }
-    val logsKey = toolLogs?.let { "${it.signature}|$camColumn|${Me7LogFileContract.Header.RPM_COLUMN_HEADER.header}|${Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.header}" }
+    val logsKey = toolLogs?.let { "${it.signature}|$profileVersion|$camColumn|${Me7LogFileContract.Header.RPM_COLUMN_HEADER.header}|${Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.header}" }
     LaunchedEffect(logsKey) {
         val logs = toolLogs
         if (logs == null || logs.logs.isEmpty()) {
@@ -102,11 +101,16 @@ fun WdkugdnScreen() {
     }
     val logsLoading = toolLogs != null && toolLogs.logs.isNotEmpty() && parsedKey != logsKey
     val logRefusal = if (logsLoading) null else parsedLogs?.refusal
+    val excludedLogsNote = if (logsLoading) null else parsedLogs?.excludedNote(camColumn)
     val cam = remember(breakpoints, parsedLogs, camColumn) { WdkugdnCam.bin(breakpoints, parsedLogs?.logs.orEmpty(), camColumn) }
-    val noLogs = toolLogs == null || toolLogs.logs.isEmpty()
+    val noLogs = toolLogs == null || toolLogs.logs.isEmpty() || (!logsLoading && parsedLogs?.logs.isNullOrEmpty())
 
-    val calculation: Wdkugdn.Calculation? = remember(wdkugdnPair, kfwdkmsnPair, setup, cam, logRefusal) {
-        val inputs = if (wdkugdnPair != null && kfwdkmsnPair != null && logRefusal == null) setup.inputs(wdkugdnPair.second, kfwdkmsnPair.second) else null
+    val openCar by CurrentProject.car.collectAsState()
+    val hack5120 = openCar?.hack5120 == true
+    val calculation: Wdkugdn.Calculation? = remember(wdkugdnPair, kfwdkmsnPair, setup, cam, logRefusal, hack5120) {
+        val inputs = if (wdkugdnPair != null && kfwdkmsnPair != null && logRefusal == null) {
+            setup.inputs(wdkugdnPair.second, kfwdkmsnPair.second, hack5120 = hack5120)
+        } else null
         inputs?.let { Wdkugdn.calculate(it, cam.angles) }
     }
     val outputMap = (calculation as? Wdkugdn.Calculation.Done)?.map
@@ -176,6 +180,7 @@ fun WdkugdnScreen() {
                 definitionTitle = definitionTitle,
                 setup = setup,
                 refusal = refusal,
+                excludedLogsNote = excludedLogsNote,
                 breakpoints = breakpoints,
                 camUsed = (calculation as? Wdkugdn.Calculation.Done)?.cam,
                 cam = cam,
@@ -188,7 +193,8 @@ fun WdkugdnScreen() {
                 canWrite = canWrite,
                 onWriteClick = { showWriteConfirmation = true },
                 writeTarget = writeTarget,
-                writeStatus = writeStatus
+                writeStatus = writeStatus,
+                hack5120 = hack5120
             )
             1 -> AlphaNDiagnosticTab()
         }
@@ -205,6 +211,7 @@ private fun WdkugdnTab(
     definitionTitle: String?,
     setup: WdkugdnSetup,
     refusal: String?,
+    excludedLogsNote: String?,
     breakpoints: List<Double>,
     camUsed: List<Double>?,
     cam: WdkugdnCam.Result,
@@ -217,7 +224,8 @@ private fun WdkugdnTab(
     canWrite: Boolean,
     onWriteClick: () -> Unit,
     writeTarget: WriteTarget,
-    writeStatus: BinWriteStatus
+    writeStatus: BinWriteStatus,
+    hack5120: Boolean = false
 ) {
     val muted = TqTheme.colors.text2
     val pickNeeded = setup.kfurlNeedsChoice || setup.kfprgNeedsChoice
@@ -256,9 +264,20 @@ private fun WdkugdnTab(
                 Box(modifier = Modifier.fillMaxWidth().height(110.dp)) {
                     MapTable(map = outputMap, editable = false, testTagPrefix = "wdkugdn-output")
                 }
-                CamRow(breakpoints, camUsed, cam, noLogs, logsLoading, muted)
+                val refPvdk = setup.referencePvdkHpa(hack5120)
+                val firstCamRow = setup.kfurl.table?.second?.yAxis?.firstOrNull()
+                CamRow(breakpoints, camUsed, cam, noLogs, logsLoading, muted, firstCamRow)
+                if (excludedLogsNote != null) {
+                    Text(
+                        text = excludedLogsNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                        modifier = Modifier.testTag("wdkugdn-excluded-logs")
+                    )
+                }
+                val pvdkLabel = if (refPvdk < 700.0) "${trimmed(refPvdk)} hPa (5120-hack)" else "1013 hPa"
                 Text(
-                    text = "pspvdk 0.95, pvdk 1013 hPa, 0 °C (FR BGMSZS / FUEDK)",
+                    text = "pspvdk 0.95, pvdk $pvdkLabel, 0 °C (FR BGMSZS / FUEDK)",
                     style = MaterialTheme.typography.bodySmall, color = muted,
                     modifier = Modifier.testTag("wdkugdn-reference")
                 )
@@ -391,6 +410,7 @@ private fun CamRow(
     noLogs: Boolean,
     loading: Boolean,
     muted: Color,
+    firstCamRow: Double? = null,
 ) {
     Text(
         text = if (noLogs) "cam: first cam row; no log of this car to read ${cam.column} from"
@@ -411,7 +431,7 @@ private fun CamRow(
     }
     val uncovered = cam.uncovered
     if (uncovered.isNotEmpty() && !loading) {
-        val first = used?.firstOrNull()?.let { trimmed(it) } ?: "-"
+        val first = (firstCamRow ?: used?.firstOrNull())?.let { trimmed(it) } ?: "-"
         val rpms = uncovered.joinToString(", ") { breakpoints[it].toInt().toString() }
         Text(
             text = if (noLogs) "No log of this car to read ${cam.column} from: first cam row ($first °KW) used at $rpms rpm"
@@ -451,13 +471,19 @@ private fun AlphaNDiagnosticTab() {
     var isLoading by remember { mutableStateOf(false) }
     var loadedFileName by remember { mutableStateOf<String?>(null) }
 
-    // Read current KFURL, displacement, and KFPBRK map from preferences/BIN
-    val currentKfurl = PlsolPreferences.kfurl
-    val displacement = PlsolPreferences.displacement
+    val profileVersion by data.profile.ProfileManager.profileVersion.collectAsState()
+    var kfurlVersion by remember { mutableStateOf(0) }
+    var kfpbrkVersion by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { KfurlPreferences.mapChanged.collect { kfurlVersion++ } }
+    LaunchedEffect(Unit) { KfpbrkPreferences.mapChanged.collect { kfpbrkVersion++ } }
 
-    // Resolve KFURL Pair<TableDefinition, Map3d> from BIN
-    val kfurlPair: Pair<TableDefinition, Map3d>? = remember(mapList) {
-        mapList.find {
+    // Read current KFURL, displacement, and KFPBRK map from preferences/BIN
+    val currentKfurl = remember(profileVersion) { PlsolPreferences.kfurl }
+    val displacement = remember(profileVersion) { PlsolPreferences.displacement }
+
+    // Resolve KFURL Pair<TableDefinition, Map3d> honoring Setup's configured KFURL selection first
+    val kfurlPair: Pair<TableDefinition, Map3d>? = remember(mapList, kfurlVersion) {
+        KfurlPreferences.getSelectedMap() ?: mapList.find {
             it.first.tableName.equals("KFURL", ignoreCase = true) ||
                 it.first.tableName.contains("KFURL", ignoreCase = true)
         }
@@ -466,7 +492,7 @@ private fun AlphaNDiagnosticTab() {
     val kfurlTableDef = kfurlPair?.first
 
     // Resolve KFPBRK Pair<TableDefinition, Map3d> from preferences
-    val kfpbrkPair: Pair<TableDefinition, Map3d>? = remember(mapList) {
+    val kfpbrkPair: Pair<TableDefinition, Map3d>? = remember(mapList, kfpbrkVersion) {
         KfpbrkPreferences.getSelectedMap()
     }
     val kfpbrkMap = kfpbrkPair?.second
@@ -548,18 +574,39 @@ private fun AlphaNDiagnosticTab() {
         )
     }
 
-    // The open car's logs: its revision's logs are analysed as soon as the tab opens.
+    // The open car's logs: its revision's logs are analysed as soon as the tab opens or maps/profile update.
+    val openCarAlphaN by CurrentProject.car.collectAsState()
+    val alphaNHack5120 = openCarAlphaN?.hack5120 == true
     val toolLogs = rememberToolLogs(LogTool.WDKUGDN)
-    LaunchedEffect(toolLogs?.signature) {
+    LaunchedEffect(toolLogs?.signature, mapList, kfurlVersion, kfpbrkVersion, profileVersion, alphaNHack5120) {
         val logs = toolLogs ?: return@LaunchedEffect
-        if (logs.logs.isEmpty()) return@LaunchedEffect
-        isLoading = true
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
-            loadedFileName = logs.label
-            val logData = AlphaNLogParser.parseLogFiles(logs.files)
-            runAnalysis(logData)
+        if (logs.logs.isEmpty()) {
+            alphaNResult = null
+            loadedFileName = null
+            isLoading = false
+            return@LaunchedEffect
         }
-        isLoading = false
+        isLoading = true
+        loadedFileName = logs.label
+        val computed = try {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val logData = AlphaNLogParser.parseLogFiles(logs.files)
+                AlphaNDiagnostic.analyze(
+                    logData = logData,
+                    currentKfurl = currentKfurl,
+                    displacement = displacement,
+                    kfpbrkMap = kfpbrkMap,
+                    currentKfurlMap = currentKfurlMap
+                )
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } finally {
+            isLoading = false
+        }
+        alphaNResult = computed
     }
 
     Column(
@@ -693,22 +740,22 @@ private fun AlphaNDiagnosticTab() {
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
                         StatItem("Samples", result.totalSamples.toString())
-                        StatItem("Avg Error", String.format("%.1f%%", result.avgErrorPercent))
-                        StatItem("RMS Error", String.format("%.1f%%", result.rmsErrorPercent))
-                        StatItem("Max Error", String.format("%.1f%%", result.maxErrorPercent))
+                        StatItem("Avg Error", String.format(Locale.ROOT, "%.1f%%", result.avgErrorPercent))
+                        StatItem("RMS Error", String.format(Locale.ROOT, "%.1f%%", result.rmsErrorPercent))
+                        StatItem("Max Error", String.format(Locale.ROOT, "%.1f%%", result.maxErrorPercent))
                     }
 
                     if (result.estimatedMultiplicativeCorrection != null) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Estimated multiplicative correction: ${String.format("%.3f", result.estimatedMultiplicativeCorrection)} " +
-                                "(${String.format("%+.1f%%", (result.estimatedMultiplicativeCorrection - 1.0) * 100)})",
+                            text = "Estimated multiplicative correction: ${String.format(Locale.ROOT, "%.3f", result.estimatedMultiplicativeCorrection)} " +
+                                "(${String.format(Locale.ROOT, "%+.1f%%", (result.estimatedMultiplicativeCorrection - 1.0) * 100)})",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
                     if (result.estimatedAdditiveCorrection != null) {
                         Text(
-                            text = "Estimated additive correction: ${String.format("%.1f", result.estimatedAdditiveCorrection)} kg/h",
+                            text = "Estimated additive correction: ${String.format(Locale.ROOT, "%.1f", result.estimatedAdditiveCorrection)} kg/h",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -743,10 +790,10 @@ private fun AlphaNDiagnosticTab() {
                             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                                 TableCell(bin.rpmCenter.toInt().toString(), Modifier.weight(1f))
                                 TableCell(bin.sampleCount.toString(), Modifier.weight(1f))
-                                TableCell(String.format("%.0f", bin.avgMshfm), Modifier.weight(1f))
-                                TableCell(String.format("%.0f", bin.avgMsdk), Modifier.weight(1f))
+                                TableCell(String.format(Locale.ROOT, "%.0f", bin.avgMshfm), Modifier.weight(1f))
+                                TableCell(String.format(Locale.ROOT, "%.0f", bin.avgMsdk), Modifier.weight(1f))
                                 TableCell(
-                                    String.format("%+.1f", bin.avgErrorPercent),
+                                    String.format(Locale.ROOT, "%+.1f", bin.avgErrorPercent),
                                     Modifier.weight(1f),
                                     color = when {
                                         kotlin.math.abs(bin.avgErrorPercent) <= 5.0 -> MaterialTheme.colorScheme.tertiary
@@ -755,7 +802,7 @@ private fun AlphaNDiagnosticTab() {
                                     }
                                 )
                                 TableCell(
-                                    String.format("%.1f", bin.rmsErrorPercent),
+                                    String.format(Locale.ROOT, "%.1f", bin.rmsErrorPercent),
                                     Modifier.weight(1f)
                                 )
                             }
@@ -784,9 +831,9 @@ private fun AlphaNDiagnosticTab() {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                StatItem("Current RMSE", String.format("%.2f%%", suggestion.currentRmse))
-                                StatItem("Suggested RMSE", String.format("%.2f%%", suggestion.suggestedRmse))
-                                StatItem("Reduction", String.format("%.1f%%", suggestion.errorReductionPercent))
+                                StatItem("Current RMSE", String.format(Locale.ROOT, "%.2f%%", suggestion.currentRmse))
+                                StatItem("Suggested RMSE", String.format(Locale.ROOT, "%.2f%%", suggestion.suggestedRmse))
+                                StatItem("Reduction", String.format(Locale.ROOT, "%.1f%%", suggestion.errorReductionPercent))
                             }
 
                             // Current (input) table
@@ -881,7 +928,7 @@ private fun AlphaNDiagnosticTab() {
                                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
                                         TableCell(c.rpmCenter.toInt().toString(), Modifier.weight(1f))
                                         TableCell(
-                                            "×${String.format("%.3f", c.correctionFactor)}",
+                                            "×${String.format(Locale.ROOT, "%.3f", c.correctionFactor)}",
                                             Modifier.weight(1f),
                                             color = when {
                                                 kotlin.math.abs(c.correctionFactor - 1.0) <= 0.02 -> MaterialTheme.colorScheme.tertiary
@@ -998,10 +1045,10 @@ private fun AlphaNDiagnosticTab() {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                StatItem("Current RMSE", String.format("%.2f%%", kfprg.currentRmse))
-                                StatItem("Suggested", String.format("%.0f hPa", kfprg.optimalKfprg))
-                                StatItem("New RMSE", String.format("%.2f%%", kfprg.suggestedRmse))
-                                StatItem("Reduction", String.format("%.1f%%", kfprg.errorReductionPercent))
+                                StatItem("Current RMSE", String.format(Locale.ROOT, "%.2f%%", kfprg.currentRmse))
+                                StatItem("Suggested", String.format(Locale.ROOT, "%.0f hPa", kfprg.optimalKfprg))
+                                StatItem("New RMSE", String.format(Locale.ROOT, "%.2f%%", kfprg.suggestedRmse))
+                                StatItem("Reduction", String.format(Locale.ROOT, "%.1f%%", kfprg.errorReductionPercent))
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(verticalAlignment = Alignment.Top) {
@@ -1022,7 +1069,7 @@ private fun AlphaNDiagnosticTab() {
                                     if (range > 5.0) {
                                         Spacer(modifier = Modifier.height(8.dp))
                                         Text(
-                                            text = "Per-RPM KFPRG (varies by ${String.format("%.0f", range)} hPa):",
+                                            text = "Per-RPM KFPRG (varies by ${String.format(Locale.ROOT, "%.0f", range)} hPa):",
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                         Row(modifier = Modifier.fillMaxWidth()) {
@@ -1033,7 +1080,7 @@ private fun AlphaNDiagnosticTab() {
                                         for ((rpm, value) in perRpm) {
                                             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
                                                 TableCell(rpm.toInt().toString(), Modifier.weight(1f))
-                                                TableCell(String.format("%.0f", value), Modifier.weight(1f))
+                                                TableCell(String.format(Locale.ROOT, "%.0f", value), Modifier.weight(1f))
                                             }
                                         }
                                     }

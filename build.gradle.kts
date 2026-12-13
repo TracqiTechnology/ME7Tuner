@@ -12,6 +12,28 @@ val appVersion = project.property("app.version") as String
 val pkgVersion = project.findProperty("pkg.version") as String?
     ?: appVersion.replace(Regex("-.*"), "")
 
+// Windows MSI MajorUpgrade compares only MAJOR.MINOR.BUILD (BUILD <= 65535).
+// Encoding betas as patch*500 + beta (1..499) and stables as (patch+1)*500 guarantees every
+// beta upgrades cleanly over prior betas & stables, and every stable upgrades over any beta
+// (e.g. 2.1.6 -> 2.1.7-beta.1 [2.1.3501] -> 2.1.7-beta.2 [2.1.3502] -> 2.1.7 [2.1.4000]).
+fun computeMsiVersion(appVer: String, fallback: String): String {
+    val m = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$""").matchEntire(appVer.trim())
+        ?: return fallback
+    val major = m.groupValues[1].toInt()
+    val minor = m.groupValues[2].toInt()
+    val patch = m.groupValues[3].toInt()
+    val beta = m.groupValues[4].takeIf { it.isNotEmpty() }?.toInt()
+    val build = if (beta != null) {
+        patch * 500 + beta.coerceIn(1, 499)
+    } else {
+        (patch + 1) * 500
+    }.coerceAtMost(65535)
+    return "$major.$minor.$build"
+}
+
+val msiVersion = project.findProperty("msi.version") as String?
+    ?: computeMsiVersion(appVersion, pkgVersion)
+
 repositories {
     mavenCentral()
     google()
@@ -83,7 +105,12 @@ tasks.withType<Test> {
     systemProperty("java.util.prefs.PreferencesFactory", "support.InMemoryPreferencesFactory")
     // Same reason for the project store (customers, cars, revisions): keep tests off the
     // developer's real MxT app data.
-    systemProperty("mxt.appDataDir", layout.buildDirectory.dir("test-app-data").get().asFile.absolutePath)
+    // Optional locale override for testing European decimal-comma locales (e.g. -PmxtTestLocale=sv-SE)
+    providers.gradleProperty("mxtTestLocale").orNull?.let { tag ->
+        val parts = tag.split("-", "_")
+        if (parts.isNotEmpty() && parts[0].isNotBlank()) systemProperty("user.language", parts[0])
+        if (parts.size > 1 && parts[1].isNotBlank()) systemProperty("user.country", parts[1])
+    }
 }
 
 tasks.named<Test>("test") {
@@ -131,12 +158,18 @@ tasks.register<Test>("replayTest") {
     )
 }
 
+val isReleaseCheck = gradle.startParameter.taskNames.any {
+    it == "releaseCheck" || it.endsWith(":releaseCheck")
+}
+
 // Whole-BIN sweep (src/test/kotlin/replay/BinSweepTest.kt): every map of every real
 // XDF/BIN pair gets a no-change write and an edit-write-reopen through BinWriter.
 // -PsweepScope=quick (default, pull requests) runs one pair per platform;
-// -PsweepScope=full (pushes to master) runs every pair, tuned BINs included.
+// -PsweepScope=full (pushes to master, and default for releaseCheck) runs every pair,
+// tuned BINs included.
 // The real-wiring samples (WiringSampleTest, tag "replay") read the same scope.
-val sweepScope = providers.gradleProperty("sweepScope").orElse("quick")
+val sweepScope = providers.gradleProperty("sweepScope")
+    .orElse(if (isReleaseCheck) "full" else "quick")
 
 tasks.register<Test>("binSweepTest") {
     group = "verification"
@@ -153,6 +186,7 @@ tasks.register<Test>("binSweepTest") {
 
 tasks.named<Test>("replayTest") {
     systemProperty("mxt.sweep.scope", sweepScope.get())
+    mustRunAfter("fetchContributedFixtures")
 }
 
 val internalFixtureRoot = providers.gradleProperty("mxtInternalFixtures")
@@ -166,7 +200,7 @@ val internalFixtureRoot = providers.gradleProperty("mxtInternalFixtures")
 // -PrequirePrivateTestData=true (same-repo CI) a missing file fails the build.
 val requirePrivateTestData = providers.gradleProperty("requirePrivateTestData")
     .map { it.toBoolean() }
-    .orElse(false)
+    .orElse(isReleaseCheck)
 
 val installPrivateTestData = tasks.register("installPrivateTestData") {
     group = "verification"
@@ -278,6 +312,79 @@ tasks.register<Test>("internalFixtureTest") {
     }
 }
 
+val fetchContributedFixtures = tasks.register<Exec>("fetchContributedFixtures") {
+    group = "verification"
+    description = "Fetches and SHA-256-verifies public contributor fixtures into build/contributed-fixtures"
+    commandLine("python3", "tools/fixtures/fetch_contributed.py")
+}
+
+tasks.register("releaseCheck") {
+    group = "verification"
+    description = "Pre-release self-check: unit + Funktionsrahmen E2E tests, contributed fixtures, full UI replay sweep, and private MED17 corpus"
+    dependsOn(
+        fetchContributedFixtures,
+        tasks.named("test"),
+        tasks.named("contributedFixtureTest"),
+        tasks.named("replayTest")
+    )
+    if (requirePrivateTestData.get()) {
+        dependsOn(tasks.named("internalFixtureTest"))
+    }
+    val testResultsRoot = layout.buildDirectory.dir("test-results")
+    val screenshotsDir = layout.buildDirectory.dir("reports/ui-verification-screenshots")
+    val scopeUsed = sweepScope
+    val privateRequired = requirePrivateTestData
+    doLast {
+        data class SuiteSummary(val task: String, val files: Int, val tests: Int, val failures: Int, val errors: Int, val skipped: Int)
+        fun summarize(taskName: String): SuiteSummary {
+            val dir = testResultsRoot.get().dir(taskName).asFile
+            val xmlFiles = dir.listFiles { f -> f.isFile && f.name.startsWith("TEST-") && f.name.endsWith(".xml") }
+                ?.sortedBy { it.name }.orEmpty()
+            val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            var tests = 0
+            var failures = 0
+            var errors = 0
+            var skipped = 0
+            for (xml in xmlFiles) {
+                val root = factory.newDocumentBuilder().parse(xml).documentElement
+                tests += root.getAttribute("tests").toIntOrNull() ?: 0
+                failures += root.getAttribute("failures").toIntOrNull() ?: 0
+                errors += root.getAttribute("errors").toIntOrNull() ?: 0
+                skipped += root.getAttribute("skipped").toIntOrNull() ?: 0
+            }
+            return SuiteSummary(taskName, xmlFiles.size, tests, failures, errors, skipped)
+        }
+
+        val tiers = buildList {
+            add(summarize("test"))
+            add(summarize("contributedFixtureTest"))
+            add(summarize("replayTest"))
+            if (privateRequired.get()) add(summarize("internalFixtureTest"))
+        }
+        logger.lifecycle("============================================================")
+        logger.lifecycle("MxT releaseCheck summary (sweepScope=${scopeUsed.get()}, requirePrivateTestData=${privateRequired.get()})")
+        var totalTests = 0
+        var totalSkipped = 0
+        for (s in tiers) {
+            check(s.tests > 0) { "releaseCheck tier '${s.task}' ran 0 tests!" }
+            check(s.failures == 0 && s.errors == 0) {
+                "releaseCheck tier '${s.task}' had failures=${s.failures}, errors=${s.errors}"
+            }
+            totalTests += s.tests
+            totalSkipped += s.skipped
+            logger.lifecycle("  %-24s %3d suites | %4d tests | %2d skipped | 0 failed".format(s.task, s.files, s.tests, s.skipped))
+        }
+        logger.lifecycle("  %-24s            | %4d tests | %2d skipped | 0 failed".format("TOTAL", totalTests, totalSkipped))
+        val shotDir = screenshotsDir.get().asFile
+        val shotCount = shotDir.listFiles { f -> f.isFile && f.extension == "png" }?.size ?: 0
+        if (shotCount > 0) {
+            logger.lifecycle("  UI screenshots: $shotCount PNGs in ${shotDir.absolutePath}")
+        }
+        logger.lifecycle("  (For exhaustive every-map-of-every-BIN writes, also run: ./gradlew binSweepTest -PsweepScope=full)")
+        logger.lifecycle("============================================================")
+    }
+}
+
 tasks.register<JavaExec>("screenshots") {
     dependsOn(installPrivateTestData)
     mainClass.set("ScreenshotHarnessKt")
@@ -350,11 +457,13 @@ compose.desktop {
 
             windows {
                 upgradeUuid = "e4a5b6c7-d8e9-4f0a-b1c2-d3e4f5a6b7c8"
+                msiPackageVersion = msiVersion
                 iconFile.set(project.file("src/main/resources/icons/icon.ico"))
                 // jpackage creates no launcher shortcuts by default — opt in explicitly.
                 menu = true          // Start Menu entry
                 menuGroup = "MxT"    // grouped under a MxT folder
                 shortcut = true      // Desktop shortcut
+                dirChooser = true    // allow choosing install directory
             }
 
             linux {
@@ -375,4 +484,5 @@ tasks.register<Test>("contributedFixtureTest") {
     classpath = sourceSets["test"].runtimeClasspath
     useJUnitPlatform { includeTags("contributed-fixture") }
     shouldRunAfter(tasks.named("test"))
+    mustRunAfter("fetchContributedFixtures")
 }

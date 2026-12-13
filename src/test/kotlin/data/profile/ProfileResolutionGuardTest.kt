@@ -141,7 +141,16 @@ class ProfileResolutionGuardTest {
                         // "KFZW2 (fnwue=1)"); only user-made profiles can observe this —
                         // no bundled profile has a name-only entry. Shown in the diff
                         // table either way.
-                        (profile.name.contains("AGU") && key == "KFZW" && xdfRel.contains("8D0907551M"))
+                        (profile.name.contains("AGU") && key == "KFZW" && xdfRel.contains("8D0907551M")) ||
+                        // Intended improvement: Tier 2 now prefers exact unit match over alphabetically-first
+                        // wrong-unit duplicates (fixes AGU MLHFM kg/h resolving to g/sec on 551M XDFs, and
+                        // KRKTE ms/% vs cc/min).
+                        (profile.name.contains("AGU") && key == "MLHFM" && xdfRel.contains("8D0907551M") && new?.zAxis?.unit == "kg/h") ||
+                        // Intended improvement: Tier 3 now extracts parenthesized Bosch symbols (e.g.
+                        // "Optimal Engine Torque (KFMIOP)" -> KFMIOP) so MED9 profiles resolve against A2L/Bosch IDs.
+                        (profile.ecuPlatform == "MED9" && xdfRel.contains("8D0907551M") &&
+                            Regex("""\(([A-Z][A-Z0-9_]{2,})\)""").find(ref.tableName)?.groupValues?.get(1)
+                                ?.equals(new?.tableName, ignoreCase = true) == true)
                     // Compare against master's behavior with master's reference values.
                     // Only the MBox KFZW reference itself was renamed; every other entry
                     // (AGU included) is compared with its own reference on both sides.

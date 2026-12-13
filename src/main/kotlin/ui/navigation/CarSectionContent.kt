@@ -4,21 +4,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import ui.components.DraftBanner
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import ui.components.DraftBanner
 import data.parser.a2l.A2lCalibrationParser
 import data.parser.kp.KpHintParser
 import data.preferences.bin.BinFilePreferences
 import data.preferences.xdf.XdfFilePreferences
 import data.project.Car
+import ui.screens.configuration.AutoApplyProfile
 import ui.screens.configuration.ConfigurationScreen
 import ui.screens.logger.LoggerScreen
 import ui.screens.logs.LogDetailScreen
 import ui.screens.logs.RevisionLogsScreen
 import ui.screens.optimizer.OptimizerScreen
 import ui.screens.projects.RevisionsScreen
+import ui.screens.simulator.SimulatorScreen
 
 /**
  * What [section] of [car] shows. One branch per [CarSection], with no `else`: adding a section is adding
@@ -37,9 +39,20 @@ fun CarSectionContent(section: CarSection, car: Car, nav: NavigationState) {
         CarSection.Revisions -> RevisionsScreen(nav)
         CarSection.Logger -> LoggerScreen(ecuPlatform = car.family)
         CarSection.Calibration ->
-            if (isConfigured) WithDraftBanner(nav) { CalibrationContent(navState = nav) } else ConfigurationRequiredPlaceholder()
+            if (isConfigured) {
+                AutoApplyProfile(navState = nav, onlyWhenRecorded = true)
+                WithDraftBanner(nav) { CalibrationContent(navState = nav) }
+            } else ConfigurationRequiredPlaceholder()
         CarSection.Optimizer ->
-            if (isConfigured) WithDraftBanner(nav) { OptimizerScreen() } else ConfigurationRequiredPlaceholder()
+            if (isConfigured) {
+                AutoApplyProfile(navState = nav, onlyWhenRecorded = true)
+                WithDraftBanner(nav) { OptimizerScreen() }
+            } else ConfigurationRequiredPlaceholder()
+        CarSection.Simulate ->
+            if (isConfigured) {
+                AutoApplyProfile(navState = nav, onlyWhenRecorded = true)
+                WithDraftBanner(nav) { SimulatorScreen() }
+            } else ConfigurationRequiredPlaceholder()
         CarSection.Tools -> ToolsContent(navState = nav)
         is CarSection.RevisionLogs -> RevisionLogsScreen(car, section.revision, nav)
         is CarSection.LogDetail -> LogDetailScreen(car, section.logId, nav)

@@ -30,22 +30,28 @@ class Map3d {
      * Returns 0.0 for empty maps.
      */
     fun lookup(x: Double, y: Double): Double {
-        if (xAxis.isEmpty() || yAxis.isEmpty() || zAxis.isEmpty()) return 0.0
+        if (xAxis.isEmpty() || yAxis.isEmpty() || zAxis.isEmpty() || zAxis[0].isEmpty()) return 0.0
 
-        // Clamp inputs to axis bounds
-        val xClamped = x.coerceIn(xAxis.first(), xAxis.last())
-        val yClamped = y.coerceIn(yAxis.first(), yAxis.last())
+        // Clamp inputs to axis bounds (supports both ascending and descending axes)
+        val xMin = minOf(xAxis.first(), xAxis.last())
+        val xMax = maxOf(xAxis.first(), xAxis.last())
+        val yMin = minOf(yAxis.first(), yAxis.last())
+        val yMax = maxOf(yAxis.first(), yAxis.last())
+        val xClamped = x.coerceIn(xMin, xMax)
+        val yClamped = y.coerceIn(yMin, yMax)
 
-        // Find lower bounding indices
-        val xIdx = findLowerIndex(xAxis, xClamped)
-        val xIdx1 = (xIdx + 1).coerceAtMost(xAxis.size - 1)
+        // Find bounding indices
+        val xIdx = findLowerIndex(xAxis, xClamped).coerceIn(0, zAxis[0].size - 1)
+        val xIdx1 = (xIdx + 1).coerceAtMost(minOf(xAxis.size, zAxis[0].size) - 1)
 
-        val yIdx = findLowerIndex(yAxis, yClamped)
-        val yIdx1 = (yIdx + 1).coerceAtMost(yAxis.size - 1)
+        val yIdx = findLowerIndex(yAxis, yClamped).coerceIn(0, zAxis.size - 1)
+        val yIdx1 = (yIdx + 1).coerceAtMost(minOf(yAxis.size, zAxis.size) - 1)
 
-        // Compute interpolation fractions
-        val xFrac = if (xIdx == xIdx1) 0.0 else (xClamped - xAxis[xIdx]) / (xAxis[xIdx1] - xAxis[xIdx])
-        val yFrac = if (yIdx == yIdx1) 0.0 else (yClamped - yAxis[yIdx]) / (yAxis[yIdx1] - yAxis[yIdx])
+        // Compute interpolation fractions (guard duplicate breakpoints)
+        val xSpan = xAxis[xIdx1] - xAxis[xIdx]
+        val ySpan = yAxis[yIdx1] - yAxis[yIdx]
+        val xFrac = if (xIdx == xIdx1 || xSpan == 0.0) 0.0 else (xClamped - xAxis[xIdx]) / xSpan
+        val yFrac = if (yIdx == yIdx1 || ySpan == 0.0) 0.0 else (yClamped - yAxis[yIdx]) / ySpan
 
         // Read four corner values
         val z00 = zAxis[yIdx][xIdx]
@@ -62,7 +68,9 @@ class Map3d {
 
     private fun findLowerIndex(axis: Array<Double>, value: Double): Int {
         for (i in 0 until axis.size - 1) {
-            if (value >= axis[i] && value <= axis[i + 1]) return i
+            val lo = minOf(axis[i], axis[i + 1])
+            val hi = maxOf(axis[i], axis[i + 1])
+            if (value in lo..hi) return i
         }
         return (axis.size - 2).coerceAtLeast(0)
     }
@@ -94,6 +102,7 @@ class Map3d {
         }
 
         private fun transposeMatrix(matrix: Array<Array<Double>>): Array<Array<Double>> {
+            if (matrix.isEmpty() || matrix[0].isEmpty()) return emptyArray()
             val m = matrix.size
             val n = matrix[0].size
             return Array(n) { x -> Array(m) { y -> matrix[y][x] } }

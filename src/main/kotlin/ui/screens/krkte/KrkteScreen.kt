@@ -17,10 +17,12 @@ import androidx.compose.ui.unit.dp
 import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.preferences.bin.BinFilePreferences
+import data.preferences.krkte.KrkteGdiPreferences
 import data.preferences.krkte.KrktePreferences
 import data.preferences.krkte.KrktePfiPreferences
 import data.preferences.platform.EcuPlatformPreference
 import data.preferences.primaryfueling.PrimaryFuelingPreferences
+import data.profile.ProfileManager
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.krkte.KrkteCalculator
@@ -34,15 +36,19 @@ import ui.components.LabeledParameterRow
 import ui.components.WriteStatusLine
 import ui.components.binWriteStatusOf
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 import ui.components.WriteTargetNote
+import ui.components.parseDecimalOrNull
 import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
 import ui.components.writeLabel
 import ui.components.writeQuestion
 import data.project.draft.WriteTarget
+import kotlin.math.sqrt
 
-private val decimalFormat = DecimalFormat("#.####")
+private val decimalFormat = DecimalFormat("#.####", DecimalFormatSymbols(Locale.ROOT))
 
 /** Platform-aware label: KRKATE on MED17/MED9, KRKTE elsewhere */
 private fun krkteLabel(): String {
@@ -54,32 +60,62 @@ private fun krkteLabel(): String {
 fun KrkteScreen() {
     val scrollState = rememberScrollState()
     val label = krkteLabel()
+    val profileVersion by ProfileManager.profileVersion.collectAsState()
 
-    var airDensity by remember { mutableStateOf(PrimaryFuelingPreferences.airDensity.toString()) }
-    var displacement by remember { mutableStateOf(PrimaryFuelingPreferences.displacement.toString()) }
-    var numCylinders by remember { mutableStateOf(PrimaryFuelingPreferences.numCylinders.toString()) }
-    var gasolineDensity by remember { mutableStateOf(PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter.toString()) }
-    var stoichiometricAfr by remember { mutableStateOf(PrimaryFuelingPreferences.stoichiometricAfr.toString()) }
-    var fuelInjectorSize by remember { mutableStateOf(PrimaryFuelingPreferences.fuelInjectorSize.toString()) }
+    var airDensity by remember(profileVersion) { mutableStateOf(PrimaryFuelingPreferences.airDensity.toString()) }
+    var displacement by remember(profileVersion) { mutableStateOf(PrimaryFuelingPreferences.displacement.toString()) }
+    var numCylinders by remember(profileVersion) { mutableStateOf(PrimaryFuelingPreferences.numCylinders.toString()) }
+    var gasolineDensity by remember(profileVersion) { mutableStateOf(PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter.toString()) }
+    var stoichiometricAfr by remember(profileVersion) { mutableStateOf(PrimaryFuelingPreferences.stoichiometricAfr.toString()) }
+    var fuelInjectorSize by remember(profileVersion) { mutableStateOf(PrimaryFuelingPreferences.fuelInjectorSize.toString()) }
+    var usePressureAdjustment by remember(profileVersion) { mutableStateOf(false) }
+    var ratedPressureBar by remember(profileVersion) { mutableStateOf("3.0") }
+    var operatingPressureBar by remember(profileVersion) { mutableStateOf("3.0") }
+
+    val effectiveInjectorSize by remember(fuelInjectorSize, usePressureAdjustment, ratedPressureBar, operatingPressureBar) {
+        derivedStateOf {
+            val base = fuelInjectorSize.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@derivedStateOf Double.NaN
+            if (!usePressureAdjustment) return@derivedStateOf base
+            val rated = ratedPressureBar.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@derivedStateOf Double.NaN
+            val operating = operatingPressureBar.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@derivedStateOf Double.NaN
+            base * sqrt(operating / rated)
+        }
+    }
 
     val cylinderDisplacement by remember(displacement, numCylinders) {
         derivedStateOf {
-            val disp = displacement.toDoubleOrNull() ?: 0.0
+            val disp = displacement.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: 0.0
             val cyl = numCylinders.toIntOrNull() ?: 1
             if (cyl > 0) disp / cyl else 0.0
         }
     }
 
-    val krkteResult by remember(displacement, numCylinders, airDensity, gasolineDensity, stoichiometricAfr, fuelInjectorSize) {
+    val inputsValid by remember(displacement, numCylinders, airDensity, gasolineDensity, stoichiometricAfr, effectiveInjectorSize) {
         derivedStateOf {
-            val airDensityVal = airDensity.toDoubleOrNull() ?: 0.0
-            val dispVal = displacement.toDoubleOrNull() ?: 0.0
-            val cylVal = numCylinders.toIntOrNull() ?: 1
-            val fuelDensityVal = gasolineDensity.toDoubleOrNull() ?: 0.0
-            val afrVal = stoichiometricAfr.toDoubleOrNull() ?: 0.0
-            val injectorVal = fuelInjectorSize.toDoubleOrNull() ?: 0.0
-            val cylDisp = if (cylVal > 0) dispVal / cylVal else 0.0
-            KrkteCalculator.calculateKrkte(airDensityVal, cylDisp, injectorVal, fuelDensityVal, afrVal)
+            val airDensityVal = airDensity.parseDecimalOrNull()
+            val dispVal = displacement.parseDecimalOrNull()
+            val cylVal = numCylinders.toIntOrNull()
+            val fuelDensityVal = gasolineDensity.parseDecimalOrNull()
+            val afrVal = stoichiometricAfr.parseDecimalOrNull()
+            airDensityVal != null && airDensityVal > 0.0 &&
+                dispVal != null && dispVal > 0.0 &&
+                cylVal != null && cylVal > 0 &&
+                fuelDensityVal != null && fuelDensityVal > 0.0 &&
+                afrVal != null && afrVal > 0.0 &&
+                effectiveInjectorSize.isFinite() && effectiveInjectorSize > 0.0
+        }
+    }
+
+    val krkteResult by remember(displacement, numCylinders, airDensity, gasolineDensity, stoichiometricAfr, effectiveInjectorSize, inputsValid) {
+        derivedStateOf {
+            if (!inputsValid) return@derivedStateOf Double.NaN
+            val airDensityVal = airDensity.parseDecimalOrNull()!!
+            val dispVal = displacement.parseDecimalOrNull()!!
+            val cylVal = numCylinders.toInt()
+            val fuelDensityVal = gasolineDensity.parseDecimalOrNull()!!
+            val afrVal = stoichiometricAfr.parseDecimalOrNull()!!
+            val cylDisp = dispVal / cylVal
+            KrkteCalculator.calculateKrkte(airDensityVal, cylDisp, effectiveInjectorSize, fuelDensityVal, afrVal)
         }
     }
 
@@ -93,27 +129,31 @@ fun KrkteScreen() {
     }
 
     // #70: Dual-fuel mode — E0 + E100 KRKATE side-by-side (MED17 DS1 flex-fuel)
-    val isMed17 = EcuPlatformPreference.platform == EcuPlatform.MED17
+    val platform = EcuPlatformPreference.platform
+    val isMed17 = platform == EcuPlatform.MED17
+    val isMotronic = platform == EcuPlatform.MOTRONIC
     var dualFuelMode by remember { mutableStateOf(false) }
-    val e0Krkte by remember(displacement, numCylinders, airDensity, fuelInjectorSize, offsetPercent) {
+    var writeE100InDualMode by remember { mutableStateOf(false) }
+    var targetGdiOnMed17 by remember { mutableStateOf(false) }
+    val e0Krkte by remember(displacement, numCylinders, airDensity, effectiveInjectorSize, offsetPercent) {
         derivedStateOf {
-            val airDensityVal = airDensity.toDoubleOrNull() ?: 0.0
-            val dispVal = displacement.toDoubleOrNull() ?: 0.0
-            val cylVal = numCylinders.toIntOrNull() ?: 1
-            val injectorVal = fuelInjectorSize.toDoubleOrNull() ?: 0.0
-            val cylDisp = if (cylVal > 0) dispVal / cylVal else 0.0
-            val base = KrkteCalculator.calculateKrkte(airDensityVal, cylDisp, injectorVal, FuelPresets.E0.densityGPerCc, FuelPresets.E0.stoichAfr)
+            val airDensityVal = airDensity.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@derivedStateOf Double.NaN
+            val dispVal = displacement.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@derivedStateOf Double.NaN
+            val cylVal = numCylinders.toIntOrNull()?.takeIf { it > 0 } ?: return@derivedStateOf Double.NaN
+            if (!effectiveInjectorSize.isFinite() || effectiveInjectorSize <= 0.0) return@derivedStateOf Double.NaN
+            val cylDisp = dispVal / cylVal
+            val base = KrkteCalculator.calculateKrkte(airDensityVal, cylDisp, effectiveInjectorSize, FuelPresets.E0.densityGPerCc, FuelPresets.E0.stoichAfr)
             if (offsetPercent == 0f) base else base * (1.0 + offsetPercent / 100.0)
         }
     }
-    val e100Krkte by remember(displacement, numCylinders, airDensity, fuelInjectorSize, offsetPercent) {
+    val e100Krkte by remember(displacement, numCylinders, airDensity, effectiveInjectorSize, offsetPercent) {
         derivedStateOf {
-            val airDensityVal = airDensity.toDoubleOrNull() ?: 0.0
-            val dispVal = displacement.toDoubleOrNull() ?: 0.0
-            val cylVal = numCylinders.toIntOrNull() ?: 1
-            val injectorVal = fuelInjectorSize.toDoubleOrNull() ?: 0.0
-            val cylDisp = if (cylVal > 0) dispVal / cylVal else 0.0
-            val base = KrkteCalculator.calculateKrkte(airDensityVal, cylDisp, injectorVal, FuelPresets.E100.densityGPerCc, FuelPresets.E100.stoichAfr)
+            val airDensityVal = airDensity.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@derivedStateOf Double.NaN
+            val dispVal = displacement.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: return@derivedStateOf Double.NaN
+            val cylVal = numCylinders.toIntOrNull()?.takeIf { it > 0 } ?: return@derivedStateOf Double.NaN
+            if (!effectiveInjectorSize.isFinite() || effectiveInjectorSize <= 0.0) return@derivedStateOf Double.NaN
+            val cylDisp = dispVal / cylVal
+            val base = KrkteCalculator.calculateKrkte(airDensityVal, cylDisp, effectiveInjectorSize, FuelPresets.E100.densityGPerCc, FuelPresets.E100.stoichAfr)
             if (offsetPercent == 0f) base else base * (1.0 + offsetPercent / 100.0)
         }
     }
@@ -123,24 +163,41 @@ fun KrkteScreen() {
     val writeTarget = rememberWriteTarget()
     val binLoaded = binFile.exists() && binFile.isFile
 
-    val krktePreference = if (EcuPlatformPreference.platform == EcuPlatform.MED17)
-        KrktePfiPreferences else KrktePreferences
+    val krktePreference = remember(profileVersion, targetGdiOnMed17) {
+        if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+            if (targetGdiOnMed17) KrkteGdiPreferences else KrktePfiPreferences
+        } else KrktePreferences
+    }
+    val activeLabel = if (isMed17) {
+        if (targetGdiOnMed17) "KRKATE_GDI" else label
+    } else label
 
     var mapVersion by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { krktePreference.mapChanged.collect { mapVersion++ } }
-    val krkteMap = remember(mapVersion) { krktePreference.getSelectedMap() }
-    val krkteMapConfigured = krkteMap != null
-    val krkteMapName = krkteMap?.first?.tableName
-
-    val canWrite = binLoaded && krkteMapConfigured
-
+    LaunchedEffect(krktePreference) { krktePreference.mapChanged.collect { mapVersion++ } }
     // What the BIN holds now: re-read whenever the app publishes a new parse (load, write).
     val parsedMaps by BinParser.mapList.collectAsState()
-    val binValue = remember(parsedMaps, mapVersion) {
-        krktePreference.getSelectedMap()?.second?.zAxis?.firstOrNull()?.firstOrNull()
+    val krkteMap = remember(parsedMaps, mapVersion, krktePreference) { krktePreference.getSelectedMap() }
+    val krkteMapConfigured = krkteMap != null
+    val krkteMapName = krkteMap?.first?.tableName
+    val valueToWrite = if (isMed17 && dualFuelMode) {
+        if (writeE100InDualMode) e100Krkte else e0Krkte
+    } else adjustedKrkte
+    val krkteValid = inputsValid && valueToWrite.isFinite() && valueToWrite > 0.0
+
+    val canWrite = !isMotronic && binLoaded && krkteMapConfigured && krkteValid
+
+    val binValue = remember(krkteMap) {
+        krkteMap?.second?.zAxis?.firstOrNull()?.firstOrNull()
     }
+    val ds1Slots = remember(parsedMaps, isMed17, targetGdiOnMed17) {
+        if (isMed17) KrkteCalculator.enumerateDs1Slots(parsedMaps, isGdi = targetGdiOnMed17)
+        else KrkteCalculator.Ds1KrkteSlots(emptyList(), emptyList())
+    }
+    val canWriteDs1Slots = isMed17 && binLoaded && ds1Slots.hasSlots && inputsValid &&
+        e0Krkte.isFinite() && e0Krkte > 0.0 && e100Krkte.isFinite() && e100Krkte > 0.0
 
     var showWriteConfirmation by remember { mutableStateOf(false) }
+    var showWriteDs1SlotsConfirmation by remember { mutableStateOf(false) }
     var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
 
     LaunchedEffect(writeStatus) {
@@ -157,6 +214,23 @@ fun KrkteScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Motronic safety notice: M2.x/M3.x/M5.x uses dimensionless FGAT0, not ME7 ms/% KRKTE
+        if (isMotronic) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth().testTag("krkte-motronic-warning")
+            ) {
+                Text(
+                    "Motronic M3.8 / M5.9 uses dimensionless injector constant FGAT0 (~1.0), not ME7 KRKTE (ms/%). " +
+                        "Use the Injector Scaling tab to scale FGAT0 by Q_old / Q_new instead of writing ME7 KRKTE directly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
         // Result card(s)
         if (isMed17 && dualFuelMode) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth()) {
@@ -173,7 +247,11 @@ fun KrkteScreen() {
             onOffsetChange = { offsetPercent = it },
             dualFuelMode = dualFuelMode,
             isMed17 = isMed17,
-            onDualFuelToggle = { dualFuelMode = it }
+            onDualFuelToggle = { dualFuelMode = it },
+            targetGdiOnMed17 = targetGdiOnMed17,
+            onTargetGdiChange = { targetGdiOnMed17 = it },
+            writeE100InDualMode = writeE100InDualMode,
+            onWriteE100Change = { writeE100InDualMode = it }
         )
 
         // Two-column layout for inputs
@@ -188,11 +266,11 @@ fun KrkteScreen() {
                 cylinderDisplacement = cylinderDisplacement,
                 onDisplacementChange = { newValue ->
                     displacement = newValue
-                    newValue.toDoubleOrNull()?.let { PrimaryFuelingPreferences.displacement = it }
+                    newValue.parseDecimalOrNull()?.takeIf { it > 0.0 }?.let { PrimaryFuelingPreferences.displacement = it }
                 },
                 onNumCylindersChange = { newValue ->
                     numCylinders = newValue
-                    newValue.toIntOrNull()?.let { PrimaryFuelingPreferences.numCylinders = it }
+                    newValue.toIntOrNull()?.takeIf { it > 0 }?.let { PrimaryFuelingPreferences.numCylinders = it }
                 },
                 modifier = Modifier.weight(1f)
             )
@@ -206,11 +284,11 @@ fun KrkteScreen() {
                     stoichiometricAfr = stoichiometricAfr,
                     onGasolineDensityChange = { newValue ->
                         gasolineDensity = newValue
-                        newValue.toDoubleOrNull()?.let { PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter = it }
+                        newValue.parseDecimalOrNull()?.takeIf { it > 0.0 }?.let { PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter = it }
                     },
                     onStoichiometricAfrChange = { newValue ->
                         stoichiometricAfr = newValue
-                        newValue.toDoubleOrNull()?.let { PrimaryFuelingPreferences.stoichiometricAfr = it }
+                        newValue.parseDecimalOrNull()?.takeIf { it > 0.0 }?.let { PrimaryFuelingPreferences.stoichiometricAfr = it }
                     }
                 )
 
@@ -218,8 +296,15 @@ fun KrkteScreen() {
                     fuelInjectorSize = fuelInjectorSize,
                     onFuelInjectorSizeChange = { newValue ->
                         fuelInjectorSize = newValue
-                        newValue.toDoubleOrNull()?.let { PrimaryFuelingPreferences.fuelInjectorSize = it }
-                    }
+                        newValue.parseDecimalOrNull()?.takeIf { it > 0.0 }?.let { PrimaryFuelingPreferences.fuelInjectorSize = it }
+                    },
+                    usePressureAdjustment = usePressureAdjustment,
+                    onUsePressureAdjustmentChange = { usePressureAdjustment = it },
+                    ratedPressureBar = ratedPressureBar,
+                    onRatedPressureChange = { ratedPressureBar = it },
+                    operatingPressureBar = operatingPressureBar,
+                    onOperatingPressureChange = { operatingPressureBar = it },
+                    effectiveFlowCcMin = effectiveInjectorSize
                 )
             }
         }
@@ -235,15 +320,61 @@ fun KrkteScreen() {
             binValue = binValue,
             writeStatus = writeStatus,
             onWriteClick = { showWriteConfirmation = true },
-            label = label
+            label = activeLabel,
+            ds1Slots = ds1Slots,
+            canWriteDs1Slots = canWriteDs1Slots,
+            onWriteDs1SlotsClick = { showWriteDs1SlotsConfirmation = true }
+        )
+    }
+
+    if (showWriteDs1SlotsConfirmation) {
+        val injectorKind = if (targetGdiOnMed17) "GDI (KRKATE)" else "PFI (KRKATEPFI)"
+        AlertDialog(
+            onDismissRequest = { showWriteDs1SlotsConfirmation = false },
+            title = { Text(writeTarget.writeQuestion("All DS1 $injectorKind Slots")) },
+            text = {
+                Text(
+                    "Write ${ds1Slots.gasolineSlots.size} Gasoline slots (E0 = ${decimalFormat.format(e0Krkte)} ms/%) " +
+                        "and ${ds1Slots.ethanolSlots.size} Ethanol slots (E100 = ${decimalFormat.format(e100Krkte)} ms/%) " +
+                        "for $injectorKind to the binary?"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showWriteDs1SlotsConfirmation = false
+                        writeStatus = binWriteStatusToDraft { draftBin ->
+                            val e0Map = Map3d().apply { zAxis = arrayOf(arrayOf(e0Krkte)) }
+                            val e100Map = Map3d().apply { zAxis = arrayOf(arrayOf(e100Krkte)) }
+                            for (slot in ds1Slots.gasolineSlots) {
+                                BinWriter.write(draftBin, slot, e0Map)
+                            }
+                            for (slot in ds1Slots.ethanolSlots) {
+                                BinWriter.write(draftBin, slot, e100Map)
+                            }
+                        }
+                    }
+                ) {
+                    Text("Yes")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWriteDs1SlotsConfirmation = false }) {
+                    Text("No")
+                }
+            }
         )
     }
 
     if (showWriteConfirmation) {
+        val writeFuelSuffix = if (isMed17 && dualFuelMode) {
+            if (writeE100InDualMode) " (E100 = ${decimalFormat.format(valueToWrite)} ms/%)"
+            else " (E0 = ${decimalFormat.format(valueToWrite)} ms/%)"
+        } else ""
         AlertDialog(
             onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion(label)) },
-            text = { Text("Are you sure you want to write $label to the binary?") },
+            title = { Text(writeTarget.writeQuestion(activeLabel)) },
+            text = { Text("Are you sure you want to write $activeLabel$writeFuelSuffix to the binary?") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -253,7 +384,7 @@ fun KrkteScreen() {
                             writeStatus = binWriteStatusToDraft { draftBin ->
                                 val tableDefinition = krkteTable.first
                                 val map = Map3d()
-                                map.zAxis = arrayOf(arrayOf(adjustedKrkte))
+                                map.zAxis = arrayOf(arrayOf(valueToWrite))
                                 BinWriter.write(draftBin, tableDefinition, map)
                             }
                         }
@@ -295,7 +426,7 @@ private fun KrkteResultCard(krkteResult: Double, label: String = "KRKTE", modifi
                 horizontalArrangement = Arrangement.End
             ) {
                 Text(
-                    text = decimalFormat.format(krkteResult),
+                    text = if (krkteResult.isFinite() && krkteResult > 0.0) decimalFormat.format(krkteResult) else "—",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("krkte-result")
@@ -318,7 +449,11 @@ private fun InjectorOffsetSection(
     onOffsetChange: (Float) -> Unit,
     dualFuelMode: Boolean,
     isMed17: Boolean,
-    onDualFuelToggle: (Boolean) -> Unit
+    onDualFuelToggle: (Boolean) -> Unit,
+    targetGdiOnMed17: Boolean = false,
+    onTargetGdiChange: (Boolean) -> Unit = {},
+    writeE100InDualMode: Boolean = false,
+    onWriteE100Change: (Boolean) -> Unit = {}
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -354,11 +489,43 @@ private fun InjectorOffsetSection(
             if (isMed17) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 4.dp)
                 ) {
-                    Checkbox(checked = dualFuelMode, onCheckedChange = onDualFuelToggle)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Dual Fuel Mode (E0 + E100 side-by-side)", style = MaterialTheme.typography.labelMedium)
+                    Text("Target map:", style = MaterialTheme.typography.labelMedium)
+                    FilterChip(
+                        selected = !targetGdiOnMed17,
+                        onClick = { onTargetGdiChange(false) },
+                        label = { Text("KRKATE_PFI") },
+                        modifier = Modifier.testTag("krkte-target-pfi")
+                    )
+                    FilterChip(
+                        selected = targetGdiOnMed17,
+                        onClick = { onTargetGdiChange(true) },
+                        label = { Text("KRKATE_GDI") },
+                        modifier = Modifier.testTag("krkte-target-gdi")
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Checkbox(
+                        checked = dualFuelMode,
+                        onCheckedChange = onDualFuelToggle,
+                        modifier = Modifier.testTag("krkte-dual-fuel-toggle")
+                    )
+                    Text("Dual Fuel Mode (E0 + E100)", style = MaterialTheme.typography.labelMedium)
+                    if (dualFuelMode) {
+                        FilterChip(
+                            selected = !writeE100InDualMode,
+                            onClick = { onWriteE100Change(false) },
+                            label = { Text("Write E0") },
+                            modifier = Modifier.testTag("krkte-write-e0")
+                        )
+                        FilterChip(
+                            selected = writeE100InDualMode,
+                            onClick = { onWriteE100Change(true) },
+                            label = { Text("Write E100") },
+                            modifier = Modifier.testTag("krkte-write-e100")
+                        )
+                    }
                 }
             }
         }
@@ -468,10 +635,14 @@ private fun FuelPropertiesSection(
 
     fun applyBlend(ethPct: Float) {
         val e0 = if (expertMode) FuelPreset(
-            "E0", e0Density.toDoubleOrNull() ?: 0.755, e0Afr.toDoubleOrNull() ?: 14.7
+            "E0",
+            e0Density.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: 0.755,
+            e0Afr.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: 14.7
         ) else FuelPresets.E0
         val e100 = if (expertMode) FuelPreset(
-            "E100", e100Density.toDoubleOrNull() ?: 0.789, e100Afr.toDoubleOrNull() ?: 9.0
+            "E100",
+            e100Density.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: 0.789,
+            e100Afr.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: 9.0
         ) else FuelPresets.E100
         val blended = FuelPresets.blend(ethPct.toDouble(), e0, e100)
         onGasolineDensityChange(blended.densityGPerCc.toString())
@@ -551,7 +722,8 @@ private fun FuelPropertiesSection(
                         onCheckedChange = {
                             expertMode = it
                             applyBlend(blendSliderValue)
-                        }
+                        },
+                        modifier = Modifier.testTag("krkte-expert-toggle")
                     )
                 }
             }
@@ -568,7 +740,9 @@ private fun FuelPropertiesSection(
                             "some references use 0.7135 g/cc (see gasoline density tooltip for details).",
                         onValueChange = {
                             e0Density = it
-                            it.toDoubleOrNull()?.let { v -> PrimaryFuelingPreferences.e0Density = v }
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                PrimaryFuelingPreferences.e0Density = v
+                            }
                             applyBlend(blendSliderValue)
                         }
                     )
@@ -579,7 +753,9 @@ private fun FuelPropertiesSection(
                         tooltip = "E0 (pure gasoline) stoichiometric air-fuel ratio.",
                         onValueChange = {
                             e0Afr = it
-                            it.toDoubleOrNull()?.let { v -> PrimaryFuelingPreferences.e0Afr = v }
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                PrimaryFuelingPreferences.e0Afr = v
+                            }
                             applyBlend(blendSliderValue)
                         }
                     )
@@ -593,7 +769,9 @@ private fun FuelPropertiesSection(
                         tooltip = "E100 (pure ethanol) density for flex fuel blending.",
                         onValueChange = {
                             e100Density = it
-                            it.toDoubleOrNull()?.let { v -> PrimaryFuelingPreferences.e100Density = v }
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                PrimaryFuelingPreferences.e100Density = v
+                            }
                             applyBlend(blendSliderValue)
                         }
                     )
@@ -604,7 +782,9 @@ private fun FuelPropertiesSection(
                         tooltip = "E100 (pure ethanol) stoichiometric air-fuel ratio.",
                         onValueChange = {
                             e100Afr = it
-                            it.toDoubleOrNull()?.let { v -> PrimaryFuelingPreferences.e100Afr = v }
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                PrimaryFuelingPreferences.e100Afr = v
+                            }
                             applyBlend(blendSliderValue)
                         }
                     )
@@ -631,7 +811,7 @@ private fun FuelPropertiesSection(
                 LabeledParameterRow(
                     label = "Gasoline Density",
                     value = gasolineDensity,
-                    unit = "g/cc\u00B3",
+                    unit = "g/cc",
                     tooltip = "Mass of gasoline per cubic centimetre (g/cc). Default: 0.755 g/cc per the Funktionsrahmen " +
                         "BGKV section (ρ₀ₖₛ = 755 g/dm³). Note: the ME7.5 guide and the FR KRKATE section derive " +
                         "the 1.05 valve correction factor from 0.7135 g/cc, creating a contradiction. " +
@@ -655,7 +835,14 @@ private fun FuelPropertiesSection(
 @Composable
 private fun InjectorSection(
     fuelInjectorSize: String,
-    onFuelInjectorSizeChange: (String) -> Unit
+    onFuelInjectorSizeChange: (String) -> Unit,
+    usePressureAdjustment: Boolean = false,
+    onUsePressureAdjustmentChange: (Boolean) -> Unit = {},
+    ratedPressureBar: String = "3.0",
+    onRatedPressureChange: (String) -> Unit = {},
+    operatingPressureBar: String = "3.0",
+    onOperatingPressureChange: (String) -> Unit = {},
+    effectiveFlowCcMin: Double = Double.NaN
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -678,9 +865,50 @@ private fun InjectorSection(
                 label = "Injector Size",
                 value = fuelInjectorSize,
                 unit = "cc/min",
-                tooltip = "Static injector flow rate at rated fuel pressure (cc/min). Combined with fuel density and stoichiometry to derive the KRKTE constant.",
+                tooltip = "Static injector flow rate (cc/min). If operating fuel rail pressure differs from the datasheet rated pressure (e.g. 4-bar rated PFI on 3-bar RS3 rail, or 3-bar rated injector on 4-bar ME7 FPR), enable the rail-pressure adjustment below.",
                 onValueChange = onFuelInjectorSizeChange
             )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 6.dp)
+            ) {
+                Checkbox(
+                    checked = usePressureAdjustment,
+                    onCheckedChange = onUsePressureAdjustmentChange,
+                    modifier = Modifier.testTag("krkte-pressure-adjust-toggle")
+                )
+                Text(
+                    text = "Adjust for rail pressure (rated vs operating)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            AnimatedVisibility(visible = usePressureAdjustment) {
+                Column(modifier = Modifier.padding(top = 6.dp)) {
+                    LabeledParameterRow(
+                        label = "Rated Pressure",
+                        value = ratedPressureBar,
+                        unit = "bar",
+                        tooltip = "Datasheet test pressure at which the injector size above was rated (e.g. 3.0 bar or 4.0 bar).",
+                        onValueChange = onRatedPressureChange
+                    )
+                    LabeledParameterRow(
+                        label = "Operating Rail",
+                        value = operatingPressureBar,
+                        unit = "bar",
+                        tooltip = "Actual operating fuel rail differential pressure (bar). Effective flow = Q_rated × √(P_operating / P_rated).",
+                        onValueChange = onOperatingPressureChange
+                    )
+                    if (effectiveFlowCcMin.isFinite() && effectiveFlowCcMin > 0.0) {
+                        DerivedRow(
+                            label = "Effective Flow",
+                            value = String.format(java.util.Locale.ROOT, "%.1f", effectiveFlowCcMin),
+                            unit = "cc/min"
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -696,7 +924,10 @@ private fun WriteToBinarySection(
     binValue: Double?,
     writeStatus: BinWriteStatus,
     onWriteClick: () -> Unit,
-    label: String = "KRKTE"
+    label: String = "KRKTE",
+    ds1Slots: KrkteCalculator.Ds1KrkteSlots = KrkteCalculator.Ds1KrkteSlots(emptyList(), emptyList()),
+    canWriteDs1Slots: Boolean = false,
+    onWriteDs1SlotsClick: () -> Unit = {}
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -724,15 +955,25 @@ private fun WriteToBinarySection(
 
             if (binValue != null) {
                 Text(
-                    text = "In BIN: %.6f ms/%%".format(binValue),
+                    text = "In BIN: %.6f ms/%%".format(Locale.ROOT, binValue),
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 4.dp).testTag("krkte-bin-value")
                 )
             }
 
+            if (ds1Slots.hasSlots) {
+                Text(
+                    text = "DS1 flex-fuel map-switch slots detected (${ds1Slots.gasolineSlots.size} Gasoline + ${ds1Slots.ethanolSlots.size} Ethanol). " +
+                        "DS1 tunes read those active slots instead of the single stock scalar.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = onWriteClick,
                     enabled = canWrite && writeTarget.isWritable
@@ -740,7 +981,15 @@ private fun WriteToBinarySection(
                     Text(writeTarget.writeLabel(label))
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                if (ds1Slots.hasSlots) {
+                    OutlinedButton(
+                        onClick = onWriteDs1SlotsClick,
+                        enabled = canWriteDs1Slots && writeTarget.isWritable,
+                        modifier = Modifier.testTag("krkte-write-ds1-slots")
+                    ) {
+                        Text("Write All DS1 E0 + E100 Slots")
+                    }
+                }
 
                 WriteStatusLine(
                     status = writeStatus,

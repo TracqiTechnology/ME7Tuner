@@ -1,19 +1,24 @@
 package domain.math
 
-import kotlin.math.abs
-
 object RescaleAxis {
     fun rescaleAxis(axis: Array<Double>, max: Double): Array<Double> {
-        val scalar = DoubleArray(axis.size)
-        val range = abs(max - axis[0])
-
-        for (i in axis.indices) {
-            scalar[i] = (axis[i] - axis[0]) / (axis[axis.size - 1] - axis[0])
+        require(axis.size >= 2) { "Axis must contain at least 2 breakpoints" }
+        require(axis.all { it.isFinite() }) { "Axis breakpoints must be finite" }
+        val origSpan = axis.last() - axis.first()
+        require(origSpan > 0.0) {
+            "Axis end (${axis.last()}) must be greater than start (${axis.first()})"
+        }
+        require(max.isFinite() && max > axis.first()) {
+            "Target axis maximum ($max) must be a finite value greater than axis start (${axis.first()})"
         }
 
+        val range = max - axis[0]
         return Array(axis.size) { i ->
-            if (i == 0) axis[0]
-            else axis[0] + scalar[i] * range
+            when (i) {
+                0 -> axis[0]
+                axis.lastIndex -> max
+                else -> axis[0] + ((axis[i] - axis[0]) / origSpan) * range
+            }
         }
     }
 }

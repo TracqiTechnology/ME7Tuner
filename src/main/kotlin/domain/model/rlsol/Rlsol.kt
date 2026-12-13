@@ -7,12 +7,14 @@ class Rlsol(pu: Double, tans: Double, kfurl: Double, pressure: List<Double>) {
 
     init {
         points = Array(pressure.size) { Point(0.0, 0.0) }
-        var ps = pressure[0]
-        for (i in points.indices) {
-            val x = pressure[i]
-            val y = rlsol(pu, ps, tans, 96.0, kfurl, x)
-            ps = x
-            points[i] = Point(x, y)
+        if (pressure.isNotEmpty()) {
+            var ps = pressure[0]
+            for (i in points.indices) {
+                val x = pressure[i]
+                val y = rlsol(pu, ps, tans, 96.0, kfurl, x)
+                ps = x
+                points[i] = Point(x, y)
+            }
         }
     }
 
@@ -40,21 +42,22 @@ class Rlsol(pu: Double, tans: Double, kfurl: Double, pressure: List<Double>) {
         fun rlsol(
             pu: Double, ps: Double, tans: Double, tmot: Double, kfurl: Double, plsol: Double,
             kfprg: Double = 70.0,
-            fpbrkds: Double = 1.016
+            fpbrkds: Double = 1.016,
+            kffwtbr: Double = 0.02,
+            vpsspls: Double = 1.016
         ): Double {
-            val KFFWTBR = 0.02
-            val VPSSPLS = 1.016
-
             val fho = pu / 1013.0
             val pirg = fho * kfprg
 
-            val evtmod = tans + (tmot - tans) * KFFWTBR
+            val evtmod = tans + (tmot - tans) * kffwtbr
             val fwft = (tans + 673.425) / 731.334
-            val ftbr = 273.0 / (evtmod + 273) * fwft
+            val denom = evtmod + 273.0
+            if (!denom.isFinite() || denom <= 0.0) return Double.NaN
+            val ftbr = 273.0 / denom * fwft
 
             val fupsrl = kfurl * ftbr
 
-            return (plsol * VPSSPLS * fpbrkds - pirg) * fupsrl
+            return (plsol * vpsspls * fpbrkds - pirg) * fupsrl
         }
     }
 }

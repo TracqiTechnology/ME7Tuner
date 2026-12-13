@@ -126,16 +126,19 @@ class KfprgSolverTest {
         return lo + (hi - lo) * yf
     }
 
-    /** The KFPRG minimizing sum((rl_pred - rl)^2) for a fixed KFURL: rl_pred is linear in KFPRG. */
+    /** The KFPRG minimizing sum((rl_pred - rl)^2) for a fixed KFURL: rl_pred is linear in KFPRG, using each entry's logged tans. */
     private fun closedFormKfprg(entries: List<WotLogEntry>, kfurl: Double, kfpbrk: Map3d?): Double {
-        val c = kfurl * ftbr
         var num = 0.0
         var den = 0.0
         for (e in entries) {
+            val tans = e.intakeAirTemp
+            val entryFtbr = 273.0 / (tans + (96.0 - tans) * 0.02 + 273.0) * (tans + 673.425) / 731.334
+            val c = kfurl * entryFtbr
             val fho = e.barometricPressure / 1013.0
             val fp = if (kfpbrk == null) 1.016 else bilinear(kfpbrk, e.actualLoad, e.rpm)
-            num += fho * (e.actualMap * fp * c - e.actualLoad)
-            den += c * fho * fho
+            val a = c * fho
+            num += a * (e.actualMap * fp * c - e.actualLoad)
+            den += a * a
         }
         return num / den
     }
@@ -152,9 +155,9 @@ class KfprgSolverTest {
         val entries = wotEntries("log_typical_20200922_105012.csv")
         assertTrue(entries.size > 500, "WOT rows: ${entries.size}")
         val kfpbrk = stockKfpbrk()
-        val expected = closedFormKfprg(entries, 0.091, kfpbrk)
+        val expected = closedFormKfprg(entries, 0.095, kfpbrk)
         assertTrue(expected > 200.0 && expected < 400.0, "the oracle is past the old limit and inside the new range: $expected")
-        val result = KfprgSolver.solve(entries, kfurl = 0.091, kfpbrkMap = kfpbrk)
+        val result = KfprgSolver.solve(entries, kfurl = 0.095, kfpbrkMap = kfpbrk)
         assertEquals(expected.roundToInt().toDouble(), result?.optimalKfprg ?: Double.NaN, 0.5)
     }
 
@@ -170,13 +173,13 @@ class KfprgSolverTest {
     }
 
     @Test
-    fun `#221 both 551M logs with the stock KFPBRK and KFURL 0_092 fit past the old limit of 200`() {
+    fun `#221 both 551M logs with the stock KFPBRK and KFURL 0_098 fit past the old limit of 200`() {
         // The two logs the Optimizer chain session analyses together (1488 WOT rows).
         val entries = wotEntries("log_typical_20180722_131032.csv") + wotEntries("log_typical_20200922_105012.csv")
         val kfpbrk = stockKfpbrk()
-        val expected = closedFormKfprg(entries, 0.092, kfpbrk)
+        val expected = closedFormKfprg(entries, 0.098, kfpbrk)
         assertTrue(expected > 200.0 && expected < 400.0, "the oracle is past the old limit and inside the new range: $expected")
-        val result = KfprgSolver.solve(entries, kfurl = 0.092, kfpbrkMap = kfpbrk)
+        val result = KfprgSolver.solve(entries, kfurl = 0.098, kfpbrkMap = kfpbrk)
         assertEquals(expected.roundToInt().toDouble(), result?.optimalKfprg ?: Double.NaN, 0.5)
     }
 }

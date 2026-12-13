@@ -102,11 +102,19 @@ fun Avatar(name: String, size: Int = 40, modifier: Modifier = Modifier) {
 
 /** A text-only link-style action. */
 @Composable
-fun LinkText(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun LinkText(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
     Text(
         text = text,
         style = ProjectType.body(),
         color = projectColors().primary,
+        maxLines = maxLines,
+        overflow = overflow,
         modifier = modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onClick).padding(horizontal = 2.dp, vertical = 2.dp),
     )
 }

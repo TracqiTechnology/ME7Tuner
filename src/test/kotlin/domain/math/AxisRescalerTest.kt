@@ -669,6 +669,36 @@ class AxisRescalerTest {
         assertEquals(25.0, map.zAxis[1][2], 1e-9, "Right edge midpoint")
     }
 
+    @Test
+    fun `LINEAR_UNBOUNDED steps continuously beyond source min and max on monotonic maps`() {
+        val original = buildTestMap() // plane z = 1 + (x-10)/10 + 3(y-1000)/1000, source range [1, 9]
+        val result = AxisRescaler.rescaleMap(
+            original,
+            newXAxis = arrayOf(5.0, 10.0, 30.0, 40.0, 50.0),
+            newYAxis = arrayOf(500.0, 1000.0, 3000.0, 4000.0),
+            edgeMode = EdgeMode.LINEAR_UNBOUNDED
+        )
+        val map = result.rescaledMap
+        assertEquals(EdgeMode.LINEAR_UNBOUNDED, result.edgeMode)
+        // Below sourceMin=1: (x=5, y=500) -> 1 - 0.5 - 1.5 = -1.0 (NOT clamped to 1.0!)
+        assertEquals(-1.0, map.zAxis[0][0], 1e-9, "Corner (5, 500) extends below sourceMin")
+        // Above sourceMax=9 along X at y=3000: x=30->9, x=40->10, x=50->11 (steps up monotonically!)
+        assertEquals(9.0, map.zAxis[2][2], 1e-9, "Exact intersection (30, 3000)")
+        assertEquals(10.0, map.zAxis[2][3], 1e-9, "(40, 3000) steps above sourceMax")
+        assertEquals(11.0, map.zAxis[2][4], 1e-9, "(50, 3000) continues stepping")
+        // Corner (x=50, y=4000): 1 + 4 + 9 = 14.0
+        assertEquals(14.0, map.zAxis[3][4], 1e-9, "Corner (50, 4000) extends linearly without cap")
+        // Monotone cubic with LINEAR_UNBOUNDED also steps past sourceMax
+        val cubic = AxisRescaler.rescaleXAxis(
+            original,
+            arrayOf(10.0, 20.0, 30.0, 40.0, 50.0),
+            method = ResamplingMethod.MONOTONE_CUBIC,
+            edgeMode = EdgeMode.LINEAR_UNBOUNDED
+        )
+        assertEquals(10.0, cubic.rescaledMap.zAxis[2][3], 1e-9)
+        assertEquals(11.0, cubic.rescaledMap.zAxis[2][4], 1e-9)
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────
 
     private fun assertZAxisEquals(expected: Array<Array<Double>>, actual: Array<Array<Double>>) {

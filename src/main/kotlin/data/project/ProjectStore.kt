@@ -8,8 +8,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
+import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.time.Instant
@@ -99,9 +102,9 @@ class ProjectStore(val root: File) {
 
     /** Re-reads everything from disk. */
     fun reload() = locked {
-        index = runCatching { json.decodeFromString(Index.serializer(), indexFile.readText()) }.getOrDefault(Index())
+        index = runCatching { json.decodeFromString(Index.serializer(), readSharedText(indexFile)) }.getOrDefault(Index())
         _customers.value = customersDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
-            .mapNotNull { runCatching { json.decodeFromString(Customer.serializer(), it.readText()) }.getOrNull() }
+            .mapNotNull { runCatching { json.decodeFromString(Customer.serializer(), readSharedText(it)) }.getOrNull() }
             .sortedBy { it.createdAt }
         val readable = mutableListOf<Car>()
         val unreadable = mutableListOf<UnreadableCar>()
@@ -109,7 +112,7 @@ class ProjectStore(val root: File) {
             val file = File(dir, CAR_FILE)
             if (!file.isFile) return@forEach
             try {
-                readable += json.decodeFromString(Car.serializer(), file.readText())
+                readable += json.decodeFromString(Car.serializer(), readSharedText(file))
             } catch (e: Exception) {
                 unreadable += UnreadableCar(dir.name, e.message?.lineSequence()?.firstOrNull() ?: e.javaClass.simpleName)
             }
@@ -154,13 +157,23 @@ class ProjectStore(val root: File) {
             copyVerified(stockBin, revisionBin(id, 0))
             revisionBin(id, 0).setReadOnly()
             revisionLogDir(id, 0).mkdirs()
+            val initialDef = if (definitions.hasDefinitionSource) {
+                DefinitionEntry(
+                    id = UUID.randomUUID().toString(),
+                    name = definitions.primaryFileName ?: "Default",
+                    definitions = definitions.normalized(),
+                    maps = setup.maps,
+                    kfzwSwitchMaps = setup.kfzwSwitchMaps,
+                )
+            } else null
             val car = Car(
                 id = id, customerId = customerId, name = name.trim(), family = family,
                 workingBin = workingBin.absolutePath, definitions = definitions, profileName = profileName,
                 partNumber = partNumber, setup = setup, createdAt = now,
                 revisions = listOf(
-                    Revision(0, r0Name, null, "R0.bin", stockBin.name, null, false, now)
+                    Revision(0, r0Name, null, "R0.bin", stockBin.name, null, false, now, definitionId = initialDef?.id)
                 ),
+                definitionLibrary = listOfNotNull(initialDef),
             )
             persistNewCar(car)
         } catch (e: Exception) {
@@ -182,11 +195,21 @@ class ProjectStore(val root: File) {
     ): Car = locked {
         val id = newCarId(customerId, name)
         try {
+            val initialDef = if (definitions.hasDefinitionSource) {
+                DefinitionEntry(
+                    id = UUID.randomUUID().toString(),
+                    name = definitions.primaryFileName ?: "Default",
+                    definitions = definitions.normalized(),
+                    maps = setup.maps,
+                    kfzwSwitchMaps = setup.kfzwSwitchMaps,
+                )
+            } else null
             persistNewCar(
                 Car(
                     id = id, customerId = customerId, name = name.trim(), family = family,
                     workingBin = workingBin, definitions = definitions, profileName = profileName,
                     partNumber = partNumber, setup = setup, createdAt = Instant.now().toString(),
+                    definitionLibrary = listOfNotNull(initialDef),
                 )
             )
         } catch (e: Exception) {
@@ -204,21 +227,44 @@ class ProjectStore(val root: File) {
      * write) is no revision: it is overwritten by the next import.
      */
     fun importRevision(
-        carId: String, bin: File, name: String, flashedOn: LocalDate?, onTheCar: Boolean, parent: Int? = null,
+        carId: String,
+        bin: File,
+        name: String,
+        flashedOn: LocalDate?,
+        onTheCar: Boolean,
+        parent: Int? = null,
+        definitionId: String? = null,
     ): Revision =
         locked {
-            val car = requireCar(carId)
+            var car = requireCar(carId)
             val number = (car.revisions.maxOfOrNull { it.number } ?: -1) + 1
             require(parent == null || car.revisions.any { it.number == parent }) { "No revision R$parent to import from" }
+            val resolvedParent = parent ?: car.revisions.maxOfOrNull { it.number }
+            if (definitionId == Car.LEGACY_DEFINITION_ID) {
+                car = ensureLibrarySeeded(car)
+            }
+            val resolvedDefId = if (definitionId == Car.LEGACY_DEFINITION_ID) {
+                car.definitionLibrary.firstOrNull()?.id
+            } else {
+                definitionId
+            }
+            if (resolvedDefId != null) {
+                require(car.effectiveLibrary().any { it.id == resolvedDefId }) { "No definition $resolvedDefId on this car" }
+            }
+            val inheritedDefId = resolvedDefId
+                ?: resolvedParent?.let { p -> car.revisions.firstOrNull { it.number == p }?.definitionId }
+                ?: car.definitionLibrary.firstOrNull { it.definitions.normalized() == car.definitions.normalized() }?.id
+                ?: car.definitionLibrary.firstOrNull()?.id
             val revision = Revision(
                 number = number,
                 name = name.trim().ifEmpty { bin.nameWithoutExtension },
-                parent = parent ?: car.revisions.maxOfOrNull { it.number },
+                parent = resolvedParent,
                 binFileName = "R$number.bin",
                 sourceFileName = bin.name,
                 flashedOn = flashedOn?.toString(),
                 onTheCar = onTheCar,
                 createdAt = Instant.now().toString(),
+                definitionId = inheritedDefId,
             )
             val target = revisionBin(carId, number)
             try {
@@ -240,6 +286,72 @@ class ProjectStore(val root: File) {
             }
             revision
         }
+
+    /**
+     * Registers [definitions] in [carId]'s definition library without duplicating existing files.
+     * If an entry with the same normalized paths already exists, returns it unchanged.
+     */
+    fun addDefinition(
+        carId: String,
+        definitions: CarDefinitions,
+        name: String? = null,
+        maps: Map<String, MapAssignment> = emptyMap(),
+        kfzwSwitchMaps: List<data.profile.MapDefinitionRef> = emptyList(),
+    ): DefinitionEntry = locked {
+        require(definitions.hasDefinitionSource) { "A definition entry needs an XDF, KP or A2L file" }
+        val normalized = definitions.normalized()
+        var car = ensureLibrarySeeded(requireCar(carId))
+        car.definitionLibrary.firstOrNull { it.definitions.normalized() == normalized }?.let { return@locked it }
+        val entry = DefinitionEntry(
+            id = UUID.randomUUID().toString(),
+            name = name?.trim()?.takeIf { it.isNotEmpty() } ?: normalized.primaryFileName ?: "Definition",
+            definitions = normalized,
+            maps = maps,
+            kfzwSwitchMaps = kfzwSwitchMaps,
+        )
+        car = persistCar(car.copy(definitionLibrary = car.definitionLibrary + entry))
+        entry
+    }
+
+    /** Assigns which [DefinitionEntry] from the car's library revision [number] uses. */
+    fun setRevisionDefinition(carId: String, number: Int, definitionId: String?) = locked {
+        var car = ensureLibrarySeeded(requireCar(carId))
+        require(car.revisions.any { it.number == number }) { "No revision R$number" }
+        val targetId = if (definitionId == Car.LEGACY_DEFINITION_ID) car.definitionLibrary.firstOrNull()?.id else definitionId
+        if (targetId != null) {
+            require(car.definitionLibrary.any { it.id == targetId }) { "No definition $targetId on this car" }
+        }
+        persistCar(car.copy(revisions = car.revisions.map { if (it.number == number) it.copy(definitionId = targetId) else it }))
+        Unit
+    }
+
+    /** Sets the car's active revision (the binary currently open for viewing/analyzing/drafting). */
+    fun setActiveRevision(carId: String, number: Int?) = locked {
+        val car = requireCar(carId)
+        if (number != null) require(car.revisions.any { it.number == number }) { "No revision R$number" }
+        persistCar(car.copy(activeRevision = number))
+        Unit
+    }
+
+    /** Materializes a legacy car's single [Car.definitions] into [Car.definitionLibrary] before mutating it. */
+    private fun ensureLibrarySeeded(car: Car): Car {
+        if (car.definitionLibrary.isNotEmpty() || !car.definitions.hasDefinitionSource) return car
+        val seeded = DefinitionEntry(
+            id = UUID.randomUUID().toString(),
+            name = car.definitions.primaryFileName ?: "Default",
+            definitions = car.definitions.normalized(),
+            maps = car.setup.maps,
+            kfzwSwitchMaps = car.setup.kfzwSwitchMaps,
+        )
+        return persistCar(
+            car.copy(
+                definitionLibrary = listOf(seeded),
+                revisions = car.revisions.map {
+                    if (it.definitionId == null || it.definitionId == Car.LEGACY_DEFINITION_ID) it.copy(definitionId = seeded.id) else it
+                },
+            )
+        )
+    }
 
     fun setRevisionName(carId: String, number: Int, name: String) {
         updateRevision(carId, number) { it.copy(name = name.trim()) }
@@ -267,6 +379,8 @@ class ProjectStore(val root: File) {
 
     /** Records the car's VIN, [Car.normalizeVin]ed (blank clears it). */
     fun setVin(carId: String, raw: String?): Car = updateCar(carId) { it.copy(vin = Car.normalizeVin(raw)) }
+
+    fun setHack5120(carId: String, enabled: Boolean): Car = updateCar(carId) { it.copy(hack5120 = enabled) }
 
     fun updateCar(carId: String, transform: (Car) -> Car): Car = locked {
         val car = requireCar(carId)
@@ -369,20 +483,68 @@ class ProjectStore(val root: File) {
             }
         }
 
+        /**
+         * Reads UTF-8 text via NIO so Windows opens the file with `FILE_SHARE_DELETE` (unlike
+         * `File.readText`), preventing concurrent atomic renames/deletes from hitting sharing violations.
+         */
+        internal fun readSharedText(file: File): String =
+            String(Files.readAllBytes(file.toPath()), Charsets.UTF_8)
+
+        /** How long [moveOver] waits for a transient Windows sharing/AV lock before giving up. */
+        internal var moveRetryMillis: Long = 2_000L
+
+        /** Test hook for simulating transient Windows lock errors during [moveOver]. */
+        internal var atomicMover: (Path, Path) -> Unit = ::defaultAtomicMove
+
+        internal fun defaultAtomicMove(source: Path, target: Path) {
+            try {
+                Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+
         /** Writes [text] to a `.tmp` sibling and moves it over [file]. */
         internal fun writeAtomic(file: File, text: String) {
             val dir = file.absoluteFile.parentFile
             Files.createDirectories(dir.toPath())
             val tmp = File(dir, file.name + ".tmp")
-            tmp.writeText(text)
-            moveOver(tmp, file)
+            try {
+                tmp.writeText(text, Charsets.UTF_8)
+                moveOver(tmp, file)
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
+            }
         }
 
-        private fun moveOver(tmp: File, target: File) {
-            try {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        /**
+         * Moves [tmp] over [target], falling back when `ATOMIC_MOVE` is unsupported (e.g. redirected
+         * Windows `%APPDATA%` network shares) and retrying transient Windows sharing/access locks
+         * (Windows Defender, OneDrive sync, or concurrent readers).
+         */
+        internal fun moveOver(tmp: File, target: File) {
+            val src = tmp.toPath()
+            val dst = target.toPath()
+            val deadline = System.nanoTime() + moveRetryMillis * 1_000_000
+            var pause = 10L
+            while (true) {
+                try {
+                    atomicMover(src, dst)
+                    return
+                } catch (e: FileSystemException) {
+                    val busy = e is AccessDeniedException || e.javaClass == FileSystemException::class.java
+                    if (!busy) throw e
+                    if (System.nanoTime() >= deadline) {
+                        throw IOException(
+                            "Could not replace '${target.name}': it remained in use or access was denied " +
+                                "for ${moveRetryMillis / 1000.0} s (${e.message})",
+                            e
+                        )
+                    }
+                    Thread.sleep(pause)
+                    pause = minOf(pause * 2, 200L)
+                }
             }
         }
 
@@ -415,7 +577,7 @@ class ProjectStore(val root: File) {
                     digest.update(buffer, 0, n)
                 }
             }
-            return digest.digest().joinToString("") { "%02x".format(it) }
+            return digest.digest().joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
         }
     }
 }

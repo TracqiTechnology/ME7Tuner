@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import data.model.EcuPlatform
+import data.model.StabilityLevel
 import data.preferences.platform.EcuPlatformPreference
 import data.project.CurrentProject
 
@@ -11,11 +12,15 @@ import data.project.CurrentProject
  * The rail's items for an open car, in rail order. A [CarSection] says which one it highlights, so a
  * section that is not one of the six (a log's detail, say) still lights its parent.
  */
-enum class CarRailItem(val label: String) {
+enum class CarRailItem(
+    val label: String,
+    val stability: StabilityLevel = StabilityLevel.STABLE,
+) {
     REVISIONS("Revisions"),
     LOGGER("Logger"),
     CALIBRATION("Calibration"),
     OPTIMIZER("Optimizer"),
+    SIMULATE("Simulate", StabilityLevel.BETA),
     TOOLS("Tools"),
     SETUP("Setup"),
 }
@@ -37,6 +42,7 @@ sealed interface CarSection {
     data object Logger : CarSection { override val railItem = CarRailItem.LOGGER }
     data object Calibration : CarSection { override val railItem = CarRailItem.CALIBRATION }
     data object Optimizer : CarSection { override val railItem = CarRailItem.OPTIMIZER }
+    data object Simulate : CarSection { override val railItem = CarRailItem.SIMULATE }
     data object Tools : CarSection { override val railItem = CarRailItem.TOOLS }
     data object Setup : CarSection { override val railItem = CarRailItem.SETUP }
 
@@ -159,6 +165,8 @@ class NavigationState {
         calibrationTab = tab
         openCarSection(CarSection.Calibration)
     }
+
+    fun navigateToSimulate() = openCarSection(CarSection.Simulate)
 
     fun navigateToOptimizer() = openCarSection(CarSection.Optimizer)
 

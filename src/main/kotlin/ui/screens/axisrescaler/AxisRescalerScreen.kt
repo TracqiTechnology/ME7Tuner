@@ -24,9 +24,11 @@ import domain.math.map.Map3d
 import ui.components.MapAxis
 import ui.components.MapTable
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 import ui.theme.TqTheme
 
-private val formatter = DecimalFormat("#.##")
+private val formatter = DecimalFormat("#.##", DecimalFormatSymbols(Locale.ROOT))
 private const val DEFAULT_ROWS = 8
 private const val DEFAULT_COLS = 8
 private const val MAX_DIMENSION = 50
@@ -36,37 +38,38 @@ fun AxisRescalerScreen(preloadedMap: Map3d? = null) {
     val tq = TqTheme.colors
     val clipboardManager = LocalClipboardManager.current
 
-    // Input map dimensions and data
+    // Input map dimensions and data — keyed on preloadedMap so opening a new preloaded map resets state
     val initRows = preloadedMap?.yAxis?.size ?: DEFAULT_ROWS
     val initCols = preloadedMap?.xAxis?.size ?: DEFAULT_COLS
-    var inputRowsText by remember { mutableStateOf(initRows.toString()) }
-    var inputColsText by remember { mutableStateOf(initCols.toString()) }
-    var inputRows by remember { mutableStateOf(initRows) }
-    var inputCols by remember { mutableStateOf(initCols) }
+    var inputRowsText by remember(preloadedMap) { mutableStateOf(initRows.toString()) }
+    var inputColsText by remember(preloadedMap) { mutableStateOf(initCols.toString()) }
+    var inputRows by remember(preloadedMap) { mutableStateOf(initRows) }
+    var inputCols by remember(preloadedMap) { mutableStateOf(initCols) }
 
-    var inputMap by remember {
+    var inputMap by remember(preloadedMap) {
         mutableStateOf(preloadedMap ?: buildEmptyMap(DEFAULT_ROWS, DEFAULT_COLS))
     }
 
-    var outputRowsText by remember { mutableStateOf(initRows.toString()) }
-    var outputColsText by remember { mutableStateOf(initCols.toString()) }
-    var outputRows by remember { mutableStateOf(initRows) }
-    var outputCols by remember { mutableStateOf(initCols) }
-    var outputXAxis by remember {
+    var outputRowsText by remember(preloadedMap) { mutableStateOf(initRows.toString()) }
+    var outputColsText by remember(preloadedMap) { mutableStateOf(initCols.toString()) }
+    var outputRows by remember(preloadedMap) { mutableStateOf(initRows) }
+    var outputCols by remember(preloadedMap) { mutableStateOf(initCols) }
+    var outputXAxis by remember(preloadedMap) {
         mutableStateOf(deriveAxis(inputMap.xAxis, outputCols))
     }
-    var outputYAxis by remember {
+    var outputYAxis by remember(preloadedMap) {
         mutableStateOf(deriveAxis(inputMap.yAxis, outputRows))
     }
     var resamplingMethod by remember { mutableStateOf(ResamplingMethod.BILINEAR) }
     var extrapolateLinearly by remember { mutableStateOf(false) }
+    var capToSourceRange by remember { mutableStateOf(true) }
 
-    var rescaleResult by remember { mutableStateOf<AxisRescaler.RescaleResult?>(null) }
+    var rescaleResult by remember(preloadedMap) { mutableStateOf<AxisRescaler.RescaleResult?>(null) }
     // Explanation for the out-of-range cells of the CURRENT result. Computed at
     // rescale time from the inputs actually used, never from live switch state.
-    var edgeMessage by remember { mutableStateOf<String?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var edgeMessage by remember(preloadedMap) { mutableStateOf<String?>(null) }
+    var errorMessage by remember(preloadedMap) { mutableStateOf<String?>(null) }
+    var statusMessage by remember(preloadedMap) { mutableStateOf<String?>(null) }
 
     fun updateInputDimensions(rows: Int, cols: Int) {
         val r = rows.coerceIn(1, MAX_DIMENSION)
@@ -110,7 +113,11 @@ fun AxisRescalerScreen(preloadedMap: Map3d? = null) {
     fun handleRescale() {
         errorMessage = null
         try {
-            val edgeMode = if (extrapolateLinearly) EdgeMode.LINEAR_BOUNDED else EdgeMode.CLAMP
+            val edgeMode = when {
+                !extrapolateLinearly -> EdgeMode.CLAMP
+                capToSourceRange -> EdgeMode.LINEAR_BOUNDED
+                else -> EdgeMode.LINEAR_UNBOUNDED
+            }
             val result = AxisRescaler.rescaleMap(
                 original = inputMap,
                 newXAxis = outputXAxis,
@@ -368,12 +375,22 @@ fun AxisRescalerScreen(preloadedMap: Map3d? = null) {
                     modifier = Modifier.testTag("axis-extrapolate-switch")
                 )
                 Text("Extrapolate linearly", style = MaterialTheme.typography.labelMedium)
+                if (extrapolateLinearly) {
+                    Spacer(Modifier.width(12.dp))
+                    Checkbox(
+                        checked = capToSourceRange,
+                        onCheckedChange = { capToSourceRange = it },
+                        modifier = Modifier.testTag("axis-extrapolate-cap-checkbox")
+                    )
+                    Text("Cap to source min/max", style = MaterialTheme.typography.labelMedium)
+                }
             }
             Text(
                 "Exact source intersections are copied unchanged. Values outside the source range " +
                     "hold the nearest edge value by default (what the ECU itself used there); with " +
                     "\"Extrapolate linearly\" they are extended linearly from the two outermost source " +
-                    "breakpoints and bounded to the source map's value range.",
+                    "breakpoints (bounded to the source map's value range unless \"Cap to source min/max\" " +
+                    "is unchecked, e.g. for monotonically increasing load/boost maps).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -491,8 +508,17 @@ private fun deriveAxis(inputAxis: Array<Double>, count: Int): Array<Double> {
 
     val min = inputAxis.first()
     val max = inputAxis.last()
+    if (!min.isFinite() || !max.isFinite() || max <= min) {
+        return Array(count) { i -> (if (min.isFinite()) min else 1.0) + i.toDouble() }
+    }
     val step = (max - min) / (count - 1)
-    return Array(count) { i -> min + step * i }
+    return Array(count) { i ->
+        when (i) {
+            0 -> min
+            count - 1 -> max
+            else -> min + step * i
+        }
+    }
 }
 
 private fun resizeMap(current: Map3d, newRows: Int, newCols: Int): Map3d {
@@ -540,7 +566,7 @@ private fun ResamplingMethod.displayName(): String = when (this) {
 
 private fun EdgeMode.cellWord(): String = when (this) {
     EdgeMode.CLAMP -> "clamped"
-    EdgeMode.LINEAR_BOUNDED -> "extrapolated"
+    EdgeMode.LINEAR_BOUNDED, EdgeMode.LINEAR_UNBOUNDED -> "extrapolated"
 }
 
 /** "X > 287.98, Y > 7000" — only the sides of each source axis actually exceeded. */
@@ -550,11 +576,12 @@ private fun exceededBounds(
     newX: Array<Double>,
     newY: Array<Double>
 ): String {
+    val tol = 1e-9
     val clauses = mutableListOf<String>()
-    if (newX.first() < sourceX.first()) clauses += "X < ${formatter.format(sourceX.first())}"
-    if (newX.last() > sourceX.last()) clauses += "X > ${formatter.format(sourceX.last())}"
-    if (newY.first() < sourceY.first()) clauses += "Y < ${formatter.format(sourceY.first())}"
-    if (newY.last() > sourceY.last()) clauses += "Y > ${formatter.format(sourceY.last())}"
+    if (newX.first() < sourceX.first() - tol) clauses += "X < ${formatter.format(sourceX.first())}"
+    if (newX.last() > sourceX.last() + tol) clauses += "X > ${formatter.format(sourceX.last())}"
+    if (newY.first() < sourceY.first() - tol) clauses += "Y < ${formatter.format(sourceY.first())}"
+    if (newY.last() > sourceY.last() + tol) clauses += "Y > ${formatter.format(sourceY.last())}"
     return clauses.joinToString(", ")
 }
 
@@ -581,9 +608,14 @@ private fun buildEdgeMessage(
             val max = sourceZ.maxOf { row -> row.max() }
             "$count cells beyond the source axis range ($bounds) were extrapolated linearly " +
                 "from the two outermost source breakpoints and bounded to the source map's " +
-                "value range (${formatter.format(min)} to ${formatter.format(max)}). They are " +
+                "value range (${formatter.format(min)} to ${formatter.format(max)}). Uncheck " +
+                "\"Cap to source min/max\" to continue stepping past the source range. They are " +
                 "starting guesses, not calibrated values."
         }
+        EdgeMode.LINEAR_UNBOUNDED ->
+            "$count cells beyond the source axis range ($bounds) were extrapolated linearly " +
+                "from the two outermost source breakpoints without capping to the source map's " +
+                "value range. They are starting guesses, not calibrated values."
     }
 }
 

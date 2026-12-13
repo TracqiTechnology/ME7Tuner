@@ -496,4 +496,21 @@ class Med17LogParserTest {
         // Should return something even if PFI columns don't exist
         assertNotNull(result)
     }
+
+    @Test
+    fun `UTF-8 BOM prefixed DS1 CSV parses cleanly as LDRPID`() {
+        val tmp = File.createTempFile("mxt-ds1-bom-", ".csv")
+        try {
+            tmp.writeText(
+                "\uFEFFDS1 firmware:test,TESTVIN0000000001,MED17_1_62\r\n" +
+                    "Time(s),Eng spd(nmot_w) (1/min),Throttle(wdkba) (%),LDR duty cycle(ldtvm_w) (%),Pres atmo(pu_w) (hPa),Pres pre throt(pvdg1_w) (hPa)\r\n" +
+                    "10.0,4500.0,99.0,62.5,1005.0,2500.0\r\n"
+            )
+            val result = parser.parseLogFile(Med17LogParser.LogType.LDRPID, tmp)
+            assertEquals(listOf(4500.0), result[H.RPM_COLUMN_HEADER])
+            assertEquals(listOf(2500.0), result[H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER])
+        } finally {
+            tmp.delete()
+        }
+    }
 }

@@ -56,16 +56,16 @@ object EcuWriter {
             w.write(";\n")
 
             for (e in entries) {
-                val aliasStr = if (e.alias.isNotEmpty()) "{${e.alias}}" else "{}"
-                val unitStr = if (e.unit.isNotEmpty()) "{${e.unit}}" else "{}"
-                val commentStr = if (e.comment.isNotEmpty()) "{${e.comment}}" else "{}"
+                val aliasStr = "{${sanitizeBraced(e.alias)}}"
+                val unitStr = "{${sanitizeBraced(e.unit)}}"
+                val commentStr = "{${sanitizeBraced(e.comment)}}"
                 val factorStr = formatFactor(e.factor)
                 val offsetStr = formatFactor(e.offset)
 
                 w.write(
                     "${e.name.padEnd(16)}, ${aliasStr.padEnd(36)}, " +
-                        "0x${String.format("%06X", e.address)}, ${e.size.toString().padStart(2)}, " +
-                        "0x${String.format("%04X", e.bitmask)},  ${unitStr.padEnd(10)}, " +
+                        "0x${String.format(java.util.Locale.ROOT, "%06X", e.address)}, ${e.size.toString().padStart(2)}, " +
+                        "0x${String.format(java.util.Locale.ROOT, "%04X", e.bitmask)},  ${unitStr.padEnd(10)}, " +
                         "${e.signed}, ${e.inverse}, " +
                         "${factorStr.padStart(14)}, ${offsetStr.padStart(7)}, " +
                         "$commentStr\n"
@@ -159,13 +159,17 @@ object EcuWriter {
         Triple("vfil_w", "VehicleSpeed", "Vehicle speed"),
     )
 
+    private fun sanitizeBraced(text: String): String =
+        text.replace('{', '(').replace('}', ')').replace("\r", " ").replace("\n", " ").trim()
+
     private fun formatFactor(f: Double): String {
+        if (!f.isFinite()) return "0"
         if (f == f.toLong().toDouble() && kotlin.math.abs(f) < 1e6) {
             return f.toLong().toString()
         }
         if (kotlin.math.abs(f) >= 0.001) {
             return f.toBigDecimal().stripTrailingZeros().toPlainString()
         }
-        return String.format("%.6e", f)
+        return String.format(java.util.Locale.ROOT, "%.6e", f)
     }
 }

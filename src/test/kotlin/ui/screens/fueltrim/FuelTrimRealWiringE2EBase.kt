@@ -103,7 +103,7 @@ abstract class FuelTrimRealWiringE2EBase {
             (2 to 1) to 12.92846, (2 to 2) to 13.658469
         )
 
-        val cellFormat = DecimalFormat("#.##")
+        val cellFormat = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT))
     }
 
     protected lateinit var globalState: GlobalTestStateSnapshot
@@ -335,9 +335,7 @@ abstract class FuelTrimRealWiringE2EBase {
 
             // The app's own re-parse (BinParser.init()'s write-event collector)
             // must refresh the Input table with the corrected value.
-            val correctedInput = String.format(
-                java.util.Locale.ROOT, "%.3f", input.zAxis[0][3] * (1.0 + CORR_2023.getValue(0 to 3) / 100.0)
-            )
+            val correctedInput = String.format(java.util.Locale.ROOT, "%.3f", input.zAxis[0][3] * (1.0 + CORR_2023.getValue(0 to 3) / 100.0))
             selectGridCell(0, 3)
             waitUntil(timeoutMillis = 120_000) {
                 onAllNodesWithTag("fuel-trim-inspector-in-draft").fetchSemanticsNodes().any { node ->

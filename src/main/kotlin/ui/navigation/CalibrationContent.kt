@@ -25,6 +25,7 @@ import ui.screens.kfvpdksd.KfvpdksdScreen
 import ui.screens.kfzw.KfzwScreen
 import ui.screens.kfzwop.KfzwopScreen
 import ui.screens.ldrpid.LdrpidScreen
+import ui.screens.me7maps.Me7ProtectionScreen
 import ui.screens.openloop.OpenLoopScreen
 import ui.screens.plsol.PlsolScreen
 import ui.screens.wdkugdn.WdkugdnScreen
@@ -97,6 +98,7 @@ fun CalibrationContent(navState: NavigationState) {
                 CalibrationTab.KFVPDKSD -> KfvpdksdScreen()
                 CalibrationTab.WDKUGDN -> WdkugdnScreen()
                 CalibrationTab.LDRPID -> LdrpidScreen()
+                CalibrationTab.ME7_MAPS -> Me7ProtectionScreen()
             }
         }
     }

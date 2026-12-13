@@ -129,10 +129,11 @@ fun RamSnifferScreen() {
 
                     scope.launch {
                         try {
-                            val ext = ref.extension.lowercase()
-                            val db = when {
-                                ext == "dam" -> engine.buildFromDamos(ref, bin, selectedPlatform)
-                                ext == "ecu" -> engine.buildFromEcu(ref, bin, selectedPlatform)
+                            val ext = ref.extension.lowercase(java.util.Locale.ROOT)
+                            val db = when (ext) {
+                                "dam" -> engine.buildFromDamos(ref, bin, selectedPlatform)
+                                "ecu" -> engine.buildFromEcu(ref, bin, selectedPlatform)
+                                "a2l" -> engine.buildFromA2l(ref, bin, selectedPlatform)
                                 else -> {
                                     statusMessages = statusMessages + StatusMessage("Unsupported reference format: .$ext", StatusLevel.ERROR)
                                     return@launch
@@ -261,7 +262,7 @@ fun RamSnifferScreen() {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
             ) {
                 val highCount = results.count { it.confidence >= 0.9 }
-                val medCount = results.count { it.confidence in 0.6..0.9 }
+                val medCount = results.count { it.confidence >= 0.6 && it.confidence < 0.9 }
                 val lowCount = results.count { it.confidence < 0.6 }
 
                 Text(
@@ -356,12 +357,12 @@ fun RamSnifferScreen() {
                                 modifier = Modifier.weight(2f)
                             )
                             Text(
-                                "0x${String.format("%06X", result.discoveredAddress)}",
+                                "0x${String.format(java.util.Locale.ROOT, "%06X", result.discoveredAddress)}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 modifier = Modifier.weight(1.2f)
                             )
                             Text(
-                                "${String.format("%.1f", result.confidence * 100)}%",
+                                "${String.format(java.util.Locale.ROOT, "%.1f", result.confidence * 100)}%",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = confidenceColor,
                                 modifier = Modifier.weight(1f)

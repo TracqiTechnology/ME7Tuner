@@ -105,11 +105,11 @@ object ThrottleBodyChecker {
             avgPressureDeficit = avgDeficit,
             severityPercent = severity,
             detail = if (isThrottleRestriction) {
-                "Throttle restriction detected: ${String.format("%.0f", avgDeficit)} mbar avg deficit across $rpmRange RPM " +
-                    "(${suspects.size} samples, ${String.format("%.0f", affectedFraction * 100)}% of WOT). " +
-                    "Low-RPM deficit (${String.format("%.0f", lowRpmAvgDeficit)} mbar) suggests intake restriction, not turbo limit."
+                "Throttle restriction detected: ${String.format(java.util.Locale.ROOT, "%.0f", avgDeficit)} mbar avg deficit across $rpmRange RPM " +
+                    "(${suspects.size} samples, ${String.format(java.util.Locale.ROOT, "%.0f", affectedFraction * 100)}% of WOT). " +
+                    "Low-RPM deficit (${String.format(java.util.Locale.ROOT, "%.0f", lowRpmAvgDeficit)} mbar) suggests intake restriction, not turbo limit."
             } else {
-                "Pressure deficit of ${String.format("%.0f", avgDeficit)} mbar detected but grows with RPM — " +
+                "Pressure deficit of ${String.format(java.util.Locale.ROOT, "%.0f", avgDeficit)} mbar detected but grows with RPM — " +
                     "likely turbo limitation, not throttle restriction."
             }
         )

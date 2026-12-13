@@ -37,30 +37,41 @@ data class Kfmiop(
             if (xAxis.isEmpty() || yAxis.isEmpty() || zAxis.isEmpty() || zAxis[0].isEmpty()) {
                 return null
             }
+            if (!maxMapSensorLoad.isFinite() || maxMapSensorLoad <= 0.0) {
+                return null
+            }
 
-            val optimalLoad = Array(yAxis.size) { Array(xAxis.size) { 0.0 } }
+            val rows = minOf(yAxis.size, zAxis.size)
+            val cols = minOf(xAxis.size, zAxis.minOf { it.size })
+            if (rows == 0 || cols == 0) return null
 
             var maxTorque = 0.0
-            for (i in optimalLoad.indices) {
-                for (j in optimalLoad[i].indices) {
-                    maxTorque = maxOf(zAxis[i][j], maxTorque)
+            for (i in 0 until rows) {
+                for (j in 0 until cols) {
+                    if (zAxis[i][j].isFinite()) maxTorque = maxOf(zAxis[i][j], maxTorque)
                 }
             }
 
             val topLoad = xAxis[xAxis.size - 1]
-            val currentMaxLoad = (topLoad / maxTorque) * 100
+            val currentMaxLoad = if (maxTorque > 0.0) (topLoad / maxTorque) * 100 else Double.NaN
             // The sensor limit is the load of 100 % torque; the pressure limit is where the load axis
             // ends, as a rescale writes them. An axis that ends at no load (blank flash) has none.
             val maxBoost = if (topLoad > 0.0) loadToPressure(topLoad) else Double.NaN
 
-            val rescaledXAxis = RescaleAxis.rescaleAxis(xAxis, maxBoostPressureLoad)
+            val rescaledXAxis = if (xAxis.size >= 2 && xAxis.all { it.isFinite() } &&
+                xAxis.last() > xAxis.first() && maxBoostPressureLoad.isFinite() && maxBoostPressureLoad > xAxis.first()
+            ) {
+                RescaleAxis.rescaleAxis(xAxis, maxBoostPressureLoad)
+            } else {
+                Array(xAxis.size) { Double.NaN }
+            }
 
-            val kfmiop = Array(yAxis.size) { Array(xAxis.size) { 0.0 } }
-            val inputBoost = Array(yAxis.size) { Array(xAxis.size) { 0.0 } }
-            val outputBoost = Array(yAxis.size) { Array(xAxis.size) { 0.0 } }
+            val kfmiop = Array(rows) { Array(cols) { 0.0 } }
+            val inputBoost = Array(rows) { Array(cols) { 0.0 } }
+            val outputBoost = Array(rows) { Array(cols) { 0.0 } }
 
-            for (i in optimalLoad.indices) {
-                for (j in optimalLoad[i].indices) {
+            for (i in 0 until rows) {
+                for (j in 0 until cols) {
                     val axisRatio = if (xAxis[j] == 0.0) 1.0 else rescaledXAxis[j] / xAxis[j]
                     kfmiop[i][j] = (currentMaxLoad / maxMapSensorLoad * zAxis[i][j]) * axisRatio
                     inputBoost[i][j] = (loadToPressure(zAxis[i][j] / 100 * currentMaxLoad) - 1013) * 0.0145038
@@ -71,7 +82,7 @@ data class Kfmiop(
             val outputKfmiopMap = Map3d(rescaledXAxis, yAxis, kfmiop)
             val inputBoostMap = Map3d(xAxis, yAxis, inputBoost)
             val outputBoostMap = Map3d(rescaledXAxis, yAxis, outputBoost)
-            val maxMap = loadToPressure(currentMaxLoad)
+            val maxMap = if (currentMaxLoad.isFinite() && currentMaxLoad > 0.0) loadToPressure(currentMaxLoad) else Double.NaN
 
             return Kfmiop(outputKfmiopMap, inputBoostMap, outputBoostMap, maxMap, maxBoost)
         }

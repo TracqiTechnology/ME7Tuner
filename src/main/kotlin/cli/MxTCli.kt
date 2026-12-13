@@ -8,8 +8,10 @@ import data.parser.xdf.XdfParser
 import domain.math.map.Map3d
 import domain.model.closedloopfueling.ClosedLoopFuelingCorrectionManager
 import domain.model.krkte.KrkteCalculator
+import domain.model.mlhfm.MlhfmCurve
 import domain.model.optimizer.MapDelta
 import domain.model.optimizer.OptimizerCalculator
+import domain.model.plsol.Plsol
 import domain.model.simulator.Me7Simulator
 import domain.model.simulator.MechanicalLimitDetector
 import domain.model.simulator.PidSimulator
@@ -32,6 +34,7 @@ import java.util.regex.Pattern
 // ── State ────────────────────────────────────────────────────────────
 
 private var mapList: List<Pair<TableDefinition, Map3d>> = emptyList()
+private val correctedMaps: MutableMap<String, Map3d> = linkedMapOf()
 private var logData: Map<Me7LogFileContract.Header, List<Double>>? = null
 private var logDir: File? = null
 private var binFile: File? = null
@@ -41,6 +44,7 @@ private var outputJson = false
 // ── Entry Point ──────────────────────────────────────────────────────
 
 fun main(args: Array<String>) {
+    java.util.Locale.setDefault(java.util.Locale.ENGLISH)
     if (args.isNotEmpty()) {
         dispatch(args)
     } else {
@@ -149,6 +153,7 @@ private fun cmdLoadEcu(args: Array<String>) {
     println("${parsed.size} maps loaded")
 
     mapList = parsed
+    correctedMaps.clear()
     binFile = bin
     xdfFile = xdf
 
@@ -245,7 +250,7 @@ private fun cmdMaps(args: Array<String>, json: Boolean) {
         for ((def, map) in filtered) {
             val dims = "${map.yAxis.size}×${map.xAxis.size}"
             val desc = if (def.tableDescription.isNotBlank()) " — ${def.tableDescription}" else ""
-            println("  %-25s %8s%s".format(def.tableName, dims, desc))
+            println("  %-25s %8s%s".format(java.util.Locale.ROOT, def.tableName, dims, desc))
         }
     }
 }
@@ -292,15 +297,15 @@ private fun cmdMap(args: Array<String>, json: Boolean) {
             }
         } else {
             val colWidth = 10
-            print("%${colWidth}s".format(""))
-            for (x in map.xAxis) print("%${colWidth}s".format(fmtVal(x)))
+            print("%${colWidth}s".format(java.util.Locale.ROOT, ""))
+            for (x in map.xAxis) print("%${colWidth}s".format(java.util.Locale.ROOT, fmtVal(x)))
             println()
 
             for (row in map.yAxis.indices) {
                 if (row < map.zAxis.size) {
-                    print("%${colWidth}s".format(fmtVal(map.yAxis[row])))
+                    print("%${colWidth}s".format(java.util.Locale.ROOT, fmtVal(map.yAxis[row])))
                     for (col in map.zAxis[row].indices) {
-                        print("%${colWidth}s".format(fmtVal(map.zAxis[row][col])))
+                        print("%${colWidth}s".format(java.util.Locale.ROOT, fmtVal(map.zAxis[row][col])))
                     }
                     println()
                 }
@@ -347,6 +352,17 @@ private fun cmdOptimize(json: Boolean) {
         kfurlMap = kfurlMap
     )
 
+    // Record suggested maps so `export <name> <file>` can write them
+    (result.suggestedMaps.kfldrl?.suggested ?: result.suggestedKfldrl)?.let {
+        correctedMaps["KFLDRL_suggested"] = it
+    }
+    (result.suggestedMaps.kfldimx?.suggested ?: result.suggestedKfldimx)?.let {
+        correctedMaps["KFLDIMX_suggested"] = it
+    }
+    (result.suggestedMaps.kfpbrk?.suggested ?: result.kfpbrkMultipliers)?.let {
+        correctedMaps["KFPBRK_suggested"] = it
+    }
+
     if (json) {
         println(jsonOptimize(result))
         return
@@ -385,11 +401,12 @@ private fun cmdOptimize(json: Boolean) {
     if (result.pressureErrors.isNotEmpty()) {
         println("=== Pressure Errors (requested vs actual mBar) ===")
         val grouped = result.pressureErrors.groupBy { (it.first / 500).toInt() * 500 }
-        println("  %-12s %8s %8s %6s".format("RPM Range", "Mean Err", "Max Err", "n"))
+        println("  %-12s %8s %8s %6s".format(java.util.Locale.ROOT, "RPM Range", "Mean Err", "Max Err", "n"))
         println("  ${"-".repeat(40)}")
         for ((rpmBin, errors) in grouped.toSortedMap()) {
             val errs = errors.map { it.second }
             println("  %-12s %8.0f %8.0f %6d".format(
+                java.util.Locale.ROOT,
                 "${rpmBin}-${rpmBin + 499}",
                 errs.average(), errs.maxOrNull() ?: 0.0, errs.size
             ))
@@ -498,11 +515,17 @@ private fun cmdMlhfmCorrect(args: Array<String>) {
 
     println("=== MLHFM Correction (mode: $mode) ===")
     val originalMlhfm = mlhfmPair.second
+    val columnMlhfm = try {
+        MlhfmCurve.toColumn(originalMlhfm)
+    } catch (e: IllegalArgumentException) {
+        println("⚠ Invalid MLHFM curve: ${e.message}")
+        return
+    }
 
-    println("Original MLHFM: ${originalMlhfm.zAxis.firstOrNull()?.size ?: 0} voltage bins")
-    if (originalMlhfm.xAxis.isNotEmpty()) {
-        println("  Voltage range: ${fmtVal(originalMlhfm.xAxis.first())}V — ${fmtVal(originalMlhfm.xAxis.last())}V")
-        val maxKgH = originalMlhfm.zAxis.flatMap { it.toList() }.maxOrNull() ?: 0.0
+    println("Original MLHFM: ${columnMlhfm.yAxis.size} voltage bins")
+    if (columnMlhfm.yAxis.isNotEmpty()) {
+        println("  Voltage range: ${fmtVal(columnMlhfm.yAxis.first())}V — ${fmtVal(columnMlhfm.yAxis.last())}V")
+        val maxKgH = columnMlhfm.zAxis.maxOfOrNull { it.firstOrNull() ?: 0.0 } ?: 0.0
         println("  Max airflow: ${fmtVal(maxKgH)} kg/h (${fmtVal(maxKgH / 3.6)} g/s)")
     }
 
@@ -534,7 +557,7 @@ private fun cmdMlhfmCorrect(args: Array<String>) {
             )
 
             print("Computing closed-loop correction... "); System.out.flush()
-            corrector.correct(logData!!, originalMlhfm)
+            corrector.correct(logData!!, columnMlhfm)
             val result = corrector.closedLoopMlhfmCorrection
 
             if (result == null) {
@@ -546,19 +569,19 @@ private fun cmdMlhfmCorrect(args: Array<String>) {
             println()
             println("=== Corrected MLHFM ===")
             val corrected = result.correctedMlhfm
+            correctedMaps["MLHFM_corrected"] = runCatching { MlhfmCurve.forWrite(corrected, originalMlhfm) }.getOrDefault(corrected)
 
             // Show comparison table
-            println("%-12s %12s %12s %10s".format("Voltage(V)", "Original", "Corrected", "Δ%"))
+            println("%-12s %12s %12s %10s".format(java.util.Locale.ROOT, "Voltage(V)", "Original", "Corrected", "Δ%"))
             println("-".repeat(48))
-            val voltages = originalMlhfm.xAxis
-            val origZ = originalMlhfm.zAxis.firstOrNull() ?: emptyArray()
-            val corrZ = corrected.zAxis.firstOrNull() ?: emptyArray()
+            val voltages = columnMlhfm.yAxis
             for (i in voltages.indices) {
-                val orig = if (i < origZ.size) origZ[i] else Double.NaN
-                val corr = if (i < corrZ.size) corrZ[i] else Double.NaN
-                val pct = if (orig != 0.0 && !orig.isNaN() && !corr.isNaN())
+                val orig = columnMlhfm.zAxis.getOrNull(i)?.firstOrNull() ?: Double.NaN
+                val corr = corrected.zAxis.getOrNull(i)?.firstOrNull() ?: Double.NaN
+                val pct = if (orig != 0.0 && orig.isFinite() && corr.isFinite())
                     ((corr - orig) / orig) * 100 else Double.NaN
                 println("%-12s %12s %12s %10s".format(
+                    java.util.Locale.ROOT,
                     fmtVal(voltages[i]), fmtKgH(orig), fmtKgH(corr), fmtPct(pct)
                 ))
             }
@@ -583,32 +606,42 @@ private fun cmdMlhfmCorrect(args: Array<String>) {
 
 private fun cmdKrkte(args: Array<String>, json: Boolean) {
     // Defaults for Audi 2.7T B5 S4
-    var displacement = 0.4505  // single cylinder dm³ (2703cc / 6)
-    var injectorSize = 6.15    // 615cc injector in cm³
-    var airDensity = 1.184     // g/dm³ at ~20°C, sea level
-    var gasDensity = 0.72      // gasoline g/cm³
-    var stoichAFR = 14.7       // gasoline stoichiometric
+    var totalDisplacementCc = 2703.0 // total engine displacement in cc
+    var numCylinders = 6
+    var injectorSizeCcMin = 615.0    // static injector flow rate in cc/min
+    var airDensity = 1.184           // g/dm³ at ~20°C, sea level
+    var gasDensity = 0.72            // gasoline g/cm³
+    var stoichAFR = 14.7             // gasoline stoichiometric
 
     for (i in 1 until args.size step 2) {
         if (i + 1 >= args.size) break
         when (args[i]) {
-            "--displacement" -> displacement = args[i + 1].toDouble() / 1000.0 / 6.0  // cc total → dm³ per cyl
-            "--injector" -> injectorSize = args[i + 1].toDouble() / 100.0  // cc → cm³ (1cc = 1cm³, but injectors are in cc/min)
+            "--displacement" -> totalDisplacementCc = args[i + 1].toDouble()
+            "--injector" -> injectorSizeCcMin = args[i + 1].toDouble()
             "--air-density" -> airDensity = args[i + 1].toDouble()
             "--gas-density" -> gasDensity = args[i + 1].toDouble()
             "--afr" -> stoichAFR = args[i + 1].toDouble()
-            "--cylinders" -> {
-                // Recalc per-cylinder displacement
-                val cyls = args[i + 1].toInt()
-                displacement = displacement * 6.0 / cyls  // adjust from default 6-cyl
-            }
+            "--cylinders" -> numCylinders = args[i + 1].toInt()
         }
     }
+
+    if (numCylinders <= 0 || !totalDisplacementCc.isFinite() || totalDisplacementCc <= 0.0 ||
+        !injectorSizeCcMin.isFinite() || injectorSizeCcMin <= 0.0 ||
+        !airDensity.isFinite() || airDensity <= 0.0 ||
+        !gasDensity.isFinite() || gasDensity <= 0.0 ||
+        !stoichAFR.isFinite() || stoichAFR <= 0.0
+    ) {
+        val msg = "All KRKTE parameters must be finite and greater than zero."
+        if (json) println("""{"error":${jsonStr(msg)}}""") else println("Error: $msg")
+        return
+    }
+
+    val displacement = (totalDisplacementCc / 1000.0) / numCylinders
 
     val krkte = KrkteCalculator.calculateKrkte(
         airDensityGramsPerDecimetersCubed = airDensity,
         cylinderDisplacementDecimetersCubed = displacement,
-        fuelInjectorSizeCubicCentimeters = injectorSize,
+        fuelInjectorSizeCubicCentimeters = injectorSizeCcMin,
         gasolineGramsPerCubicCentimeter = gasDensity,
         stoichiometricAirFuelRatio = stoichAFR
     )
@@ -627,7 +660,8 @@ private fun cmdKrkte(args: Array<String>, json: Boolean) {
         }
         sb.append(",\"parameters\":{")
         sb.append("\"displacement_dm3\":${fmtJsonNum(displacement)}")
-        sb.append(",\"injector_cm3\":${fmtJsonNum(injectorSize)}")
+        sb.append(",\"cylinders\":$numCylinders")
+        sb.append(",\"injector_cc_min\":${fmtJsonNum(injectorSizeCcMin)}")
         sb.append(",\"air_density_g_dm3\":${fmtJsonNum(airDensity)}")
         sb.append(",\"gas_density_g_cm3\":${fmtJsonNum(gasDensity)}")
         sb.append(",\"stoich_afr\":${fmtJsonNum(stoichAFR)}")
@@ -635,8 +669,8 @@ private fun cmdKrkte(args: Array<String>, json: Boolean) {
         println(sb)
     } else {
         println("=== KRKTE Calculation ===")
-        println("  Cylinder displacement: ${fmtVal(displacement)} dm³ (${fmtVal(displacement * 1000)} cc)")
-        println("  Injector size:         ${fmtVal(injectorSize)} cm³")
+        println("  Cylinder displacement: ${fmtVal(displacement)} dm³ (${fmtVal(displacement * 1000)} cc, $numCylinders cyl)")
+        println("  Injector size:         ${fmtVal(injectorSizeCcMin)} cc/min")
         println("  Air density:           ${fmtVal(airDensity)} g/dm³")
         println("  Gasoline density:      ${fmtVal(gasDensity)} g/cm³")
         println("  Stoich AFR:            ${fmtVal(stoichAFR)}")
@@ -816,12 +850,17 @@ private fun cmdExport(args: Array<String>) {
     val mapName = args[1]
     val outFile = File(args[2])
 
-    val match = findMap(mapName)
-    if (match == null) {
-        println("Map '$mapName' not found. Use 'maps' to list available maps."); return
+    val correctedEntry = correctedMaps.entries.firstOrNull { it.key.equals(mapName, ignoreCase = true) }
+    val (exportName, map) = if (correctedEntry != null) {
+        correctedEntry.key to correctedEntry.value
+    } else {
+        val match = findMap(mapName)
+        if (match == null) {
+            println("Map '$mapName' not found. Use 'maps' to list available maps."); return
+        }
+        match.first.tableName to match.second
     }
 
-    val (def, map) = match
     outFile.bufferedWriter().use { writer ->
         // Header row: empty corner cell + x-axis values
         if (map.xAxis.isNotEmpty()) {
@@ -838,7 +877,7 @@ private fun cmdExport(args: Array<String>) {
         }
     }
 
-    println("Exported ${def.tableName} (${map.yAxis.size}×${map.xAxis.size}) to ${outFile.absolutePath}")
+    println("Exported $exportName (${map.yAxis.size}×${map.xAxis.size}) to ${outFile.absolutePath}")
 }
 
 private fun cmdSimulate(args: Array<String>, json: Boolean) {
@@ -889,15 +928,23 @@ private fun cmdSimulate(args: Array<String>, json: Boolean) {
         ldrxn = ldrxnVal
     )
 
-    // Build synthetic WotLogEntry for this operating point
-    // Use KFMIRL to convert load → pressure if available, otherwise estimate
-    val estimatedPressure = if (kfmirl != null) {
-        // KFMIRL maps torque/load → pressure; use as rough pressure estimate
-        kfmirl.lookup(rpm, load) * baro / 100.0 + baro
-    } else {
-        // Rough estimate: load% → pressure via basic VE relationship
-        load * baro / 100.0 + baro
-    }
+    // Build synthetic WotLogEntry for this operating point using ME7 PLSOL physics (rl -> pssol)
+    val kfurlVal = kfurlMap?.let { m ->
+        when {
+            m.xAxis.isNotEmpty() && m.yAxis.isNotEmpty() -> m.lookup(rpm, 0.0)
+            m.xAxis.isNotEmpty() -> m.lookup(rpm, 0.0)
+            m.zAxis.isNotEmpty() && m.zAxis[0].isNotEmpty() -> m.zAxis[0][0]
+            else -> 0.106
+        }
+    }?.takeIf { it.isFinite() && it > 0.01 } ?: 0.106
+    val estimatedPressure = Plsol.plsol(
+        pu = baro,
+        ps = baro,
+        tans = iat,
+        tmot = 96.0,
+        kfurl = kfurlVal,
+        rlsol = load
+    ).coerceAtLeast(baro)
 
     val entry = OptimizerCalculator.WotLogEntry(
         rpm = rpm,
@@ -1179,6 +1226,50 @@ private fun cmdWhatIf(args: Array<String>, json: Boolean) {
     val isTimingMap = upperName.contains("KFZWOP") || upperName.contains("KFZW")
     val isBoostMap = upperName.contains("KFLDRL") || upperName.contains("KFLDIMX")
 
+    // Clone the map and apply the proposed cell change so PID simulation reflects before vs after
+    var beforePid: PidSimulator.PidSimulationResult? = null
+    var afterPid: PidSimulator.PidSimulationResult? = null
+    if (isBoostMap) {
+        val baseKfldrl = findMap("KFLDRL")?.second
+        if (baseKfldrl != null) {
+            val kfldrq0 = findMap("KFLDRQ0")?.second
+            val kfldrq1 = findMap("KFLDRQ1")?.second
+            val kfldrq2 = findMap("KFLDRQ2")?.second
+            val baseKfldimx = findMap("KFLDIMX")?.second
+
+            val modifiedMap = Map3d(map)
+            if (nearestYIdx in modifiedMap.zAxis.indices && nearestXIdx in modifiedMap.zAxis[nearestYIdx].indices) {
+                modifiedMap.zAxis[nearestYIdx][nearestXIdx] = toVal
+            }
+            val afterKfldrl = if (upperName.contains("KFLDRL")) modifiedMap else baseKfldrl
+            val afterKfldimx = if (upperName.contains("KFLDIMX")) modifiedMap else baseKfldimx
+
+            val targetPressure = 2500.0
+            val sampleIntervalMs = 20.0
+            val totalSamples = (2000.0 / sampleIntervalMs).toInt()
+            val rampSamples = (500.0 / sampleIntervalMs).toInt()
+            val simRpm = if (nearestY in 500.0..9000.0) nearestY else 4000.0
+            val pullEntries = (0 until totalSamples).map { i ->
+                val progress = if (i < rampSamples) i.toDouble() / rampSamples else 1.0
+                val currentPressure = 1013.0 + (targetPressure - 1013.0) * progress
+                OptimizerCalculator.WotLogEntry(
+                    rpm = simRpm,
+                    requestedLoad = 100.0,
+                    actualLoad = 100.0,
+                    requestedMap = targetPressure,
+                    actualMap = currentPressure,
+                    barometricPressure = 1013.0,
+                    wgdc = 50.0,
+                    throttleAngle = 100.0,
+                    intakeAirTemp = 25.0
+                )
+            }
+
+            beforePid = PidSimulator.simulate(pullEntries, kfldrq0, kfldrq1, kfldrq2, baseKfldrl, baseKfldimx)
+            afterPid = PidSimulator.simulate(pullEntries, kfldrq0, kfldrq1, kfldrq2, afterKfldrl, afterKfldimx)
+        }
+    }
+
     if (json) {
         val sb = StringBuilder("{")
         sb.append("\"map\":${jsonStr(def.tableName)}")
@@ -1200,6 +1291,13 @@ private fun cmdWhatIf(args: Array<String>, json: Boolean) {
             sb.append("\"type\":${jsonStr(if (upperName.contains("KFLDRL")) "feedforward_wgdc" else "i_term_limit")}")
             sb.append(",\"change_pct\":${fmtJsonNum(delta)}")
             sb.append(",\"direction\":${jsonStr(if (delta > 0) "more_duty" else "less_duty")}")
+            if (beforePid != null && afterPid != null) {
+                sb.append(",\"pid_before_convergence_ms\":${fmtJsonNum(beforePid.diagnosis.convergenceTimeMs)}")
+                sb.append(",\"pid_after_convergence_ms\":${fmtJsonNum(afterPid.diagnosis.convergenceTimeMs)}")
+                sb.append(",\"pid_convergence_delta_ms\":${fmtJsonNum(afterPid.diagnosis.convergenceTimeMs - beforePid.diagnosis.convergenceTimeMs)}")
+                sb.append(",\"pid_before_overshoot_mbar\":${fmtJsonNum(beforePid.diagnosis.overshootMagnitude)}")
+                sb.append(",\"pid_after_overshoot_mbar\":${fmtJsonNum(afterPid.diagnosis.overshootMagnitude)}")
+            }
             sb.append("}")
         }
         sb.append("}")
@@ -1235,42 +1333,14 @@ private fun cmdWhatIf(args: Array<String>, json: Boolean) {
                 println("    → Expect lower boost at this operating point")
             }
 
-            // Run PID comparison if maps are available
-            val kfldrl = findMap("KFLDRL")?.second
-            if (kfldrl != null) {
-                val kfldrq0 = findMap("KFLDRQ0")?.second
-                val kfldrq1 = findMap("KFLDRQ1")?.second
-                val kfldrq2 = findMap("KFLDRQ2")?.second
-                val kfldimxMap = findMap("KFLDIMX")?.second
-
-                val targetPressure = 2500.0
-                val sampleIntervalMs = 20.0
-                val totalSamples = (2000.0 / sampleIntervalMs).toInt()
-                val rampSamples = (500.0 / sampleIntervalMs).toInt()
-                val pullEntries = (0 until totalSamples).map { i ->
-                    val progress = if (i < rampSamples) i.toDouble() / rampSamples else 1.0
-                    val currentPressure = 1013.0 + (targetPressure - 1013.0) * progress
-                    OptimizerCalculator.WotLogEntry(
-                        rpm = nearestY,
-                        requestedLoad = 100.0,
-                        actualLoad = 100.0,
-                        requestedMap = targetPressure,
-                        actualMap = currentPressure,
-                        barometricPressure = 1013.0,
-                        wgdc = 50.0,
-                        throttleAngle = 100.0,
-                        intakeAirTemp = 25.0
-                    )
-                }
-
-                val beforeResult = PidSimulator.simulate(pullEntries, kfldrq0, kfldrq1, kfldrq2, kfldrl, kfldimxMap)
+            if (beforePid != null && afterPid != null) {
+                val convDelta = afterPid.diagnosis.convergenceTimeMs - beforePid.diagnosis.convergenceTimeMs
                 println()
-                println("  PID impact (simulated):")
-                println("    Convergence: ${fmtVal(beforeResult.diagnosis.convergenceTimeMs)} ms")
-                if (beforeResult.diagnosis.oscillationDetected)
-                    println("    ⚠ Oscillation detected (${beforeResult.diagnosis.oscillationCount} sign changes)")
-                if (beforeResult.diagnosis.overshootDetected)
-                    println("    ⚠ Overshoot: ${fmtVal(beforeResult.diagnosis.overshootMagnitude)} mbar")
+                println("  PID impact (before → after):")
+                println("    Convergence: ${fmtVal(beforePid.diagnosis.convergenceTimeMs)} ms → ${fmtVal(afterPid.diagnosis.convergenceTimeMs)} ms (Δ${fmtVal(convDelta)} ms)")
+                println("    Overshoot:   ${fmtVal(beforePid.diagnosis.overshootMagnitude)} mbar → ${fmtVal(afterPid.diagnosis.overshootMagnitude)} mbar")
+                if (afterPid.diagnosis.oscillationDetected)
+                    println("    ⚠ Oscillation detected after change (${afterPid.diagnosis.oscillationCount} sign changes)")
             }
         }
     }
@@ -1480,7 +1550,7 @@ private fun jsonStr(s: String): String =
 private fun fmtJsonNum(v: Double): String = when {
     v.isNaN() || v.isInfinite() -> "null"
     v == v.toLong().toDouble() -> v.toLong().toString()
-    else -> "%.6f".format(v).trimEnd('0').trimEnd('.')
+    else -> "%.6f".format(java.util.Locale.ROOT, v).trimEnd('0').trimEnd('.')
 }
 
 private fun jsonArr(vals: Array<Double>): String =
@@ -1663,15 +1733,15 @@ private fun printMap(map: Map3d) {
     }
 
     // Header
-    print("%${colWidth}s".format(""))
-    for (x in map.xAxis) print("%${colWidth}s".format(fmtVal(x)))
+    print("%${colWidth}s".format(java.util.Locale.ROOT, ""))
+    for (x in map.xAxis) print("%${colWidth}s".format(java.util.Locale.ROOT, fmtVal(x)))
     println()
 
     for (row in map.yAxis.indices) {
         if (row < map.zAxis.size) {
-            print("%${colWidth}s".format(fmtVal(map.yAxis[row])))
+            print("%${colWidth}s".format(java.util.Locale.ROOT, fmtVal(map.yAxis[row])))
             for (col in map.zAxis[row].indices) {
-                print("%${colWidth}s".format(fmtVal(map.zAxis[row][col])))
+                print("%${colWidth}s".format(java.util.Locale.ROOT, fmtVal(map.zAxis[row][col])))
             }
             println()
         }
@@ -1681,11 +1751,11 @@ private fun printMap(map: Map3d) {
 private fun fmtVal(v: Double): String = when {
     v.isNaN() -> "N/A"
     v == v.toLong().toDouble() -> v.toLong().toString()
-    kotlin.math.abs(v) >= 100 -> "%.1f".format(v)
-    kotlin.math.abs(v) >= 1 -> "%.2f".format(v)
-    else -> "%.4f".format(v)
+    kotlin.math.abs(v) >= 100 -> "%.1f".format(java.util.Locale.ROOT, v)
+    kotlin.math.abs(v) >= 1 -> "%.2f".format(java.util.Locale.ROOT, v)
+    else -> "%.4f".format(java.util.Locale.ROOT, v)
 }
 
-private fun fmtKgH(v: Double): String = if (v.isNaN()) "N/A" else "%.2f kg/h".format(v)
+private fun fmtKgH(v: Double): String = if (v.isNaN()) "N/A" else "%.2f kg/h".format(java.util.Locale.ROOT, v)
 
-private fun fmtPct(v: Double): String = if (v.isNaN()) "N/A" else "%+.1f%%".format(v)
+private fun fmtPct(v: Double): String = if (v.isNaN()) "N/A" else "%+.1f%%".format(java.util.Locale.ROOT, v)

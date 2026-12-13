@@ -2,6 +2,8 @@ package data.parser.med17log
 
 import data.contract.Med17LogFileContract
 import data.contract.Med17LogFileContract.Header as H
+import data.logger.detectCsvDelimiter
+import data.logger.parseLogDouble
 import org.apache.commons.csv.CSVFormat
 import org.apache.commons.csv.CSVRecord
 import java.io.File
@@ -73,8 +75,21 @@ class Med17LogParser {
             H.TRANSIENT_COMP_ACTIVE_HEADER,
             H.TRANSIENT_COMP_MASS_HEADER,
             H.CONTROLLER_HELD_MIN_HEADER,
-            H.CONTROLLER_HELD_STRATEGY_HEADER
+            H.CONTROLLER_HELD_STRATEGY_HEADER,
+            H.WIDE_BAND_O2_HEADER,
+            H.PFI_SPLIT_FACTOR_HEADER,
+            H.FUEL_PRESSURE_DIRECT_HEADER,
+            H.FUEL_PRESSURE_PORT_HEADER
         )
+
+        internal fun extractSignalName(header: String): String {
+            val groups = Regex("\\(([^)]+)\\)").findAll(header).toList()
+            return when {
+                groups.size >= 2 -> groups[groups.size - 2].groupValues[1]
+                groups.size == 1 -> groups[0].groupValues[1]
+                else -> header.trim()
+            }
+        }
     }
 
     // Column indices resolved from header line
@@ -134,12 +149,15 @@ class Med17LogParser {
         return map
     }
 
+    private var currentDelimiter: Char = ','
+
     private fun parse(
         file: File,
         logType: LogType,
         map: Map<Med17LogFileContract.Header, MutableList<Double>>
     ) {
         columnIndices.clear()
+        currentDelimiter = detectCsvDelimiter(file)
         var attemptedRows = 0
         var acceptedRows = 0
         var rejectedRows = 0
@@ -147,8 +165,8 @@ class Med17LogParser {
         var headersFound = false
 
         try {
-            FileReader(file).use { reader ->
-                val records = CSVFormat.RFC4180.parse(reader)
+            file.bufferedReader(Charsets.ISO_8859_1).use { reader ->
+                val records = CSVFormat.RFC4180.withDelimiter(currentDelimiter).parse(reader)
                 val iterator = records.iterator()
                 var isFirstLine = true
 
@@ -160,7 +178,7 @@ class Med17LogParser {
                         isFirstLine = false
                         // Check if this is a Dyno Spectrum metadata line
                         if (record.size() > 0) {
-                            val first = record.get(0)
+                            val first = record.get(0).removePrefix("\uFEFF").removePrefix("\u00EF\u00BB\u00BF")
                             if (first.contains("firmware") || first.contains("DS1") || first.contains("MED17")) {
                                 continue
                             }
@@ -169,8 +187,13 @@ class Med17LogParser {
 
                     // Try to parse as header line
                     if (!headersFound) {
+                        columnIndices.clear()
                         for (i in 0 until record.size()) {
                             val raw = record.get(i).trim()
+                                .removePrefix("\uFEFF")
+                                .removePrefix("\u00EF\u00BB\u00BF")
+                                .removeSurrounding("\"")
+                                .trim()
                             val signalName = extractSignalName(raw)
 
                             // Match against all MED17 headers by their current header value
@@ -178,6 +201,16 @@ class Med17LogParser {
                                 if (header.header == signalName || header.header == raw) {
                                     columnIndices[header] = i
                                 }
+                            }
+
+                            // Real DS1 fuel-rail pressure aliases (prroh_w/prdr_w [MPa] for HPFP, pbkist_w [kPa] for LPFP)
+                            if (H.FUEL_PRESSURE_DIRECT_HEADER !in columnIndices &&
+                                (signalName == "prroh_w" || signalName == "prdr_w")
+                            ) {
+                                columnIndices[H.FUEL_PRESSURE_DIRECT_HEADER] = i
+                            }
+                            if (H.FUEL_PRESSURE_PORT_HEADER !in columnIndices && signalName == "pbkist_w") {
+                                columnIndices[H.FUEL_PRESSURE_PORT_HEADER] = i
                             }
 
                             // Special case: Time column is just "Time(s)" → signal = "s" but we want the column
@@ -214,7 +247,8 @@ class Med17LogParser {
                     }
                 }
             }
-        } catch (e: IOException) {
+        } catch (e: Exception) {
+            if (e !is IOException && e !is IllegalStateException) throw e
             val matched = columnIndices.keys.map { it.header }.toSet()
             lastDiagnostics = ParseDiagnostics(
                 matchedHeaders = matched,
@@ -222,7 +256,7 @@ class Med17LogParser {
                 attemptedRows = attemptedRows,
                 acceptedRows = acceptedRows,
                 rejectedRows = rejectedRows,
-                errors = listOf(e.message ?: "I/O error")
+                errors = listOf(e.message ?: "CSV read error")
             )
             throw IllegalArgumentException("Could not read log file '${file.name}'", e)
         }
@@ -239,7 +273,7 @@ class Med17LogParser {
         )
 
         require(headersFound) {
-            "Required ${logType.name.lowercase().replace('_', ' ')} headers were not found: " +
+            "Required ${logType.name.lowercase(java.util.Locale.ROOT).replace('_', ' ')} headers were not found: " +
                 missing.joinToString()
         }
         require(errors.isEmpty()) {
@@ -260,22 +294,7 @@ class Med17LogParser {
      *   `Tgt dist fac prop port fuel inj(InjSys_facPrtnPfiTar) (-)` → `InjSys_facPrtnPfiTar`
      *   `Time(s)` → `s` (special case handled elsewhere)
      */
-    private fun extractSignalName(header: String): String {
-        // Find all parenthetical groups
-        val groups = Regex("\\(([^)]+)\\)").findAll(header).toList()
-
-        return when {
-            groups.size >= 2 -> {
-                // Last group is unit, second-to-last is the signal name
-                groups[groups.size - 2].groupValues[1]
-            }
-            groups.size == 1 -> {
-                // Single group — could be the signal or the unit
-                groups[0].groupValues[1]
-            }
-            else -> header.trim()
-        }
-    }
+    private fun extractSignalName(header: String): String = Companion.extractSignalName(header)
 
     private fun parseLdrpidRow(
         record: CSVRecord,
@@ -339,12 +358,16 @@ class Med17LogParser {
         map[H.REQUESTED_LOAD_HEADER]!!.add(reqLoad)
         map[H.ENGINE_LOAD_HEADER]!!.add(engLoad)
         optimizerBoostHeaders.add(boostHeader)
-        // Optional: plsolr_w, NaN where the log lacks it so the rows stay aligned.
+        // Optional: plsolr_w, gangi, tans, pvdxs_w, lamsoni_w — NaN where absent so rows stay aligned.
         map[H.RELATIVE_REQUESTED_PRESSURE_HEADER]!!.add(getDouble(record, H.RELATIVE_REQUESTED_PRESSURE_HEADER) ?: Double.NaN)
+        map[H.SELECTED_GEAR_HEADER]!!.add(getDouble(record, H.SELECTED_GEAR_HEADER) ?: Double.NaN)
+        map[H.INTAKE_TEMPERATURE_HEADER]!!.add(getDouble(record, H.INTAKE_TEMPERATURE_HEADER) ?: Double.NaN)
+        map[H.REQUESTED_PRESSURE_MAX_HEADER]!!.add(getDouble(record, H.REQUESTED_PRESSURE_MAX_HEADER) ?: Double.NaN)
+        map[H.WIDE_BAND_O2_HEADER]!!.add(getDouble(record, H.WIDE_BAND_O2_HEADER) ?: Double.NaN)
 
-        // Optional: fupsrls_w (live VE factor — logged, useful for diagnostics)
-        getDouble(record, H.FUPSRLS_HEADER)?.let {
-            map[H.FUPSRLS_HEADER]!!.add(it)
+        // Optional: fupsrls_w (live VE factor — row-aligned with NaN when absent)
+        if (H.FUPSRLS_HEADER in columnIndices) {
+            map[H.FUPSRLS_HEADER]!!.add(getDouble(record, H.FUPSRLS_HEADER) ?: Double.NaN)
         }
     }
 
@@ -443,17 +466,13 @@ class Med17LogParser {
         map[H.BAROMETRIC_PRESSURE_HEADER]!!.add(baro)
         map[H.THROTTLE_PLATE_ANGLE_HEADER]!!.add(throttle)
 
-        if (H.FUPSRLS_HEADER in columnIndices) {
-            map[H.FUPSRLS_HEADER]?.add(getDouble(record, H.FUPSRLS_HEADER) ?: Double.NaN)
-        }
+        // Always emit one value per row (NaN when missing) for optional PLSOL channels so multi-file logs
+        // stay row-aligned with ENGINE_LOAD_HEADER and never shift another file's values.
+        map[H.FUPSRLS_HEADER]?.add(getDouble(record, H.FUPSRLS_HEADER) ?: Double.NaN)
         // pbrints_w (target residual-gas partial pressure, psrs_w's offset): optional. One entry per row, NaN when
         // the cell or the whole column is missing, so a log without it cannot shift another log's values.
         map[H.PBRINTS_HEADER]?.add(getDouble(record, H.PBRINTS_HEADER) ?: Double.NaN)
-        if (H.INTAKE_TEMPERATURE_HEADER in columnIndices) {
-            map[H.INTAKE_TEMPERATURE_HEADER]?.add(
-                getDouble(record, H.INTAKE_TEMPERATURE_HEADER) ?: Double.NaN
-            )
-        }
+        map[H.INTAKE_TEMPERATURE_HEADER]?.add(getDouble(record, H.INTAKE_TEMPERATURE_HEADER) ?: Double.NaN)
     }
 
     private fun parsePfiSplitRow(
@@ -478,6 +497,26 @@ class Med17LogParser {
                 getDouble(record, H.ENGINE_LOAD_HEADER) ?: Double.NaN
             )
         }
+        if (H.FUEL_PRESSURE_DIRECT_HEADER in columnIndices) {
+            map[H.FUEL_PRESSURE_DIRECT_HEADER]?.add(
+                getDouble(record, H.FUEL_PRESSURE_DIRECT_HEADER) ?: Double.NaN
+            )
+        }
+        if (H.FUEL_PRESSURE_PORT_HEADER in columnIndices) {
+            map[H.FUEL_PRESSURE_PORT_HEADER]?.add(
+                getDouble(record, H.FUEL_PRESSURE_PORT_HEADER) ?: Double.NaN
+            )
+        }
+        if (H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER in columnIndices) {
+            map[H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER]?.add(
+                getDouble(record, H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER) ?: Double.NaN
+            )
+        }
+        if (H.BAROMETRIC_PRESSURE_HEADER in columnIndices) {
+            map[H.BAROMETRIC_PRESSURE_HEADER]?.add(
+                getDouble(record, H.BAROMETRIC_PRESSURE_HEADER) ?: Double.NaN
+            )
+        }
     }
 
     private fun getDouble(
@@ -488,9 +527,9 @@ class Med17LogParser {
         if (idx >= record.size()) return null
         val raw = record.get(idx).trim()
         if (raw.isEmpty()) return null
-        return raw.toDoubleOrNull()
+        return parseLogDouble(raw, currentDelimiter)
             ?: throw IllegalArgumentException(
-                "column '${header.header}' contains non-numeric value '$raw'"
+                "column '${header.header}' contains non-numeric or non-finite value '$raw'"
             )
     }
 
@@ -642,6 +681,10 @@ class Med17LogParser {
             }
             LogType.OPTIMIZER -> {
                 map[H.RELATIVE_REQUESTED_PRESSURE_HEADER] = mutableListOf()
+                map[H.SELECTED_GEAR_HEADER] = mutableListOf()
+                map[H.INTAKE_TEMPERATURE_HEADER] = mutableListOf()
+                map[H.REQUESTED_PRESSURE_MAX_HEADER] = mutableListOf()
+                map[H.WIDE_BAND_O2_HEADER] = mutableListOf()
                 map[H.TIME_STAMP_COLUMN_HEADER] = mutableListOf()
                 map[H.RPM_COLUMN_HEADER] = mutableListOf()
                 map[H.THROTTLE_PLATE_ANGLE_HEADER] = mutableListOf()
@@ -676,6 +719,10 @@ class Med17LogParser {
                 map[H.PFI_SPLIT_FACTOR_HEADER] = mutableListOf()
                 map[H.PFI_SPLIT_FACTOR_UNLIM_HEADER] = mutableListOf()
                 map[H.ENGINE_LOAD_HEADER] = mutableListOf()
+                map[H.FUEL_PRESSURE_DIRECT_HEADER] = mutableListOf()
+                map[H.FUEL_PRESSURE_PORT_HEADER] = mutableListOf()
+                map[H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] = mutableListOf()
+                map[H.BAROMETRIC_PRESSURE_HEADER] = mutableListOf()
             }
             LogType.PLSOL -> {
                 map[H.TIME_STAMP_COLUMN_HEADER] = mutableListOf()

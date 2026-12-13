@@ -126,7 +126,7 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
         val maxBoostLoad = 273.245
         val calculated = Kfmiop.calculateKfmiop(input, maxMapLoad, maxBoostLoad)!!
             .outputKfmiop
-        val expected = DecimalFormat("#.##").format(calculated.zAxis[0][0])
+        val expected = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(calculated.zAxis[0][0])
         val showKfmirl = mutableStateOf(false)
 
         setContent {

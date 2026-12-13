@@ -248,12 +248,12 @@ object BinParser {
             val namesThisSource = mutableSetOf<String>()
             val triplesThisSource = mutableSetOf<Triple<String, String, String>>()
             for (def in defs) {
-                val nameKey = def.tableName.lowercase()
+                val nameKey = def.tableName.lowercase(java.util.Locale.ROOT)
                 if (nameKey in names) continue
                 val tripleKey = Triple(
                     nameKey,
-                    def.tableDescription.lowercase(),
-                    def.zAxis.unit.lowercase()
+                    def.tableDescription.lowercase(java.util.Locale.ROOT),
+                    def.zAxis.unit.lowercase(java.util.Locale.ROOT)
                 )
                 if (!triplesThisSource.add(tripleKey)) continue
                 namesThisSource.add(nameKey)
@@ -385,10 +385,14 @@ object BinParser {
     // ─────────────────────────────────────────────────────────────────────
 
     private fun parseAxis(bytes: ByteArray, axis: AxisDefinition): Array<Double> {
+        val count = axis.indexCount
+        if (count < 0) throw IllegalArgumentException("Axis '${axis.id}' has negative index count: $count")
+        if (count == 0) return emptyArray()
+
         // Virtual axis — data lives in LABELs, not in the binary
         if (axis.isVirtual) {
             if (axis.axisValues.isNotEmpty()) {
-                val raw = DoubleArray(axis.indexCount) { i ->
+                val raw = DoubleArray(count) { i ->
                     if (i < axis.axisValues.size) axis.axisValues[i].second.toDouble() else 0.0
                 }
                 return applyEquation(raw, axis).toTypedArray()
@@ -396,14 +400,13 @@ object BinParser {
             return emptyArray()
         }
 
-        val count = axis.indexCount
-        if (count == 0) return emptyArray()
-
         val strideBytes = axis.sizeBits / 8
         // minorStrideBits: extra bits between consecutive elements (often used for padding)
         val minorSkipBytes = axis.minorStrideBits / 8
+        if (strideBytes <= 0 || minorSkipBytes < 0) return emptyArray()
 
-        val requiredBytes = axis.address.toLong() + count.toLong() * (strideBytes + minorSkipBytes)
+        val requiredBytes = axis.address.toLong() +
+            (count.toLong() - 1L) * (strideBytes + minorSkipBytes) + strideBytes
         if (axis.address < 0 || requiredBytes > bytes.size) {
             return emptyArray()
         }
@@ -415,8 +418,8 @@ object BinParser {
             buf.position(axis.address)
             for (i in 0 until count) {
                 raw[i] = readScalar(buf, axis)
-                // Skip any inter-element padding
-                if (minorSkipBytes > 0) repeat(minorSkipBytes) { buf.get() }
+                // Skip inter-element padding between consecutive elements only
+                if (minorSkipBytes > 0 && i < count - 1) repeat(minorSkipBytes) { buf.get() }
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -436,17 +439,28 @@ object BinParser {
         val rows    = maxOf(axis.rowCount, 1)
         val cols    = maxOf(axis.columnCount, 1)
         val stride  = axis.sizeBits / 8
+        val minorSkipBytes = axis.minorStrideBits / 8      // per-element padding
+        if (stride <= 0 || minorSkipBytes < 0) return emptyArray()
+
+        val elementStepBytes = stride + minorSkipBytes
+        val minRowBytes = elementStepBytes * cols
 
         // majorStrideBits: bits between the START of consecutive rows (0 = tightly packed)
         // When set, each row occupies (majorStrideBits/8) bytes — meaning there may be
         // padding between the actual data and the next row start.
-        val rowSizeBytes  = if (axis.majorStrideBits > 0) axis.majorStrideBits / 8 else stride * cols
-        val rowPadBytes   = rowSizeBytes - stride * cols   // bytes of padding after each row's data
-        val minorSkipBytes = axis.minorStrideBits / 8      // per-element padding
+        val rowSizeBytes  = if (axis.majorStrideBits > 0) axis.majorStrideBits / 8 else minRowBytes
+        if (!axis.isColumnMajor && rowSizeBytes < minRowBytes) return emptyArray()
+        val rowPadBytes   = rowSizeBytes - minRowBytes     // bytes of padding after each row's data
 
         val buf = ByteBuffer.wrap(bytes).order(byteOrderFor(axis))
 
-        val totalDataBytes = axis.address.toLong() + rows.toLong() * rowSizeBytes
+        val totalDataBytes = if (axis.isColumnMajor) {
+            val totalElems = rows.toLong() * cols.toLong()
+            axis.address.toLong() + (totalElems - 1L) * elementStepBytes + stride
+        } else {
+            val lastRowBytes = (cols.toLong() - 1L) * elementStepBytes + stride
+            axis.address.toLong() + (rows.toLong() - 1L) * rowSizeBytes + lastRowBytes
+        }
         if (axis.address < 0 || totalDataBytes > bytes.size) {
             return emptyArray()
         }
@@ -457,23 +471,27 @@ object BinParser {
             if (axis.isColumnMajor) {
                 // Read column-major: [col][row] in memory, transpose to [row][col]
                 val colMajor = Array(cols) { DoubleArray(rows) }
+                val totalElems = rows * cols
+                var elemIdx = 0
                 for (col in 0 until cols) {
                     for (row in 0 until rows) {
                         colMajor[col][row] = readScalar(buf, axis)
-                        if (minorSkipBytes > 0) repeat(minorSkipBytes) { buf.get() }
+                        elemIdx++
+                        if (minorSkipBytes > 0 && elemIdx < totalElems) repeat(minorSkipBytes) { buf.get() }
                     }
                 }
                 raw = Array(rows) { row -> Array(cols) { col -> colMajor[col][row] } }
             } else {
                 // Row-major (standard)
-                raw = Array(rows) { _ ->
-                    val rowData = Array(cols) { _ ->
+                raw = Array(rows) { r ->
+                    val rowData = Array(cols) { c ->
                         val v = readScalar(buf, axis)
-                        if (minorSkipBytes > 0) repeat(minorSkipBytes) { buf.get() }
+                        val isLastElemInTable = (r == rows - 1 && c == cols - 1)
+                        if (minorSkipBytes > 0 && !isLastElemInTable) repeat(minorSkipBytes) { buf.get() }
                         v
                     }
-                    // Skip row padding if majorStrideBits was set
-                    if (rowPadBytes > 0) repeat(rowPadBytes) { buf.get() }
+                    // Skip row padding between consecutive rows only
+                    if (rowPadBytes > 0 && r < rows - 1) repeat(rowPadBytes) { buf.get() }
                     rowData
                 }
             }

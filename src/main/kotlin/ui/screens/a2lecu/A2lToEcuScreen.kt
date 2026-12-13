@@ -342,7 +342,7 @@ fun A2lToEcuScreen() {
                                 modifier = Modifier.weight(2f)
                             )
                             Text(
-                                "0x${String.format("%06X", entry.address)}",
+                                "0x${String.format(java.util.Locale.ROOT, "%06X", entry.address)}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 modifier = Modifier.weight(1f)
                             )

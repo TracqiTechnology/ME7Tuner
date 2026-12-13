@@ -4,12 +4,19 @@ import data.contract.Me7LogFileContract
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 object KfvpdksdLogParser {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val generation = AtomicLong(0L)
 
     private val _logs = MutableSharedFlow<Map<Me7LogFileContract.Header, List<Double>>>(extraBufferCapacity = 1)
     val logs: SharedFlow<Map<Me7LogFileContract.Header, List<Double>>> = _logs.asSharedFlow()
+
+    /** Invalidates any in-flight parse so stale results cannot overwrite a newer revision or empty selection. */
+    fun clear() {
+        generation.incrementAndGet()
+    }
 
     private val requiredColumns = listOf(
         Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER,
@@ -32,16 +39,21 @@ object KfvpdksdLogParser {
         files: List<File>, source: String, onFailure: (String) -> Unit = {}, holder: String = "it",
         progressCallback: Me7LogParser.ProgressCallback,
     ) {
+        val gen = generation.incrementAndGet()
         scope.launch {
             try {
                 val parser = Me7LogParser()
-                val logMap = parser.parseLogFiles(Me7LogParser.LogType.KFVPDKSD, files, progressCallback)
+                val logMap = parser.parseLogFiles(Me7LogParser.LogType.KFVPDKSD, files) { v, m ->
+                    if (gen == generation.get()) progressCallback.onProgress(v, m)
+                }
+                if (gen != generation.get()) return@launch
                 if (logMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
                     onFailure(noDataReason(source, holder, files.isEmpty(), parser.filesWithoutColumns))
                 } else {
                     _logs.emit(logMap)
                 }
             } catch (e: Exception) {
+                if (gen != generation.get()) return@launch
                 e.printStackTrace()
                 onFailure("No usable log data in $source: ${e.message ?: e.javaClass.simpleName}")
             }

@@ -40,7 +40,10 @@ enum class CalibrationTab(
     WDKUGDN("WDKUGDN", "KFURL",
         platforms = setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MOTRONIC),
         labelOverrides = mapOf(EcuPlatform.MOTRONIC to "KFTLWS")),
-    LDRPID("LDRPID", "LDRPID");
+    LDRPID("LDRPID", "LDRPID"),
+    ME7_MAPS("Limits & MAP", "ME7 Boost Limits, Protection, WOT Fueling & MAP Sensor Wizard",
+        platforms = setOf(EcuPlatform.ME7),
+        stability = StabilityLevel.BETA);
 
     /** Returns the display label appropriate for the active platform. */
     fun labelFor(platform: EcuPlatform): String =

@@ -83,7 +83,7 @@ internal object LoggerChannels {
     }
 
     fun format(value: Double): String =
-        if (value == value.toLong().toDouble()) value.toLong().toString() else "%.1f".format(value)
+        if (value == value.toLong().toDouble()) value.toLong().toString() else "%.1f".format(java.util.Locale.ROOT, value)
 }
 
 /**

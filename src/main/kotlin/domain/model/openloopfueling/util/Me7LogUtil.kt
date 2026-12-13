@@ -3,7 +3,13 @@ package domain.model.openloopfueling.util
 import data.contract.Me7LogFileContract
 
 object Me7LogUtil {
-    fun findMe7Logs(me7Log: Map<Me7LogFileContract.Header, List<Double>>, minThrottleAngle: Double, lambdaControlEnabled: Double, minRpm: Double, minPointsMe7: Int): List<Map<Me7LogFileContract.Header, List<Double>>> {
+    fun findMe7Logs(
+        me7Log: Map<Me7LogFileContract.Header, List<Double>>,
+        minThrottleAngle: Double,
+        lambdaControlEnabled: Double?,
+        minRpm: Double,
+        minPointsMe7: Int
+    ): List<Map<Me7LogFileContract.Header, List<Double>>> {
         val logList = mutableListOf<Map<Me7LogFileContract.Header, List<Double>>>()
         val lambdaControl = me7Log[Me7LogFileContract.Header.LAMBDA_CONTROL_ACTIVE_HEADER]!!
         val throttleAngle = me7Log[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!
@@ -11,7 +17,8 @@ object Me7LogUtil {
 
         var i = 0
         while (i < throttleAngle.size) {
-            if (throttleAngle[i] >= minThrottleAngle && lambdaControl[i] == lambdaControlEnabled && rpm[i] >= minRpm) {
+            val lambdaMatches = lambdaControlEnabled == null || lambdaControl[i] == lambdaControlEnabled
+            if (throttleAngle[i] >= minThrottleAngle && lambdaMatches && rpm[i] >= minRpm) {
                 if (LogUtil.isValidLogLength(i, minPointsMe7, minThrottleAngle, throttleAngle)) {
                     val endOfLog = LogUtil.findEndOfLog(i, minThrottleAngle, throttleAngle)
                     logList.add(getMe7Log(i, endOfLog, me7Log))
@@ -36,13 +43,17 @@ object Me7LogUtil {
         log[Me7LogFileContract.Header.RPM_COLUMN_HEADER] = me7Log[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!.subList(start, end)
         log[Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER] = me7Log[Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER]!!.subList(start, end)
         log[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER] = me7Log[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER]!!.subList(start, end)
-        val afr = me7Log[Me7LogFileContract.Header.WIDE_BAND_O2_HEADER]!!
-        if (afr.isNotEmpty()) {
+        val afr = me7Log[Me7LogFileContract.Header.WIDE_BAND_O2_HEADER].orEmpty()
+        if (afr.size >= end) {
             log[Me7LogFileContract.Header.WIDE_BAND_O2_HEADER] = afr.subList(start, end)
         }
         // Optional additive-adaptation channels: carry them through only when they
         // are aligned with the required columns.
         val expected = me7Log[Me7LogFileContract.Header.MAF_VOLTAGE_HEADER]!!.size
+        val timestamps = me7Log[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].orEmpty()
+        if (timestamps.size == expected) {
+            log[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER] = timestamps.subList(start, end)
+        }
         val rk = me7Log[Me7LogFileContract.Header.RELATIVE_FUEL_MASS_HEADER].orEmpty()
         val rka = me7Log[Me7LogFileContract.Header.ADDITIVE_ADAPTATION_HEADER].orEmpty()
         if (rk.size == expected && rka.size == expected) {

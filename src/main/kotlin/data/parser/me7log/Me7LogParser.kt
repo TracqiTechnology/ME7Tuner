@@ -1,6 +1,8 @@
 package data.parser.me7log
 
 import data.contract.Me7LogFileContract
+import data.logger.detectCsvDelimiter
+import data.logger.parseLogDouble
 import org.apache.commons.csv.CSVFormat
 import java.io.File
 import java.io.FileReader
@@ -68,6 +70,8 @@ class Me7LogParser {
     private var transientCompensationIndex = -1
     private var fuelCutIndex = -1
     private var relativeRequestedPressureIndex = -1
+    private var intakeTemperatureIndex = -1
+    private var requestedPressureMaxIndex = -1
     private var setpointWordIndex = -1
     private var setpointByteIndex = -1
     private var ecuDefinitionName: String? = null
@@ -108,34 +112,44 @@ class Me7LogParser {
         return map
     }
 
+    private val startTimeClockRegex = Regex("""\b\d{1,2}:(\d{2}):(\d{2}(?:\.\d+)?)\b""")
+
+    private var currentDelimiter: Char = ','
+
     private fun parse(file: File, logType: LogType, map: Map<Me7LogFileContract.Header, MutableList<Double>>) {
         resetIndices()
+        currentDelimiter = detectCsvDelimiter(file)
         try {
-            FileReader(file).use { reader ->
+            file.bufferedReader(Charsets.ISO_8859_1).use { reader ->
                 var headersFound = false
-                val records = CSVFormat.RFC4180.parse(reader)
+                val records = CSVFormat.RFC4180.withDelimiter(currentDelimiter).parse(reader)
                 val iterator = records.iterator()
 
                 while (iterator.hasNext()) {
                     val record = iterator.next()
                     if (record.size() > 0) {
-                        val string = record.get(0)
+                        val string = record.get(0).removePrefix("\uFEFF").removePrefix("\u00EF\u00BB\u00BF")
                         if (string.contains("Used EcuDefinition file:")) {
                             ecuDefinitionName = string.substringAfter("Used EcuDefinition file:").trim().ifEmpty { null }
                         }
                         if (string.contains("Log started at:")) {
-                            val split = string.split(" ")
-                            val timestamp = split[5]
-                            val timeParts = timestamp.split(":")
-                            val minuteSeconds = timeParts[1].toDouble() * 60
-                            val secondsSeconds = timeParts[2].toDouble()
-                            val startTime = minuteSeconds + secondsSeconds
-                            map[Me7LogFileContract.Header.START_TIME_HEADER]!!.add(startTime)
+                            val match = startTimeClockRegex.find(string.substringAfter("Log started at:"))
+                            if (match != null) {
+                                val min = match.groupValues[1].toDoubleOrNull()
+                                val sec = match.groupValues[2].toDoubleOrNull()
+                                if (min != null && sec != null && min.isFinite() && sec.isFinite()) {
+                                    map[Me7LogFileContract.Header.START_TIME_HEADER]!!.add(min * 60 + sec)
+                                }
+                            }
                         }
                     }
 
                     for (i in 0 until record.size()) {
                         val trimmed = record.get(i).trim()
+                            .removePrefix("\uFEFF")
+                            .removePrefix("\u00EF\u00BB\u00BF")
+                            .removeSurrounding("\"")
+                            .trim()
                         when {
                             Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER.header == trimmed -> timeColumnIndex = i
                             Me7LogFileContract.Header.RPM_COLUMN_HEADER.header == trimmed -> rpmColumnIndex = i
@@ -164,29 +178,14 @@ class Me7LogParser {
                             Me7LogFileContract.Header.TRANSIENT_COMPENSATION_HEADER.header == trimmed -> transientCompensationIndex = i
                             Me7LogFileContract.Header.FUEL_CUT_ACTIVE_HEADER.header == trimmed -> fuelCutIndex = i
                             Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER.header == trimmed -> relativeRequestedPressureIndex = i
+                            Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER.header == trimmed -> intakeTemperatureIndex = i
+                            Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER.header == trimmed -> requestedPressureMaxIndex = i
                             Me7LogFileContract.SETPOINT_WORD_LABEL == trimmed -> setpointWordIndex = i
                             Me7LogFileContract.SETPOINT_BYTE_LABEL == trimmed -> setpointByteIndex = i
                         }
-
-                        headersFound = headersFound(logType)
-                        if (headersFound) {
-                            // plsolr_w is optional: it may sit to the right of the last required column.
-                            if (relativeRequestedPressureIndex == -1) {
-                                relativeRequestedPressureIndex = (0 until record.size()).firstOrNull {
-                                    record.get(it).trim() == Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER.header
-                                } ?: -1
-                            }
-                            // The boost setpoint is optional too, and may also sit to the right.
-                            for (i in 0 until record.size()) {
-                                when (record.get(i).trim()) {
-                                    Me7LogFileContract.SETPOINT_WORD_LABEL -> setpointWordIndex = i
-                                    Me7LogFileContract.SETPOINT_BYTE_LABEL -> setpointByteIndex = i
-                                }
-                            }
-                            break
-                        }
                     }
 
+                    headersFound = headersFound(logType)
                     if (headersFound) break
                 }
                 if (headersFound && logType == LogType.LDRPID) {
@@ -221,41 +220,40 @@ class Me7LogParser {
                         try {
                             when (logType) {
                                 LogType.CLOSED_LOOP, LogType.OPEN_LOOP -> {
-                                    val time = record.get(timeColumnIndex).toDouble()
-                                    val rpm = record.get(rpmColumnIndex).toDouble()
-                                    val stft = record.get(stftColumnIndex).toDouble()
-                                    val ltft = record.get(ltftColumnIndex).toDouble()
-                                    val mafVoltage = record.get(mafVoltageIndex).toDouble()
-                                    val throttlePlateAngle = record.get(throttlePlateAngleIndex).toDouble()
-                                    val lambdaControlActive = record.get(lambdaControlActiveIndex).toDouble()
-                                    val engineLoad = record.get(engineLoadIndex).toDouble()
+                                    val time = parseFiniteDouble(record, timeColumnIndex)
+                                    val rpm = parseFiniteDouble(record, rpmColumnIndex)
+                                    val stft = parseFiniteDouble(record, stftColumnIndex)
+                                    val ltft = parseFiniteDouble(record, ltftColumnIndex)
+                                    val mafVoltage = parseFiniteDouble(record, mafVoltageIndex)
+                                    val throttlePlateAngle = parseFiniteDouble(record, throttlePlateAngleIndex)
+                                    val lambdaControlActive = parseFiniteDouble(record, lambdaControlActiveIndex)
+                                    val engineLoad = parseFiniteDouble(record, engineLoadIndex)
                                     // Optional channels: if the column exists, a row whose value
                                     // does not parse is skipped whole (the throw lands in the
                                     // catch below) so these stay aligned with the required columns.
-                                    val relFuelMass = if (relativeFuelMassIndex != -1) record.get(relativeFuelMassIndex).toDouble() else null
-                                    val additiveAdaptation = if (additiveAdaptationIndex != -1) record.get(additiveAdaptationIndex).toDouble() else null
-                                    val canisterPurge = if (canisterPurgeIndex != -1) record.get(canisterPurgeIndex).toDouble() else null
-                                    val fullLoadEnrichment = if (fullLoadEnrichmentIndex != -1) record.get(fullLoadEnrichmentIndex).toDouble() else null
-                                    val catalystHeating = if (catalystHeatingIndex != -1) record.get(catalystHeatingIndex).toDouble() else null
-                                    val transientCompensation = if (transientCompensationIndex != -1) record.get(transientCompensationIndex).toDouble() else null
-                                    val fuelCut = if (fuelCutIndex != -1) record.get(fuelCutIndex).toDouble() else null
+                                    val relFuelMass = if (relativeFuelMassIndex != -1) parseFiniteDouble(record, relativeFuelMassIndex) else null
+                                    val additiveAdaptation = if (additiveAdaptationIndex != -1) parseFiniteDouble(record, additiveAdaptationIndex) else null
+                                    val canisterPurge = if (canisterPurgeIndex != -1) parseFiniteDouble(record, canisterPurgeIndex) else null
+                                    val fullLoadEnrichment = if (fullLoadEnrichmentIndex != -1) parseFiniteDouble(record, fullLoadEnrichmentIndex) else null
+                                    val catalystHeating = if (catalystHeatingIndex != -1) parseFiniteDouble(record, catalystHeatingIndex) else null
+                                    val transientCompensation = if (transientCompensationIndex != -1) parseFiniteDouble(record, transientCompensationIndex) else null
+                                    val fuelCut = if (fuelCutIndex != -1) parseFiniteDouble(record, fuelCutIndex) else null
                                     // lamsbg_w is required for open loop (below) and optional for
                                     // closed loop, where it feeds the rk_w fuel-chain inversion.
-                                    val closedLoopLambdaTarget = if (logType == LogType.CLOSED_LOOP && requestedLambdaIndex != -1) record.get(requestedLambdaIndex).toDouble() else null
+                                    val closedLoopLambdaTarget = if (logType == LogType.CLOSED_LOOP && requestedLambdaIndex != -1) parseFiniteDouble(record, requestedLambdaIndex) else null
+
+                                    // Parse ALL open-loop fields before mutating any list so a bad
+                                    // wideband/MAF/lambda/injector cell never desynchronizes column lengths.
+                                    val mafGsec = if (logType == LogType.OPEN_LOOP) parseFiniteDouble(record, mafGramsPerSecondIndex) else null
+                                    val requestedLambda = if (logType == LogType.OPEN_LOOP) parseFiniteDouble(record, requestedLambdaIndex) else null
+                                    val fuelInjectorOnTime = if (logType == LogType.OPEN_LOOP) parseFiniteDouble(record, fuelInjectorOnTimeIndex) else null
+                                    val wideBandO2 = if (logType == LogType.OPEN_LOOP && wideBandO2Index != -1) parseFiniteDouble(record, wideBandO2Index) else null
 
                                     if (logType == LogType.OPEN_LOOP) {
-                                        val mafGsec = record.get(mafGramsPerSecondIndex).toDouble()
-                                        val requestedLambda = record.get(requestedLambdaIndex).toDouble()
-                                        val fuelInjectorOnTime = record.get(fuelInjectorOnTimeIndex).toDouble()
-
-                                        map[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER]!!.add(mafGsec)
-                                        map[Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER]!!.add(requestedLambda)
-                                        map[Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER]!!.add(fuelInjectorOnTime)
-
-                                        if (wideBandO2Index != -1) {
-                                            val wideBandO2 = record.get(wideBandO2Index).toDouble()
-                                            map[Me7LogFileContract.Header.WIDE_BAND_O2_HEADER]!!.add(wideBandO2)
-                                        }
+                                        map[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER]!!.add(mafGsec!!)
+                                        map[Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER]!!.add(requestedLambda!!)
+                                        map[Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER]!!.add(fuelInjectorOnTime!!)
+                                        wideBandO2?.let { map[Me7LogFileContract.Header.WIDE_BAND_O2_HEADER]!!.add(it) }
                                     }
 
                                     map[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER]!!.add(time)
@@ -277,17 +275,17 @@ class Me7LogParser {
                                 }
                                 LogType.LDRPID -> {
                                     // Parse all values first to ensure atomicity
-                                    val time = record.get(timeColumnIndex).toDouble()
-                                    val rpm = record.get(rpmColumnIndex).toDouble()
-                                    val throttle = record.get(throttlePlateAngleIndex).toDouble()
-                                    val baro = record.get(barometricPressureIndex).toDouble()
-                                    val wgdc = record.get(wastegateDutyCycleIndex).toDouble()
-                                    val absBoost = record.get(absoluteBoostPressureActualIndex).toDouble()
-                                    val gear = record.get(selectedGearIndex).toDouble()
+                                    val time = parseFiniteDouble(record, timeColumnIndex)
+                                    val rpm = parseFiniteDouble(record, rpmColumnIndex)
+                                    val throttle = parseFiniteDouble(record, throttlePlateAngleIndex)
+                                    val baro = parseFiniteDouble(record, barometricPressureIndex)
+                                    val wgdc = parseFiniteDouble(record, wastegateDutyCycleIndex)
+                                    val absBoost = parseFiniteDouble(record, absoluteBoostPressureActualIndex)
+                                    val gear = parseFiniteDouble(record, selectedGearIndex)
                                     // Row-aligned boost setpoint (hPa): NaN where the log has no such column.
                                     val setpointIndex = if (setpointWordIndex != -1) setpointWordIndex else setpointByteIndex
                                     val setpoint = if (setpointIndex != -1 && setpointIndex < record.size())
-                                        record.get(setpointIndex).trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: Double.NaN
+                                        parseLogDouble(record.get(setpointIndex), currentDelimiter) ?: Double.NaN
                                     else Double.NaN
 
                                     map[Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER]!!.add(setpoint)
@@ -301,24 +299,29 @@ class Me7LogParser {
                                 }
                                 LogType.KFVPDKSD -> {
                                     // Parse all values first to ensure atomicity
-                                    val time = record.get(timeColumnIndex).toDouble()
-                                    val rpm = record.get(rpmColumnIndex).toDouble()
-                                    val throttle = record.get(throttlePlateAngleIndex).toDouble()
-                                    val baro = record.get(barometricPressureIndex).toDouble()
-                                    val absBoost = record.get(absoluteBoostPressureActualIndex).toDouble()
+                                    val time = parseFiniteDouble(record, timeColumnIndex)
+                                    val rpm = parseFiniteDouble(record, rpmColumnIndex)
+                                    val throttle = parseFiniteDouble(record, throttlePlateAngleIndex)
+                                    val baro = parseFiniteDouble(record, barometricPressureIndex)
+                                    val absBoost = parseFiniteDouble(record, absoluteBoostPressureActualIndex)
+                                    // Row-aligned optional WGDC (ldtvm) for KFVPDKSD base-spring safety validation
+                                    val wgdc = if (wastegateDutyCycleIndex != -1 && wastegateDutyCycleIndex < record.size()) {
+                                        parseLogDouble(record.get(wastegateDutyCycleIndex), currentDelimiter) ?: Double.NaN
+                                    } else Double.NaN
 
                                     map[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER]!!.add(time)
                                     map[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!.add(rpm)
                                     map[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!.add(throttle)
                                     map[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER]!!.add(baro)
                                     map[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER]!!.add(absBoost)
+                                    map[Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER]!!.add(wgdc)
                                 }
                                 LogType.PLSOL -> {
-                                    val time = record.get(timeColumnIndex).toDouble()
-                                    val engineLoad = record.get(engineLoadIndex).toDouble()
-                                    val absBoost = record.get(absoluteBoostPressureActualIndex).toDouble()
-                                    val baro = record.get(barometricPressureIndex).toDouble()
-                                    val throttle = record.get(throttlePlateAngleIndex).toDouble()
+                                    val time = parseFiniteDouble(record, timeColumnIndex)
+                                    val engineLoad = parseFiniteDouble(record, engineLoadIndex)
+                                    val absBoost = parseFiniteDouble(record, absoluteBoostPressureActualIndex)
+                                    val baro = parseFiniteDouble(record, barometricPressureIndex)
+                                    val throttle = parseFiniteDouble(record, throttlePlateAngleIndex)
 
                                     map[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER]!!.add(time)
                                     map[Me7LogFileContract.Header.ENGINE_LOAD_HEADER]!!.add(engineLoad)
@@ -328,39 +331,51 @@ class Me7LogParser {
                                 }
                                 LogType.OPTIMIZER -> {
                                     // Parse all required values first to ensure atomicity
-                                    val time = record.get(timeColumnIndex).toDouble()
-                                    val rpm = record.get(rpmColumnIndex).toDouble()
-                                    val throttle = record.get(throttlePlateAngleIndex).toDouble()
-                                    val wgdc = record.get(wastegateDutyCycleIndex).toDouble()
-                                    val baro = record.get(barometricPressureIndex).toDouble()
-                                    val absBoost = record.get(absoluteBoostPressureActualIndex).toDouble()
-                                    val reqPressure = record.get(requestedPressureIndex).toDouble()
-                                    val reqLoad = record.get(requestedLoadIndex).toDouble()
-                                    val engLoad = record.get(engineLoadIndex).toDouble()
+                                    val time = parseFiniteDouble(record, timeColumnIndex)
+                                    val rpm = parseFiniteDouble(record, rpmColumnIndex)
+                                    val throttle = parseFiniteDouble(record, throttlePlateAngleIndex)
+                                    val wgdc = parseFiniteDouble(record, wastegateDutyCycleIndex)
+                                    val baro = parseFiniteDouble(record, barometricPressureIndex)
+                                    val absBoost = parseFiniteDouble(record, absoluteBoostPressureActualIndex)
+                                    val reqPressure = parseFiniteDouble(record, requestedPressureIndex)
+                                    val reqLoad = parseFiniteDouble(record, requestedLoadIndex)
+                                    val engLoad = parseFiniteDouble(record, engineLoadIndex)
                                     // rl is optional - parse safely so a failure doesn't skip the row
                                     val actLoad = if (actualLoadIndex != -1) {
-                                        try { record.get(actualLoadIndex).toDouble() } catch (_: NumberFormatException) { null }
+                                        try { parseFiniteDouble(record, actualLoadIndex) } catch (_: NumberFormatException) { null }
                                     } else null
                                     // Optional: MAF g/s for mechanical limit detection
                                     val mafGs = if (mafGramsPerSecondIndex != -1) {
-                                        try { record.get(mafGramsPerSecondIndex).toDouble() } catch (_: NumberFormatException) { null }
+                                        try { parseFiniteDouble(record, mafGramsPerSecondIndex) } catch (_: NumberFormatException) { null }
                                     } else null
                                     // Optional: Fuel injector on-time for mechanical limit detection
                                     val injOnTime = if (fuelInjectorOnTimeIndex != -1) {
-                                        try { record.get(fuelInjectorOnTimeIndex).toDouble() } catch (_: NumberFormatException) { null }
+                                        try { parseFiniteDouble(record, fuelInjectorOnTimeIndex) } catch (_: NumberFormatException) { null }
                                     } else null
                                     // Optional: MAF voltage for sensor saturation detection
                                     val mafV = if (mafVoltageIndex != -1) {
-                                        try { record.get(mafVoltageIndex).toDouble() } catch (_: NumberFormatException) { null }
+                                        try { parseFiniteDouble(record, mafVoltageIndex) } catch (_: NumberFormatException) { null }
                                     } else null
 
-                                    val relativeRequest = if (relativeRequestedPressureIndex != -1) {
-                                        record.get(relativeRequestedPressureIndex).toDoubleOrNull()
+                                    val relativeRequest = if (relativeRequestedPressureIndex != -1 && relativeRequestedPressureIndex < record.size()) {
+                                        parseLogDouble(record.get(relativeRequestedPressureIndex), currentDelimiter)
+                                    } else null
+                                    val iatC = if (intakeTemperatureIndex != -1 && intakeTemperatureIndex < record.size()) {
+                                        parseLogDouble(record.get(intakeTemperatureIndex), currentDelimiter)
+                                    } else null
+                                    val maxReqPressure = if (requestedPressureMaxIndex != -1 && requestedPressureMaxIndex < record.size()) {
+                                        parseLogDouble(record.get(requestedPressureMaxIndex), currentDelimiter)
+                                    } else null
+                                    val gear = if (selectedGearIndex != -1 && selectedGearIndex < record.size()) {
+                                        parseLogDouble(record.get(selectedGearIndex), currentDelimiter)
                                     } else null
 
                                     // Add all at once after successful parsing
-                                    // NaN where the file has no plsolr_w keeps the rows of a directory aligned.
+                                    // NaN where the file lacks optional enrichment keeps multi-file rows aligned.
                                     map[Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER]!!.add(relativeRequest ?: Double.NaN)
+                                    map[Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER]!!.add(iatC ?: Double.NaN)
+                                    map[Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER]!!.add(maxReqPressure ?: Double.NaN)
+                                    map[Me7LogFileContract.Header.SELECTED_GEAR_HEADER]!!.add(gear ?: Double.NaN)
                                     map[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER]!!.add(time)
                                     map[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!.add(rpm)
                                     map[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!.add(throttle)
@@ -414,11 +429,19 @@ class Me7LogParser {
                     key != Me7LogFileContract.Header.CATALYST_HEATING_HEADER &&
                     key != Me7LogFileContract.Header.TRANSIENT_COMPENSATION_HEADER &&
                     key != Me7LogFileContract.Header.FUEL_CUT_ACTIVE_HEADER &&
+                    key != Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER &&
+                    key != Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER &&
+                    key != Me7LogFileContract.Header.SELECTED_GEAR_HEADER &&
                     !(logType == LogType.CLOSED_LOOP && key == Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER)) {
                     throw RuntimeException("Data is not square! Got: ${value.size} Expected: $size")
                 }
             }
         }
+    }
+
+    private fun parseFiniteDouble(record: org.apache.commons.csv.CSVRecord, index: Int): Double {
+        return parseLogDouble(record.get(index), currentDelimiter)
+            ?: throw NumberFormatException("Non-finite or invalid number '${record.get(index)}'")
     }
 
     private fun resetIndices() {
@@ -449,6 +472,8 @@ class Me7LogParser {
         transientCompensationIndex = -1
         fuelCutIndex = -1
         relativeRequestedPressureIndex = -1
+        intakeTemperatureIndex = -1
+        requestedPressureMaxIndex = -1
         setpointWordIndex = -1
         setpointByteIndex = -1
         ecuDefinitionName = null
@@ -572,9 +597,13 @@ class Me7LogParser {
                 map[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] = mutableListOf()
                 map[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER] = mutableListOf()
                 map[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] = mutableListOf()
+                map[Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER] = mutableListOf()
             }
             LogType.OPTIMIZER -> {
                 map[Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER] = mutableListOf()
+                map[Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER] = mutableListOf()
+                map[Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER] = mutableListOf()
+                map[Me7LogFileContract.Header.SELECTED_GEAR_HEADER] = mutableListOf()
                 map[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER] = mutableListOf()
                 map[Me7LogFileContract.Header.RPM_COLUMN_HEADER] = mutableListOf()
                 map[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] = mutableListOf()

@@ -4,9 +4,11 @@ import data.contract.Me7LogFileContract
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 object OpenLoopLogParser {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val generation = AtomicLong(0L)
 
     private val _logs = MutableSharedFlow<Map<Me7LogFileContract.Header, List<Double>>>(extraBufferCapacity = 1)
     val logs: SharedFlow<Map<Me7LogFileContract.Header, List<Double>>> = _logs.asSharedFlow()
@@ -16,10 +18,12 @@ object OpenLoopLogParser {
      * earlier log stands in for it, and [onFailure] gets the reason to show.
      */
     fun loadFile(file: File, onFailure: (String) -> Unit = {}) {
+        val gen = generation.incrementAndGet()
         scope.launch {
             try {
                 val parser = Me7LogParser()
                 val logMap = parser.parseLogFile(Me7LogParser.LogType.OPEN_LOOP, file)
+                if (gen != generation.get()) return@launch
                 if (logMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
                     _logs.emit(emptyMap())
                     onFailure(noDataReason(file, parser.filesWithoutColumns[file.name]))
@@ -27,6 +31,7 @@ object OpenLoopLogParser {
                     _logs.emit(logMap)
                 }
             } catch (e: Exception) {
+                if (gen != generation.get()) return@launch
                 e.printStackTrace()
                 _logs.emit(emptyMap())
                 onFailure("No usable log data in ${file.name}: ${e.message ?: e.javaClass.simpleName}")
@@ -36,6 +41,7 @@ object OpenLoopLogParser {
 
     /** Forgets the log read so far: nothing is chosen any more, so no earlier log stands in for it. */
     fun clear() {
+        generation.incrementAndGet()
         scope.launch { _logs.emit(emptyMap()) }
     }
 

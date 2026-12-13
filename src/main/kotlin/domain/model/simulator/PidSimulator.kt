@@ -1,5 +1,6 @@
 package domain.model.simulator
 
+import data.model.EcuPlatform
 import domain.math.map.Map3d
 import domain.model.optimizer.OptimizerCalculator
 import kotlin.math.abs
@@ -89,7 +90,8 @@ object PidSimulator {
         val ldtv: Double,               // Total duty cycle before linearization
         val ldtvLinearized: Double,     // Output WGDC after KFLDRL linearization
         val actualWgdc: Double,         // Actual WGDC from log for comparison
-        val mode: PidMode = PidMode.DYNAMIC  // Which mode was active
+        val mode: PidMode = PidMode.DYNAMIC, // Which mode was active
+        val imaxLimit: Double = MAX_WGDC     // Active KFLDIMX ceiling at this step
     )
 
     /** Diagnostic results from analyzing PID behavior. */
@@ -145,7 +147,8 @@ object PidSimulator {
         ldrq0dy: Double = DEFAULT_LDRQ0DY,
         ldrq0s: Double = DEFAULT_LDRQ0S,
         ldrq1st: Double = DEFAULT_LDRQ1ST,
-        sampleIntervalMs: Double = DEFAULT_SAMPLE_INTERVAL_MS
+        sampleIntervalMs: Double = DEFAULT_SAMPLE_INTERVAL_MS,
+        platform: EcuPlatform = EcuPlatform.ME7
     ): PidSimulationResult {
         if (pullEntries.isEmpty()) {
             return PidSimulationResult(emptyList(), emptyDiagnosis())
@@ -160,79 +163,96 @@ object PidSimulator {
         val maxPssol = pullEntries.maxOfOrNull { it.requestedMap } ?: 2000.0
         val dynamicThreshold = (maxPssol - (pullEntries.firstOrNull()?.barometricPressure ?: 1013.0)) * 0.05
 
+        // Use real log timestamps when valid & monotonic; otherwise fall back to sampleIntervalMs
+        val hasRealTimestamps = pullEntries.size >= 2 &&
+            pullEntries.zipWithNext().any { (a, b) ->
+                val ta = a.timestampSec
+                val tb = b.timestampSec
+                ta != null && tb != null && (tb - ta) in 0.001..2.0
+            }
+        var cumulativeTimeMs = 0.0
+
         for ((i, entry) in pullEntries.withIndex()) {
-            val timeMs = i * sampleIntervalMs
+            val dtMs = if (i == 0) {
+                0.0
+            } else if (hasRealTimestamps) {
+                val prevT = pullEntries[i - 1].timestampSec
+                val curT = entry.timestampSec
+                if (prevT != null && curT != null && (curT - prevT) in 0.001..2.0) {
+                    (curT - prevT) * 1000.0
+                } else sampleIntervalMs
+            } else {
+                sampleIntervalMs
+            }
+            cumulativeTimeMs += dtMs
+            val timeMs = cumulativeTimeMs
             val rpm = entry.rpm
 
-            // Compute plsol = pssol / vpsspls_w (≈1.016)
-            val plsol = entry.requestedMap / 1.016
+            // Pre-throttle boost setpoint: MED17 pvds_w is pre-throttle, and ME7 at WOT has vpsspls_w ≈ 1.0
+            // (KFVPDKSD/E is 0.95..1.00 — never divide by 1.016 which predicts plsol < pssol).
+            val plsol = entry.requestedMap
 
-            // Control deviation
+            // Control deviation lde = plsol - actual boost
             val lde = plsol - entry.actualMap
 
-            // Mode switching logic (Finding 1, line 144378):
-            // "oberhalb einer positiven Regelabweichungsschwelle wird der dynamische
-            //  Regeleingriff aktiviert und erst beim Vorzeichenwechsel der
-            //  Regelabweichung zurückgenommen"
             if (currentMode == PidMode.DYNAMIC) {
-                // Switch to quasi-stationary when pvdks overshoots plsol (lde crosses zero)
                 if (i > 0 && previousLde > 0 && lde <= 0) {
                     currentMode = PidMode.QUASI_STATIONARY
                 }
             } else {
-                // Switch back to dynamic if error exceeds threshold
                 if (lde > dynamicThreshold) {
                     currentMode = PidMode.DYNAMIC
                 }
             }
 
-            // Look up gains at this operating point (x-axis is relative boost in mbar)
-            val relativeMbar = entry.actualMap - entry.barometricPressure
-            val q0 = kfldrq0?.lookup(relativeMbar.coerceAtLeast(0.0), rpm) ?: 0.5
-            val q1 = kfldrq1?.lookup(relativeMbar.coerceAtLeast(0.0), rpm) ?: 0.1
-            val q2 = kfldrq2?.lookup(relativeMbar.coerceAtLeast(0.0), rpm) ?: 0.0
+            // Bosch LDRPID gain lookup:
+            // - KFLDRQ0/Q1/Q2 X-axis is control deviation lde (hPa), Y-axis is RPM
+            // - KFLDIMX X-axis is relative boost setpoint plsolr_w (hPa), Y-axis is RPM
+            val ldeAbs = abs(lde)
+            val q0 = kfldrq0?.lookup(ldeAbs, rpm)
+            val q1 = kfldrq1?.lookup(ldeAbs, rpm) ?: 0.1
+            val q2 = kfldrq2?.lookup(ldeAbs, rpm) ?: 0.0
+            val effectiveDynamicPGain = if (q0 != null && q0.isFinite()) q0 else ldrq0dy
 
             val ldptv: Double
             val ldrdtv: Double
 
             when (currentMode) {
                 PidMode.DYNAMIC -> {
-                    // P-term: (LDRQ0DY − Q2) × lde
-                    val effectivePGain = ldrq0dy - q2
+                    // P-term: (LDRQ0DY / KFLDRQ0 − Q2) × lde
+                    val effectivePGain = effectiveDynamicPGain - q2
                     ldptv = effectivePGain * lde / 100.0
 
-                    // D-term: (lde − lde_prev) × Q2
+                    // D-term scaled to 20 ms reference cycle for variable log rates
+                    val dtScale = if (dtMs > 0.0) (DEFAULT_SAMPLE_INTERVAL_MS / dtMs).coerceIn(0.1, 4.0) else 1.0
                     ldrdtv = if (i > 0) {
-                        q2 * (lde - previousLde) / 100.0
+                        q2 * (lde - previousLde) * dtScale / 100.0
                     } else 0.0
                 }
                 PidMode.QUASI_STATIONARY -> {
-                    // P-term: LDRQ0S × lde (weaker, no D-term subtraction)
                     ldptv = ldrq0s * lde / 100.0
-
-                    // D-term: 0 in quasi-stationary mode (line 144375:
-                    // "wird der D-Anteil über den zugehörigen Parameter abgeschaltet
-                    //  um unnötiges Stellsignalrauschen zu vermeiden")
                     ldrdtv = 0.0
                 }
             }
 
-            // I-term: accumulate (uses dynamic gains KFLDRQ1 in dynamic,
-            // LDRQ1ST in quasi-stationary)
+            // I-term scaled by dt / 20 ms reference cycle
             if (i > 0) {
                 val effectiveIGain = when (currentMode) {
                     PidMode.DYNAMIC -> q1
                     PidMode.QUASI_STATIONARY -> ldrq1st
                 }
-                lditv += effectiveIGain * previousLde / 100.0
+                val dtSteps = (dtMs / DEFAULT_SAMPLE_INTERVAL_MS).coerceIn(0.1, 10.0)
+                lditv += effectiveIGain * previousLde * dtSteps / 100.0
             }
 
-            // Clamp I-term by KFLDIMX (x-axis is relative boost in mbar)
-            val imaxLimit = if (kfldimx != null && relativeMbar > 0) {
-                kfldimx.lookup(relativeMbar, rpm)
+            // Clamp I-term by KFLDIMX (x-axis is relative boost setpoint plsolr_w in hPa)
+            val plsolrMbar = entry.relativeRequestedMbar.coerceAtLeast(0.0)
+            val imaxLimit = if (kfldimx != null && plsolrMbar > 0.0) {
+                kfldimx.lookup(plsolrMbar, rpm)
             } else MAX_WGDC
 
-            lditv = lditv.coerceIn(0.0, imaxLimit)
+            val safeImax = if (imaxLimit.isFinite()) imaxLimit.coerceAtLeast(0.0) else MAX_WGDC
+            lditv = lditv.coerceIn(0.0, safeImax)
 
             // Total PID output
             val ldtv = (ldptv + lditv + ldrdtv).coerceIn(MIN_WGDC, MAX_WGDC)
@@ -254,14 +274,16 @@ object PidSimulator {
                 ldtv = ldtv,
                 ldtvLinearized = ldtvLinearized,
                 actualWgdc = entry.wgdc,
-                mode = currentMode
+                mode = currentMode,
+                imaxLimit = safeImax
             ))
 
             previousLde = lde
         }
 
-        // Finding 10: KFLDRQ2 sanity checks
-        val q2Warnings = checkKfldrq2Sanity(kfldrq2, ldrq0dy)
+        // Finding 10: ME7-specific KFLDRQ2 sanity checks (compared against actual P-gain)
+        val effectiveMaxP = kfldrq0?.zAxis?.flatMap { it.toList() }?.filter { it.isFinite() }?.maxOrNull() ?: ldrq0dy
+        val q2Warnings = if (platform == EcuPlatform.ME7) checkKfldrq2Sanity(kfldrq2, effectiveMaxP) else emptyList()
 
         val diagnosis = analyzePidBehavior(states, sampleIntervalMs, q2Warnings)
         return PidSimulationResult(states, diagnosis)
@@ -281,10 +303,12 @@ object PidSimulator {
 
         // Check if Q2 is non-zero below 2500 RPM
         for (rpmIdx in kfldrq2.yAxis.indices) {
+            if (rpmIdx >= kfldrq2.zAxis.size) break
             val rpm = kfldrq2.yAxis[rpmIdx]
             if (rpm < 2500) {
                 for (pIdx in kfldrq2.xAxis.indices) {
-                    if (kfldrq2.zAxis[rpmIdx][pIdx] > 0.001) { warnings.add("WARNING: KFLDRQ2: D-gain ${String.format("%.3f", kfldrq2.zAxis[rpmIdx][pIdx])} at " +
+                    if (pIdx >= kfldrq2.zAxis[rpmIdx].size) break
+                    if (kfldrq2.zAxis[rpmIdx][pIdx] > 0.001) { warnings.add("WARNING: KFLDRQ2: D-gain ${String.format(java.util.Locale.ROOT, "%.3f", kfldrq2.zAxis[rpmIdx][pIdx])} at " +
                             "${rpm.toInt()} RPM — ME7 recommends 0 below 2500 RPM (line 144453)")
                         break  // One warning per RPM row
                     }
@@ -295,9 +319,9 @@ object PidSimulator {
         // Check if Q2 exceeds 0.9 × LDRQ0DY at any point
         val maxQ2 = kfldrq2.zAxis.flatMap { it.toList() }.maxOrNull() ?: 0.0
         if (maxQ2 > 0.9 * ldrq0dy) {
-            warnings.add("WARNING: KFLDRQ2: max D-gain ${String.format("%.3f", maxQ2)} exceeds 90% of " +
-                "LDRQ0DY (${String.format("%.3f", ldrq0dy)}). ME7 recommends max 0.6 x LDRQ0DY = " +
-                "${String.format("%.3f", 0.6 * ldrq0dy)} (line 144453)")
+            warnings.add("WARNING: KFLDRQ2: max D-gain ${String.format(java.util.Locale.ROOT, "%.3f", maxQ2)} exceeds 90% of " +
+                "LDRQ0DY (${String.format(java.util.Locale.ROOT, "%.3f", ldrq0dy)}). ME7 recommends max 0.6 x LDRQ0DY = " +
+                "${String.format(java.util.Locale.ROOT, "%.3f", 0.6 * ldrq0dy)} (line 144453)")
         }
 
         return warnings
@@ -324,20 +348,26 @@ object PidSimulator {
             }
         }
         // Oscillation: >3 reversals per 500ms of data
-        val durationMs = states.size * sampleIntervalMs
+        val totalSpanMs = (states.last().timeMs - states.first().timeMs).coerceAtLeast(states.size * sampleIntervalMs)
+        val durationMs = if (states.size >= 2 && states.last().timeMs > 0.0) states.last().timeMs else totalSpanMs
         val oscillationsPerSecond = if (durationMs > 0) signChanges / (durationMs / 1000.0) else 0.0
         val oscillationDetected = oscillationsPerSecond > 6.0  // >3 per 500ms = >6 per second
 
         // ── I-term windup detection ────────────────────────
-        var windupSamples = 0
-        for (state in states) {
-            // Detect when lditv is at its maximum and lde is still positive (still trying to increase)
-            if (state.lditv > 0 && state.lde > 20) {
-                windupSamples++
+        // Real windup occurs when lditv is saturated at its KFLDIMX ceiling (>= 98% of imaxLimit)
+        // while positive boost error persists (lde > 20 mbar) — NOT during normal spool ramp.
+        var windupDurationMs = 0.0
+        for (i in states.indices) {
+            val state = states[i]
+            val atCeiling = state.imaxLimit > 0.0 && state.lditv >= state.imaxLimit * 0.98
+            if (atCeiling && state.lde > 20.0) {
+                val stepMs = if (i > 0 && state.timeMs > states[i - 1].timeMs) {
+                    state.timeMs - states[i - 1].timeMs
+                } else sampleIntervalMs
+                windupDurationMs += stepMs
             }
         }
-        val windupDurationMs = windupSamples * sampleIntervalMs
-        val windupDetected = windupDurationMs > 200  // >200ms at limit
+        val windupDetected = windupDurationMs > 200  // >200ms pinned at limit
 
         // ── Convergence time ───────────────────────────────
         // Time to reach |lde| < 20 mbar after initial error
@@ -351,7 +381,11 @@ object PidSimulator {
                 }
             }
         }
-        val convergenceTimeMs = if (convergenceIdx >= 0) convergenceIdx * sampleIntervalMs else durationMs
+        val convergenceTimeMs = when {
+            initialError <= 20 -> 0.0
+            convergenceIdx >= 0 -> states[convergenceIdx].timeMs
+            else -> durationMs
+        }
         val slowConvergence = convergenceTimeMs > 1500  // >1.5 seconds
 
         // ── Overshoot detection ────────────────────────────
@@ -372,16 +406,16 @@ object PidSimulator {
         // ── Recommendations ────────────────────────────────
         val recommendations = mutableListOf<String>()
         if (oscillationDetected) {
-            recommendations.add("Reduce KFLDRQ0 P-gain by 10–20% to dampen oscillation (${String.format("%.1f", oscillationsPerSecond)} reversals/sec)")
+            recommendations.add("Reduce KFLDRQ0 P-gain by 10–20% to dampen oscillation (${String.format(java.util.Locale.ROOT, "%.1f", oscillationsPerSecond)} reversals/sec)")
         }
         if (windupDetected) {
-            recommendations.add("Increase KFLDIMX I-term ceiling — windup detected for ${String.format("%.0f", windupDurationMs)}ms")
+            recommendations.add("Increase KFLDIMX I-term ceiling — windup detected for ${String.format(java.util.Locale.ROOT, "%.0f", windupDurationMs)}ms")
         }
         if (slowConvergence) {
-            recommendations.add("Increase KFLDRQ1 I-gain by 15–25% — convergence takes ${String.format("%.0f", convergenceTimeMs)}ms (target: <1500ms)")
+            recommendations.add("Increase KFLDRQ1 I-gain by 15–25% — convergence takes ${String.format(java.util.Locale.ROOT, "%.0f", convergenceTimeMs)}ms (target: <1500ms)")
         }
         if (overshootDetected) {
-            recommendations.add("Increase KFLDRQ2 D-gain — overshoot of ${String.format("%.0f", overshootMagnitude)} mbar detected")
+            recommendations.add("Increase KFLDRQ2 D-gain — overshoot of ${String.format(java.util.Locale.ROOT, "%.0f", overshootMagnitude)} mbar detected")
         }
 
         // Add Q2 sanity check warnings (Finding 10)

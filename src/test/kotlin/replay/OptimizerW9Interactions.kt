@@ -116,7 +116,7 @@ object OptimizerW9Interactions {
         val noun = if (files == 1) "log" else "logs"
         val shown = with(RevisionLogsInteractions) { toolLogsLabel() }.orEmpty()
         kotlin.test.assertTrue(
-            Regex("$files $noun from R0 \\u00B7 ${"%,d".format(wotRows)} WOT rows \\u00B7 [0-9,]+\\u2013[0-9,]+ rpm").matches(shown),
+            Regex("$files $noun from R0 \\u00B7 ${"%,d".format(java.util.Locale.ROOT, wotRows)} WOT rows \\u00B7 [0-9,]+\\u2013[0-9,]+ rpm").matches(shown),
             "the logs bar: $shown"
         )
     }
@@ -168,16 +168,16 @@ object OptimizerW9Interactions {
         onNodeWithTag("opt-export-$map").assertIsOff()
     }
 
-    /** "Write n maps to R1 draft" for [maps] checked maps, confirmed in the dialog; returns the status shown. */
+    /** "Write n maps to R<draftNumber> draft" for [maps] checked maps, confirmed in the dialog; returns the status shown. */
     @OptIn(ExperimentalTestApi::class)
-    fun ComposeUiTest.exportSelected(maps: Int): String {
+    fun ComposeUiTest.exportSelected(maps: Int, draftNumber: Int = 1): String {
         val before = textUnder("opt-export-status")
-        val label = "Write $maps ${if (maps == 1) "map" else "maps"} to R1 draft"
+        val label = "Write $maps ${if (maps == 1) "map" else "maps"} to R$draftNumber draft"
         onNodeWithTag("opt-export-write").performScrollTo()
             .assert(hasAnyDescendant(hasText(label)) or hasText(label))
             .performClick()
         waitForIdle()
-        onNodeWithText("About to write $maps map(s) to R1 draft.").assertExists()
+        onNodeWithText("About to write $maps map(s) to R$draftNumber draft.").assertExists()
         onNodeWithTag("opt-export-confirm").performClick()
         waitForIdle()
         waitUntil(timeoutMillis = 30_000) {

@@ -22,7 +22,8 @@ import java.io.File
  * - 0x22 (ReadDataByIdentifier) to poll data
  */
 class UdsNativeLogger(
-    private val canTransport: CanTransport
+    private val canTransport: CanTransport,
+    private val littleEndian: Boolean = false
 ) : LoggerManager {
 
     private val _status = MutableStateFlow(LoggerStatus.DISCONNECTED)
@@ -47,7 +48,8 @@ class UdsNativeLogger(
     private var ecuFile: EcuFile? = null
     private var cfgFile: CfgFile? = null
     private var logEntries: List<EcuEntry> = emptyList()
-    private var dynamicDids: List<Int> = emptyList()
+    private var didGroups: List<Pair<Int, List<EcuEntry>>> = emptyList()
+    private var pollScope: CoroutineScope? = null
 
     override suspend fun connect(config: LoggerConfig) {
         this.config = config
@@ -76,13 +78,13 @@ class UdsNativeLogger(
                 throw UdsException("No valid log variables found")
             }
 
-            // Build LogVariable list for UI
+            // Build LogVariable list for UI — index is 1-based because sample.values[0] is timestamp
             val vars = logEntries.mapIndexed { i, entry ->
                 LogVariable(
                     name = entry.name,
                     alias = entry.alias.ifEmpty { entry.name },
                     unit = entry.unit,
-                    index = i
+                    index = i + 1
                 )
             }
             _variables.value = vars
@@ -106,12 +108,18 @@ class UdsNativeLogger(
         _statusMessage.value = "Opening CAN adapter..."
 
         try {
-            // Open CAN transport
+            // Open CAN transport honoring UI CAN bitrate and TX/RX IDs (with fallback to legacy baudRate >= 100kbps)
+            val resolvedBitrate = when {
+                cfg.canBitrate > 0 && cfg.canBitrate != 500_000 -> cfg.canBitrate
+                cfg.baudRate >= 100_000 -> cfg.baudRate
+                cfg.canBitrate > 0 -> cfg.canBitrate
+                else -> 500_000
+            }
             val canConfig = CanConfig(
                 portName = cfg.comPort,
-                bitrate = cfg.baudRate.takeIf { it > 0 } ?: 500_000,
-                txId = 0x7E0,
-                rxId = 0x7E8
+                bitrate = resolvedBitrate,
+                txId = cfg.canTxId,
+                rxId = cfg.canRxId
             )
             canTransport.open(canConfig)
 
@@ -127,14 +135,16 @@ class UdsNativeLogger(
 
             // Define dynamic DIDs
             _statusMessage.value = "Defining log variables..."
-            dynamicDids = defineVariables(session)
+            didGroups = defineVariables(session)
 
             // Start poll loop
             _session.value = LogSession(variables = _variables.value)
             _status.value = LoggerStatus.LOGGING
             _statusMessage.value = "Logging ${logEntries.size} variables..."
 
-            pollJob = CoroutineScope(Dispatchers.IO).launch {
+            val pScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            pollScope = pScope
+            pollJob = pScope.launch {
                 pollLoop(session)
             }
         } catch (e: Exception) {
@@ -146,13 +156,15 @@ class UdsNativeLogger(
 
     override suspend fun stopLogging() {
         _statusMessage.value = "Stopping..."
-        pollJob?.cancel()
+        pollJob?.cancelAndJoin()
         pollJob = null
+        pollScope?.cancel()
+        pollScope = null
 
         // Clear dynamic DIDs
         try {
             udsSession?.let { session ->
-                for (did in dynamicDids) {
+                for ((did, _) in didGroups) {
                     val clearReq = byteArrayOf(
                         ProtocolConstants.UDS_DYNAMICALLY_DEFINE_DATA_ID,
                         ProtocolConstants.UDS_CLEAR_DYNAMICALLY_DEFINED,
@@ -165,6 +177,8 @@ class UdsNativeLogger(
             udsSession?.stopSession()
         } catch (_: Exception) {
             // Best effort
+        } finally {
+            cleanup()
         }
 
         _session.value?.endTime = System.currentTimeMillis()
@@ -199,58 +213,60 @@ class UdsNativeLogger(
     }
 
     /**
-     * Define dynamic DIDs on the ECU using UDS 0x2C (defineByMemoryAddress).
-     * Returns list of DID values that were defined.
+     * Define dynamic DIDs on the ECU using ISO 14229-1 UDS 0x2C sub-function 0x02 (defineByMemoryAddress):
+     * `[0x2C, 0x02, didHi, didLo, addressAndLengthFormatIdentifier (0x14), memoryAddress(4B BE), memorySize(1B), ...]`.
      */
-    private suspend fun defineVariables(session: UdsSession): List<Int> {
-        val dids = mutableListOf<Int>()
+    private suspend fun defineVariables(session: UdsSession): List<Pair<Int, List<EcuEntry>>> {
+        val groups = mutableListOf<Pair<Int, List<EcuEntry>>>()
         var currentDid = ProtocolConstants.UDS_DYNAMIC_DID_BASE
-        var currentPayload = mutableListOf<Byte>()
+        val currentPayload = mutableListOf<Byte>()
+        val currentEntries = mutableListOf<EcuEntry>()
         var currentByteCount = 0
 
-        // addressAndLengthFormatIdentifier: 0x14 = 1 byte memorySize + 4 bytes memoryAddress
+        // ISO 14229-1 Table 231: 0x14 => high nibble 1 (1-byte memorySize), low nibble 4 (4-byte memoryAddress)
         val addrLenFormat: Byte = 0x14
 
-        // Each variable: 4 bytes address + 1 byte size = 5 bytes
+        // Each variable: 4 bytes memoryAddress (BE) + 1 byte memorySize = 5 bytes
         val bytesPerVar = 5
         val maxPayloadPerDid = 200
 
         for (entry in logEntries) {
             if (currentByteCount + bytesPerVar > maxPayloadPerDid && currentPayload.isNotEmpty()) {
                 sendDefineDid(session, currentDid, addrLenFormat, currentPayload.toByteArray())
-                dids.add(currentDid)
+                groups.add(currentDid to currentEntries.toList())
                 currentDid++
                 currentPayload.clear()
+                currentEntries.clear()
                 currentByteCount = 0
             }
 
-            // Memory address (4 bytes big-endian)
+            // ISO 14229-1 order: memoryAddress (4B BE) followed by memorySize (1B)
             val addr = entry.address.toInt()
-            currentPayload.add(entry.size.toByte())  // memorySize
             currentPayload.add(((addr shr 24) and 0xFF).toByte())
             currentPayload.add(((addr shr 16) and 0xFF).toByte())
             currentPayload.add(((addr shr 8) and 0xFF).toByte())
             currentPayload.add((addr and 0xFF).toByte())
+            currentPayload.add(entry.size.toByte())
+            currentEntries.add(entry)
             currentByteCount += bytesPerVar
         }
 
         if (currentPayload.isNotEmpty()) {
             sendDefineDid(session, currentDid, addrLenFormat, currentPayload.toByteArray())
-            dids.add(currentDid)
+            groups.add(currentDid to currentEntries.toList())
         }
 
-        return dids
+        return groups
     }
 
     private suspend fun sendDefineDid(session: UdsSession, did: Int, addrLenFormat: Byte, payload: ByteArray) {
-        val request = ByteArray(4 + payload.size)
+        val request = ByteArray(5 + payload.size)
         request[0] = ProtocolConstants.UDS_DYNAMICALLY_DEFINE_DATA_ID
         request[1] = ProtocolConstants.UDS_DEFINE_BY_MEMORY_ADDRESS
         request[2] = (did shr 8).toByte()
         request[3] = (did and 0xFF).toByte()
-        // addressAndLengthFormatIdentifier is part of payload structure
-        // Simplified: just append raw payload
-        payload.copyInto(request, 4)
+        request[4] = addrLenFormat
+        payload.copyInto(request, 5)
         session.sendService(request)
     }
 
@@ -259,7 +275,7 @@ class UdsNativeLogger(
      */
     private suspend fun pollLoop(session: UdsSession) {
         val startTime = System.currentTimeMillis()
-        val samplesPerSecond = cfgFile?.samplesPerSecond ?: config?.samplesPerSecond ?: 20
+        val samplesPerSecond = (cfgFile?.samplesPerSecond ?: config?.samplesPerSecond ?: 20).coerceAtLeast(1)
         val intervalMs = 1000L / samplesPerSecond
 
         try {
@@ -267,7 +283,7 @@ class UdsNativeLogger(
                 val sampleStart = System.currentTimeMillis()
                 val rawValues = mutableListOf<Int>()
 
-                for (did in dynamicDids) {
+                for ((did, entries) in didGroups) {
                     val request = byteArrayOf(
                         ProtocolConstants.UDS_READ_DATA_BY_ID,
                         (did shr 8).toByte(),
@@ -278,7 +294,7 @@ class UdsNativeLogger(
                     // Response: [0x62] [DID_hi] [DID_lo] [data...]
                     if (response.size >= 3) {
                         val data = response.copyOfRange(3, response.size)
-                        rawValues.addAll(parseRawValues(data))
+                        rawValues.addAll(parseRawValues(data, entries))
                     }
                 }
 
@@ -293,7 +309,7 @@ class UdsNativeLogger(
                 }
 
                 val sample = LogSample(timestamp = timestamp, values = physicalValues)
-                _session.value?.samples?.add(sample)
+                _session.value?.let { s -> synchronized(s.samples) { s.samples.add(sample) } }
                 _samples.tryEmit(sample)
 
                 val elapsed = System.currentTimeMillis() - sampleStart
@@ -309,33 +325,47 @@ class UdsNativeLogger(
         }
     }
 
-    private fun parseRawValues(data: ByteArray): List<Int> {
+    private fun parseRawValues(data: ByteArray, entries: List<EcuEntry>): List<Int> {
         val values = mutableListOf<Int>()
         var offset = 0
 
-        for (entry in logEntries) {
+        for (entry in entries) {
             if (offset >= data.size) break
 
             val raw = when (entry.size) {
                 1 -> {
-                    if (offset < data.size) {
-                        val v = data[offset].toInt() and 0xFF
-                        offset++
-                        v
-                    } else 0
+                    val v = data[offset].toInt() and 0xFF
+                    offset++
+                    v
                 }
                 2 -> {
-                    if (offset + 1 < data.size) {
-                        val hi = (data[offset].toInt() and 0xFF) shl 8
-                        val lo = data[offset + 1].toInt() and 0xFF
-                        offset += 2
-                        hi or lo
-                    } else 0
+                    if (offset + 1 >= data.size) break
+                    val b0 = data[offset].toInt() and 0xFF
+                    val b1 = data[offset + 1].toInt() and 0xFF
+                    offset += 2
+                    if (littleEndian) (b1 shl 8) or b0 else (b0 shl 8) or b1
                 }
-                else -> { offset += entry.size; 0 }
+                4 -> {
+                    if (offset + 3 >= data.size) break
+                    val b0 = data[offset].toInt() and 0xFF
+                    val b1 = data[offset + 1].toInt() and 0xFF
+                    val b2 = data[offset + 2].toInt() and 0xFF
+                    val b3 = data[offset + 3].toInt() and 0xFF
+                    offset += 4
+                    if (littleEndian) (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+                    else (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+                }
+                else -> {
+                    if (entry.size <= 0 || offset + entry.size > data.size) break
+                    offset += entry.size
+                    0
+                }
             }
 
-            val masked = if (entry.bitmask != 0) raw and entry.bitmask else raw
+            val masked = if (entry.bitmask != 0) {
+                val shift = entry.bitmask.countTrailingZeroBits()
+                (raw and entry.bitmask) ushr shift
+            } else raw
             values.add(masked)
         }
 

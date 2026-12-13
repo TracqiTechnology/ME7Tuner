@@ -171,11 +171,9 @@ class PidSimulatorTest {
         )
 
         assertEquals(30, result.states.size)
-        // lde should be very small (only the /1.016 plsol adjustment)
-        // plsol = 2200/1.016 ≈ 2165.35, actualMap = 2200, so lde ≈ -34.6
-        // With near-zero lde, corrections should be small
+        // actualMap == requestedMap → lde == 0
         val avgAbsLde = result.states.map { abs(it.lde) }.average()
-        assertTrue(avgAbsLde < 50, "Average |lde| should be small for near-target: $avgAbsLde")
+        assertTrue(avgAbsLde < 1.0, "Average |lde| should be zero for exact target: $avgAbsLde")
         assertFalse(result.diagnosis.oscillationDetected)
     }
 
@@ -267,7 +265,7 @@ class PidSimulatorTest {
             entry(
                 rpm = 3000.0 + i * 20.0,
                 requestedMap = 2200.0,
-                actualMap = (2200.0 / 1.016) - offset  // so lde alternates around ±offset
+                actualMap = 2200.0 - offset  // so lde alternates around ±offset
             )
         }
 
@@ -307,25 +305,25 @@ class PidSimulatorTest {
     // ── 8. Diagnosis: I-term windup detection ───────────────────────
 
     @Test
-    fun `diagnosis detects windup with sustained positive lde and I-term`() {
-        // Large sustained boost deficit → I-term stays high, lde stays > 20
+    fun `diagnosis detects windup with sustained positive lde and saturated I-term`() {
+        // Large sustained boost deficit against a finite KFLDIMX ceiling → I-term saturates at imaxLimit while lde > 20
         val pull = (0 until 50).map { i ->
             entry(
                 rpm = 2000.0 + i * 80.0,
                 requestedMap = 2200.0,
-                actualMap = 1800.0,   // 400 mbar deficit → lde ≈ 365 mbar
+                actualMap = 1800.0,   // 400 mbar deficit
                 wgdc = 90.0
             )
         }
 
         val result = PidSimulator.simulate(
             pullEntries = pull,
-            kfldrq0 = gainMap(0.5), kfldrq1 = gainMap(0.1), kfldrq2 = gainMap(0.0),
-            kfldrl = null, kfldimx = null
+            kfldrq0 = gainMap(0.5), kfldrq1 = gainMap(0.5), kfldrq2 = gainMap(0.0),
+            kfldrl = null, kfldimx = gainMap(25.0)
         )
 
         assertTrue(result.diagnosis.windupDetected,
-            "Should detect windup with sustained lde > 20 and I-term accumulating. " +
+            "Should detect windup when lditv saturates against KFLDIMX with sustained lde > 20. " +
             "windupDurationMs=${result.diagnosis.windupDurationMs}")
         assertTrue(result.diagnosis.windupDurationMs > 200)
     }
@@ -390,8 +388,7 @@ class PidSimulatorTest {
             entry(
                 rpm = 2000.0 + i * 60.0,
                 requestedMap = 2200.0,
-                // plsol = 2200/1.016 ≈ 2165.35; for lde=deficit → actualMap = plsol - deficit
-                actualMap = (2200.0 / 1.016) - deficit,
+                actualMap = 2200.0 - deficit,
                 wgdc = 60.0
             )
         }
@@ -431,7 +428,7 @@ class PidSimulatorTest {
             entry(
                 rpm = 2000.0 + i * 100.0,
                 requestedMap = 2200.0,
-                actualMap = (2200.0 / 1.016) - deficit
+                actualMap = 2200.0 - deficit
             )
         }
 
@@ -774,8 +771,8 @@ class PidSimulatorTest {
         assertEquals(1700.0, result.states[0].pvdks)
         assertEquals(1900.0, result.states[1].pvdks)
         assertEquals(2100.0, result.states[2].pvdks)
-        // plsol = requestedMap / 1.016
-        assertEquals(1800.0 / 1.016, result.states[0].plsol, 0.01)
+        // plsol matches requestedMap directly (no erroneous / 1.016 offset)
+        assertEquals(1800.0, result.states[0].plsol, 0.01)
     }
 
     // ── 20. Diagnosis recommendations list ──────────────────────────

@@ -65,9 +65,15 @@ object KfprgSolver {
      * @param fpbrkds Combustion chamber pressure correction factor (KFPBRK, default 1.016)
      */
     fun rlFromManifoldPressure(
-        pu: Double, ps: Double, tans: Double, tmot: Double, kfurl: Double, kfprg: Double, fpbrkds: Double = 1.016
+        pu: Double,
+        ps: Double,
+        tans: Double,
+        tmot: Double,
+        kfurl: Double,
+        kfprg: Double,
+        fpbrkds: Double = 1.016,
+        kffwtbr: Double = 0.02
     ): Double {
-        val kffwtbr = 0.02
         val fho = pu / 1013.0
         val pirg = fho * kfprg
         val evtmod = tans + (tmot - tans) * kffwtbr
@@ -81,7 +87,7 @@ object KfprgSolver {
     ): Double {
         val kfpbrkValue = kfpbrkMap?.lookup(entry.actualLoad, entry.rpm) ?: 1.016
         return rlFromManifoldPressure(
-            pu = entry.barometricPressure, ps = entry.actualMap, tans = 20.0, tmot = 96.0,
+            pu = entry.barometricPressure, ps = entry.actualMap, tans = entry.intakeAirTemp, tmot = 96.0,
             kfurl = kfurl, kfprg = kfprg, fpbrkds = kfpbrkValue
         )
     }

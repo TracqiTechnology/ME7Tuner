@@ -40,6 +40,12 @@ interface DraftProjects {
     /** The revision that is on the car (flashed), or null when none was marked. */
     fun onTheCar(carId: String): Int?
 
+    /** The revision currently active for viewing/drafting, or null to fall back to the latest revision. */
+    fun activeRevision(carId: String): Int? = null
+
+    /** Updates the car's active revision after finishing a draft. */
+    fun setActiveRevision(carId: String, number: Int?) {}
+
     /**
      * Registers a copy of [bin] as the car's next revision with [parent] (the store numbers it:
      * highest + 1, and writes the parent in the same record update). The copy is atomic and
@@ -55,6 +61,15 @@ interface DraftProjects {
 
     /** The revision (of any car) whose BIN is [file], or null when it is no revision's BIN. */
     fun revisionOwning(file: File): Pair<String, DraftRevision>?
+
+    /** The definition library entry ID assigned to revision [revisionNumber], or null. */
+    fun definitionIdForRevision(carId: String, revisionNumber: Int): String? = null
+
+    /** The definition library entry ID currently active on [carId], or null. */
+    fun activeDefinitionId(carId: String): String? = null
+
+    /** Applies [definitionId] from [carId]'s definition library when creating or reopening a draft. */
+    fun applyDefinition(carId: String, definitionId: String?) {}
 
     /** Emits when the store's revisions of the open car changed outside the draft workflow (an import, a mark). */
     val changes: kotlinx.coroutines.flow.Flow<Unit> get() = kotlinx.coroutines.flow.emptyFlow()
@@ -80,7 +95,8 @@ data class Draft(
     val number: Int,
     val parent: Int,
     val binFile: File,
-    val createdAt: Instant
+    val createdAt: Instant,
+    val definitionId: String? = null
 )
 
 sealed interface WriteTarget {

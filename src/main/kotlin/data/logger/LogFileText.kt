@@ -25,11 +25,66 @@ internal fun File.readLogLines(): List<String> {
 
 /**
  * Index of the names row of a logger CSV: the first line starting with `TIME`/`TimeStamp`
- * (ME7-Logger puts an uncommented info block above it), else the first line that is not blank
- * or a `;` / `#` comment.
+ * (ME7-Logger puts an uncommented info block above it; tolerates UTF-8 BOM, surrounding quotes,
+ * and `,` or `;` delimiters), else the first line that is not blank or a `;` / `#` comment.
  */
 internal fun List<String>.indexOfLogNamesRow(): Int {
-    fun isData(l: String) = l.isNotBlank() && !l.startsWith(";") && !l.startsWith("#")
-    return indexOfFirst { isData(it) && it.trim().startsWith("TIME", ignoreCase = true) && it.contains(',') }
-        .takeIf { it >= 0 } ?: indexOfFirst { isData(it) }
+    fun stripLead(l: String) = l.removePrefix("\uFEFF").removePrefix("\u00EF\u00BB\u00BF").trim()
+    fun isData(l: String): Boolean {
+        val s = stripLead(l)
+        return s.isNotEmpty() && !s.startsWith(";") && !s.startsWith("#")
+    }
+    return indexOfFirst { line ->
+        if (!isData(line)) return@indexOfFirst false
+        val cleaned = stripLead(line)
+        val firstField = cleaned.substringBefore(',').substringBefore(';').trim().removeSurrounding("\"").trim()
+        firstField.startsWith("TIME", ignoreCase = true) && (',' in cleaned || ';' in cleaned)
+    }.takeIf { it >= 0 } ?: indexOfFirst { isData(it) }
+}
+
+/**
+ * Detects whether a CSV log uses `;` (European Excel/ME7Logger export) or `,` as delimiter.
+ * Ignores leading `;` comment lines such as `; MxT Logger Export`.
+ */
+internal fun detectCsvDelimiter(file: File): Char = runCatching {
+    file.bufferedReader(Charsets.ISO_8859_1).useLines { seq ->
+        detectCsvDelimiter(seq.take(80).toList())
+    }
+}.getOrDefault(',')
+
+internal fun detectCsvDelimiter(lines: List<String>): Char {
+    for (rawLine in lines) {
+        val cleaned = rawLine.removePrefix("\uFEFF").removePrefix("\u00EF\u00BB\u00BF").trim()
+        if (cleaned.isEmpty() || cleaned.startsWith(";") || cleaned.startsWith("#")) continue
+        val commas = cleaned.count { it == ',' }
+        val semis = cleaned.count { it == ';' }
+        val firstField = cleaned.substringBefore(',').substringBefore(';').trim().removeSurrounding("\"").trim()
+        val looksLikeHeader = firstField.startsWith("TIME", ignoreCase = true) ||
+            cleaned.contains("nmot", ignoreCase = true) ||
+            cleaned.contains("Time(", ignoreCase = true) ||
+            (cleaned.contains("AFR", ignoreCase = true) && cleaned.contains("RPM", ignoreCase = true))
+        if (looksLikeHeader && (commas > 0 || semis > 0)) {
+            return if (semis > commas) ';' else ','
+        }
+    }
+    for (rawLine in lines) {
+        val cleaned = rawLine.removePrefix("\uFEFF").removePrefix("\u00EF\u00BB\u00BF").trim()
+        if (cleaned.isEmpty() || cleaned.startsWith(";") || cleaned.startsWith("#")) continue
+        val commas = cleaned.count { it == ',' }
+        val semis = cleaned.count { it == ';' }
+        if (semis >= 2 && semis > commas) return ';'
+        if (commas >= 2) return ','
+    }
+    return ','
+}
+
+internal fun parseLogDouble(raw: String, delimiter: Char = ','): Double? {
+    val trimmed = raw.trim().removeSurrounding("\"").trim()
+    if (trimmed.isEmpty()) return null
+    val normalized = if (delimiter == ';' && ',' in trimmed && '.' !in trimmed) {
+        trimmed.replace(',', '.')
+    } else {
+        trimmed
+    }
+    return normalized.toDoubleOrNull()?.takeIf { it.isFinite() }
 }

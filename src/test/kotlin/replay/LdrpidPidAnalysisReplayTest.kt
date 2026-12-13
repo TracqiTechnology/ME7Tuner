@@ -46,7 +46,7 @@ class LdrpidPidAnalysisReplayTest {
     @Test
     @RequiresPrivateTestData
     fun `PID analysis on the 404E reads pvds_w`() {
-        sessions(LdrpidW4.med17Pairs()) { PrivateTestData.file(it) }
+        sessions(LdrpidW4.med17Pairs().filter { it.expected.label in LdrpidPidLiterals.all }) { PrivateTestData.file(it) }
     }
 
     @Test
@@ -225,7 +225,7 @@ class LdrpidPidAnalysisReplayTest {
                 val wot = rows.sumOf { it.samples }
                 val line = with(RevisionLogsInteractions) { toolLogsLabel() }
                 assertTrue(
-                    Regex("${pair.platform.logs.size} logs from R0 · ${"%,d".format(wot)} WOT rows").matches(line ?: ""),
+                    Regex("${pair.platform.logs.size} logs from R0 · ${"%,d".format(java.util.Locale.ROOT, wot)} WOT rows").matches(line ?: ""),
                     "the logs line: $line (hand-derived $wot WOT rows)"
                 )
                 if (pair.platform.ecu == data.model.EcuPlatform.ME7) {

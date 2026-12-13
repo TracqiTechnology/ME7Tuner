@@ -25,6 +25,7 @@ import data.parser.me7log.Me7LogParser
 import data.parser.med17log.Med17LogAdapter
 import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
+import data.preferences.MapPreferenceManager
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kfldimx.KfldimxPreferences
 import data.preferences.kfldrl.KfldrlPreferences
@@ -72,6 +73,7 @@ import ui.theme.TqTheme
 import ui.theme.*
 import java.io.File
 import ui.components.WriteTargetNote
+import ui.components.parseDecimalOrNull
 import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
@@ -235,34 +237,36 @@ private fun optimizerSubtitle(r: OptimizerCalculator.OptimizerResult): String {
 @Composable
 fun OptimizerScreen() {
     val mapList by BinParser.mapList.collectAsState()
+    val mapPrefVersion by MapPreferenceManager.changeVersion.collectAsState()
     // The list the maps below were resolved from (mapList itself reads the newest value wherever it is read).
     val composedMaps = mapList
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
     // Resolve current maps from preferences
-    val kfldrlPair = remember(mapList) { findMap(mapList, KfldrlPreferences) }
-    val kfldimxPair = remember(mapList) { findMap(mapList, KfldimxPreferences) }
+    val kfldrlPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldrlPreferences) }
+    val kfldimxPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldimxPreferences) }
     // #317: another definition of KFLDIMX's load axis storage that reads it at another scale, and which reading
     // the tuner chose: 0 is KFLDIMX's own axis, i + 1 the i-th other definition's. The analysis bins by it.
+    val mapSource by BinParser.mapSource.collectAsState()
     val kfldimxConflicts = remember(mapList, kfldimxPair) {
         kfldimxPair?.let { kfldimxAxisConflicts(mapList, it) } ?: emptyList()
     }
-    var kfldimxAxisChoice by remember { mutableStateOf(0) }
+    var kfldimxAxisChoice by remember(kfldimxPair?.first, mapSource) { mutableStateOf(0) }
     val kfldimxChosen = kfldimxConflicts.getOrNull(kfldimxAxisChoice - 1)
     val kfldimxScaled = remember(kfldimxPair, kfldimxChosen) { kfldimxPair?.let { scaledKfldimx(it, kfldimxChosen) } }
-    val kfpbrkPair = remember(mapList) { findMap(mapList, KfpbrkPreferences) }
-    val kfpbrknwPair = remember(mapList) { findMap(mapList, KfpbrknwPreferences) }
-    val kfmiopPair = remember(mapList) { findMap(mapList, KfmiopPreferences) }
-    val kfmirlPair = remember(mapList) { findMap(mapList, KfmirlPreferences) }
+    val kfpbrkPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfpbrkPreferences) }
+    val kfpbrknwPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfpbrknwPreferences) }
+    val kfmiopPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfmiopPreferences) }
+    val kfmirlPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfmirlPreferences) }
     // v4: PID gain maps
-    val kfldrq0Pair = remember(mapList) { findMap(mapList, Kfldrq0Preferences) }
-    val kfldrq1Pair = remember(mapList) { findMap(mapList, Kfldrq1Preferences) }
-    val kfldrq2Pair = remember(mapList) { findMap(mapList, Kfldrq2Preferences) }
+    val kfldrq0Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq0Preferences) }
+    val kfldrq1Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq1Preferences) }
+    val kfldrq2Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq2Preferences) }
 
     // KFURL: the table the car's setup assigns, or the only one the definition file holds. A file with two
     // and none assigned is never guessed: the analysis falls back to the scalar and the chain does not judge PLSOL and VE.
-    val kfurlSelection = remember(mapList) { KfurlSolver.selectKfurl(mapList, findMap(mapList, KfurlPreferences)) }
+    val kfurlSelection = remember(mapList, mapPrefVersion) { KfurlSolver.selectKfurl(mapList, findMap(mapList, KfurlPreferences)) }
     val autoKfurlMap = kfurlSelection.table?.second
     val autoKfurl = autoKfurlMap?.zAxis?.firstOrNull()?.firstOrNull()
 
@@ -272,17 +276,17 @@ fun OptimizerScreen() {
     var kfldimxOverhead by remember { mutableStateOf(OptimizerPreferences.kfldimxOverheadPercent.toString()) }
     var minThrottleAngle by remember { mutableStateOf(OptimizerPreferences.minThrottleAngle.toString()) }
     var kfurl by remember { mutableStateOf(OptimizerPreferences.kfurl.toString()) }
+    var invertThroughKfldrl by remember { mutableStateOf(false) }
 
     // Auto-populate KFURL from BIN on first load
     LaunchedEffect(autoKfurl) {
-        if (autoKfurl != null && kfurl == "0.106") {
-            kfurl = String.format("%.4f", autoKfurl)
+        if (autoKfurl != null && autoKfurl.isFinite() && autoKfurl > 0.0 && kfurl == "0.106") {
+            kfurl = String.format(java.util.Locale.ROOT, "%.4f", autoKfurl)
             OptimizerPreferences.kfurl = autoKfurl
         }
     }
 
     // Result state. [analysed] is what the analysis returned for the BIN in [mapSource]; [result] is what the tabs show.
-    val mapSource by BinParser.mapSource.collectAsState()
     var analysed by remember { mutableStateOf<OptimizerCalculator.OptimizerResult?>(null) }
     // The newest analysis run: one that ends after another BIN was opened, or after a newer run began, is dropped.
     val analysisRun = remember { intArrayOf(0) }
@@ -311,8 +315,9 @@ fun OptimizerScreen() {
         val usedMaps = composedMaps
         scope.launch {
             withContext(Dispatchers.IO) {
-                val minAngle = minThrottleAngle.toDoubleOrNull() ?: 80.0
-                val isMed17 = CurrentProject.ecuFamily.value == EcuPlatform.MED17
+                val minAngle = minThrottleAngle.parseDecimalOrNull()?.takeIf { it in 0.0..100.0 } ?: OptimizerPreferences.minThrottleAngle
+                val activeFamily = CurrentProject.ecuFamily.value ?: data.preferences.platform.EcuPlatformPreference.platform
+                val isMed17 = activeFamily == EcuPlatform.MED17
 
                 // Parse each file individually for per-log summaries
                 val logFiles = files
@@ -322,26 +327,56 @@ fun OptimizerScreen() {
                 var rawMed17Values: Map<data.contract.Med17LogFileContract.Header, List<Double>>? = null
                 var boostChannel: String? = null
                 var problem: String? = null
+                var fatalProblem = false
                 var diagnostics: Med17LogParser.ParseDiagnostics? = null
-                val mergedValues = if (isMed17) {
-                    val med17Parser = Med17LogParser()
-                    val med17Values = med17Parser.parseLogFiles(
-                        Med17LogParser.LogType.OPTIMIZER, files
-                    ) { _, _ -> }
-                    diagnostics = med17Parser.lastDiagnostics
-                    rawMed17Values = med17Values
-                    boostChannel = med17Parser.optimizerBoostChannel
-                    Med17LogAdapter.toMe7OptimizerFormat(med17Values)
-                } else {
-                    val parser = Me7LogParser()
-                    parser.parseLogFiles(
-                        Me7LogParser.LogType.OPTIMIZER, files
-                    ) { _, _ -> }.also {
-                        // #180: a log the parser skipped for a missing column is a refusal to say, not a log of no WOT rows.
-                        if (it[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
-                            problem = Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
+                val mergedValues: Map<Me7LogFileContract.Header, List<Double>> = try {
+                    if (isMed17) {
+                        val validFiles = mutableListOf<File>()
+                        val skipped = mutableListOf<Pair<String, String>>()
+                        for (file in files) {
+                            try {
+                                val probe = Med17LogParser()
+                                probe.parseLogFile(Med17LogParser.LogType.OPTIMIZER, file)
+                                validFiles.add(file)
+                            } catch (e: Exception) {
+                                skipped.add(file.name to (e.message ?: e::class.simpleName ?: "unreadable"))
+                            }
+                        }
+                        if (validFiles.isEmpty()) {
+                            fatalProblem = true
+                            problem = "No usable log data in $label: " +
+                                skipped.joinToString("; ") { "${it.first}: ${it.second}" }
+                            emptyMap()
+                        } else {
+                            val med17Parser = Med17LogParser()
+                            val med17Values = med17Parser.parseLogFiles(
+                                Med17LogParser.LogType.OPTIMIZER, validFiles
+                            ) { _, _ -> }
+                            diagnostics = med17Parser.lastDiagnostics
+                            rawMed17Values = med17Values
+                            boostChannel = med17Parser.optimizerBoostChannel
+                            if (skipped.isNotEmpty()) {
+                                problem = "Skipped ${skipped.size} incomplete log(s): " +
+                                    skipped.joinToString("; ") { "${it.first} (${it.second})" }
+                            }
+                            Med17LogAdapter.toMe7OptimizerFormat(med17Values)
+                        }
+                    } else {
+                        val parser = Me7LogParser()
+                        parser.parseLogFiles(
+                            Me7LogParser.LogType.OPTIMIZER, files
+                        ) { _, _ -> }.also {
+                            // #180: a log the parser skipped for a missing column is a refusal to say, not a log of no WOT rows.
+                            if (it[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
+                                problem = Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
+                                fatalProblem = true
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    fatalProblem = true
+                    problem = "Could not read log data in $label: ${e.message ?: e::class.simpleName}"
+                    emptyMap()
                 }
 
                 // Build per-log summaries — platform-aware
@@ -369,44 +404,92 @@ fun OptimizerScreen() {
                     } catch (_: Exception) { /* skip unparseable files */ }
                 }
 
-                val analysisResult = if (isMed17) {
-                    OptimizerCalculator.analyzeMed17(
-                        values = mergedValues,
-                        kfldrlMap = kfldrlPair?.second,
-                        kfldimxMap = kfldimxScaled?.second,
-                        kfmiopMap = kfmiopPair?.second,
-                        kfmirlMap = kfmirlPair?.second,
-                        ldrxnTarget = ldrxnTarget.toDoubleOrNull() ?: 191.0,
-                        toleranceMbar = toleranceMbar.toDoubleOrNull() ?: 30.0,
-                        minThrottleAngle = minAngle,
-                        kfldimxOverheadPercent = kfldimxOverhead.toDoubleOrNull() ?: 8.0,
-                        logSummaries = summaries,
-                        kfldrq0Map = kfldrq0Pair?.second,
-                        kfldrq1Map = kfldrq1Pair?.second,
-                        kfldrq2Map = kfldrq2Pair?.second,
-                        fupsrlsValues = rawMed17Values?.get(data.contract.Med17LogFileContract.Header.FUPSRLS_HEADER),
-                        kfmiopMaxEncodable = kfmiopMaxEncodable
-                    )
-                } else {
-                    OptimizerCalculator.analyze(
-                        values = mergedValues,
-                        kfldrlMap = kfldrlPair?.second,
-                        kfldimxMap = kfldimxScaled?.second,
-                        kfpbrkMap = kfpbrkPair?.second,
-                        kfmiopMap = kfmiopPair?.second,
-                        kfmirlMap = kfmirlPair?.second,
-                        ldrxnTarget = ldrxnTarget.toDoubleOrNull() ?: 191.0,
-                        toleranceMbar = toleranceMbar.toDoubleOrNull() ?: 30.0,
-                        minThrottleAngle = minAngle,
-                        kfldimxOverheadPercent = kfldimxOverhead.toDoubleOrNull() ?: 8.0,
-                        kfurl = kfurl.toDoubleOrNull() ?: 0.106,
-                        kfurlMap = autoKfurlMap,
-                        logSummaries = summaries,
-                        kfldrq0Map = kfldrq0Pair?.second,
-                        kfldrq1Map = kfldrq1Pair?.second,
-                        kfldrq2Map = kfldrq2Pair?.second,
-                        kfmiopMaxEncodable = kfmiopMaxEncodable
-                    )
+                val safeLdrxn = ldrxnTarget.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.ldrxnTarget
+                val safeTolerance = toleranceMbar.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.mapToleranceMbar
+                val safeOverhead = kfldimxOverhead.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: OptimizerPreferences.kfldimxOverheadPercent
+                val safeKfurl = kfurl.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.kfurl
+
+                val normalizedMergedValues: Map<Me7LogFileContract.Header, List<Double>> =
+                    if (!isMed17 && domain.model.me7.Hack5120Mode.detectHintFromBaro(
+                            mergedValues[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER].orEmpty()
+                        ) != null
+                    ) {
+                        val pressureHeaders = setOf(
+                            Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER,
+                            Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER,
+                            Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER,
+                            Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER,
+                            Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER
+                        )
+                        mergedValues.mapValues { (hdr, list) ->
+                            if (hdr in pressureHeaders) list.map { if (it.isFinite()) it * 2.0 else it } else list
+                        }
+                    } else mergedValues
+                val isRaw5120Normalized = normalizedMergedValues !== mergedValues
+                val normKfurlMap = autoKfurlMap?.let { m ->
+                    val maxU = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
+                    if (isRaw5120Normalized && maxU > 0.17) {
+                        Map3d(m.xAxis.copyOf(), m.yAxis.copyOf(), Array(m.zAxis.size) { r -> Array(m.zAxis[r].size) { c -> m.zAxis[r][c] * 0.5 } })
+                    } else m
+                }
+                val normKfldrq2Map = kfldrq2Pair?.second?.let { m ->
+                    val xMax = m.xAxis.maxOrNull() ?: 0.0
+                    if (isRaw5120Normalized && xMax in 100.0..420.0) {
+                        Map3d(Array(m.xAxis.size) { i -> m.xAxis[i] * 2.0 }, m.yAxis.copyOf(), Array(m.zAxis.size) { r -> m.zAxis[r].copyOf() })
+                    } else m
+                }
+                val normKfmiopMap = kfmiopPair?.let { (def, m) ->
+                    val swap = ui.screens.kfmiop.KfmiopAxisConvention.storedRpmOnX(def, activeFamily)
+                    ui.screens.kfmiop.KfmiopAxisConvention.normalize(m, swap)
+                }
+                val analysisResult = if (fatalProblem || activeFamily == EcuPlatform.MOTRONIC) {
+                    null
+                } else try {
+                    if (isMed17) {
+                        OptimizerCalculator.analyzeMed17(
+                            values = normalizedMergedValues,
+                            kfldrlMap = kfldrlPair?.second,
+                            kfldimxMap = kfldimxScaled?.second,
+                            kfmiopMap = normKfmiopMap,
+                            kfmirlMap = kfmirlPair?.second,
+                            ldrxnTarget = safeLdrxn,
+                            toleranceMbar = safeTolerance,
+                            minThrottleAngle = minAngle,
+                            kfldimxOverheadPercent = safeOverhead,
+                            logSummaries = summaries,
+                            kfldrq0Map = kfldrq0Pair?.second,
+                            kfldrq1Map = kfldrq1Pair?.second,
+                            kfldrq2Map = normKfldrq2Map,
+                            fupsrlsValues = rawMed17Values?.get(data.contract.Med17LogFileContract.Header.FUPSRLS_HEADER),
+                            kfmiopMaxEncodable = kfmiopMaxEncodable,
+                            invertThroughKfldrl = invertThroughKfldrl
+                        )
+                    } else {
+                        OptimizerCalculator.analyze(
+                            values = normalizedMergedValues,
+                            kfldrlMap = kfldrlPair?.second,
+                            kfldimxMap = kfldimxScaled?.second,
+                            kfpbrkMap = kfpbrkPair?.second,
+                            kfmiopMap = normKfmiopMap,
+                            kfmirlMap = kfmirlPair?.second,
+                            ldrxnTarget = safeLdrxn,
+                            toleranceMbar = safeTolerance,
+                            minThrottleAngle = minAngle,
+                            kfldimxOverheadPercent = safeOverhead,
+                            kfurl = safeKfurl,
+                            kfurlMap = normKfurlMap,
+                            logSummaries = summaries,
+                            kfldrq0Map = kfldrq0Pair?.second,
+                            kfldrq1Map = kfldrq1Pair?.second,
+                            kfldrq2Map = normKfldrq2Map,
+                            kfmiopMaxEncodable = kfmiopMaxEncodable,
+                            invertThroughKfldrl = invertThroughKfldrl
+                        )
+                    }
+                } catch (e: Exception) {
+                    fatalProblem = true
+                    problem = "Optimizer analysis failed: ${e.message ?: e::class.simpleName}"
+                    null
                 }
 
                 withContext(Dispatchers.Main) {
@@ -421,7 +504,7 @@ fun OptimizerScreen() {
                     }
                     logProblem = problem
                     parseDiagnostics = diagnostics
-                    analysed = if (problem != null) null else analysisResult.copy(boostChannel = boostChannel, kfldimxAxis = kfldimxChosen)
+                    analysed = if (fatalProblem || analysisResult == null) null else analysisResult.copy(boostChannel = boostChannel, kfldimxAxis = kfldimxChosen)
                 }
             }
         }
@@ -441,9 +524,41 @@ fun OptimizerScreen() {
         parseDiagnostics = null
         showProgress = false
     }
-    LaunchedEffect(logSignature, mapsKnown, mapSource, reanalyse, kfldimxAxisChoice) {
+    val optimizerParamKey = Triple(
+        toleranceMbar.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.mapToleranceMbar,
+        ldrxnTarget.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.ldrxnTarget,
+        kfldimxOverhead.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: OptimizerPreferences.kfldimxOverheadPercent,
+    ) to Pair(
+        minThrottleAngle.parseDecimalOrNull()?.takeIf { it in 0.0..100.0 } ?: OptimizerPreferences.minThrottleAngle,
+        kfurl.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.kfurl,
+    )
+    val activeFamily = optimizerEcuFamily()
+    LaunchedEffect(logSignature, mapsKnown, mapSource, reanalyse, kfldimxAxisChoice, optimizerParamKey, invertThroughKfldrl, activeFamily) {
+        if (activeFamily == EcuPlatform.MOTRONIC) {
+            analysisRun[0]++
+            analysed = null
+            logProblem = null
+            parseDiagnostics = null
+            showProgress = false
+            return@LaunchedEffect
+        }
         val logs = toolLogs ?: return@LaunchedEffect
-        if (logs.logs.isEmpty() || !mapsKnown) return@LaunchedEffect
+        if (logs.logs.isEmpty()) {
+            analysisRun[0]++
+            analysed = null
+            logProblem = null
+            parseDiagnostics = null
+            showProgress = false
+            return@LaunchedEffect
+        }
+        if (!mapsKnown) {
+            analysisRun[0]++
+            analysed = null
+            logProblem = null
+            parseDiagnostics = null
+            showProgress = false
+            return@LaunchedEffect
+        }
         loadLogFiles(logs.files, logs.label)
     }
 
@@ -454,6 +569,9 @@ fun OptimizerScreen() {
         listOf("Signal chain", "Details", "Boost Control", "VE Model", "Calibration", "Prediction", "Pulls", "Export")
     } else {
         listOf("Signal chain", "Details", "Boost Control", "Calibration", "Prediction", "Pulls", "Export")
+    }
+    LaunchedEffect(tabTitles.size) {
+        if (selectedTab >= tabTitles.size) selectedTab = 0
     }
     // The maps Setup could assign that are not: the reason the Changes plate may have for being empty, and the
     // ones the analysis cannot start without (KFLDRL, KFLDIMX) when logs are there and it has not run.
@@ -516,7 +634,9 @@ fun OptimizerScreen() {
                         value = toleranceMbar,
                         onValueChange = {
                             toleranceMbar = it
-                            it.toDoubleOrNull()?.let { v -> OptimizerPreferences.mapToleranceMbar = v }
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                OptimizerPreferences.mapToleranceMbar = v
+                            }
                         },
                         label = "MAP Tolerance (mbar)",
                         tooltip = "Maximum allowed deviation between requested boost pressure (pssol) and actual boost pressure (pvdks_w). " +
@@ -528,19 +648,28 @@ fun OptimizerScreen() {
                         value = ldrxnTarget,
                         onValueChange = {
                             ldrxnTarget = it
-                            it.toDoubleOrNull()?.let { v -> OptimizerPreferences.ldrxnTarget = v }
+                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                OptimizerPreferences.ldrxnTarget = v
+                            }
                         },
-                        label = "LDRXN Target (%)",
-                        tooltip = "The maximum specified engine load (LDRXN) your tune is targeting. " +
-                            "Used by the Intervention Watchdog to detect if rlsol is being capped below this value by torque limiters (KFMIOP/KFMIZUFIL). " +
-                            "Set this to match your KFMIRL maximum load axis value.",
+                        label = if (isMed17) "Target Load (%)" else "LDRXN Target (%)",
+                        tooltip = if (isMed17) {
+                            "Target peak specified engine load (%) for MED17 torque-capping detection. " +
+                                "Used to flag samples where rlsol_w falls below target due to torque/load limiters (KFMIOP/KFMIRL, KLMDMXNMOT, or DS1 limits)."
+                        } else {
+                            "The maximum specified engine load (LDRXN) your tune is targeting. " +
+                                "Used by the Intervention Watchdog to detect if rlsol is being capped below this value by torque limiters (KFMIOP/KFMIZUFIL). " +
+                                "Set this to match your KFMIRL maximum load axis value."
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     ParameterField(
                         value = kfldimxOverhead,
                         onValueChange = {
                             kfldimxOverhead = it
-                            it.toDoubleOrNull()?.let { v -> OptimizerPreferences.kfldimxOverheadPercent = v }
+                            it.parseDecimalOrNull()?.takeIf { v -> v >= 0.0 }?.let { v ->
+                                OptimizerPreferences.kfldimxOverheadPercent = v
+                            }
                         },
                         label = "KFLDIMX Overhead (%)",
                         tooltip = "Percentage headroom added on top of the logged steady-state duty to derive KFLDIMX (the PID I-regulator limit). " +
@@ -552,7 +681,9 @@ fun OptimizerScreen() {
                         value = minThrottleAngle,
                         onValueChange = {
                             minThrottleAngle = it
-                            it.toDoubleOrNull()?.let { v -> OptimizerPreferences.minThrottleAngle = v }
+                            it.parseDecimalOrNull()?.takeIf { v -> v in 0.0..100.0 }?.let { v ->
+                                OptimizerPreferences.minThrottleAngle = v
+                            }
                         },
                         label = "Min Throttle Angle",
                         tooltip = "Minimum throttle plate angle (wdkba) to qualify a log entry as Wide-Open Throttle (WOT). " +
@@ -560,18 +691,37 @@ fun OptimizerScreen() {
                             "Typical value: 80\u00B0. Lower values include partial-throttle data which may skew results.",
                         modifier = Modifier.weight(1f)
                     )
-                    ParameterField(
-                        value = kfurl,
-                        onValueChange = {
-                            kfurl = it
-                            it.toDoubleOrNull()?.let { v -> OptimizerPreferences.kfurl = v }
-                        },
-                        label = if (autoKfurl != null) "KFURL (Auto)" else "KFURL",
-                        tooltip = "Slope of the rl(ps) characteristic — the VE constant used in the PLSOL/RLSOL " +
-                            "pressure\u2194load conversion. This is the single most important constant for simulation accuracy. " +
-                            if (autoKfurl != null) "Auto-read from BIN: ${String.format("%.4f", autoKfurl)}. " else "" +
-                            "Default: 0.106. The KFURL Solver can find the optimal value from your log data.",
-                        modifier = Modifier.weight(1f)
+                    if (!isMed17) {
+                        ParameterField(
+                            value = kfurl,
+                            onValueChange = {
+                                kfurl = it
+                                it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
+                                    OptimizerPreferences.kfurl = v
+                                }
+                            },
+                            label = if (autoKfurl != null) "KFURL (Auto)" else "KFURL",
+                            tooltip = "Slope of the rl(ps) characteristic — the VE constant used in the PLSOL/RLSOL " +
+                                "pressure\u2194load conversion. This is the single most important constant for simulation accuracy. " +
+                                (if (autoKfurl != null) "Auto-read from BIN: ${String.format(java.util.Locale.ROOT, "%.4f", autoKfurl)}. " else "") +
+                                "Default: 0.106. The KFURL Solver can find the optimal value from your log data.",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = invertThroughKfldrl,
+                        onCheckedChange = { invertThroughKfldrl = it },
+                        modifier = Modifier.testTag("opt-invert-kfldrl")
+                    )
+                    Text(
+                        "Invert KFLDIMX through KFLDRL⁻¹ (pre-linearization PID I-limit per Bosch LDRPID)",
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
@@ -588,7 +738,7 @@ fun OptimizerScreen() {
                 ToolLogsBar(
                     toolLogs,
                     facts = wot.takeIf { it.isNotEmpty() }?.let { w ->
-                        "%,d WOT rows \u00B7 %,d\u2013%,d rpm".format(w.size, w.minOf { it.rpm }.toInt(), w.maxOf { it.rpm }.toInt())
+                        "%,d WOT rows \u00B7 %,d\u2013%,d rpm".format(java.util.Locale.ROOT, w.size, w.minOf { it.rpm }.toInt(), w.maxOf { it.rpm }.toInt())
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -700,7 +850,8 @@ fun OptimizerScreen() {
             // No logs yet, or none with WOT rows: the chain's shape and why it has no numbers.
             SignalChainTab(
                 result, family, hasKfpbrk, {}, kfurlDefinedTwice = kfurlSelection.definedTwice,
-                unassigned = if (result == null) blockingMaps else unassignedMaps, logsPresent = logsPresent
+                unassigned = if (result == null) blockingMaps else unassignedMaps, logsPresent = logsPresent,
+                isLoading = showProgress
             )
         }
     }
@@ -727,8 +878,8 @@ private fun confidenceColorProvider(mapDelta: MapDelta?, tq: TqColors): ((Int, I
  * Formats a coverage summary string for a [MapDelta].
  */
 private fun coverageSummary(mapDelta: MapDelta): String {
-    val pct = "%.0f".format(mapDelta.coverage * 100)
-    val avg = "%.1f".format(mapDelta.avgSamplesPerModifiedCell)
+    val pct = "%.0f".format(java.util.Locale.ROOT, mapDelta.coverage * 100)
+    val avg = "%.1f".format(java.util.Locale.ROOT, mapDelta.avgSamplesPerModifiedCell)
     return "Coverage: $pct% (${mapDelta.cellsWithData}/${mapDelta.totalCells} cells) | Avg samples: $avg/cell"
 }
 
@@ -1180,17 +1331,19 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                 Text("Mechanical Limits", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 val limits = result.mechanicalLimits
-                MechLimitRow("MAF Sensor", !limits.mafMaxed, if (limits.mafMaxValue > 0) "${String.format("%.0f", limits.mafMaxValue)} g/s peak" else "N/A")
-                MechLimitRow("MAF Voltage", !limits.mafVoltageMaxed,
-                    if (limits.mafMaxVoltage > 0) "${String.format("%.2f", limits.mafMaxVoltage)} V peak (5V = clipped)" else "N/A (log uhfm_w)")
-                MechLimitRow("Injectors", !limits.injectorMaxed, if (limits.injectorMaxDutyCycle > 0) "${String.format("%.0f", limits.injectorMaxDutyCycle * 100)}% max DC" else "N/A")
-                MechLimitRow("Turbo", !limits.turboMaxed, if (limits.turboMaxWgdc > 0) "${String.format("%.0f", limits.turboMaxWgdc)}% max WGDC" else "N/A")
+                if (!isMed17) {
+                    MechLimitRow("MAF Sensor", !limits.mafMaxed, if (limits.mafMaxValue > 0) "${String.format(java.util.Locale.ROOT, "%.0f", limits.mafMaxValue)} g/s peak" else "N/A")
+                    MechLimitRow("MAF Voltage", !limits.mafVoltageMaxed,
+                        if (limits.mafMaxVoltage > 0) "${String.format(java.util.Locale.ROOT, "%.2f", limits.mafMaxVoltage)} V peak (5V = clipped)" else "N/A (log uhfm_w)")
+                }
+                MechLimitRow("Injectors", !limits.injectorMaxed, if (limits.injectorMaxDutyCycle > 0) "${String.format(java.util.Locale.ROOT, "%.0f", limits.injectorMaxDutyCycle * 100)}% max DC" else "N/A")
+                MechLimitRow("Turbo", !limits.turboMaxed, if (limits.turboMaxWgdc > 0) "${String.format(java.util.Locale.ROOT, "%.0f", limits.turboMaxWgdc)}% max WGDC" else "N/A")
                 MechLimitRow("MAP Sensor", !limits.mapSensorMaxed,
-                    if (limits.mapSensorMaxValue > 0) "${String.format("%.0f", limits.mapSensorMaxValue)} mbar peak (${limits.mapSensorType})" else "N/A")
+                    if (limits.mapSensorMaxValue > 0) "${String.format(java.util.Locale.ROOT, "%.0f", limits.mapSensorMaxValue)} mbar peak (${limits.mapSensorType})" else "N/A")
                 // v4: Throttle body check
                 result.throttleCheck?.let { tc ->
                     MechLimitRow("Throttle Body", !tc.restricted,
-                        if (tc.restricted) "${String.format("%.0f", tc.avgPressureDeficit)} mbar deficit" else "OK")
+                        if (tc.restricted) "${String.format(java.util.Locale.ROOT, "%.0f", tc.avgPressureDeficit)} mbar deficit" else "OK")
                 }
 
                 // Sensor saturation details
@@ -1209,8 +1362,8 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                             }})"
                         } else ""
                         Text(
-                            "• ${sat.sensorName}: ${String.format("%.1f", sat.maxValue)} ${sat.unit} — " +
-                                "${String.format("%.0f", sat.plateauPercent)}% at ceiling$rpmDetail",
+                            "• ${sat.sensorName}: ${String.format(java.util.Locale.ROOT, "%.1f", sat.maxValue)} ${sat.unit} — " +
+                                "${String.format(java.util.Locale.ROOT, "%.0f", sat.plateauPercent)}% at ceiling$rpmDetail",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
@@ -1238,8 +1391,8 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                     Column(modifier = Modifier.padding(16.dp)) {
                         IconSectionTitle(Icons.Filled.Public, "Environmental Conditions")
                         Spacer(Modifier.height(8.dp))
-                        Text("Avg Barometric Pressure: ${String.format("%.0f", env.avgBaroPressure)} mbar")
-                        Text("Estimated Altitude: ${String.format("%.0f", env.estimatedAltitudeM)}m / ${String.format("%.0f", env.estimatedAltitudeM * 3.281)}ft")
+                        Text("Avg Barometric Pressure: ${String.format(java.util.Locale.ROOT, "%.0f", env.avgBaroPressure)} mbar")
+                        Text("Estimated Altitude: ${String.format(java.util.Locale.ROOT, "%.0f", env.estimatedAltitudeM)}m / ${String.format(java.util.Locale.ROOT, "%.0f", env.estimatedAltitudeM * 3.281)}ft")
                     }
                 }
             }
@@ -1292,9 +1445,9 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                     Column(modifier = Modifier.padding(16.dp)) {
                         IconSectionTitle(Icons.Filled.Build, "KFURL Solver")
                         Spacer(Modifier.height(8.dp))
-                        Text("Optimal KFURL (scalar): ${String.format("%.4f", solver.optimalKfurl)}")
-                        Text("pssol RMSE: ${String.format("%.1f", solver.rmse)} mbar")
-                        Text("Error reduction vs current: ${String.format("%.0f", solver.errorReductionPercent)}%")
+                        Text("Optimal KFURL (scalar): ${String.format(java.util.Locale.ROOT, "%.4f", solver.optimalKfurl)}")
+                        Text("pssol RMSE: ${String.format(java.util.Locale.ROOT, "%.1f", solver.rmse)} mbar")
+                        Text("Error reduction vs current: ${String.format(java.util.Locale.ROOT, "%.0f", solver.errorReductionPercent)}%")
 
                         // Finding 2: Show per-RPM KFURL values if available
                         solver.perRpmKfurl?.let { perRpm ->
@@ -1303,14 +1456,14 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                                 IconSubTitle(Icons.Filled.BarChart, "RPM-Dependent KFURL (Kennlinie)",
                                     modifier = Modifier.padding(top = 12.dp))
                                 Text(
-                                    "Per-RPM solving improves RMSE by additional ${String.format("%.1f", perRpm.improvementPercent)}% " +
-                                        "(${String.format("%.1f", perRpm.scalarRmse)} → ${String.format("%.1f", perRpm.perRpmRmse)} mbar)",
+                                    "Per-RPM solving improves RMSE by additional ${String.format(java.util.Locale.ROOT, "%.1f", perRpm.improvementPercent)}% " +
+                                        "(${String.format(java.util.Locale.ROOT, "%.1f", perRpm.scalarRmse)} → ${String.format(java.util.Locale.ROOT, "%.1f", perRpm.perRpmRmse)} mbar)",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 for ((rpm, kfurl) in perRpm.rpmValues) {
                                     Text(
-                                        "  ${rpm.toInt()} RPM → ${String.format("%.4f", kfurl)}",
+                                        "  ${rpm.toInt()} RPM → ${String.format(java.util.Locale.ROOT, "%.4f", kfurl)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
                                     )
@@ -1338,10 +1491,14 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                         Spacer(Modifier.width(6.dp))
                         Text(convLabel, fontWeight = FontWeight.Bold)
                     }
-                    Text("Final error: ${String.format("%.2f", conv.finalError)}")
+                    Text("Final error: ${String.format(java.util.Locale.ROOT, "%.2f", conv.finalError)}")
                     if (conv.steps.size >= 2) {
-                        val improvement = conv.steps.first().totalError - conv.steps.last().totalError
-                        Text("Total improvement: ${String.format("%.2f", improvement)} (${String.format("%.0f", improvement / conv.steps.first().totalError * 100)}%)")
+                        val firstError = conv.steps.first().totalError
+                        val improvement = firstError - conv.steps.last().totalError
+                        val pctText = if (firstError > 0.0 && improvement.isFinite()) {
+                            " (${String.format(java.util.Locale.ROOT, "%.0f", improvement / firstError * 100)}%)"
+                        } else ""
+                        Text("Total improvement: ${String.format(java.util.Locale.ROOT, "%.2f", improvement)}$pctText")
                     }
                 }
             }
@@ -1374,8 +1531,8 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                     val avgPressureError = entries.map { it.requestedMap - it.actualMap }.average()
                     Text("WOT Samples: ${entries.size}")
                     Text("RPM Range: $rpmRange")
-                    Text("Avg Pressure Error: ${String.format("%+.0f", avgPressureError)} mbar")
-                    Text("Avg WGDC: ${String.format("%.1f", entries.map { it.wgdc }.average())}%")
+                    Text("Avg Pressure Error: ${String.format(java.util.Locale.ROOT, "%+.0f", avgPressureError)} mbar")
+                    Text("Avg WGDC: ${String.format(java.util.Locale.ROOT, "%.1f", entries.map { it.wgdc }.average())}%")
 
                     // Show suggested map summary
                     val sm = result.suggestedMaps
@@ -1383,8 +1540,8 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                     Text("Suggested Corrections:", style = MaterialTheme.typography.titleSmall)
                     sm.kfmiop?.let { Text("  KFMIOP: ${it.cellsModified} cells modified (torque cap fix)") }
                     sm.kfmirl?.let { Text("  KFMIRL: ${it.cellsModified} cells modified (inverse of KFMIOP)") }
-                    sm.kfpbrk?.let { Text("  KFPBRK: ${it.cellsModified} cells modified (avg Δ ${String.format("%+.1f", it.avgAbsoluteDelta)})") }
-                    sm.kfldrl?.let { Text("  KFLDRL: ${it.cellsModified} cells modified (avg Δ ${String.format("%+.1f", it.avgAbsoluteDelta)}% WGDC)") }
+                    sm.kfpbrk?.let { Text("  KFPBRK: ${it.cellsModified} cells modified (avg Δ ${String.format(java.util.Locale.ROOT, "%+.1f", it.avgAbsoluteDelta)})") }
+                    sm.kfldrl?.let { Text("  KFLDRL: ${it.cellsModified} cells modified (avg Δ ${String.format(java.util.Locale.ROOT, "%+.1f", it.avgAbsoluteDelta)}% WGDC)") }
                     sm.kfldimx?.let { Text("  KFLDIMX: ${it.cellsModified} cells modified") }
 
                     // Per-log summary table (when loading a directory)
@@ -1404,7 +1561,7 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                                 Text(ls.fileName, modifier = Modifier.weight(2f), style = MaterialTheme.typography.bodySmall)
                                 Text(ls.wotSampleCount.toString(), modifier = Modifier.width(50.dp), style = MaterialTheme.typography.bodySmall)
                                 Text(ls.rpmRange, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                Text("${String.format("%+.0f", ls.avgPressureError)} mbar", modifier = Modifier.width(70.dp), style = MaterialTheme.typography.bodySmall)
+                                Text("${String.format(java.util.Locale.ROOT, "%+.0f", ls.avgPressureError)} mbar", modifier = Modifier.width(70.dp), style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -1513,12 +1670,12 @@ private fun PerLinkBoostContent(result: OptimizerCalculator.OptimizerResult) {
                     // Status indicators
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         PidIndicator("Oscillation", diag.oscillationDetected, "${diag.oscillationCount} reversals")
-                        PidIndicator("I-Term Windup", diag.windupDetected, "${String.format("%.0f", diag.windupDurationMs)}ms")
-                        PidIndicator("Slow Convergence", diag.slowConvergence, "${String.format("%.0f", diag.convergenceTimeMs)}ms")
-                        PidIndicator("Overshoot", diag.overshootDetected, "${String.format("%.0f", diag.overshootMagnitude)} mbar")
+                        PidIndicator("I-Term Windup", diag.windupDetected, "${String.format(java.util.Locale.ROOT, "%.0f", diag.windupDurationMs)}ms")
+                        PidIndicator("Slow Convergence", diag.slowConvergence, "${String.format(java.util.Locale.ROOT, "%.0f", diag.convergenceTimeMs)}ms")
+                        PidIndicator("Overshoot", diag.overshootDetected, "${String.format(java.util.Locale.ROOT, "%.0f", diag.overshootMagnitude)} mbar")
                     }
 
-                    Text("Avg |lde|: ${String.format("%.0f", diag.avgAbsLde)} mbar",
+                    Text("Avg |lde|: ${String.format(java.util.Locale.ROOT, "%.0f", diag.avgAbsLde)} mbar",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
 
                     // PID recommendations
@@ -1647,10 +1804,10 @@ internal fun PerRpmTable(
                 Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                     Text(row.rpm.toInt().toString(), modifier = Modifier.width(70.dp), style = MaterialTheme.typography.bodySmall)
                     Text(row.sampleCount.toString(), modifier = Modifier.width(70.dp), style = MaterialTheme.typography.bodySmall)
-                    Text(String.format("%.1f", row.avgError), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    Text(String.format("%.1f", row.maxError), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Text(String.format(java.util.Locale.ROOT, "%.1f", row.avgError), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Text(String.format(java.util.Locale.ROOT, "%.1f", row.maxError), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                     if (col4 != null) {
-                        Text(String.format("%.2f", row.correction), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Text(String.format(java.util.Locale.ROOT, "%.2f", row.correction), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                     }
                     Box(modifier = Modifier.width(50.dp), contentAlignment = Alignment.CenterStart) {
                         ConfidenceDot(row.confidence)
@@ -1704,8 +1861,8 @@ private fun MapDeltaCard(delta: MapDelta, chainLink: String) {
             // Confidence summary
             Row(modifier = Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Cells modified: ${delta.cellsModified}/${delta.totalCells}", style = MaterialTheme.typography.bodySmall)
-                Text("Coverage: ${String.format("%.0f", delta.coverage * 100)}%", style = MaterialTheme.typography.bodySmall)
-                Text("Avg samples/cell: ${String.format("%.1f", delta.avgSamplesPerModifiedCell)}", style = MaterialTheme.typography.bodySmall)
+                Text("Coverage: ${String.format(java.util.Locale.ROOT, "%.0f", delta.coverage * 100)}%", style = MaterialTheme.typography.bodySmall)
+                Text("Avg samples/cell: ${String.format(java.util.Locale.ROOT, "%.1f", delta.avgSamplesPerModifiedCell)}", style = MaterialTheme.typography.bodySmall)
             }
 
             // Current map
@@ -1763,7 +1920,7 @@ private fun PredictionTab(result: OptimizerCalculator.OptimizerResult, isMed17: 
             Column(modifier = Modifier.padding(16.dp)) {
                     IconSectionTitle(Icons.AutoMirrored.Filled.TrendingUp, "Predicted Convergence")
                 Text(
-                    "Estimated ${String.format("%.0f", pred.convergenceImprovement)}% improvement in overall error",
+                    "Estimated ${String.format(java.util.Locale.ROOT, "%.0f", pred.convergenceImprovement)}% improvement in overall error",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(vertical = 8.dp)
@@ -1848,10 +2005,10 @@ private fun PredictionRow(label: String, current: Double, predicted: Double, uni
     val change = predicted - current
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Text(label, modifier = Modifier.weight(1.5f), style = MaterialTheme.typography.bodySmall)
-        Text("${String.format("%.1f", current)}$unit", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-        Text("${String.format("%.1f", predicted)}$unit", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Text("${String.format(java.util.Locale.ROOT, "%.1f", current)}$unit", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Text("${String.format(java.util.Locale.ROOT, "%.1f", predicted)}$unit", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
         Text(
-            "${String.format("%+.1f", change)}$unit",
+            "${String.format(java.util.Locale.ROOT, "%+.1f", change)}$unit",
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Bold
@@ -1930,15 +2087,15 @@ private fun PullsTab(result: OptimizerCalculator.OptimizerResult) {
                         horizontalArrangement = Arrangement.spacedBy(24.dp)
                     ) {
                         Column {
-                            Text("RPM: ${String.format("%.0f", pull.rpmStart)} → ${String.format("%.0f", pull.rpmEnd)}",
+                            Text("RPM: ${String.format(java.util.Locale.ROOT, "%.0f", pull.rpmStart)} → ${String.format(java.util.Locale.ROOT, "%.0f", pull.rpmEnd)}",
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         Column {
-                            Text("Avg ΔP: ${String.format("%+.0f", pull.avgPressureError)} mbar",
+                            Text("Avg ΔP: ${String.format(java.util.Locale.ROOT, "%+.0f", pull.avgPressureError)} mbar",
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         Column {
-                            Text("Avg Load Deficit: ${String.format("%+.1f", pull.avgLoadDeficit)}%",
+                            Text("Avg Load Deficit: ${String.format(java.util.Locale.ROOT, "%+.1f", pull.avgLoadDeficit)}%",
                                 style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -1948,7 +2105,7 @@ private fun PullsTab(result: OptimizerCalculator.OptimizerResult) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         pull.dominantErrors.forEach { (source, pct) ->
                             if (pct > 5.0) {
-                                Text("${source.take(12)}: ${String.format("%.0f", pct)}%",
+                                Text("${source.take(12)}: ${String.format(java.util.Locale.ROOT, "%.0f", pct)}%",
                                     style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -1994,9 +2151,9 @@ private fun PullsTab(result: OptimizerCalculator.OptimizerResult) {
                         for (step in conv.steps) {
                             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                                 Text("${step.iteration}", modifier = Modifier.width(40.dp), style = MaterialTheme.typography.bodySmall)
-                                Text(String.format("%.2f", step.totalError), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                Text(String.format("%.1f", step.avgPressureError), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                Text(String.format("%.1f", step.avgLoadDeficit), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Text(String.format(java.util.Locale.ROOT, "%.2f", step.totalError), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Text(String.format(java.util.Locale.ROOT, "%.1f", step.avgPressureError), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Text(String.format(java.util.Locale.ROOT, "%.1f", step.avgLoadDeficit), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                                 Text("${step.cellsModified}", modifier = Modifier.width(50.dp), style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -2013,7 +2170,7 @@ private fun PullsTab(result: OptimizerCalculator.OptimizerResult) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text("KFURL Sensitivity", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(8.dp))
-                        Text("Optimal: ${String.format("%.4f", solver.optimalKfurl)} (RMSE: ${String.format("%.1f", solver.rmse)} mbar)")
+                        Text("Optimal: ${String.format(java.util.Locale.ROOT, "%.4f", solver.optimalKfurl)} (RMSE: ${String.format(java.util.Locale.ROOT, "%.1f", solver.rmse)} mbar)")
                         Spacer(Modifier.height(8.dp))
                         LineChart(
                             series = listOf(ChartSeries("RMSE vs KFURL", solver.sensitivityCurve, ChartBlue)),
@@ -2142,7 +2299,7 @@ private fun ChainLinkBar(label: String, okPercent: Double) {
             )
         }
         Text(
-            "${String.format("%.0f", clamped)}% OK${if (needsFix) " ← FIX" else ""}",
+            "${String.format(java.util.Locale.ROOT, "%.0f", clamped)}% OK${if (needsFix) " ← FIX" else ""}",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.width(90.dp).padding(start = 8.dp),
             fontWeight = if (needsFix) FontWeight.Bold else FontWeight.Normal

@@ -92,6 +92,7 @@ fun NavRailSubItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = TqTheme.colors
     val textColor = when {
@@ -113,7 +114,14 @@ fun NavRailSubItem(
             .selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(text = label, style = TqTheme.typography.labelMedium, color = textColor)
+        Text(
+            text = label,
+            style = TqTheme.typography.labelMedium,
+            color = textColor,
+            modifier = Modifier.weight(1f),
+        )
+        trailing?.invoke()
     }
 }

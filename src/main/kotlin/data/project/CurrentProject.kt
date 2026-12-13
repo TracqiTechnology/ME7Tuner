@@ -184,10 +184,175 @@ object CurrentProject {
         _store.value.setVin(car.id, raw)
     }
 
+    /** Records whether the open ME7 car runs a 5120-hack (halved pressure) calibration. */
+    fun setHack5120(enabled: Boolean): Unit = synchronized(lock) {
+        val car = _car.value ?: return
+        _store.value.setHack5120(car.id, enabled)
+    }
+
     /** Records [name] as the open car's profile. */
     fun setProfileName(name: String?): Unit = synchronized(lock) {
         val car = _car.value ?: return
         _store.value.updateCar(car.id) { it.copy(profileName = name) }
+    }
+
+    /**
+     * Opens [revisionNumber] of the open car for viewing/analyzing/drafting: loads its `R<n>.bin`
+     * and its paired [DefinitionEntry] (and that definition's map assignments) into the live preferences.
+     */
+    fun openRevision(revisionNumber: Int) {
+        captureNow()
+        synchronized(lock) {
+            val open = _car.value ?: return
+            val store = _store.value
+            val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
+            require(current.revisions.any { it.number == revisionNumber }) { "No revision R$revisionNumber" }
+            val revBin = store.revisionBin(current.id, revisionNumber)
+            val entry = current.definitionFor(revisionNumber)
+            val nextDefs = entry?.definitions ?: current.definitions
+            val defsChanged = entry != null && nextDefs.normalized() != current.definitions.normalized()
+            val nextSetup = if (defsChanged) {
+                current.setup.copy(maps = entry!!.maps, kfzwSwitchMaps = entry.kfzwSwitchMaps)
+            } else {
+                current.setup
+            }
+            val updated = store.updateCar(current.id) { c ->
+                c.copy(
+                    activeRevision = revisionNumber,
+                    workingBin = revBin.absolutePath,
+                    definitions = nextDefs,
+                    setup = nextSetup,
+                )
+            }
+            applyToPrefs(updated)
+            _car.value = updated
+        }
+    }
+
+    /**
+     * Marks [revisionNumber] as what is flashed on the car (where Logger saves recordings).
+     * When no draft is open, also activates [revisionNumber] so its binary, definition and logs
+     * are all active together.
+     */
+    fun markRevisionOnTheCar(revisionNumber: Int) {
+        val open = _car.value ?: return
+        val store = _store.value
+        store.setOnTheCar(open.id, revisionNumber)
+        val hasOpenDraft = data.project.draft.Drafts.draftOf(
+            data.project.draft.DraftCar(open.id, store.carDir(open.id))
+        ) != null
+        if (!hasOpenDraft) {
+            openRevision(revisionNumber)
+        }
+    }
+
+    /**
+     * Assigns [definitionId] from the open car's definition library to [revisionNumber].
+     * If [revisionNumber] is the currently open binary (not an open draft), immediately applies
+     * that definition and its map assignments to the live preferences.
+     */
+    fun selectRevisionDefinition(revisionNumber: Int, definitionId: String) {
+        captureNow()
+        synchronized(lock) {
+            val open = _car.value ?: return
+            val store = _store.value
+            store.setRevisionDefinition(open.id, revisionNumber, definitionId)
+            val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
+            val isViewingDraft = data.project.draft.Drafts.draftOf(
+                data.project.draft.DraftCar(current.id, store.carDir(current.id))
+            )?.let { draft ->
+                val wb = current.workingBin?.takeIf { it.isNotEmpty() }
+                wb != null && runCatching { File(wb).canonicalFile == draft.binFile.canonicalFile }.getOrDefault(false)
+            } ?: false
+            val isViewingRevision = isWorkingBinForRevision(store, current, revisionNumber) ||
+                (!isViewingDraft && (current.activeRevision == revisionNumber ||
+                    (current.activeRevision == null && current.resolvedActiveRevision()?.number == revisionNumber)))
+            if (isViewingRevision) {
+                val entry = current.definitionFor(revisionNumber) ?: return
+                applyDefinitionEntryLocked(store, current, entry)
+            }
+        }
+    }
+
+    /**
+     * Switches the live definition of the open car (e.g. while editing a draft) to [definitionId]
+     * from its definition library without altering any finished revision's recorded definition.
+     */
+    fun selectActiveDefinition(definitionId: String) {
+        captureNow()
+        synchronized(lock) {
+            val open = _car.value ?: return
+            val store = _store.value
+            val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
+            val entry = current.effectiveLibrary().firstOrNull { it.id == definitionId } ?: return
+            applyDefinitionEntryLocked(store, current, entry)
+        }
+    }
+
+    /**
+     * Switches one definition file (XDF, KP, or A2L) from Setup without letting an intermediate
+     * [MapPreferenceManager.clear] overwrite the outgoing definition's saved maps in the car's library.
+     * If the target definition already exists in the car's library, restores its saved map assignments.
+     */
+    fun switchDefinitionFile(
+        xdf: File? = null,
+        kp: File? = null,
+        a2l: File? = null,
+        clearMapsOnNew: Boolean = true,
+    ) {
+        captureNow()
+        synchronized(lock) {
+            val open = _car.value
+            val store = _store.value
+            if (open != null) {
+                val current = store.cars.value.firstOrNull { it.id == open.id }
+                if (current != null) {
+                    val candidateDefs = current.definitions.copy(
+                        xdf = xdf?.absolutePath ?: current.definitions.xdf,
+                        kp = kp?.absolutePath ?: current.definitions.kp,
+                        a2l = a2l?.absolutePath ?: current.definitions.a2l,
+                    ).normalized()
+                    val existing = current.effectiveLibrary().firstOrNull {
+                        it.definitions.normalized() == candidateDefs
+                    }
+                    if (existing != null) {
+                        applyDefinitionEntryLocked(store, current, existing)
+                        return
+                    }
+                }
+            }
+            capturing = false
+            prefsEpoch++
+            try {
+                if (clearMapsOnNew) MapPreferenceManager.clear()
+                xdf?.let { XdfFilePreferences.setFile(it) }
+                kp?.let { KpFilePreferences.setFile(it) }
+                a2l?.let { A2lFilePreferences.setFile(it) }
+            } finally {
+                prefsEpoch++
+                capturing = true
+            }
+        }
+        captureNow()
+    }
+
+    private fun applyDefinitionEntryLocked(store: ProjectStore, current: Car, entry: DefinitionEntry) {
+        val nextDefs = entry.definitions
+        if (nextDefs.normalized() == current.definitions.normalized()) return
+        val updated = store.updateCar(current.id) { c ->
+            c.copy(
+                definitions = nextDefs,
+                setup = c.setup.copy(maps = entry.maps, kfzwSwitchMaps = entry.kfzwSwitchMaps),
+            )
+        }
+        applyToPrefs(updated)
+        _car.value = updated
+    }
+
+    private fun isWorkingBinForRevision(store: ProjectStore, car: Car, revisionNumber: Int): Boolean {
+        val wb = car.workingBin?.takeIf { it.isNotEmpty() } ?: return false
+        val revBin = store.revisionBin(car.id, revisionNumber)
+        return runCatching { File(wb).canonicalFile == revBin.canonicalFile }.getOrDefault(false)
     }
 
     /**
@@ -224,7 +389,67 @@ object CurrentProject {
             if (stamp < (lastWrittenStamp[car.id] ?: 0L)) current
             else {
                 lastWrittenStamp[car.id] = stamp
-                current.copy(workingBin = files.workingBin, definitions = files.definitions, setup = setup)
+                val normDefs = files.definitions.normalized()
+                val defsChanged = normDefs != current.definitions.normalized()
+                val updatedLibrary = if (normDefs.hasDefinitionSource) {
+                    val base = current.definitionLibrary.ifEmpty {
+                        if (current.definitions.hasDefinitionSource && defsChanged) {
+                            listOf(
+                                DefinitionEntry(
+                                    id = java.util.UUID.randomUUID().toString(),
+                                    name = current.definitions.primaryFileName ?: "Default",
+                                    definitions = current.definitions.normalized(),
+                                    maps = current.setup.maps,
+                                    kfzwSwitchMaps = current.setup.kfzwSwitchMaps,
+                                )
+                            )
+                        } else emptyList()
+                    }
+                    val idx = base.indexOfFirst { it.definitions.normalized() == normDefs }
+                    if (idx >= 0) {
+                        // When definitions just switched onto an existing library entry, keep that
+                        // entry's saved map assignments intact instead of clobbering them with outgoing maps.
+                        if (defsChanged) {
+                            base
+                        } else {
+                            base.mapIndexed { i, entry ->
+                                if (i == idx) entry.copy(maps = setup.maps, kfzwSwitchMaps = setup.kfzwSwitchMaps)
+                                else entry
+                            }
+                        }
+                    } else {
+                        base + DefinitionEntry(
+                            id = java.util.UUID.randomUUID().toString(),
+                            name = normDefs.primaryFileName ?: "Definition",
+                            definitions = normDefs,
+                            maps = setup.maps,
+                            kfzwSwitchMaps = setup.kfzwSwitchMaps,
+                        )
+                    }
+                } else {
+                    current.definitionLibrary
+                }
+                val updatedRevs = if (defsChanged && normDefs.hasDefinitionSource) {
+                    val matchedId = updatedLibrary.firstOrNull { it.definitions.normalized() == normDefs }?.id
+                    val wb = files.workingBin?.takeIf { it.isNotEmpty() }
+                    val viewedRev = if (wb != null) {
+                        current.revisions.firstOrNull { r ->
+                            runCatching { File(wb).canonicalFile == store.revisionBin(current.id, r.number).canonicalFile }.getOrDefault(false)
+                        }?.number
+                    } else null
+                    if (matchedId != null && viewedRev != null) {
+                        current.revisions.map { r -> if (r.number == viewedRev) r.copy(definitionId = matchedId) else r }
+                    } else current.revisions
+                } else {
+                    current.revisions
+                }
+                current.copy(
+                    workingBin = files.workingBin,
+                    definitions = files.definitions,
+                    setup = setup,
+                    definitionLibrary = updatedLibrary,
+                    revisions = updatedRevs,
+                )
             }
         }
     }
@@ -382,7 +607,13 @@ internal object PrefsBridge {
 
         // Numeric settings and log headers: this car's, or the defaults for a car with none recorded.
         ProfileManager.applySettings(car.setup.settings ?: ConfigurationProfile())
+        if (lastAppliedCarId != car.id) {
+            domain.model.ldrpid.LdrpidOptimizerBridge.clear()
+            lastAppliedCarId = car.id
+        }
     }
+
+    private var lastAppliedCarId: String? = null
 
     private fun syncFile(
         wanted: String?, stored: File, live: File,

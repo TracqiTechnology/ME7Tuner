@@ -73,14 +73,14 @@ class KLineTransport(
 
         // Read sync byte (0x55)
         val syncBuf = ByteArray(1)
-        val syncRead = p.read(syncBuf, ProtocolConstants.SLOW_INIT_SYNC_TIMEOUT_MS)
+        val syncRead = readExact(p, syncBuf, 1, ProtocolConstants.SLOW_INIT_SYNC_TIMEOUT_MS)
         if (syncRead < 1 || syncBuf[0] != 0x55.toByte()) {
-            throw KLineException("No sync byte received (got ${if (syncRead > 0) "0x${String.format("%02X", syncBuf[0])}" else "nothing"})")
+            throw KLineException("No sync byte received (got ${if (syncRead > 0) "0x${String.format(java.util.Locale.ROOT, "%02X", syncBuf[0])}" else "nothing"})")
         }
 
         // Read keyword bytes (KW1, KW2)
         val kwBuf = ByteArray(2)
-        val kwRead = p.read(kwBuf, ProtocolConstants.SLOW_INIT_KEYWORD_TIMEOUT_MS)
+        val kwRead = readExact(p, kwBuf, 2, ProtocolConstants.SLOW_INIT_KEYWORD_TIMEOUT_MS)
         if (kwRead < 2) {
             throw KLineException("Keyword bytes not received (got $kwRead bytes)")
         }
@@ -92,9 +92,16 @@ class KLineTransport(
 
         // Wait for ECU's inverted target address response
         val ecuAck = ByteArray(1)
-        val ackRead = p.read(ecuAck, ProtocolConstants.SLOW_INIT_KEYWORD_TIMEOUT_MS)
+        val ackRead = readExact(p, ecuAck, 1, ProtocolConstants.SLOW_INIT_KEYWORD_TIMEOUT_MS)
         if (ackRead < 1) {
             throw KLineException("ECU acknowledgement not received")
+        }
+        val expectedAck = (targetAddress.inv() and 0xFF).toByte()
+        if (ecuAck[0] != expectedAck) {
+            throw KLineException(
+                "Invalid ECU acknowledgement: expected 0x${String.format(java.util.Locale.ROOT, "%02X", expectedAck)}, " +
+                    "got 0x${String.format(java.util.Locale.ROOT, "%02X", ecuAck[0])}"
+            )
         }
 
         return SlowInitResult(
@@ -119,6 +126,9 @@ class KLineTransport(
      */
     fun sendFrame(data: ByteArray) {
         val p = port ?: throw KLineException("Port not open")
+        if (data.isEmpty() || data.size > ProtocolConstants.KWP_MAX_FRAME_DATA) {
+            throw KLineException("Invalid HM0 frame payload size: ${data.size} (must be 1..${ProtocolConstants.KWP_MAX_FRAME_DATA})")
+        }
 
         val frame = ByteArray(data.size + 2)
         frame[0] = data.size.toByte()
@@ -146,7 +156,7 @@ class KLineTransport(
 
         // Read length byte
         val lenBuf = ByteArray(1)
-        val lenRead = p.read(lenBuf, timeout)
+        val lenRead = readExact(p, lenBuf, 1, timeout)
         if (lenRead < 1) {
             throw KLineException("No response (timeout)")
         }
@@ -156,9 +166,9 @@ class KLineTransport(
             throw KLineException("Invalid frame length: $length")
         }
 
-        // Read data + checksum
+        // Read data + checksum (looping to handle partial semi-blocking USB/serial chunks)
         val remaining = ByteArray(length + 1) // data bytes + checksum
-        val restRead = p.read(remaining, ProtocolConstants.KWP_P1_MAX_MS * (length + 1))
+        val restRead = readExact(p, remaining, length + 1, maxOf(100L, ProtocolConstants.KWP_P1_MAX_MS * (length + 1)))
         if (restRead < length + 1) {
             throw KLineException("Incomplete frame: expected ${length + 1} bytes, got $restRead")
         }
@@ -170,10 +180,32 @@ class KLineTransport(
         }
         val expectedChecksum = remaining[length].toInt() and 0xFF
         if (checksum != expectedChecksum) {
-            throw KLineException("Checksum mismatch: calculated 0x${String.format("%02X", checksum)}, received 0x${String.format("%02X", expectedChecksum)}")
+            throw KLineException("Checksum mismatch: calculated 0x${String.format(java.util.Locale.ROOT, "%02X", checksum)}, received 0x${String.format(java.util.Locale.ROOT, "%02X", expectedChecksum)}")
         }
 
         return remaining.copyOf(length)
+    }
+
+    /**
+     * Loop reads until [count] bytes have been filled or [timeoutMs] expires.
+     * Required because semi-blocking serial reads return as soon as >=1 byte arrives.
+     */
+    private fun readExact(p: SerialPortWrapper, dest: ByteArray, count: Int, timeoutMs: Long): Int {
+        var total = 0
+        val deadline = System.currentTimeMillis() + maxOf(1L, timeoutMs)
+        val chunk = ByteArray(count)
+        while (total < count) {
+            val remainingMs = deadline - System.currentTimeMillis()
+            if (remainingMs <= 0L) break
+            val need = count - total
+            val buf = if (total == 0 && dest.size == count) dest else ByteArray(need)
+            val n = p.read(buf, remainingMs)
+            if (n <= 0) break
+            val copyLen = minOf(n, need)
+            if (buf !== dest) buf.copyInto(dest, total, 0, copyLen)
+            total += copyLen
+        }
+        return total
     }
 
     /**
@@ -182,7 +214,7 @@ class KLineTransport(
     private fun consumeEcho(count: Int) {
         val p = port ?: return
         val echoBuf = ByteArray(count)
-        p.read(echoBuf, 50)
+        readExact(p, echoBuf, count, maxOf(100L, count * 5L))
     }
 
     fun close() {

@@ -86,12 +86,11 @@ class LdrpidPidAnalysisTest {
 
     @Test
     fun `PID analysis detects stable gains with on-target boost`() {
-        // Boost is already at target — small error from plsol = requestedMap/1.016
+        // Boost is already at target — zero error when actualMap matches requestedMap
         val count = 40
         val requestedMap = 2200.0
-        val plsol = requestedMap / 1.016  // PID computes plsol from requestedMap
         val pull = (0 until count).map {
-            entry(rpm = 3000.0, requestedMap = requestedMap, actualMap = plsol)
+            entry(rpm = 3000.0, requestedMap = requestedMap, actualMap = requestedMap)
         }
 
         val result = PidSimulator.simulate(

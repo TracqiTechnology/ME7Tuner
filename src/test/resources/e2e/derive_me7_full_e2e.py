@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Independent offline Funktionsrahmen derivation for the chained ME7 8D0907551M
+end-to-end calibration + optimizer workflow.
+
+Reads ONLY raw BIN bytes, raw XDF equations, and raw CSV logs. Zero MxT code is
+imported or called.
+
+Files (all public, committed in example/me7/):
+  BIN: example/me7/bin/8D0907551M-0002.bin
+  XDF: example/me7/xdf/8D0907551M-20190711.xdf
+  Logs:
+    - example/me7/logs/me7/me7logger.csv                    (Closed Loop + Open Loop)
+    - example/me7/logs/ziet/zeitronix.csv                   (Open Loop wideband AFR)
+    - example/me7/logs/me7/log_typical_20180722_131032.csv  (WOT: KFVPDKSD, LDRPID, Optimizer)
+    - example/me7/logs/me7/log_typical_20200922_105012.csv  (WOT: KFVPDKSD, LDRPID, Optimizer)
+"""
+import bisect
+import hashlib
+import math
+import re
+import struct
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+BIN_PATH = ROOT / "example/me7/bin/8D0907551M-0002.bin"
+XDF_PATH = ROOT / "example/me7/xdf/8D0907551M-20190711.xdf"
+CL_OL_LOG = ROOT / "example/me7/logs/me7/me7logger.csv"
+AFR_LOG = ROOT / "example/me7/logs/ziet/zeitronix.csv"
+WOT_LOGS = [
+    ROOT / "example/me7/logs/me7/log_typical_20180722_131032.csv",
+    ROOT / "example/me7/logs/me7/log_typical_20200922_105012.csv",
+]
+
+
+def u16(b, at): return struct.unpack_from("<H", b, at)[0]
+def put_u16(b, at, val): struct.pack_into("<H", b, at, val)
+def sha256(data): return hashlib.sha256(data).hexdigest()
+
+
+def parse_me7_csv(path):
+    lines = path.read_text(encoding="latin-1").splitlines()
+    hdr_idx = next(i for i, l in enumerate(lines) if l.lstrip().startswith("TimeStamp"))
+    hdr = [h.strip() for h in lines[hdr_idx].split(",")]
+    cols = {name: [] for name in hdr}
+    for line in lines[hdr_idx + 1:]:
+        if not line.strip():
+            continue
+        parts = line.split(",")
+        if len(parts) < len(hdr):
+            continue
+        try:
+            vals = [float(parts[i]) for i in range(len(hdr))]
+        except ValueError:
+            continue
+        for i, name in enumerate(hdr):
+            cols[name].append(vals[i])
+    return cols
+
+
+def parse_zeitronix_csv(path):
+    lines = path.read_text(encoding="latin-1").splitlines()
+    hdr_idx = next(i for i, l in enumerate(lines) if '"Time"' in l or l.startswith("Time,"))
+    hdr = [h.strip().strip('"') for h in lines[hdr_idx].split(",")]
+    cols = {name: [] for name in hdr}
+    for line in lines[hdr_idx + 1:]:
+        if not line.strip():
+            continue
+        parts = [p.strip().strip('"') for p in line.split(",")]
+        if len(parts) < len(hdr):
+            continue
+        row_ok = True
+        vals = {}
+        for i, name in enumerate(hdr):
+            if name == "Time":
+                vals[name] = parts[i]
+            else:
+                try:
+                    vals[name] = float(parts[i])
+                except ValueError:
+                    row_ok = False
+                    break
+        if row_ok:
+            for name, v in vals.items():
+                cols[name].append(v)
+    return cols
+
+
+def insert_index(axis, value):
+    """Nearest breakpoint index: binary search tie-up when sorted, strict-< linear scan when unsorted."""
+    if all(axis[i] >= axis[i - 1] for i in range(1, len(axis))):
+        idx = bisect.bisect_left(axis, value)
+        if idx < len(axis) and axis[idx] == value:
+            return idx
+        idx = min(idx, len(axis) - 1)
+        if idx > 0 and (value - axis[idx - 1]) / (axis[idx] - axis[idx - 1]) < 0.50:
+            idx -= 1
+        return idx
+    best, best_dist = 0, abs(axis[0] - value)
+    for i in range(1, len(axis)):
+        d = abs(axis[i] - value)
+        if d < best_dist:
+            best_dist = d
+            best = i
+    return best
+
+
+def mode_apache(values):
+    counts = Counter(values)
+    max_c = max(counts.values())
+    return sorted(k for k, v in counts.items() if v == max_c)
+
+
+def main():
+    img = bytearray(BIN_PATH.read_bytes())
+    print(f"Stock BIN sha256: {sha256(img)}")
+
+    # ── Step 1: KRKTE (ME7 FR me7-raw.txt l.222693-222704) ────────────────
+    krkte_stock_raw = u16(img, 0x1C2BC)
+    vh_zyl = 2.7 / 6.0
+    krkte_fr = (1.293 * vh_zyl) / (100.0 * (1.0 / 60000.0) * 14.7 * 550.0 * 0.70)
+    krkte_app = (1.2929 * vh_zyl) / (100.0 * 1.6667e-5 * 14.7 * 550.0 * 0.70)
+    krkte_new_raw = math.trunc(krkte_app / 0.000111)
+    put_u16(img, 0x1C2BC, krkte_new_raw)
+    print(f"[Step 1] KRKTE: stock={krkte_stock_raw} (0x{krkte_stock_raw:04X}) -> 550cc={krkte_new_raw} (0x{krkte_new_raw:04X}), FR={krkte_fr:.6f}")
+
+    # ── Step 2: Closed Loop MLHFM on me7logger.csv ────────────────────────
+    xdf_txt = XDF_PATH.read_text(encoding="latin-1")
+    mlhfm_tbl = next(t for t in re.findall(r"<XDFTABLE.*?</XDFTABLE>", xdf_txt, re.S)
+                     if "<title>MLHFM</title>" in t and "g/sec" not in t)
+    y_blk = re.search(r'<XDFAXIS id="y".*?</XDFAXIS>', mlhfm_tbl, re.S).group(0)
+    voltages = [float(m.group(1)) for m in re.finditer(r'<LABEL[^>]*value="([^"]+)"', y_blk)]
+    mlhfm_stock_raw = [u16(img, 0x14254 + 2 * i) for i in range(512)]
+    mlhfm_stock = [r * 0.1 for r in mlhfm_stock_raw]
+
+    me7_cl = parse_me7_csv(CL_OL_LOG)
+    u_log, t_log = me7_cl["uhfm_w"], me7_cl["TimeStamp"]
+    fr_log, fra_log = me7_cl["fr_w"], me7_cl["fra_w"]
+    blr_log, wdk_log, rpm_log = me7_cl["B_lr"], me7_cl["wdkba"], me7_cl["nmot"]
+
+    cl_bins = {v: [] for v in voltages}
+    for i in range(len(u_log) - 1):
+        dt = t_log[i + 1] - t_log[i]
+        du_dt = abs((u_log[i + 1] - u_log[i]) / dt) if dt != 0 else 0.0
+        idx = i + 1
+        if blr_log[idx] == 1.0 and wdk_log[idx] > 0.0 and rpm_log[idx] > 0.0 and du_dt < 50.0:
+            v_key = voltages[insert_index(voltages, u_log[idx])]
+            cl_bins[v_key].append((fr_log[idx] * fra_log[idx] - 1.0) * (u_log[idx] / v_key))
+
+    cl_err = []
+    for v in voltages:
+        vals = cl_bins[v]
+        if len(vals) > 5:
+            m = sum(vals) / len(vals)
+            md = mode_apache(vals)
+            cl_err.append((m + sum(md)) / (1 + len(md)))
+        else:
+            cl_err.append(0.0)
+    cl_tmp = list(cl_err)
+    for i in range(3, len(cl_tmp) - 2):
+        cl_err[i] = sum(cl_tmp[i - 2:i + 3]) / 5.0
+    mlhfm_cl_raw = [math.trunc(max(0.0, mlhfm_stock[i] * (cl_err[i] + 1.0)) / 0.1 + 1e-9) for i in range(512)]
+    for i, r in enumerate(mlhfm_cl_raw):
+        put_u16(img, 0x14254 + 2 * i, r)
+    print(f"[Step 2] CL MLHFM sha256={sha256(bytes(img[0x14254:0x14254 + 1024]))}")
+    print(f"         CL spots (100,110,120): {[(i, mlhfm_stock_raw[i], mlhfm_cl_raw[i]) for i in (100,110,120)]}")
+
+    # ── Step 3: Open Loop MLHFM on top of Step 2 ──────────────────────────
+    afr_csv = parse_zeitronix_csv(AFR_LOG)
+    def find_end(start, tps, min_tps):
+        j = start
+        while j < len(tps) and tps[j] >= min_tps:
+            j += 1
+        return j
+
+    me7_pulls = []
+    i = 0
+    while i < len(wdk_log):
+        if wdk_log[i] >= 80.0 and blr_log[i] == 0.0 and rpm_log[i] >= 2000.0:
+            end = find_end(i, wdk_log, 80.0)
+            if end - i >= 75:
+                me7_pulls.append(list(range(i, end)))
+                i = end + 1
+                continue
+        i += 1
+
+    afr_tps, afr_rpm, afr_val = afr_csv["Zt-2 TPS"], afr_csv["Zt-2 RPM"], afr_csv["Zt-2 AFR"]
+    afr_pulls = []
+    i = 0
+    while i < len(afr_tps):
+        if afr_tps[i] >= 80.0 and afr_rpm[i] >= 2000.0 and afr_val[i] < 16.0:
+            end = find_end(i, afr_tps, 80.0)
+            if end - i >= 150:
+                afr_pulls.append(list(range(i, end)))
+                i = end + 1
+                continue
+        i += 1
+
+    ol_bins = {v: [] for v in voltages}
+    for p_idx in range(min(len(me7_pulls), len(afr_pulls))):
+        mp, ap = me7_pulls[p_idx], afr_pulls[p_idx]
+        pull_u = [u_log[k] for k in mp]
+        pull_rpm = [rpm_log[k] for k in mp]
+        pull_lamsbg = [me7_cl["lamsbg_w"][k] for k in mp]
+        pull_fr = [fr_log[k] for k in mp]
+        pull_fra = [fra_log[k] for k in mp]
+        ap_rpm = [afr_rpm[k] for k in ap]
+        ap_afr = [afr_val[k] for k in ap]
+        for j, v in enumerate(voltages):
+            lo = voltages[j - 1] if j > 0 else v - 0.0001
+            hi = voltages[j + 1] if j < len(voltages) - 1 else v + 0.0001
+            for mi, uv in enumerate(pull_u):
+                if lo < uv <= hi:
+                    if mi != 0 and mi != len(pull_u) - 1:
+                        ai = insert_index(ap_rpm, pull_rpm[mi])
+                        meas_lam = ap_afr[min(ai, len(ap_afr) - 1)] / 14.7
+                        ol_bins[v].append((meas_lam * pull_fr[mi] * pull_fra[mi]) / pull_lamsbg[mi] - 1.0)
+                    else:
+                        ol_bins[v].append(float("nan"))
+
+    ol_err = []
+    for v in voltages:
+        vals = ol_bins[v]
+        if not vals or any(math.isnan(x) for x in vals):
+            ol_err.append(float("nan"))
+        else:
+            m = sum(vals) / len(vals)
+            md = mode_apache(vals)
+            ol_err.append((m + sum(md)) / (1 + len(md)))
+    found_start, last_valid = False, -1
+    for i, val in enumerate(ol_err):
+        if math.isnan(val) and not found_start: ol_err[i] = 0.0
+        elif not math.isnan(val) and not found_start: found_start, last_valid = True, i
+        elif math.isnan(val): ol_err[i] = ol_err[last_valid]
+        else: last_valid = i
+    ol_tmp = list(ol_err)
+    for i in range(3, len(ol_tmp) - 2):
+        ol_err[i] = sum(ol_tmp[i - 2:i + 3]) / 5.0
+
+    mlhfm_ol_raw = [math.trunc(max(0.0, (mlhfm_cl_raw[i] * 0.1) * (ol_err[i] + 1.0)) / 0.1 + 1e-9) for i in range(512)]
+    for i, r in enumerate(mlhfm_ol_raw):
+        put_u16(img, 0x14254 + 2 * i, r)
+    print(f"[Step 3] OL MLHFM sha256={sha256(bytes(img[0x14254:0x14254 + 1024]))}")
+    print(f"         OL spots (100,250,300,350,400,450): {[(i, mlhfm_cl_raw[i], mlhfm_ol_raw[i]) for i in (100,250,300,350,400,450)]}")
+
+    # ── Step 12: Optimizer KFLDIMX chained AFTER LDRPID writes KFLDIMX x-axis ──
+    # After LDRPID writes KFLDIMX (with Edit(12,8,"31.62")), KFLDIMX x-axis @ 0x12B26 holds:
+    #   [6400, 9142, 11885, 14628, 17371, 20114, 22857, 25600] * 0.039063 hPa
+    imx_y = [u16(img, 0x12AE2 + 2 * i) * 0.25 for i in range(16)]
+    ldrpid_imx_x_words = [6400, 9142, 11885, 14628, 17371, 20114, 22857, 25600]
+    ldrpid_imx_x = [w * 0.039063 for w in ldrpid_imx_x_words]
+
+    wot_rows = []
+    for lp in WOT_LOGS:
+        c = parse_me7_csv(lp)
+        has_plsolr = "plsolr_w" in c
+        for i in range(len(c["nmot"])):
+            if c["wdkba"][i] >= 80.0:
+                plsolr = c["plsolr_w"][i] if has_plsolr else (c["pssol_w"][i] - c["pus_w"][i])
+                wot_rows.append((c["nmot"][i], c["pssol_w"][i], c["pvdks_w"][i], c["pus_w"][i], c["ldtvm"][i], plsolr))
+    tracking = [r for r in wot_rows if abs(r[1] - r[2]) <= 50.0 and r[2] > r[3]]
+
+    cell_duties = {}
+    for rpm, pssol, pvdks, pus, wgdc, plsolr in tracking:
+        ri = insert_index(imx_y, rpm)
+        ci = insert_index(ldrpid_imx_x, plsolr)
+        cell_duties.setdefault((ri, ci), []).append(wgdc)
+
+    print("\n[Step 12] ME7 Optimizer KFLDIMX cells ON LDRPID's new x-axis (overhead 8%):")
+    for (ri, ci), duties in sorted(cell_duties.items()):
+        mx = max(duties)
+        mn = sum(duties) / len(duties)
+        w8 = math.trunc(min(100.0, mx * 1.08) / 0.005)
+        print(f"  ({ri:2d},{ci}) rpm={imx_y[ri]:4.0f} x={ldrpid_imx_x[ci]:7.2f} hPa n={len(duties):2d} max={mx:6.2f} mean={mn:6.2f} raw8={w8}")
+
+
+if __name__ == "__main__":
+    main()

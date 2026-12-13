@@ -59,7 +59,7 @@ class OptimizerKfurlTwiceReplayTest {
 
     @Test
     fun `551M with KFURL defined twice and none assigned says so on every tab, the patch and the report, and Setup assigns one`() {
-        val pair = OptimizerW9.me7Pairs.single { "5120" in it.bin }
+        val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
         val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null

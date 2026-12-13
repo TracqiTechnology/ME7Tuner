@@ -31,9 +31,9 @@ object StoreDraftProjects : DraftProjects {
         }
     }
 
-    /** Fires when the open car's revisions (numbers, names, parents, flags) change. */
+    /** Fires when the open car's revisions (numbers, names, parents, flags), active revision, or definitions change. */
     override val changes: Flow<Unit> =
-        CurrentProject.car.map { it?.id to it?.revisions }.distinctUntilChanged().map { }
+        CurrentProject.car.map { Triple(it?.id, it?.revisions, it?.activeRevision to it?.definitions) }.distinctUntilChanged().map { }
 
     private fun draftCar(car: Car) = DraftCar(car.id, CurrentProject.store.value.carDir(car.id))
 
@@ -49,9 +49,24 @@ object StoreDraftProjects : DraftProjects {
 
     override fun onTheCar(carId: String): Int? = carOrNull(carId)?.revisions?.firstOrNull { it.onTheCar }?.number
 
+    override fun activeRevision(carId: String): Int? = carOrNull(carId)?.activeRevision
+
+    override fun setActiveRevision(carId: String, number: Int?) {
+        CurrentProject.store.value.setActiveRevision(carId, number)
+    }
+
     override fun addRevision(carId: String, name: String, parent: Int, bin: File): DraftRevision {
+        val car = carOrNull(carId)
+        val activeNorm = car?.definitions?.normalized()
+        val activeDefId = if (car != null && activeNorm != null && activeNorm.hasDefinitionSource) {
+            car.definitionLibrary.firstOrNull { it.definitions.normalized() == activeNorm }?.id
+                ?: car.revisions.firstOrNull { it.number == parent }?.definitionId
+        } else {
+            car?.revisions?.firstOrNull { it.number == parent }?.definitionId
+        }
         val registered = CurrentProject.store.value.importRevision(
             carId = carId, bin = bin, name = name, flashedOn = null, onTheCar = false, parent = parent,
+            definitionId = activeDefId,
         )
         return revision(carId, registered)
     }
@@ -64,6 +79,22 @@ object StoreDraftProjects : DraftProjects {
 
     override fun setWorkingBin(carId: String, bin: File) {
         CurrentProject.store.value.updateCar(carId) { it.copy(workingBin = bin.absolutePath) }
+    }
+
+    override fun definitionIdForRevision(carId: String, revisionNumber: Int): String? =
+        carOrNull(carId)?.definitionFor(revisionNumber)?.id
+
+    override fun activeDefinitionId(carId: String): String? {
+        val car = carOrNull(carId) ?: return null
+        val norm = car.definitions.normalized()
+        if (!norm.hasDefinitionSource) return null
+        return car.effectiveLibrary().firstOrNull { it.definitions.normalized() == norm }?.id
+    }
+
+    override fun applyDefinition(carId: String, definitionId: String?) {
+        if (definitionId != null && CurrentProject.car.value?.id == carId) {
+            CurrentProject.selectActiveDefinition(definitionId)
+        }
     }
 
     override fun revisionOwning(file: File): Pair<String, DraftRevision>? {

@@ -57,7 +57,7 @@ fun MxTApp(navState: NavigationState = remember { NavigationState() }) {
                     AppScreen.ChooseCustomer -> ChooseCustomerScreen(navState)
                     AppScreen.CustomerHome -> CustomerHomeScreen(navState)
                     AppScreen.NewCar -> NewCarScreen(navState)
-                    is AppScreen.Car -> car?.let { CarSectionContent(screen.section, it, navState) }
+                    is AppScreen.Car -> car?.let { key(it.id) { CarSectionContent(screen.section, it, navState) } }
                 }
             }
         }

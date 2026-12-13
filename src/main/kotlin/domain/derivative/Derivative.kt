@@ -29,12 +29,25 @@ object Derivative {
     }
 
     fun getDt(voltages: List<Double>, timestamps: List<Double>): List<Double> {
-        return (0 until voltages.size - 1).map { i ->
+        val count = minOf(voltages.size, timestamps.size)
+        if (count < 2) return emptyList()
+        return (0 until count - 1).map { i ->
             val v1 = voltages[i]
             val v2 = voltages[i + 1]
             val t1 = timestamps[i]
             val t2 = timestamps[i + 1]
-            abs((v2 - v1) / (t2 - t1))
+            if (!v1.isFinite() || !v2.isFinite() || !t1.isFinite() || !t2.isFinite()) {
+                Double.POSITIVE_INFINITY
+            } else {
+                val dt = t2 - t1
+                val dv = v2 - v1
+                when {
+                    dt < 0.0 -> Double.POSITIVE_INFINITY // Multi-file timestamp reset boundary
+                    dt > 0.0 -> abs(dv / dt)
+                    dv == 0.0 -> 0.0
+                    else -> Double.POSITIVE_INFINITY
+                }
+            }
         }
     }
 }

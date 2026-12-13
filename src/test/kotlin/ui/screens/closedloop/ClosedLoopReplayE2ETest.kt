@@ -302,28 +302,19 @@ class ClosedLoopReplayE2ETest {
             }
         }
 
-        // FEATURE UI (scope addition), after the core checks. The real log carries
-        // none of the sample-quality filter channels and no rka_w: every filter
-        // must report "not applied: channel missing" and the low-load bins must be
-        // flagged uncorrected for additive adaptation — never silently used.
+        // The Logs tab keeps the action bar clean without inline "Sample-quality filters" clutter.
         onNodeWithTag("cl-tab-0").performClick()
-        waitUntil(timeoutMillis = AWAIT_MS) {
-            onAllNodesWithTag("cl-filter-report-B_te").fetchSemanticsNodes().isNotEmpty()
-        }
+        waitForIdle()
         for (channel in listOf("B_te", "B_vl", "B_kh", "rkukg_w", "B_sa")) {
-            val text = onNodeWithTag("cl-filter-report-$channel")
-                .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
-                .joinToString { it.text }
-            assertTrue(text.endsWith("not applied: channel missing"),
-                "filter report for $channel should say the channel is missing, got: $text")
+            assertTrue(
+                onAllNodesWithTag("cl-filter-report-$channel").fetchSemanticsNodes().isEmpty(),
+                "inline sample-quality filter report for $channel should not clutter the Logs tab"
+            )
         }
-        run {
-            val flag = onNodeWithTag("cl-additive-adaptation-flag")
-                .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
-                .joinToString { it.text }
-            assertTrue(Regex("^[1-9]\\d* low-load bins uncorrected for additive adaptation \\(rka_w not logged\\)$").matches(flag),
-                "idle-bin flag must name a non-zero bin count, got: $flag")
-        }
+        assertTrue(
+            onAllNodesWithTag("cl-additive-adaptation-flag").fetchSemanticsNodes().isEmpty(),
+            "inline additive-adaptation warning should not clutter the Logs tab"
+        )
 
         // The filter dialog, typed and applied by test tag: the typed values land in
         // the preferences the correction reads.

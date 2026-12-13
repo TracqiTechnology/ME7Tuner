@@ -72,18 +72,28 @@ object BinWriter {
         val region = prepareWriteRegions(tableDefinition, map, original).firstOrNull { it.axis == z }
             ?: return 0
         val cell = maxOf(1, z.sizeBits / 8)
+        val minorSkip = maxOf(0, z.minorStrideBits / 8)
+        val elementStep = cell + minorSkip
+        val rows = maxOf(z.rowCount, 1)
+        val cols = maxOf(z.columnCount, 1)
+        val minRowBytes = if (z.isColumnMajor) rows * elementStep else cols * elementStep
+        val rowSize = if (!z.isColumnMajor && z.majorStrideBits > 0) maxOf(minRowBytes, z.majorStrideBits / 8) else minRowBytes
         val start = z.address
         require(start >= 0 && start.toLong() + region.bytes.size <= original.size) {
             "Refusing to write '${tableDefinition.tableName}': region is outside the ${original.size}-byte BIN"
         }
         var changed = 0
-        var offset = 0
-        while (offset < region.bytes.size) {
-            val end = minOf(offset + cell, region.bytes.size)
-            for (i in offset until end) {
-                if (region.bytes[i] != original[start + i]) { changed++; break }
+        val outerCount = if (z.isColumnMajor) cols else rows
+        val innerCount = if (z.isColumnMajor) rows else cols
+        for (outer in 0 until outerCount) {
+            val rowBase = outer * rowSize
+            for (inner in 0 until innerCount) {
+                val offset = rowBase + inner * elementStep
+                val end = minOf(offset + cell, region.bytes.size)
+                for (i in offset until end) {
+                    if (region.bytes[i] != original[start + i]) { changed++; break }
+                }
             }
-            offset = end
         }
         return changed
     }
@@ -146,7 +156,7 @@ object BinWriter {
                     "Refusing to write '${tableDefinition.tableName}': ${e.message ?: e.javaClass.simpleName}", e
                 )
             }
-            regions += prepared.map { WriteRegion(tableDefinition, it.axis, it.bytes) }
+            regions += prepared.map { WriteRegion(tableDefinition, it.axis, it.bytes, it.isZData) }
         }
 
         validatePartialOverlaps(writes, regions, original)
@@ -233,8 +243,28 @@ object BinWriter {
         return mostSignificantFirst.fold(0L) { word, byte -> (word shl 8) or byte.toLong() } == axis.indexCount.toLong()
     }
 
-    private fun axisBytes(axis: AxisDefinition): Int =
-        axis.indexCount * ((axis.sizeBits + axis.minorStrideBits) / 8)
+    private fun axisBytes(axis: AxisDefinition): Int {
+        if (axis.indexCount <= 0) return 0
+        val elem = axis.sizeBits / 8
+        val skip = maxOf(0, axis.minorStrideBits / 8)
+        return (axis.indexCount - 1) * (elem + skip) + elem
+    }
+
+    private fun zDataBytes(z: AxisDefinition): Int {
+        val rows = maxOf(z.rowCount, 1)
+        val cols = maxOf(z.columnCount, 1)
+        val elem = maxOf(1, z.sizeBits / 8)
+        val skip = maxOf(0, z.minorStrideBits / 8)
+        val step = elem + skip
+        if (z.isColumnMajor) {
+            val totalElems = rows * cols
+            return if (totalElems <= 0) 0 else (totalElems - 1) * step + elem
+        }
+        val minRowBytes = cols * step
+        val rowBytes = if (z.majorStrideBits > 0) maxOf(minRowBytes, z.majorStrideBits / 8) else minRowBytes
+        val lastRowBytes = (cols - 1) * step + elem
+        return (rows - 1) * rowBytes + lastRowBytes
+    }
 
     /**
      * Byte size of every breakpoint axis the parsed tables read, by storage
@@ -269,10 +299,7 @@ object BinWriter {
                 // axis), so size it by the axis it shows, not its rows x cols.
                 storages += Storage(def.tableName, "axis view", z.address, viewOfAxisBytes)
             } else {
-                val rows = maxOf(z.rowCount, 1)
-                val cols = maxOf(z.columnCount, 1)
-                val rowBytes = if (z.majorStrideBits > 0) z.majorStrideBits / 8 else cols * (z.sizeBits / 8)
-                storages += Storage(def.tableName, "z-data", z.address, rows * rowBytes, zData = z)
+                storages += Storage(def.tableName, "z-data", z.address, zDataBytes(z), zData = z)
             }
         }
         return storages
@@ -302,15 +329,16 @@ object BinWriter {
     ) {
         val knownDefinitions = BinParser.mapList.value.map { it.first }
         if (knownDefinitions.isEmpty()) return
-        val knownNames = knownDefinitions.map { it.tableName }.toSet()
-        val batchNames = writes.map { it.first.tableName }.toSet()
+        val knownKeys = knownDefinitions.map { it.tableName to it.zAxis.address }.toSet()
+        val batchKeys = writes.map { it.first.tableName to it.first.zAxis.address }.toSet()
         val axisSizes = axisBytesByAddress(knownDefinitions)
         for (region in regions) {
             // Z-only writes are exempt by rule; the hazard is axis regions.
-            if (region.axis.id == "z") continue
+            if (region.isZData || region.axis.id == "z") continue
             // Only validate writes of tables the app has actually parsed —
             // the parsed definition list is the storage map being checked.
-            if (region.tableDefinition.tableName !in knownNames) continue
+            val regionKey = region.tableDefinition.tableName to region.tableDefinition.zAxis.address
+            if (regionKey !in knownKeys) continue
             val start = region.axis.address
             val end = start.toLong() + region.bytes.size
             if (start < 0 || end > original.size.toLong()) continue
@@ -319,7 +347,8 @@ object BinWriter {
             }
             if (changed.none { it }) continue
             for (def in knownDefinitions) {
-                if (def.tableName == region.tableDefinition.tableName) continue
+                val defKey = def.tableName to def.zAxis.address
+                if (defKey == regionKey) continue
                 for (storage in storagesOf(def, axisSizes)) {
                     if (storage.byteSize <= 0) continue
                     // Exact alias: same address and same size — allowed.
@@ -335,7 +364,7 @@ object BinWriter {
                     // unless the overlapping bytes are also exactly what the
                     // other table's own region encodes (caught by the existing
                     // conflicting-bytes overlap check later).
-                    if (def.tableName in batchNames) continue
+                    if (defKey in batchKeys) continue
                     throw IllegalArgumentException(
                         "Refusing to write '${region.tableDefinition.tableName}': changed " +
                             "${region.axis.id}-axis bytes 0x${changedInOverlap.first().toString(16)}.." +
@@ -364,7 +393,7 @@ object BinWriter {
         val knownDefinitions = BinParser.mapList.value.map { it.first }
         if (knownDefinitions.isEmpty()) return
         for (region in regions) {
-            if (region.axis.id == "z") continue
+            if (region.isZData || region.axis.id == "z") continue
             val start = region.axis.address
             val end = start.toLong() + region.bytes.size
             if (start >= 0 && end <= original.size.toLong() &&
@@ -412,19 +441,22 @@ object BinWriter {
 
     private data class PreparedRegion(
         val axis: AxisDefinition,
-        val bytes: ByteArray
+        val bytes: ByteArray,
+        val isZData: Boolean = false
     )
 
     private interface RegionView {
         val tableDefinition: TableDefinition
         val axis: AxisDefinition
         val bytes: ByteArray
+        val isZData: Boolean
     }
 
     private data class WriteRegion(
         override val tableDefinition: TableDefinition,
         override val axis: AxisDefinition,
-        override val bytes: ByteArray
+        override val bytes: ByteArray,
+        override val isZData: Boolean = false
     ) : RegionView
 
     private fun prepareWriteRegions(
@@ -436,8 +468,8 @@ object BinWriter {
         // Axis writes only apply when the map carries that axis's breakpoints.
         // A scalar map has empty x/y axes and writes only z. Guards compare
         // against indexCount, which is the axis's actual binary breakpoint count.
-        val xAxis = tableDefinition.xAxis?.takeIf { it.address != INVALID_ADDRESS && map.xAxis.isNotEmpty() }
-        val yAxis = tableDefinition.yAxis?.takeIf { it.address != INVALID_ADDRESS && map.yAxis.isNotEmpty() }
+        val xAxis = tableDefinition.xAxis?.takeIf { !it.isVirtual && it.address != INVALID_ADDRESS && map.xAxis.isNotEmpty() }
+        val yAxis = tableDefinition.yAxis?.takeIf { !it.isVirtual && it.address != INVALID_ADDRESS && map.yAxis.isNotEmpty() }
         val zAxis = tableDefinition.zAxis.takeIf { it.address != INVALID_ADDRESS }
 
         xAxis?.let { axis ->
@@ -486,7 +518,7 @@ object BinWriter {
             } else {
                 for (i in 0 until zRows) for (j in 0 until zCols) zFlat[index++] = map.zAxis[i][j]
             }
-            regions += PreparedRegion(axis, encode(axis, zFlat))
+            regions += PreparedRegion(axis, encodeStridedZ(axis, zFlat, zRows, zCols, original), isZData = true)
         }
 
         // When the BIN's own breakpoints are out of order, the definition does not
@@ -534,7 +566,7 @@ object BinWriter {
         values: DoubleArray,
         original: ByteArray
     ): AxisPlan {
-        val encoded = encode(axis, values)
+        val encoded = encodeStridedAxis(axis, values, original)
         val start = axis.address
         val end = start.toLong() + encoded.size
         require(start >= 0 && end <= original.size.toLong()) {
@@ -544,10 +576,11 @@ object BinWriter {
         }
 
         val stride = axis.sizeBits / 8
+        val minorSkip = maxOf(0, axis.minorStrideBits / 8)
         val originalBytes = original.copyOfRange(start, end.toInt())
         val nativeRaw = decodeRaw(originalBytes, axis)
         val nativeDirection = strictDirection(nativeRaw)
-        val nativeHasRepeat = containsUsableAxisWithAdjacentDuplicate(originalBytes, stride)
+        val nativeHasRepeat = containsUsableAxisWithAdjacentDuplicate(originalBytes, stride, minorSkip)
 
         if (encoded.contentEquals(originalBytes)) {
             val usable = nativeDirection != 0 || (nativeHasRepeat && isNonDecreasing(nativeRaw))
@@ -592,14 +625,17 @@ object BinWriter {
         return AxisPlan(PreparedRegion(axis, encoded), null)
     }
 
-    /** Raw stored numbers of a contiguous axis region, as the ECU sees them. */
+    /** Raw stored numbers of an axis region (honoring minorStrideBits), as the ECU sees them. */
     private fun decodeRaw(bytes: ByteArray, axis: AxisDefinition): DoubleArray {
         val stride = axis.sizeBits / 8
         if (stride !in setOf(1, 2, 4)) return DoubleArray(0)
+        val minorSkip = maxOf(0, axis.minorStrideBits / 8)
+        val step = stride + minorSkip
+        val count = if (bytes.size < stride) 0 else 1 + (bytes.size - stride) / step
         val buffer = ByteBuffer.wrap(bytes)
             .order(if (axis.lsbFirst) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
-        return DoubleArray(bytes.size / stride) { index ->
-            val offset = index * stride
+        return DoubleArray(count) { index ->
+            val offset = index * step
             when {
                 axis.isFloat && stride == 4 -> buffer.getFloat(offset).toDouble()
                 stride == 4 -> if (axis.isSigned) buffer.getInt(offset).toDouble()
@@ -624,20 +660,22 @@ object BinWriter {
         (1 until values.size).all { values[it] >= values[it - 1] }
 
     private fun equationSlopeSign(axis: AxisDefinition): Int {
-        val eq = axis.equation.trim().replace(axis.varId, "X")
+        val eq = normalizeEquationVar(axis.equation, axis.varId)
         if (eq.isBlank() || eq == "X") return 1
         return if (evaluateForwardEquation(eq, 1.0) >= evaluateForwardEquation(eq, 0.0)) 1 else -1
     }
 
-    private fun containsUsableAxisWithAdjacentDuplicate(bytes: ByteArray, stride: Int): Boolean {
+    private fun containsUsableAxisWithAdjacentDuplicate(bytes: ByteArray, stride: Int, minorSkip: Int = 0): Boolean {
         require(stride > 0) { "Axis element size must be at least one byte" }
-        if (bytes.size < stride * 2) return false
+        val step = stride + maxOf(0, minorSkip)
+        if (bytes.size < step + stride) return false
         var hasDuplicate = false
         var hasDistinctValue = false
-        for (offset in stride until bytes.size step stride) {
+        var offset = step
+        while (offset + stride <= bytes.size) {
             var equal = true
             for (byteIndex in 0 until stride) {
-                if (bytes[offset + byteIndex] != bytes[offset - stride + byteIndex]) {
+                if (bytes[offset + byteIndex] != bytes[offset - step + byteIndex]) {
                     equal = false
                     break
                 }
@@ -647,6 +685,7 @@ object BinWriter {
             } else {
                 hasDistinctValue = true
             }
+            offset += step
         }
         // A completely constant/raw-zero synthetic axis has no usable range and
         // may be initialized by a strict requested axis. The preservation-only
@@ -726,17 +765,21 @@ object BinWriter {
     }
 
     private fun replaceAtomically(file: File, staged: ByteArray) {
+        val targetPath = file.toPath()
         val parent = file.absoluteFile.parentFile.toPath()
         val stagedPath = Files.createTempFile(parent, ".mxt-write-", ".bin")
         try {
-            Files.copy(
-                file.toPath(),
-                stagedPath,
-                StandardCopyOption.REPLACE_EXISTING,
-                StandardCopyOption.COPY_ATTRIBUTES
-            )
-            Files.write(stagedPath, staged)
-            FileChannel.open(stagedPath, StandardOpenOption.WRITE).use { it.force(true) }
+            // Preserve POSIX permissions without redundantly copying the entire old BIN bytes first
+            runCatching {
+                Files.setPosixFilePermissions(stagedPath, Files.getPosixFilePermissions(targetPath))
+            }
+            FileChannel.open(stagedPath, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { ch ->
+                val buf = ByteBuffer.wrap(staged)
+                while (buf.hasRemaining()) {
+                    ch.write(buf)
+                }
+                ch.force(true)
+            }
             moveWhenTargetIsFree(stagedPath, file)
             // Persist the directory entry where supported. Some platforms do not
             // permit opening directories, so the atomic replacement remains the
@@ -802,7 +845,7 @@ object BinWriter {
      */
     fun encodableRange(axis: AxisDefinition): ClosedFloatingPointRange<Double>? {
         if (axis.isFloat) return null
-        val eq = axis.equation.trim().replace(axis.varId, "X").ifBlank { "X" }
+        val eq = normalizeEquationVar(axis.equation, axis.varId).ifBlank { "X" }
         val rawMin = if (axis.isSigned) -(1L shl (axis.sizeBits - 1)).toDouble() else 0.0
         val rawMax = if (axis.isSigned) {
             ((1L shl (axis.sizeBits - 1)) - 1).toDouble()
@@ -816,7 +859,7 @@ object BinWriter {
 
     /** The engineering value [axis]'s equation gives for the stored integer [raw]. */
     fun decodeRaw(axis: AxisDefinition, raw: Long): Double =
-        evaluateForwardEquation(axis.equation.trim().replace(axis.varId, "X").ifBlank { "X" }, raw.toDouble())
+        evaluateForwardEquation(normalizeEquationVar(axis.equation, axis.varId).ifBlank { "X" }, raw.toDouble())
 
     /**
      * The engineering value [axis] reads back after [value] is written to it, or [value] itself
@@ -825,16 +868,87 @@ object BinWriter {
     fun storedValue(axis: AxisDefinition, value: Double): Double {
         val bytes = runCatching { encode(axis, doubleArrayOf(value)) }.getOrNull() ?: return value
         val raw = decodeRaw(bytes, axis).singleOrNull() ?: return value
-        return evaluateForwardEquation(axis.equation.trim().replace(axis.varId, "X").ifBlank { "X" }, raw)
+        return evaluateForwardEquation(normalizeEquationVar(axis.equation, axis.varId).ifBlank { "X" }, raw)
     }
 
     // ─────────────────────────────────────────────────────────────────────
     // Low-level write: invert equation, encode, and write bytes
     // ─────────────────────────────────────────────────────────────────────
 
+    /**
+     * Encodes an axis region honoring [AxisDefinition.minorStrideBits] while preserving
+     * any untouched inter-element bytes from [original].
+     */
+    private fun encodeStridedAxis(axis: AxisDefinition, values: DoubleArray, original: ByteArray): ByteArray {
+        val packed = encode(axis, values)
+        val minorSkip = maxOf(0, axis.minorStrideBits / 8)
+        if (minorSkip == 0 || values.isEmpty()) return packed
+        val elem = axis.sizeBits / 8
+        val step = elem + minorSkip
+        val span = (values.size - 1) * step + elem
+        val out = ByteArray(span)
+        val start = axis.address
+        if (start >= 0 && start.toLong() + span <= original.size.toLong()) {
+            original.copyInto(out, 0, start, start + span)
+        }
+        for (i in values.indices) {
+            packed.copyInto(out, destinationOffset = i * step, startIndex = i * elem, endIndex = (i + 1) * elem)
+        }
+        return out
+    }
+
+    /**
+     * Encodes a 2D Z-data region honoring [AxisDefinition.minorStrideBits] and
+     * [AxisDefinition.majorStrideBits] while preserving any untouched inter-element
+     * or inter-row padding bytes from [original].
+     */
+    private fun encodeStridedZ(
+        axis: AxisDefinition,
+        flatValues: DoubleArray,
+        zRows: Int,
+        zCols: Int,
+        original: ByteArray
+    ): ByteArray {
+        val packed = encode(axis, flatValues)
+        val minorSkip = maxOf(0, axis.minorStrideBits / 8)
+        val elem = maxOf(1, axis.sizeBits / 8)
+        val step = elem + minorSkip
+        val minRowBytes = zCols * step
+        val rowBytes = if (!axis.isColumnMajor && axis.majorStrideBits > 0) {
+            require(axis.majorStrideBits / 8 >= minRowBytes) {
+                "Invalid majorStrideBits=${axis.majorStrideBits} smaller than row byte width $minRowBytes"
+            }
+            axis.majorStrideBits / 8
+        } else minRowBytes
+        if (minorSkip == 0 && rowBytes == minRowBytes) return packed
+
+        val span = zDataBytes(axis)
+        val out = ByteArray(span)
+        val start = axis.address
+        if (start >= 0 && start.toLong() + span <= original.size.toLong()) {
+            original.copyInto(out, 0, start, start + span)
+        }
+        var flatIdx = 0
+        if (axis.isColumnMajor) {
+            for (i in flatValues.indices) {
+                packed.copyInto(out, destinationOffset = i * step, startIndex = i * elem, endIndex = (i + 1) * elem)
+            }
+        } else {
+            for (r in 0 until zRows) {
+                val rowBase = r * rowBytes
+                for (c in 0 until zCols) {
+                    val dst = rowBase + c * step
+                    packed.copyInto(out, destinationOffset = dst, startIndex = flatIdx * elem, endIndex = (flatIdx + 1) * elem)
+                    flatIdx++
+                }
+            }
+        }
+        return out
+    }
+
     private fun encode(axis: AxisDefinition, values: DoubleArray): ByteArray {
         val inverseEquation = buildInverseEquation(axis.equation, axis.varId)
-        val forwardEquation = axis.equation.trim().replace(axis.varId, "X").ifBlank { "X" }
+        val forwardEquation = normalizeEquationVar(axis.equation, axis.varId).ifBlank { "X" }
         val byteOrder = if (axis.lsbFirst) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN
         val stride = axis.sizeBits / 8
 
@@ -928,15 +1042,18 @@ object BinWriter {
     // ─────────────────────────────────────────────────────────────────────
 
     internal fun buildInverseEquation(equation: String, varId: String): String {
-        // Normalise: replace the variable id with X so the inverse is always
-        // in terms of X regardless of what the XDF varId was.
-        val eq = foldDoubledSigns(equation.trim().replace(varId, "X"))
+        // Normalise: replace the variable id with X as a whole identifier so the
+        // inverse is always in terms of X without corrupting Math.exp(x) or 1.5e-4.
+        val eq = foldDoubledSigns(normalizeEquationVar(equation, varId))
         if (eq.isBlank() || eq == "X") return "X"
 
+        // Number token accepting leading-dot decimals (.005, .25) as well as standard decimals
+        val num = """(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"""
+
         // ── Pattern: A * X  (+ or - B optional) ─────────────────────────
-        // Matches:  0.023438 * X   |   0.75 * X + 18   |   0.75 * X - 18
+        // Matches:  0.023438 * X   |   .75 * X + 18   |   0.75 * X - 18
         val mulAdd = Regex(
-            """^([+-]?\s*\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*\*\s*X\s*([+-]\s*\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)?$"""
+            """^([+-]?\s*$num)\s*\*\s*X\s*([+-]\s*$num)?$"""
         ).matchEntire(eq)
         if (mulAdd != null) {
             val a = mulAdd.groupValues[1].replace(" ", "").toDoubleOrNull()
@@ -949,7 +1066,7 @@ object BinWriter {
 
         // ── Pattern: X * A  (+ or - B optional) ─────────────────────────
         val xMulAdd = Regex(
-            """^X\s*\*\s*([+-]?\s*\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([+-]\s*\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)?$"""
+            """^X\s*\*\s*([+-]?\s*$num)\s*([+-]\s*$num)?$"""
         ).matchEntire(eq)
         if (xMulAdd != null) {
             val a = xMulAdd.groupValues[1].replace(" ", "").toDoubleOrNull()
@@ -962,7 +1079,7 @@ object BinWriter {
 
         // ── Pattern: X + B  /  X - B ─────────────────────────────────────
         val xAddSub = Regex(
-            """^X\s*([+-])\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$"""
+            """^X\s*([+-])\s*($num)$"""
         ).matchEntire(eq)
         if (xAddSub != null) {
             val sign = xAddSub.groupValues[1]
@@ -972,25 +1089,33 @@ object BinWriter {
 
         // ── Pattern: X / A ───────────────────────────────────────────────
         val xDiv = Regex(
-            """^X\s*/\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$"""
+            """^X\s*/\s*([+-]?\s*$num)$"""
         ).matchEntire(eq)
         if (xDiv != null) {
-            val a = xDiv.groupValues[1].toDoubleOrNull()
+            val a = xDiv.groupValues[1].replace(" ", "").toDoubleOrNull()
             if (a != null && a != 0.0) return "X * $a"
         }
 
         // ── General affine fallback ────────────────────────────────────────
         // XDFs commonly express a linear conversion in composite form, e.g.
         // X/16384*100 or (X+40)/0.75. Detect the affine slope/intercept by
-        // evaluating the forward equation. Non-linear or constant equations
-        // fail closed rather than silently writing engineering units as raw data.
+        // probing multiple points so piecewise expressions (e.g. X & 0xFF
+        // or min(X, 10)) that happen to be linear on {0,1,2} fail closed.
         val f0 = evaluateForwardEquation(eq, 0.0)
         val f1 = evaluateForwardEquation(eq, 1.0)
         val f2 = evaluateForwardEquation(eq, 2.0)
         val slope = f1 - f0
         val secondStep = f2 - f1
-        val tolerance = max(1e-10, max(abs(slope), abs(secondStep)) * 1e-9)
-        require(slope.isFinite() && abs(slope) > tolerance && abs(secondStep - slope) <= tolerance) {
+        val probePoints = doubleArrayOf(-5.0, 17.0, 100.0)
+        val scaleTol = max(1e-10, max(abs(slope), abs(secondStep)) * 1e-8)
+        val basicLinear = slope.isFinite() && abs(slope) > scaleTol && abs(secondStep - slope) <= scaleTol
+        val extendedLinear = basicLinear && probePoints.all { x ->
+            val fx = runCatching { evaluateForwardEquation(eq, x) }.getOrNull() ?: return@all false
+            val expected = f0 + x * slope
+            val tol = max(scaleTol, max(abs(expected), abs(fx)) * 1e-7)
+            fx.isFinite() && abs(fx - expected) <= tol
+        }
+        require(extendedLinear) {
             "Unsupported non-linear or non-invertible equation for '$varId': $equation"
         }
         return "(X - $f0) / $slope"
@@ -1012,9 +1137,16 @@ object BinWriter {
             require(it.isFinite()) { "Equation produced a non-finite value: $equation" }
         }
 
+    private fun normalizeEquationVar(equation: String, varId: String): String {
+        val normalized = EquationEvaluator.normalizeEquation(equation)
+        if (normalized.isBlank() || varId.isBlank() || varId == "X") return normalized
+        val pattern = Regex("""(?<![A-Za-z0-9_${'$'}])${Regex.escape(varId)}(?![A-Za-z0-9_${'$'}])""")
+        return pattern.replace(normalized, "X")
+    }
+
     private fun quantizationTolerance(axis: AxisDefinition, expected: Double): Double {
         if (axis.isFloat) return max(1e-6, abs(expected) * 1e-6)
-        val eq = axis.equation.trim().replace(axis.varId, "X")
+        val eq = normalizeEquationVar(axis.equation, axis.varId)
         if (eq.isBlank() || eq == "X") return 1.000000001
         val atZero = evaluateForwardEquation(eq, 0.0)
         val atOne = evaluateForwardEquation(eq, 1.0)

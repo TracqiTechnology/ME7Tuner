@@ -19,14 +19,25 @@ class SignatureBuilderTest {
     }
 
     @Test
-    fun `encodeAddress TriCore uses full 32-bit`() {
-        // $7FC215 → bytes 0x15, 0xC2, 0x7F, 0x00 (little-endian)
-        val encoded = SignatureBuilder.encodeAddress(0x7FC215L, EcuPlatform.MED9)
+    fun `encodeAddress TriCore MED17 uses full 32-bit little-endian`() {
+        // $D001C215 → bytes 0x15, 0xC2, 0x01, 0xD0 (little-endian)
+        val encoded = SignatureBuilder.encodeAddress(0xD001C215L, EcuPlatform.MED17)
         assertEquals(4, encoded.size)
         assertEquals(0x15.toByte(), encoded[0])
         assertEquals(0xC2.toByte(), encoded[1])
-        assertEquals(0x7F.toByte(), encoded[2])
-        assertEquals(0x00.toByte(), encoded[3])
+        assertEquals(0x01.toByte(), encoded[2])
+        assertEquals(0xD0.toByte(), encoded[3])
+    }
+
+    @Test
+    fun `encodeAddress PowerPC MED9 uses full 32-bit big-endian`() {
+        // $007FC215 → bytes 0x00, 0x7F, 0xC2, 0x15 (big-endian)
+        val encoded = SignatureBuilder.encodeAddress(0x7FC215L, EcuPlatform.MED9)
+        assertEquals(4, encoded.size)
+        assertEquals(0x00.toByte(), encoded[0])
+        assertEquals(0x7F.toByte(), encoded[1])
+        assertEquals(0xC2.toByte(), encoded[2])
+        assertEquals(0x15.toByte(), encoded[3])
     }
 
     @Test
@@ -38,11 +49,14 @@ class SignatureBuilderTest {
     }
 
     @Test
-    fun `decodeAddress TriCore round-trips`() {
-        val original = 0x7FC215L
-        val encoded = SignatureBuilder.encodeAddress(original, EcuPlatform.MED9)
-        val decoded = SignatureBuilder.decodeAddress(encoded, EcuPlatform.MED9)
-        assertEquals(original, decoded)
+    fun `decodeAddress TriCore and PowerPC round-trip`() {
+        val med9Original = 0x7FC215L
+        val med9Encoded = SignatureBuilder.encodeAddress(med9Original, EcuPlatform.MED9)
+        assertEquals(med9Original, SignatureBuilder.decodeAddress(med9Encoded, EcuPlatform.MED9))
+
+        val med17Original = 0xD001C215L
+        val med17Encoded = SignatureBuilder.encodeAddress(med17Original, EcuPlatform.MED17)
+        assertEquals(med17Original, SignatureBuilder.decodeAddress(med17Encoded, EcuPlatform.MED17))
     }
 
     @Test

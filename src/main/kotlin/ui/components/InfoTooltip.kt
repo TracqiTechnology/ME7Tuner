@@ -142,7 +142,7 @@ fun LabeledParameterRow(
             readOnly = readOnly,
             singleLine = true,
             textStyle = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.width(fieldWidth).height(48.dp)
+            modifier = Modifier.width(fieldWidth)
         )
         if (unit.isNotEmpty()) {
             Text(
@@ -186,7 +186,7 @@ fun ColumnParameterField(
                 onValueChange = onValueChange,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f).height(48.dp)
+                modifier = Modifier.weight(1f)
             )
             if (unit.isNotEmpty()) {
                 Text(

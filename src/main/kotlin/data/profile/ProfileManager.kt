@@ -8,7 +8,9 @@ import data.parser.csv.WinOlsCsvParser
 import data.parser.kp.KpHintParser
 import data.parser.xdf.XdfParser
 import data.preferences.closedloopfueling.ClosedLoopFuelingLogPreferences
+import data.preferences.kffwtbr.KffwtbrPreferences
 import data.preferences.kfzw.KfzwSwitchMapPreferences
+import data.preferences.platform.EcuPlatformPreference
 import data.preferences.kfldiopu.KfldioPuPreferences
 import data.preferences.kfldrq0.Kfldrq0Preferences
 import data.preferences.kfldrq1.Kfldrq1Preferences
@@ -62,6 +64,36 @@ object ProfileManager {
 
     /** What in a table name says which of several like-named maps it is. */
     private val mapQualifier = Regex("""\(MAIN\)|\b(Gasoline|Ethanol)\s+\d+\b""", RegexOption.IGNORE_CASE)
+    private val fuelSlotQualifier = Regex("""\b(Gasoline|Ethanol)\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val parenthesizedBoschId = Regex("""\(([A-Z][A-Z0-9_]{2,})\)""")
+    private val boschSymbolPattern = Regex("""^[A-Z][A-Z0-9_]{2,}$""")
+
+    private fun isBoschSymbolToken(token: String): Boolean {
+        if (token.length < 3) return false
+        if (token.contains('_')) return token.all { it.isLetterOrDigit() || it == '_' || it == '.' || it == '[' || it == ']' }
+        return boschSymbolPattern.matches(token)
+    }
+
+    private fun qualifiersCompatible(
+        refText: String,
+        defText: String,
+        allowSlot0UnqualifiedFallback: Boolean = false
+    ): Boolean {
+        val refMain = refText.contains("(MAIN)", ignoreCase = true)
+        if (refMain && !defText.contains("(MAIN)", ignoreCase = true)) return false
+        val refFuel = fuelSlotQualifier.find(refText)
+        if (refFuel != null) {
+            val defFuel = fuelSlotQualifier.find(defText)
+            if (defFuel == null) {
+                val isGasoline0 = refFuel.groupValues[1].equals("Gasoline", ignoreCase = true) &&
+                    refFuel.groupValues[2] == "0"
+                return allowSlot0UnqualifiedFallback && isGasoline0
+            }
+            if (!refFuel.groupValues[1].equals(defFuel.groupValues[1], ignoreCase = true)) return false
+            if (refFuel.groupValues[2] != defFuel.groupValues[2]) return false
+        }
+        return true
+    }
 
     private val json = Json {
         prettyPrint = true
@@ -77,6 +109,10 @@ object ProfileManager {
 
     /** What the last [applyProfile] could not match; used while no car is open. */
     private val applied = MutableStateFlow(UnresolvedRefs())
+
+    private val _profileVersion = MutableStateFlow(0)
+    /** Bumped whenever [applyProfile] completes so open Calibration/Optimizer screens pick up new profile defaults. */
+    val profileVersion: StateFlow<Int> = _profileVersion.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
@@ -130,6 +166,8 @@ object ProfileManager {
         "KFPBRK" to KfpbrkPreferences,
         "KFPBRKNW" to KfpbrknwPreferences,
         "KFPRG" to KfprgPreferences,
+        "KFFWTBR" to KffwtbrPreferences,
+        "KFWTBR" to KffwtbrPreferences,
         // MED17 dual-injection map slots
         "KRKTE_PFI" to KrktePfiPreferences,
         "KRKTE_GDI" to KrkteGdiPreferences,
@@ -158,7 +196,9 @@ object ProfileManager {
 
     private fun exportCurrentProfile(name: String, includeMaps: Boolean): ConfigurationProfile {
         val mapDefs = mutableMapOf<String, MapDefinitionRef>()
+        val seenPrefs = HashSet<MapPreference>()
         for ((key, pref) in if (includeMaps) mapPreferencesByKey else emptyMap()) {
+            if (!seenPrefs.add(pref)) continue
             val selected = pref.getSelectedMap()
             if (selected != null) {
                 val def = selected.first
@@ -194,9 +234,11 @@ object ProfileManager {
             }
         }
 
+        val activePlatform = (CurrentProject.ecuFamily.value ?: EcuPlatformPreference.platform).name
         return ConfigurationProfile(
             name = name,
             description = "",
+            ecuPlatform = activePlatform,
             ecuPartNumbers = emptyList(),
             mapDefinitions = mapDefs,
             primaryFueling = PrimaryFuelingConfig(
@@ -265,47 +307,63 @@ object ProfileManager {
      * [data.preferences.liveVariant] in [MapPreference.getSelectedMap].
      */
     internal fun resolveMapRef(ref: MapDefinitionRef, tableDefs: List<data.parser.xdf.TableDefinition>): data.parser.xdf.TableDefinition? {
+        fun unitMatches(def: data.parser.xdf.TableDefinition): Boolean =
+            ref.unit.isNotBlank() && ref.unit.equals(def.zAxis.unit, ignoreCase = true)
+        fun preferUnit(list: List<data.parser.xdf.TableDefinition>): List<data.parser.xdf.TableDefinition> =
+            if (ref.unit.isBlank()) list else list.filter(::unitMatches) + list.filterNot(::unitMatches)
+
+        val refFullText = "${ref.tableName} ${ref.tableDescription}"
         // Tier 1: exact tableName + tableDescription + unit (original behaviour)
         val t1 = tableDefs.filter { def ->
             ref.tableName == def.tableName &&
                 ref.tableDescription == def.tableDescription &&
                 ref.unit == def.zAxis.unit
         }
-        // Tier 2: exact tableName
-        val t2 = tableDefs.filter { def -> ref.tableName == def.tableName }
+        // Tier 2: exact tableName (preferring exact unit match so KRKTE ms/% beats cc/min, MLHFM kg/h beats g/sec)
+        val t2 = preferUnit(tableDefs.filter { def -> ref.tableName == def.tableName })
         // The name-prefix tiers never take a table whose name stops short of "(MAIN)" or of the
         // fuel map ("Gasoline N" / "Ethanol N") the reference names: that is another map, and
         // the slot stays empty for the user to pick.
         fun dropsQualifier(def: data.parser.xdf.TableDefinition): Boolean =
             ref.tableName.startsWith(def.tableName, ignoreCase = true) &&
                 mapQualifier.containsMatchIn(ref.tableName.substring(def.tableName.length))
-        // Tier 3: boundary-aware bidirectional prefix — "KFZW (16-bit load)" ↔ "KFZW"
-        // match, but "KFZW" never matches "KFZWOP" or "KFZW2".
+        // Tier 3: boundary-aware bidirectional prefix — "KFZW (16-bit load)" ↔ "KFZW",
+        // or parenthesized Bosch ID "Optimal Engine Torque (KFMIOP)" → "KFMIOP".
         // '_' counts as an identifier character in Bosch map names (KFZW_UM ≠ KFZW).
         fun boundaryPrefix(longer: String, shorter: String): Boolean =
             longer.startsWith(shorter, ignoreCase = true) &&
                 (longer.length == shorter.length ||
                     (!longer[shorter.length].isLetterOrDigit() && longer[shorter.length] != '_'))
-        val t3 = tableDefs.filter { def ->
-            boundaryPrefix(def.tableName, ref.tableName) ||
+        val parenIds = parenthesizedBoschId.findAll(ref.tableName).map { it.groupValues[1] }.toList()
+        val t3 = preferUnit(tableDefs.filter { def ->
+            val defFullText = "${def.tableName} ${def.tableDescription}"
+            val prefixMatch = boundaryPrefix(def.tableName, ref.tableName) ||
                 (boundaryPrefix(ref.tableName, def.tableName) && !dropsQualifier(def))
-        }
-        // Tier 4: description prefix token — XDF descriptions start with Bosch
-        // identifiers (e.g., "KFLDRL ldtvr_w(%) vs ...")
+            val parenMatch = parenIds.any { id -> def.tableName.equals(id, ignoreCase = true) }
+            (prefixMatch || parenMatch) && qualifiersCompatible(refFullText, defFullText)
+        })
+        // Tier 4: description prefix token — only match genuine Bosch calibration identifiers
+        // (e.g., "KFLDRL", "InjSys_RelMCorHom1_MAP"), never ordinary prose words ("Kennfeld", "Max.").
+        // Allow "Gasoline 0" to fall back to an unqualified stock map (404H/404L RKW) when no
+        // map-switched variant exists, while blocking Ethanol/slot>0 cross-binds and "(MAIN)" drops.
         val refDescPrefix = ref.tableDescription.split(" ").firstOrNull()?.trim() ?: ""
-        val t4 = if (refDescPrefix.length >= 3) {
-            tableDefs.filter { def ->
+        val t4 = if (isBoschSymbolToken(refDescPrefix)) {
+            preferUnit(tableDefs.filter { def ->
                 val defDescPrefix = def.tableDescription.split(" ").firstOrNull()?.trim() ?: ""
+                val defFullText = "${def.tableName} ${def.tableDescription}"
                 refDescPrefix.equals(defDescPrefix, ignoreCase = true) &&
+                    qualifiersCompatible(refFullText, defFullText, allowSlot0UnqualifiedFallback = true) &&
                     (ref.unit.isEmpty() || def.zAxis.unit.isEmpty() || ref.unit.equals(def.zAxis.unit, ignoreCase = true))
-            }
+            })
         } else emptyList()
         // Tier 5: legacy loose bidirectional startsWith — keeps profiles that resolved
         // before this resolver existed resolving, short of a dropped qualifier.
-        val t5 = tableDefs.filter { def ->
-            def.tableName.startsWith(ref.tableName, ignoreCase = true) ||
-                (ref.tableName.startsWith(def.tableName, ignoreCase = true) && !dropsQualifier(def))
-        }
+        val t5 = preferUnit(tableDefs.filter { def ->
+            val defFullText = "${def.tableName} ${def.tableDescription}"
+            (def.tableName.startsWith(ref.tableName, ignoreCase = true) ||
+                (ref.tableName.startsWith(def.tableName, ignoreCase = true) && !dropsQualifier(def))) &&
+                qualifiersCompatible(refFullText, defFullText)
+        })
         // The variant choice at read time only moves between same-titled tables, so a
         // reference never falls through to a loose-tier map with another name
         // (KFZWOP, KFZW_UM, ...) when its own table does not fit the BIN.
@@ -325,11 +383,18 @@ object ProfileManager {
             A2lCalibrationParser.tableDefinitions.value
         )
         val unresolved = mutableMapOf<MapPreference, MapDefinitionRef>()
+        val resolvedPrefs = HashSet<MapPreference>()
         for ((key, ref) in profile.mapDefinitions) {
             val pref = mapPreferencesByKey[key] ?: continue
             val matched = resolveMapRef(ref, tableDefs)
-            pref.setSelectedMap(matched)
-            if (matched == null) unresolved[pref] = ref
+            if (matched != null) {
+                pref.setSelectedMap(matched)
+                resolvedPrefs.add(pref)
+                unresolved.remove(pref)
+            } else if (pref !in resolvedPrefs) {
+                pref.setSelectedMap(null)
+                unresolved[pref] = ref
+            }
         }
 
         applySettings(profile)
@@ -350,6 +415,7 @@ object ProfileManager {
             }
         }
         applied.value = UnresolvedRefs(unresolved, unresolvedSwitch)
+        _profileVersion.value++
     }
 
     /**
@@ -438,6 +504,7 @@ object ProfileManager {
             val header = Med17LogFileContract.Header.entries.firstOrNull { it.name == headerName } ?: continue
             Med17LogHeaderPreference.setHeader(header, value)
         }
+        _profileVersion.value++
     }
 
     fun saveToFile(profile: ConfigurationProfile, file: File) {

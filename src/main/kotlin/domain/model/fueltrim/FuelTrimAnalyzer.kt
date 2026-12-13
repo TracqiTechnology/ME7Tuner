@@ -262,11 +262,32 @@ object FuelTrimAnalyzer {
         val bLrmsbs = heldChannel(H.CONTROLLER_HELD_STRATEGY_HEADER)
         val rka = heldChannel(H.ADDITIVE_ADAPTATION_HEADER)
         val rk = channel(H.FUEL_MASS_REL_HEADER)
+        val lamsoniW = channel(H.WIDE_BAND_O2_HEADER)
+        val pfiSplit = channel(H.PFI_SPLIT_FACTOR_HEADER)
+        val mapSwitch = heldChannel(H.MAP_SWITCH_HEADER)
+        val detectedMapSwitches: List<Int> = logData[H.MAP_SWITCH_HEADER]
+            ?.asSequence()
+            ?.filter { it.isFinite() }
+            ?.map { Math.round(it).toInt() }
+            ?.distinct()
+            ?.sorted()
+            ?.toList()
+            ?: emptyList()
         // LTFT (fra_w / longft1_w) is a slow adaptation value — held as well.
         val ltftHeld = ltft?.let { sampleAndHold(it, fileIndex) }
 
         if (closedLoopBit != null) warnings.add("Closed-loop filter active ($closedLoopName)")
-        if (lamsbgW != null) warnings.add("Lambda request filter active (lamsbg_w ≈ 1.0)")
+        if (lamsbgW != null && !settings.includeWotWideband) warnings.add("Lambda request filter active (lamsbg_w ≈ 1.0)")
+        if (settings.includeWotWideband) {
+            if (lamsoniW != null && lamsbgW != null) {
+                warnings.add("WOT wideband mode active: using lamsoni_w / lamsbg_w residual across full-load cells")
+            } else {
+                warnings.add("WOT wideband mode active (lamsoni_w or lamsbg_w missing — using trim channels only)")
+            }
+        }
+        if (settings.targetMapSwitch != null && mapSwitch != null) {
+            warnings.add("DS1 map-switch filter active: keeping switch ${settings.targetMapSwitch} only")
+        }
         if (tmot != null) warnings.add("Warm engine filter active (tmot > $ADAPTATION_MIN_COOLANT_C °C)")
 
         val warmEngineStat = FilterCounter(
@@ -328,6 +349,11 @@ object FuelTrimAnalyzer {
             "RPM transient", Med17LogFileContract.RPM_COLUMN_LABEL, true
         )
         val missingTrimStat = FilterCounter("Missing trim value", null, true)
+        val mapSwitchStat = FilterCounter(
+            "Map switch (≠ ${settings.targetMapSwitch})",
+            Med17LogFileContract.MAP_SWITCH_LABEL.takeIf { mapSwitch != null },
+            mapSwitch != null
+        )
 
         // Optional channels must not shorten the usable RPM/load rows.
         val sampleCount = minOf(rpm.size, load.size)
@@ -376,6 +402,10 @@ object FuelTrimAnalyzer {
             lamsbgW, time, fileIndex, sampleCount, settings.maximumLambdaDeviation
         )
 
+        if (rpmBins.isEmpty() || loadBins.isEmpty()) {
+            return emptyDiagnosticResult(rpmBins, loadBins, listOf("Fuel trim grid has empty RPM or load bins."))
+        }
+
         // Stats accumulators
         val sums = Array(rpmBins.size) { DoubleArray(loadBins.size) }
         val sumSq = Array(rpmBins.size) { DoubleArray(loadBins.size) }
@@ -388,6 +418,8 @@ object FuelTrimAnalyzer {
         val additiveSuspect = Array(rpmBins.size) { BooleanArray(loadBins.size) }
         val additiveUnknown = Array(rpmBins.size) { BooleanArray(loadBins.size) }
         val additiveKnown = Array(rpmBins.size) { BooleanArray(loadBins.size) }
+        val pfiShareSums = Array(rpmBins.size) { DoubleArray(loadBins.size) }
+        val pfiShareWeights = Array(rpmBins.size) { DoubleArray(loadBins.size) }
         var filtered = 0
         var transientFiltered = 0
 
@@ -398,6 +430,15 @@ object FuelTrimAnalyzer {
             .mapTo(mutableSetOf()) { fileOf(it) }
 
         for (i in 0 until sampleCount) {
+            // Optional DS1 map-switch filter
+            if (settings.targetMapSwitch != null && mapSwitch != null) {
+                val sw = mapSwitch.getOrNull(i)?.takeIf { it.isFinite() }?.let { Math.round(it).toInt() }
+                if (sw != null && sw != settings.targetMapSwitch) {
+                    mapSwitchStat.removed++
+                    filtered++
+                    continue
+                }
+            }
             // A row before its file's first tmot sample is not known warm.
             if (fileOf(i) in filesLoggingTmot &&
                 tmot?.getOrNull(i)?.let { it > ADAPTATION_MIN_COOLANT_C } != true
@@ -406,8 +447,12 @@ object FuelTrimAnalyzer {
                 filtered++
                 continue
             }
-            // Closed-loop filter: bit must be 1.0 (active)
-            if (settings.requireClosedLoopWhenAvailable &&
+            // Closed-loop filter: bit must be 1.0 (active), unless WOT wideband mode has a valid
+            // (lamsoni_w, lamsbg_w) pair for open-loop enrichment analysis.
+            val hasValidWidebandPair = settings.includeWotWideband &&
+                lamsoniW?.getOrNull(i)?.let { it.isFinite() && it in 0.55..1.45 } == true &&
+                lamsbgW?.getOrNull(i)?.let { it.isFinite() && it in 0.55..1.45 } == true
+            if (settings.requireClosedLoopWhenAvailable && !hasValidWidebandPair &&
                 closedLoopBit?.getOrNull(i)?.takeIf { it.isFinite() }?.let { it != 1.0 } == true
             ) {
                 closedLoopStat.removed++
@@ -415,23 +460,34 @@ object FuelTrimAnalyzer {
                 continue
             }
             // TVLRA qualifier: closed loop active for < LAMBDA_SETTLE_SECONDS
-            if (settings.requireClosedLoopWhenAvailable && lambdaSettleExcluded[i]) {
+            if (settings.requireClosedLoopWhenAvailable && !hasValidWidebandPair && lambdaSettleExcluded[i]) {
                 lambdaSettleStat.removed++
                 filtered++
                 continue
             }
-            // Lambda request filter: must be near stoichiometric
-            if (lamsbgW?.getOrNull(i)?.takeIf { it.isFinite() }
-                    ?.let { abs(it - 1.0) >= settings.maximumLambdaDeviation } == true
-            ) {
-                lambdaRequestStat.removed++
-                filtered++
-                continue
-            }
-            if (lambdaDelayExcluded[i]) {
-                lambdaDelayStat.removed++
-                filtered++
-                continue
+            // Lambda request filter: near stoichiometric unless WOT wideband mode allows enrichment
+            if (!settings.includeWotWideband) {
+                if (lamsbgW?.getOrNull(i)?.takeIf { it.isFinite() }
+                        ?.let { abs(it - 1.0) >= settings.maximumLambdaDeviation } == true
+                ) {
+                    lambdaRequestStat.removed++
+                    filtered++
+                    continue
+                }
+                if (lambdaDelayExcluded[i]) {
+                    lambdaDelayStat.removed++
+                    filtered++
+                    continue
+                }
+            } else {
+                // Even in WOT wideband mode, exclude lean-cut / invalid targets (> 1 + maxDev or < 0.55)
+                if (lamsbgW?.getOrNull(i)?.takeIf { it.isFinite() }
+                        ?.let { it >= 1.0 + settings.maximumLambdaDeviation || it < 0.55 } == true
+                ) {
+                    lambdaRequestStat.removed++
+                    filtered++
+                    continue
+                }
             }
             // Overrun fuel cut
             if (bSa?.getOrNull(i)?.takeIf { it.isFinite() }?.let { it != 0.0 } == true) {
@@ -457,8 +513,10 @@ object FuelTrimAnalyzer {
                 filtered++
                 continue
             }
-            // Full-load enrichment
-            if (bVl?.getOrNull(i)?.takeIf { it.isFinite() }?.let { it != 0.0 } == true) {
+            // Full-load enrichment (permitted when WOT wideband mode is enabled)
+            if (!settings.includeWotWideband &&
+                bVl?.getOrNull(i)?.takeIf { it.isFinite() }?.let { it != 0.0 } == true
+            ) {
                 fullLoadStat.removed++
                 filtered++
                 continue
@@ -553,9 +611,22 @@ object FuelTrimAnalyzer {
             val rowRkaInformed = !rowLtftFromLongft && ltftValue != null &&
                 rowRkaKnown && !rowRkaUncomputable
 
-            val factor = rkaTerm * (stftValue ?: 1.0) * (ltftValue ?: 1.0)
-            val trimPct = (factor - 1.0) * 100.0
+            val widebandResidual = if (settings.includeWotWideband) {
+                val actualLam = lamsoniW?.getOrNull(i)?.takeIf { it.isFinite() && it in 0.55..1.45 }
+                val targetLam = lamsbgW?.getOrNull(i)?.takeIf { it.isFinite() && it in 0.55..1.45 }
+                if (actualLam != null && targetLam != null) {
+                    (actualLam / targetLam).coerceIn(0.70, 1.40)
+                } else 1.0
+            } else 1.0
 
+            val factor = rkaTerm * (stftValue ?: 1.0) * (ltftValue ?: 1.0) * widebandResidual
+            val trimPct = (factor - 1.0) * 100.0
+            if (!rpm[i].isFinite() || !load[i].isFinite() || !trimPct.isFinite()) {
+                filtered++
+                continue
+            }
+
+            val pfiVal = pfiSplit?.getOrNull(i)?.takeIf { it.isFinite() && it in 0.0..1.0 }
             val rpmWeights = interpolatedBinWeights(rpm[i], rpmBins)
             val loadWeights = interpolatedBinWeights(load[i], loadBins)
 
@@ -567,6 +638,10 @@ object FuelTrimAnalyzer {
                     weights[rpmIdx][loadIdx] += w
                     counts[rpmIdx][loadIdx]++
                     contributions[rpmIdx][loadIdx].add(trimPct to w)
+                    if (pfiVal != null) {
+                        pfiShareSums[rpmIdx][loadIdx] += pfiVal * 100.0 * w
+                        pfiShareWeights[rpmIdx][loadIdx] += w
+                    }
                     if (rowRkaUncomputable) additiveSuspect[rpmIdx][loadIdx] = true
                     if (rowRkaUnknown) additiveUnknown[rpmIdx][loadIdx] = true
                     if (rowRkaInformed) additiveKnown[rpmIdx][loadIdx] = true
@@ -619,7 +694,7 @@ object FuelTrimAnalyzer {
                     effectiveWeight + 1e-9 < settings.minimumSamples.toDouble() -> {
                         rejected = true
                         reason = "insufficient effective samples (" +
-                            "%.2f < %d)".format(effectiveWeight, settings.minimumSamples)
+                            "%.2f < %d)".format(java.util.Locale.ROOT, effectiveWeight, settings.minimumSamples)
                         binsRejected++
                     }
                     abs(mean) <= settings.trimThresholdPercent -> {
@@ -649,7 +724,7 @@ object FuelTrimAnalyzer {
                             "RPM=%.0f Load=%.0f%%: avg trim %+.1f%% exceeds ±%.1f%% threshold " +
                                 "(σ=%.1f%%, n=%d, effective n=%.2f)"
                             ).format(
-                                rpmBins[r],
+java.util.Locale.ROOT,                                 rpmBins[r],
                                 loadBins[l],
                                 mean,
                                 settings.trimThresholdPercent,
@@ -660,13 +735,18 @@ object FuelTrimAnalyzer {
                     )
                 }
 
+                val avgPfiPct = if (pfiShareWeights[r][l] > 0.0) {
+                    pfiShareSums[r][l] / pfiShareWeights[r][l]
+                } else null
+
                 FuelTrimCellDiagnostic(
                     rpmBins[r], loadBins[l], n, mean, stdDev, correction,
                     rejected,
                     reason,
                     effectiveSampleWeight = effectiveWeight,
                     outlierDownweightedCount = downweighted,
-                    additiveAdaptationSuspect = suspect
+                    additiveAdaptationSuspect = suspect,
+                    avgPfiSharePercent = avgPfiPct
                 )
             }
         }
@@ -694,7 +774,7 @@ object FuelTrimAnalyzer {
                 "Processed %,d samples (%,d filtered: warm engine/contamination/closed-loop/lambda/missing trim, %,d transient) | " +
                     "%d bins with data, %d rejected | threshold ±%.1f%%, min n=%d, outlier tol ±%.1f%%"
                 ).format(
-                    sampleCount,
+java.util.Locale.ROOT,                     sampleCount,
                     filtered,
                     transientFiltered,
                     binsWithData,
@@ -705,12 +785,17 @@ object FuelTrimAnalyzer {
                 )
         )
 
-        val filterStats = listOf(
-            warmEngineStat, closedLoopStat, lambdaSettleStat, lambdaRequestStat, lambdaDelayStat,
-            fuelCutStat, fuelCutSettleStat, purgeStat, fullLoadStat,
-            catHeatStat, transientCompStat, controllerHeldStat,
-            rpmTransientStat, missingTrimStat
-        ).map { it.toStat() }
+        val filterStats = buildList {
+            if (settings.targetMapSwitch != null) add(mapSwitchStat.toStat())
+            addAll(
+                listOf(
+                    warmEngineStat, closedLoopStat, lambdaSettleStat, lambdaRequestStat, lambdaDelayStat,
+                    fuelCutStat, fuelCutSettleStat, purgeStat, fullLoadStat,
+                    catHeatStat, transientCompStat, controllerHeldStat,
+                    rpmTransientStat, missingTrimStat
+                ).map { it.toStat() }
+            )
+        }
 
         return FuelTrimDiagnosticResult(
             corrections = corrections,
@@ -723,7 +808,8 @@ object FuelTrimAnalyzer {
             binsRejected = binsRejected,
             warnings = warnings,
             filterStats = filterStats,
-            missingChannels = missingChannels(logData)
+            missingChannels = missingChannels(logData),
+            detectedMapSwitches = detectedMapSwitches
         )
     }
 
@@ -940,15 +1026,15 @@ object FuelTrimAnalyzer {
             val imbalance = abs(avg1 - avg2)
 
             if (imbalance > BANK_IMBALANCE_THRESHOLD_PCT) {
-                val richer = if (avg1 > avg2) "Bank 1" else "Bank 2"
+                val leaner = if (avg1 > avg2) "Bank 1" else "Bank 2"
                 warnings.add(
-                    "⚠ Bank imbalance detected: Bank 1 avg %+.1f%%, Bank 2 avg %+.1f%% (Δ%.1f%%) — %s is richer, possible injector aging"
-                        .format(avg1, avg2, imbalance, richer)
+                    "⚠ Bank imbalance detected: Bank 1 avg %+.1f%%, Bank 2 avg %+.1f%% (Δ%.1f%%) — %s is running leaner (ECU adding fuel), possible injector aging or intake leak"
+                        .format(java.util.Locale.ROOT, avg1, avg2, imbalance, leaner)
                 )
             } else {
                 warnings.add(
                     "Bank trims balanced: Bank 1 avg %+.1f%%, Bank 2 avg %+.1f%% (Δ%.1f%%, threshold ±%.0f%%)"
-                        .format(avg1, avg2, imbalance, BANK_IMBALANCE_THRESHOLD_PCT)
+                        .format(java.util.Locale.ROOT, avg1, avg2, imbalance, BANK_IMBALANCE_THRESHOLD_PCT)
                 )
             }
         }
@@ -978,7 +1064,11 @@ object FuelTrimAnalyzer {
         H.TRANSIENT_COMP_ACTIVE_HEADER,
         H.TRANSIENT_COMP_MASS_HEADER,
         H.CONTROLLER_HELD_MIN_HEADER,
-        H.CONTROLLER_HELD_STRATEGY_HEADER
+        H.CONTROLLER_HELD_STRATEGY_HEADER,
+        H.WIDE_BAND_O2_HEADER,
+        H.PFI_SPLIT_FACTOR_HEADER,
+        H.FUEL_PRESSURE_DIRECT_HEADER,
+        H.FUEL_PRESSURE_PORT_HEADER
     )
 
     /**
@@ -1131,6 +1221,7 @@ object FuelTrimAnalyzer {
      * At the edges or when the value exactly matches a bin, a single pair is returned.
      */
     internal fun interpolatedBinWeights(value: Double, bins: DoubleArray): List<Pair<Int, Double>> {
+        if (bins.isEmpty() || !value.isFinite()) return emptyList()
         if (bins.size <= 1) return listOf(0 to 1.0)
 
         // Clamp to axis boundaries

@@ -23,7 +23,9 @@ enum class EcuPlatform(
     /** Code segment ranges in the flash image (addresses as stored in BIN/HEX). */
     val codeRanges: List<LongRange> = listOf(0x800000L..0x80FFFFL, 0x820000L..0x8FFFFFL),
     /** Data/calibration segment ranges (excluded from signature scanning). */
-    val dataRanges: List<LongRange> = listOf(0x810000L..0x81FFFFL)
+    val dataRanges: List<LongRange> = listOf(0x810000L..0x81FFFFL),
+    /** True when CPU/flash pointers use Big-Endian byte order (PowerPC MPC562 on MED9). */
+    val isBigEndian: Boolean = false
 ) {
     MOTRONIC(
         displayName = "Motronic 3.8x-5.9x",
@@ -57,7 +59,8 @@ enum class EcuPlatform(
         // Code occupies the lower portion of the 2 MB binary; calibration data the upper.
         // These are binary file byte offsets, not Ghidra virtual addresses.
         codeRanges = listOf(0x000000L..0x0FFFFFL),
-        dataRanges = listOf(0x180000L..0x1FFFFFL)
+        dataRanges = listOf(0x180000L..0x1FFFFFL),
+        isBigEndian = true
     ),
     MED17(
         displayName = "MED17 (Bosch MED17.x)",

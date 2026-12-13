@@ -105,10 +105,18 @@ internal fun linkedRows(car: Car, customerName: String?, log: StoredLog): List<L
         else -> "Filed into R${log.revision} by you. ${f.kind.source} logs don't say which file was flashed"
     }
     val revisionRow = when (flash) {
-        is FlashVerdict.Named -> LinkedRow(
-            "Revision", "R${log.revision}", filed, StatusKind.Ok, "log-linked-revision",
-            Verdict(Tone.OK, "Last-flashed file has the name of R${flash.revision}'s file"),
-        )
+        is FlashVerdict.Named -> if (flash.revision == log.revision) {
+            LinkedRow(
+                "Revision", "R${log.revision}", filed, StatusKind.Ok, "log-linked-revision",
+                Verdict(Tone.OK, "Last-flashed file has the name of R${flash.revision}'s file"),
+            )
+        } else {
+            LinkedRow(
+                "Revision", "R${log.revision}", filed, StatusKind.Bad, "log-linked-revision",
+                Verdict(Tone.BAD, "Filed under R${log.revision}, but last-flashed file has the name of R${flash.revision}'s file"),
+                valueTone = Tone.BAD,
+            )
+        }
         FlashVerdict.Unknown -> LinkedRow("Revision", "Unknown", filed, StatusKind.Bad, "log-linked-revision", valueTone = Tone.BAD)
         is FlashVerdict.Several -> LinkedRow(
             "Revision", "Unknown: the name matches ${LogVerdicts.revisionList(flash.revisions)}", filed, StatusKind.Bad,
@@ -116,7 +124,8 @@ internal fun linkedRows(car: Car, customerName: String?, log: StoredLog): List<L
         )
         null -> LinkedRow("Revision", "R${log.revision}", filed, if (recorded) StatusKind.Ok else null, "log-linked-revision")
     }
-    val definition = (car.definitions.xdf ?: car.definitions.kp ?: car.definitions.a2l)?.let { File(it).name }
+    val revDefs = car.definitionFor(log.revision)?.definitions ?: car.definitions
+    val definition = (revDefs.xdf ?: revDefs.kp ?: revDefs.a2l)?.let { File(it).name }
     return listOf(
         LinkedRow(
             "Car", listOfNotNull(car.name, customerName).joinToString(" · "), carHow,
@@ -227,7 +236,11 @@ fun LogDetailScreen(car: Car, logId: String, nav: NavigationState) {
                             else -> " — with $others other logs"
                         } + " →"
                         LinkText(text, {
-                            tool.calibrationTab()?.let { nav.navigateToCalibration(it) } ?: nav.navigateToOptimizer()
+                            when (val sec = tool.section()) {
+                                CarSection.Calibration -> tool.calibrationTab()?.let { nav.navigateToCalibration(it) }
+                                CarSection.Optimizer -> nav.navigateToOptimizer()
+                                else -> nav.openCarSection(sec)
+                            }
                         }, Modifier.padding(vertical = 6.dp).testTag("log-used-by-${tool.key}"))
                     }
                 }

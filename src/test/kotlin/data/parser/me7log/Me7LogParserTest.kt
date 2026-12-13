@@ -197,7 +197,7 @@ class Me7LogParserTest {
     }
 
     @Test
-    fun `KFVPDKSD has time, RPM, throttle, baro, boost but NOT WGDC or gear`() {
+    fun `KFVPDKSD has time, RPM, throttle, baro, boost, optional WGDC for safety check, and NOT gear`() {
         val result = parser.parseLogFile(LogType.KFVPDKSD, mainLog)
 
         assertTrue(result[H.TIME_STAMP_COLUMN_HEADER]!!.isNotEmpty())
@@ -206,8 +206,8 @@ class Me7LogParserTest {
         assertTrue(result[H.BAROMETRIC_PRESSURE_HEADER]!!.isNotEmpty())
         assertTrue(result[H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER]!!.isNotEmpty())
 
-        // KFVPDKSD map does NOT include WGDC or gear
-        assertFalse(result.containsKey(H.WASTEGATE_DUTY_CYCLE_HEADER))
+        // Optional WGDC is parsed when present so KFVPDKSD can detect active-boost (non-spring) pulls
+        assertTrue(result[H.WASTEGATE_DUTY_CYCLE_HEADER]!!.isNotEmpty())
         assertFalse(result.containsKey(H.SELECTED_GEAR_HEADER))
     }
 
@@ -339,5 +339,27 @@ class Me7LogParserTest {
         val rpms = result[H.RPM_COLUMN_HEADER]!!
         assertTrue(rpms.size in 15115..15121,
             "Expected ~15120 LDRPID rows, got ${rpms.size}")
+    }
+
+    @Test
+    fun `Excel-re-saved ME7Logger CSV with UTF-8 BOM, single-space start time, and trailing commas parses cleanly`() {
+        val tmp = File.createTempFile("mxt-me7-excel-", ".csv")
+        try {
+            val pad = ",".repeat(10)
+            tmp.writeText(
+                "\uFEFFLogfile created by ME7-Logger v1.20$pad\r\n" +
+                    "Log started at: 30.08.2020 14:03:31.270$pad\r\n" +
+                    "TimeStamp,nmot,fr_w,fra_w,uhfm_w,wdkba,B_lr,rl_w\r\n" +
+                    "sec.ms,rpm,-,-,V,DK,-,%\r\n" +
+                    "TIME,EngineSpeed,STFT,LTFT,MAFVoltage,TPS,LambdaControl,EngineLoad\r\n" +
+                    "0.050,2400,1.02,1.01,1.85,18.0,1,45.0\r\n" +
+                    "0.100,2450,1.01,1.01,1.90,19.0,1,48.0\r\n"
+            )
+            val result = parser.parseLogFile(LogType.CLOSED_LOOP, tmp)
+            assertEquals(listOf(2400.0, 2450.0), result[H.RPM_COLUMN_HEADER])
+            assertEquals(3 * 60 + 31.270, result[H.START_TIME_HEADER]!!.first(), 1e-3)
+        } finally {
+            tmp.delete()
+        }
     }
 }

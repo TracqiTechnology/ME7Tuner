@@ -30,10 +30,26 @@ internal object EquationEvaluator {
         ScriptEngineManager().getEngineByName("graal.js")
     }
 
-    fun compile(equation: String, varId: String = "X"): (Double) -> Double {
+    private val JS_CALL_OR_COLLECTION_REGEX = Regex("""[A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*\s*\(|\[""")
+    private val EUROPEAN_DECIMAL_COMMA_REGEX = Regex("""(?<=\d),(?=\d)""")
+
+    /**
+     * Normalises European comma-decimal literals (e.g. `0,75 * X - 48`) to dot-decimals
+     * when the expression contains no JavaScript function calls or array literals.
+     * Without this, `0,75 * X` falls through to GraalJS where `,` is the JS comma operator
+     * and silently evaluates to `75 * X` (100× wrong).
+     */
+    internal fun normalizeEquation(equation: String): String {
         val trimmed = equation.trim()
-        if (trimmed.isBlank() || trimmed == varId) return { it }
-        return cache.computeIfAbsent(varId to trimmed) { (variable, expr) ->
+        if (!trimmed.contains(',')) return trimmed
+        if (JS_CALL_OR_COLLECTION_REGEX.containsMatchIn(trimmed)) return trimmed
+        return EUROPEAN_DECIMAL_COMMA_REGEX.replace(trimmed, ".")
+    }
+
+    fun compile(equation: String, varId: String = "X"): (Double) -> Double {
+        val normalized = normalizeEquation(equation)
+        if (normalized.isBlank() || normalized == varId) return { it }
+        return cache.computeIfAbsent(varId to normalized) { (variable, expr) ->
             tryCompileArithmetic(expr, variable) ?: compileWithGraalJs(expr, variable)
         }
     }
@@ -42,9 +58,9 @@ internal object EquationEvaluator {
         compile(equation, varId)(value)
 
     fun evaluateArray(rawValues: DoubleArray, equation: String, varId: String = "X"): DoubleArray {
-        val trimmed = equation.trim()
-        if (trimmed.isBlank() || trimmed == varId) return rawValues
-        val fn = compile(trimmed, varId)
+        val normalized = normalizeEquation(equation)
+        if (normalized.isBlank() || normalized == varId) return rawValues
+        val fn = compile(normalized, varId)
         return DoubleArray(rawValues.size) { i -> fn(rawValues[i]) }
     }
 
