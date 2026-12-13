@@ -1,135 +1,121 @@
 #!/usr/bin/env python3
 """Generate launcher icons for native distributions (macOS .icns, Windows .ico, Linux .png).
 
-Uses pistons_0.png tinted dark on a gold background.
+The art is drawn per size (the 16 and 32 px icons are simpler drawings, not
+scaled-down copies), so this script only assembles the PNGs in scripts/icons/
+into the three files the build reads:
+
+    scripts/icons/mac/icon_<pt>x<pt>[@2x].png  ->  src/main/resources/icons/icon.icns
+    scripts/icons/win/icon-<px>.png            ->  src/main/resources/icons/icon.ico
+    scripts/icons/linux/icon-512.png           ->  src/main/resources/icons/icon.png
+
+On macOS the .icns is built with iconutil. Elsewhere it is written directly,
+with the same entries iconutil produces.
 """
 
+import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
-import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-ICON_PATH = ROOT / "src" / "main" / "resources" / "pistons_0.png"
+SRC_DIR = ROOT / "scripts" / "icons"
 OUT_DIR = ROOT / "src" / "main" / "resources" / "icons"
 
-GOLD_BG = (249, 185, 37, 255)       # #F9B925 — PrimaryContainer
-DARK_TINT = (65, 45, 0)             # #412D00 — OnPrimary (dark warm brown)
-
-CANVAS_SIZE = 1024  # master canvas size
-MARGIN_FRAC = 0.05  # 5% padding on each side
+MAC_POINTS = [16, 32, 128, 256, 512]            # each at 1x and 2x
+WIN_SIZES = [16, 24, 32, 48, 64, 128, 256]
 
 
-def load_and_tint(path: Path, tint_rgb: tuple) -> Image.Image:
-    """Load a RGBA image and tint white pixels to tint_rgb using luminance."""
-    icon = Image.open(path).convert("RGBA")
-    arr = np.array(icon)
-    alpha = arr[:, :, 3]
-    lum = arr[:, :, :3].max(axis=2).astype(float) / 255.0
-    arr[:, :, 0] = (lum * tint_rgb[0]).astype(np.uint8)
-    arr[:, :, 1] = (lum * tint_rgb[1]).astype(np.uint8)
-    arr[:, :, 2] = (lum * tint_rgb[2]).astype(np.uint8)
-    arr[:, :, 3] = alpha
-    return Image.fromarray(arr)
+def _rle(plane: bytes) -> bytes:
+    """Pack one channel the way .icns ARGB entries expect (runs of 3..130, literals of 1..128)."""
+    out = bytearray()
+    i, n = 0, len(plane)
+    while i < n:
+        run = 1
+        while i + run < n and run < 130 and plane[i + run] == plane[i]:
+            run += 1
+        if run >= 3:
+            out += bytes([run + 125, plane[i]])
+            i += run
+            continue
+        start = i
+        while i < n and i - start < 128:
+            if i + 2 < n and plane[i] == plane[i + 1] == plane[i + 2]:
+                break
+            i += 1
+        out += bytes([i - start - 1]) + plane[start:i]
+    return bytes(out)
 
 
-def make_rounded_mask(size: int, radius: int) -> Image.Image:
-    """Create a rounded-rectangle alpha mask (standard macOS icon shape)."""
-    mask = Image.new("L", (size, size), 0)
-    draw = ImageDraw.Draw(mask)
-    draw.rounded_rectangle([(0, 0), (size - 1, size - 1)], radius=radius, fill=255)
-    return mask
+def _argb(png: Path) -> bytes:
+    """16 and 32 px entries (ic04, ic05) are stored as packed ARGB planes, not PNG."""
+    a, r, g, b = (Image.open(png).convert("RGBA").getchannel(c).tobytes() for c in "ARGB")
+    return b"ARGB" + _rle(a) + _rle(r) + _rle(g) + _rle(b)
 
 
-def build_master_icon() -> Image.Image:
-    """Build the master 1024x1024 icon image."""
-    piston = load_and_tint(ICON_PATH, DARK_TINT)
-
-    # Scale piston to fit within the canvas minus margin
-    inner = int(CANVAS_SIZE * (1 - 2 * MARGIN_FRAC))
-    scale = min(inner / piston.width, inner / piston.height)
-    new_w = int(piston.width * scale)
-    new_h = int(piston.height * scale)
-    piston = piston.resize((new_w, new_h), Image.LANCZOS)
-
-    # Gold background
-    img = Image.new("RGBA", (CANVAS_SIZE, CANVAS_SIZE), GOLD_BG)
-
-    # Center the piston
-    x = (CANVAS_SIZE - new_w) // 2
-    y = (CANVAS_SIZE - new_h) // 2
-    img.paste(piston, (x, y), piston)
-
-    return img
+def _write_icns(out_path: Path):
+    mac = SRC_DIR / "mac"
+    entries = [
+        (b"ic12", (mac / "icon_32x32@2x.png").read_bytes()),
+        (b"ic07", (mac / "icon_128x128.png").read_bytes()),
+        (b"ic13", (mac / "icon_128x128@2x.png").read_bytes()),
+        (b"ic08", (mac / "icon_256x256.png").read_bytes()),
+        (b"ic04", _argb(mac / "icon_16x16.png")),
+        (b"ic14", (mac / "icon_256x256@2x.png").read_bytes()),
+        (b"ic09", (mac / "icon_512x512.png").read_bytes()),
+        (b"ic05", _argb(mac / "icon_32x32.png")),
+        (b"ic10", (mac / "icon_512x512@2x.png").read_bytes()),
+        (b"ic11", (mac / "icon_16x16@2x.png").read_bytes()),
+    ]
+    body = b"".join(kind + struct.pack(">I", len(data) + 8) + data for kind, data in entries)
+    out_path.write_bytes(b"icns" + struct.pack(">I", len(body) + 8) + body)
 
 
-def apply_macos_mask(img: Image.Image) -> Image.Image:
-    """Apply rounded-corner mask (macOS icon standard: ~22.37% corner radius)."""
-    size = img.width
-    radius = int(size * 0.2237)
-    mask = make_rounded_mask(size, radius)
-    result = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    result.paste(img, (0, 0), mask)
-    return result
+def generate_icns(out_path: Path):
+    """Generate .icns: iconutil on macOS, written directly elsewhere."""
+    if shutil.which("iconutil"):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            iconset = Path(tmpdir) / "icon.iconset"
+            iconset.mkdir()
+            for pt in MAC_POINTS:
+                for suffix in ("", "@2x"):
+                    name = f"icon_{pt}x{pt}{suffix}.png"
+                    shutil.copy(SRC_DIR / "mac" / name, iconset / name)
+            subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(out_path)], check=True)
+        print(f"  .icns -> {out_path} (iconutil)")
+    else:
+        _write_icns(out_path)
+        print(f"  .icns -> {out_path} (written directly; iconutil not available)")
 
 
-def generate_icns(master: Image.Image, out_path: Path):
-    """Generate .icns via iconutil (macOS only)."""
-    rounded = apply_macos_mask(master)
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        iconset = Path(tmpdir) / "icon.iconset"
-        iconset.mkdir()
-
-        sizes = [16, 32, 128, 256, 512]
-        for s in sizes:
-            # 1x
-            resized = rounded.resize((s, s), Image.LANCZOS)
-            resized.save(iconset / f"icon_{s}x{s}.png", "PNG")
-            # 2x
-            resized2x = rounded.resize((s * 2, s * 2), Image.LANCZOS)
-            resized2x.save(iconset / f"icon_{s}x{s}@2x.png", "PNG")
-
-        subprocess.run(
-            ["iconutil", "-c", "icns", str(iconset), "-o", str(out_path)],
-            check=True,
-        )
-    print(f"  .icns -> {out_path}")
-
-
-def generate_ico(master: Image.Image, out_path: Path):
-    """Generate .ico with standard Windows sizes."""
-    sizes = [(16, 16), (32, 32), (48, 48), (256, 256)]
-    master.save(out_path, format="ICO", sizes=sizes)
+def generate_ico(out_path: Path):
+    """Generate .ico with one drawing per Windows size."""
+    images = {s: Image.open(SRC_DIR / "win" / f"icon-{s}.png").convert("RGBA") for s in WIN_SIZES}
+    largest = images[max(WIN_SIZES)]
+    largest.save(
+        out_path,
+        format="ICO",
+        sizes=[(s, s) for s in WIN_SIZES],
+        append_images=[images[s] for s in WIN_SIZES if s != max(WIN_SIZES)],
+    )
     print(f"  .ico  -> {out_path}")
 
 
-def generate_png(master: Image.Image, out_path: Path):
-    """Generate 512x512 PNG for Linux."""
-    resized = master.resize((512, 512), Image.LANCZOS)
-    resized.save(out_path, "PNG")
+def generate_png(out_path: Path):
+    """Copy the 512x512 PNG for Linux."""
+    shutil.copy(SRC_DIR / "linux" / "icon-512.png", out_path)
     print(f"  .png  -> {out_path}")
 
 
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    print("Building master icon (1024x1024)...")
-    master = build_master_icon()
-
     print("Generating icons:")
-    generate_png(master, OUT_DIR / "icon.png")
-    generate_ico(master, OUT_DIR / "icon.ico")
-
-    # .icns requires macOS iconutil
-    import shutil
-    if shutil.which("iconutil"):
-        generate_icns(master, OUT_DIR / "icon.icns")
-    else:
-        print("  .icns -> SKIPPED (iconutil not available; macOS only)")
-
+    generate_png(OUT_DIR / "icon.png")
+    generate_ico(OUT_DIR / "icon.ico")
+    generate_icns(OUT_DIR / "icon.icns")
     print("Done.")
 
 

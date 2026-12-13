@@ -182,6 +182,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
         with:
@@ -189,6 +191,79 @@ jobs:
           java-version: 17
 
       - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+
+      - name: Compute preview installer version
+        id: version
+        shell: bash
+        run: |
+          LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | grep -v beta | head -1)
+          if [ -z "$LATEST_TAG" ]; then
+            VERSION=$(grep '^app.version=' gradle.properties | cut -d'=' -f2)
+            BETA_NUM=$(git rev-list --count HEAD)
+          else
+            CURRENT=${LATEST_TAG#v}
+            MAJOR=$(echo "$CURRENT" | cut -d. -f1)
+            MINOR=$(echo "$CURRENT" | cut -d. -f2)
+            PATCH=$(echo "$CURRENT" | cut -d. -f3)
+            VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+            BETA_NUM=$(git rev-list --count "${LATEST_TAG}..HEAD")
+          fi
+          APP_VERSION=$(grep '^app.version=' gradle.properties | cut -d'=' -f2)
+          VERSION=$(printf '%s\n%s\n' "$VERSION" "$APP_VERSION" | sort -V | tail -1)
+          if [ "$BETA_NUM" -gt 499 ]; then BETA_NUM=499; fi
+          if [ "$BETA_NUM" -lt 1 ]; then BETA_NUM=1; fi
+          DISPLAY_VERSION="${VERSION}-beta.${BETA_NUM}"
+          PKG_VERSION="${VERSION}"
+          echo "Preview Windows installer: v${DISPLAY_VERSION} (pkg: ${PKG_VERSION})"
+          echo "version=${DISPLAY_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "pkg_version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and smoke-test preview Windows MSI and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.version.outputs.version }}"
+          $pkg = "${{ steps.version.outputs.pkg_version }}"
+          $distOut = Join-Path $env:RUNNER_TEMP "mxt-preview-dist"
+          New-Item -ItemType Directory -Force -Path $distOut | Out-Null
+
+          Remove-Item -Force -ErrorAction SilentlyContinue "build/compose/binaries/main/msi/*.msi"
+          ./gradlew packageMsi "-Papp.version=$ver" "-Ppkg.version=$pkg"
+          if ($LASTEXITCODE -ne 0) { throw "packageMsi failed for preview $ver" }
+          $built = Get-ChildItem "build/compose/binaries/main/msi/*.msi" | Select-Object -First 1
+          if (-not $built) { throw "No MSI found after packageMsi for preview $ver" }
+          Copy-Item $built.FullName (Join-Path $distOut "MxT-$ver.msi")
+          Write-Host "Built preview MSI: MxT-$ver.msi (from $($built.Name))"
+
+          ./gradlew createDistributable "-Papp.version=$ver" "-Ppkg.version=$pkg"
+          if ($LASTEXITCODE -ne 0) { throw "createDistributable failed for preview $ver" }
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "mxt-preview-smoke"
+          $smokeOut = Join-Path $smokeRoot "smoke.txt"
+          $prevAppData = $env:APPDATA
+          try {
+            $env:APPDATA = Join-Path $smokeRoot "appdata"
+            New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+            $exe = (Resolve-Path "build/compose/binaries/main/app/MxT/MxT.exe").Path
+            $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test", "--smoke-out=$smokeOut" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Preview MxT.exe --smoke-test failed with exit code $($proc.ExitCode)" }
+            $text = Get-Content $smokeOut -Raw
+            Write-Host $text.Trim()
+            if ($text -notmatch "MXT_SMOKE_TEST_OK") { throw "Unexpected preview smoke output: $text" }
+          } finally {
+            $env:APPDATA = $prevAppData
+          }
+
+          $zipPath = Join-Path $distOut "MxT-$ver-windows-x64.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "build/compose/binaries/main/app/MxT" -DestinationPath $zipPath
+          Write-Host "Built preview portable ZIP: $zipPath"
+
+      - name: Upload Windows preview MSI and portable ZIP
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-installer-${{ github.run_attempt }}
+          retention-days: 14
+          path: ${{ runner.temp }}/mxt-preview-dist/
 
       - name: Build beta.1, beta.2, and stable MSIs plus portable ZIP
         shell: pwsh

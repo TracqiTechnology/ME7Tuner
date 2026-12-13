@@ -174,34 +174,16 @@ fun main() {
     // --- Brand banner ---
     @Suppress("DEPRECATION")
     captureScreen("banner.png", width = 420, height = 100) {
+        val wordmarkRes = if (TqTheme.colors.isDark) "brand/mxt-wordmark.svg" else "brand/mxt-wordmark-light.svg"
         Box(
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
             contentAlignment = Alignment.Center
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Image(
-                    painter = painterResource("pistons_0.png"),
-                    contentDescription = null,
-                    modifier = Modifier.size(56.dp),
-                    colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primaryContainer)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = "TracQi",
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 28.sp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    )
-                    Text(
-                        text = "MxT",
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 16.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            Image(
+                painter = painterResource(wordmarkRes),
+                contentDescription = "MxT",
+                modifier = Modifier.height(52.dp),
+            )
         }
     }
 

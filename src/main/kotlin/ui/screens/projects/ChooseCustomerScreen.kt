@@ -28,9 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import ui.theme.TqTheme
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,15 +73,14 @@ fun ChooseCustomerScreen(navState: NavigationState) {
             modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(vertical = 48.dp, horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Image(
-                    painter = painterResource("pistons_0.png"),
-                    contentDescription = "TracQi Logo",
-                    modifier = Modifier.size(30.dp),
-                    colorFilter = ColorFilter.tint(c.primary),
-                )
-                Text("MxT", style = ProjectType.title(), color = c.primary)
-            }
+            val wordmarkRes = if (TqTheme.colors.isDark) "brand/mxt-wordmark.svg" else "brand/mxt-wordmark-light.svg"
+            @Suppress("DEPRECATION")
+            Image(
+                painter = painterResource(wordmarkRes),
+                contentDescription = "MxT",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.height(30.dp),
+            )
             Text("Who are you working with?", style = ProjectType.h1(), color = c.text)
 
             TqSearchField(

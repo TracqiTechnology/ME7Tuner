@@ -394,13 +394,18 @@ class PcanTransport(
             val os = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
 
             val loaded: PcanBackend? = when {
-                os.contains("win") -> loadFirstWindows(
-                    listOf(
-                        "PCANBasic",
-                        "${System.getenv("SystemRoot") ?: "C:\\Windows"}\\System32\\PCANBasic.dll",
-                        File(System.getProperty("user.dir"), "PCANBasic.dll").absolutePath,
-                    )
-                )
+                os.contains("win") -> {
+                    val appData = System.getenv("APPDATA")
+                    val winCandidates = buildList {
+                        add("PCANBasic")
+                        add("${System.getenv("SystemRoot") ?: "C:\\Windows"}\\System32\\PCANBasic.dll")
+                        add(File(System.getProperty("user.dir"), "PCANBasic.dll").absolutePath)
+                        if (!appData.isNullOrBlank()) {
+                            add(File(appData, "MxT\\PCANBasic.dll").absolutePath)
+                        }
+                    }
+                    loadFirstWindows(winCandidates)
+                }
                 os.contains("mac") -> loadFirstPosix(
                     listOf(
                         "PCBUSB",

@@ -1,5 +1,6 @@
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.MenuBar
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
@@ -92,6 +93,8 @@ fun main(args: Array<String>) {
     }
 
     application {
+        @Suppress("DEPRECATION")
+        val appIcon = painterResource("icons/icon.png")
         var eulaAccepted by remember { mutableStateOf(EulaPreferences.accepted) }
 
         if (!eulaAccepted) {
@@ -99,6 +102,7 @@ fun main(args: Array<String>) {
             Window(
                 onCloseRequest = ::exitApplication,
                 title = "TracQi MxT — License Agreement",
+                icon = appIcon,
                 state = rememberWindowState(
                     size = eulaSize,
                     position = WindowPosition.Aligned(Alignment.Center),
@@ -124,6 +128,7 @@ fun main(args: Array<String>) {
             Window(
                 onCloseRequest = ::exitApplication,
                 title = "TracQi MxT — Feature Stability",
+                icon = appIcon,
                 state = rememberWindowState(
                     size = disclaimerSize,
                     position = WindowPosition.Aligned(Alignment.Center),
@@ -176,6 +181,7 @@ fun main(args: Array<String>) {
                 }
             },
             title = title,
+            icon = appIcon,
             state = rememberWindowState(
                 size = mainSize,
                 position = WindowPosition.Aligned(Alignment.Center),
@@ -313,8 +319,12 @@ internal fun runPackagedSmokeCheck(): String {
     val size = WindowSizing.initialSize(1480, 1080)
     check(size.width.value >= 320f && size.height.value >= 240f) { "WindowSizing smoke check failed: $size" }
     check(JSerialCommProvider.isAvailable()) { "jSerialComm library unavailable in packaged runtime" }
+    val jnaPtr = com.sun.jna.Native.malloc(16L)
+    check(jnaPtr != 0L) { "JNA native dispatch library failed to initialize in packaged runtime" }
+    com.sun.jna.Native.free(jnaPtr)
+    val pcanEnv = data.logger.uds.PcanTransport.inspectEnvironment()
     val mask = AwtFileChooser.inferWindowsWildcardFilter { it.endsWith(".bin", ignoreCase = true) }
     check(mask == "*.bin") { "Windows filter mask smoke check failed: $mask" }
     val appData = ProjectStore.appDataDir()
-    return "MXT_SMOKE_TEST_OK os=${System.getProperty("os.name")} appData=${appData.absolutePath} window=${size.width.value.toInt()}x${size.height.value.toInt()}"
+    return "MXT_SMOKE_TEST_OK os=${System.getProperty("os.name")} jna=${com.sun.jna.Native.VERSION} pcanDriver=${pcanEnv.driverLoaded} appData=${appData.absolutePath} window=${size.width.value.toInt()}x${size.height.value.toInt()}"
 }
