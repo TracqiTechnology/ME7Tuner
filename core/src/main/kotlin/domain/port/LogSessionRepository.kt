@@ -58,6 +58,19 @@ sealed interface KfvpdksdLogOutcome {
     data class Empty(val reason: String) : KfvpdksdLogOutcome
 }
 
+/** Parser-decoupled WDKUGDN cam-angle sample (rpm, throttle angle %, intake cam °KW). */
+data class WdkugdnCamSample(val rpm: Double, val throttle: Double, val cam: Double)
+
+/** Parser-decoupled WDKUGDN log containing usable cam-angle samples. */
+data class WdkugdnCamLog(val name: String, val samples: List<WdkugdnCamSample>)
+
+/** Parser-decoupled outcome of reading WDKUGDN cam-angle logs. */
+data class ParsedWdkugdnLogs(
+    val logs: List<WdkugdnCamLog> = emptyList(),
+    val refusal: String? = null,
+    val excludedNote: String? = null
+)
+
 /**
  * Domain port for loading and streaming calibration logs inside a car session, replacing
  * direct access to global `*LogParser` singletons in presentation code.
@@ -131,4 +144,21 @@ interface LogSessionRepository {
     ): FkkvsAnalysisResult
 
     suspend fun parsePfiSplitFile(file: File): Map<Med17LogFileContract.Header, List<Double>>
+
+    suspend fun parseWdkugdnLogs(
+        files: List<File>,
+        camColumn: String
+    ): ParsedWdkugdnLogs
+
+    suspend fun parseAlphaNLogs(files: List<File>): Map<Me7LogFileContract.Header, List<Double>>
+
+    suspend fun parseLdrpidLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        emptyMessage: String? = null,
+        kfldimxXSlope: Double? = null,
+        carIs5120: Boolean = false,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): EcuLogAdapter.ParsedLdrpidLogs
 }

@@ -20,7 +20,17 @@ enum class CalibrationMapSlot {
     KRKTE,
     KRKTE_PFI,
     KRKTE_GDI,
-    TVUB_PFI
+    TVUB_PFI,
+    WDKUGDN,
+    KFWDKMSN,
+    KFURL,
+    KFPRG,
+    KFPBRK,
+    KFLDRL,
+    KFLDIMX,
+    KFLDRQ0,
+    KFLDRQ1,
+    KFLDRQ2
 }
 
 /**

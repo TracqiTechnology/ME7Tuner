@@ -9,9 +9,18 @@ import data.parser.xdf.XdfParser
 import data.preferences.MapPreference
 import data.preferences.MapPreferenceManager
 import data.preferences.bin.BinFilePreferences
+import data.preferences.kfldimx.KfldimxPreferences
+import data.preferences.kfldrl.KfldrlPreferences
+import data.preferences.kfldrq0.Kfldrq0Preferences
+import data.preferences.kfldrq1.Kfldrq1Preferences
+import data.preferences.kfldrq2.Kfldrq2Preferences
 import data.preferences.kfmiop.KfmiopPreferences
 import data.preferences.kfmirl.KfmirlPreferences
+import data.preferences.kfpbrk.KfpbrkPreferences
+import data.preferences.kfprg.KfprgPreferences
+import data.preferences.kfurl.KfurlPreferences
 import data.preferences.kfvpdksd.KfvpdksdPreferences
+import data.preferences.kfwdkmsn.KfwdkmsnPreferences
 import data.preferences.kfzw.KfzwPreferences
 import data.preferences.kfzw.KfzwSwitchMapPreferences
 import data.preferences.kfzwop.KfzwopPreferences
@@ -21,6 +30,7 @@ import data.preferences.krkte.KrktePreferences
 import data.preferences.mlhfm.MlhfmPreferences
 import data.preferences.rkw.RkwPreferences
 import data.preferences.tvub.TvubPfiPreferences
+import data.preferences.wdkugdn.WdkugdnPreferences
 import data.project.CurrentProject
 import data.writer.BinWriter
 import domain.math.map.Map3d
@@ -92,7 +102,17 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
                 KrktePreferences.mapChanged,
                 KrktePfiPreferences.mapChanged,
                 KrkteGdiPreferences.mapChanged,
-                TvubPfiPreferences.mapChanged
+                TvubPfiPreferences.mapChanged,
+                WdkugdnPreferences.mapChanged,
+                KfwdkmsnPreferences.mapChanged,
+                KfurlPreferences.mapChanged,
+                KfprgPreferences.mapChanged,
+                KfpbrkPreferences.mapChanged,
+                KfldrlPreferences.mapChanged,
+                KfldimxPreferences.mapChanged,
+                Kfldrq0Preferences.mapChanged,
+                Kfldrq1Preferences.mapChanged,
+                Kfldrq2Preferences.mapChanged
             ).collect {
                 _selectionVersion.value = selectionTick.incrementAndGet()
             }
@@ -187,6 +207,16 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
         CalibrationMapSlot.KRKTE_PFI -> KrktePfiPreferences
         CalibrationMapSlot.KRKTE_GDI -> KrkteGdiPreferences
         CalibrationMapSlot.TVUB_PFI -> TvubPfiPreferences
+        CalibrationMapSlot.WDKUGDN -> WdkugdnPreferences
+        CalibrationMapSlot.KFWDKMSN -> KfwdkmsnPreferences
+        CalibrationMapSlot.KFURL -> KfurlPreferences
+        CalibrationMapSlot.KFPRG -> KfprgPreferences
+        CalibrationMapSlot.KFPBRK -> KfpbrkPreferences
+        CalibrationMapSlot.KFLDRL -> KfldrlPreferences
+        CalibrationMapSlot.KFLDIMX -> KfldimxPreferences
+        CalibrationMapSlot.KFLDRQ0 -> Kfldrq0Preferences
+        CalibrationMapSlot.KFLDRQ1 -> Kfldrq1Preferences
+        CalibrationMapSlot.KFLDRQ2 -> Kfldrq2Preferences
     }
 
     private fun mergedDefinitionsNow(): List<TableDefinition> = BinParser.mergeDefinitions(

@@ -5,11 +5,13 @@ import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
 import data.model.EcuPlatform
 import data.parser.afrlog.AfrLogParser
+import data.parser.me7log.AlphaNLogParser
 import data.parser.me7log.ClosedLoopLogParser
 import data.parser.me7log.KfvpdksdLogParser
 import data.parser.me7log.LogLoadProgress
 import data.parser.me7log.Me7LogParser
 import data.parser.me7log.OpenLoopLogParser
+import data.parser.me7log.WdkugdnLogParser
 import data.parser.med17log.Med17LogParser
 import domain.math.map.Map3d
 import domain.model.fkkvs.FkkvsAnalysisResult
@@ -25,6 +27,9 @@ import domain.port.FuelTrimLogOutcome
 import domain.port.KfvpdksdLogOutcome
 import domain.port.LogSessionRepository
 import domain.port.OpenLoopLogOutcome
+import domain.port.ParsedWdkugdnLogs
+import domain.port.WdkugdnCamLog
+import domain.port.WdkugdnCamSample
 import ecu.api.EcuLogAdapter
 import ecu.api.EcuModule
 import kotlinx.coroutines.CancellationException
@@ -352,6 +357,47 @@ class ParserLogSessionRepository(
         withContext(dispatchers.io) {
             Med17LogParser().parseLogFile(Med17LogParser.LogType.PFI_SPLIT, file)
         }
+
+    override suspend fun parseWdkugdnLogs(
+        files: List<File>,
+        camColumn: String
+    ): ParsedWdkugdnLogs = withContext(dispatchers.io) {
+        val parsed = WdkugdnLogParser.parse(files)
+        ParsedWdkugdnLogs(
+            logs = parsed.logs.map { log ->
+                WdkugdnCamLog(
+                    name = log.name,
+                    samples = log.samples.map { s -> WdkugdnCamSample(s.rpm, s.throttle, s.cam) }
+                )
+            },
+            refusal = parsed.refusal,
+            excludedNote = parsed.excludedNote(camColumn)
+        )
+    }
+
+    override suspend fun parseAlphaNLogs(files: List<File>): Map<Me7LogFileContract.Header, List<Double>> =
+        withContext(dispatchers.io) {
+            AlphaNLogParser.parseLogFiles(files)
+        }
+
+    override suspend fun parseLdrpidLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        emptyMessage: String?,
+        kfldimxXSlope: Double?,
+        carIs5120: Boolean,
+        onProgress: (Int, Int) -> Unit
+    ): EcuLogAdapter.ParsedLdrpidLogs = withContext(dispatchers.io) {
+        ecuModule.logs.parseLdrpidLogs(
+            files = files,
+            label = label,
+            emptyMessage = emptyMessage,
+            kfldimxXSlope = kfldimxXSlope,
+            carIs5120 = carIs5120,
+            onProgress = onProgress
+        )
+    }
 
     override fun close() {
         closedLoopGeneration.incrementAndGet()

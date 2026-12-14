@@ -53,4 +53,19 @@ object WdkugdnCam {
         }
         return Result(List(axis.size) { if (count[it] > 0) sum[it] / count[it] else null }, column, logs.size)
     }
+
+    /** Parser-decoupled overload over domain [domain.port.WdkugdnCamLog] entries. */
+    fun binDomain(axis: List<Double>, logs: List<domain.port.WdkugdnCamLog>, column: String): Result {
+        val sum = DoubleArray(axis.size)
+        val count = IntArray(axis.size)
+        for (log in logs) {
+            for (sample in log.samples) {
+                if (sample.throttle < WOT_MIN_THROTTLE) continue
+                val at = binOf(axis, sample.rpm) ?: continue
+                sum[at] += sample.cam
+                count[at]++
+            }
+        }
+        return Result(List(axis.size) { if (count[it] > 0) sum[it] / count[it] else null }, column, logs.size)
+    }
 }

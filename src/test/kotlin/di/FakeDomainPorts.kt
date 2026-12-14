@@ -33,11 +33,13 @@ import domain.port.KfvpdksdLogOutcome
 import domain.port.LogSessionRepository
 import domain.port.OpenLoopFilterSettings
 import domain.port.OpenLoopLogOutcome
+import domain.port.ParsedWdkugdnLogs
 import domain.port.PlsolModelSettings
 import domain.port.PlsolSettings
 import domain.port.PrimaryFuelingSettings
 import domain.port.SharedAxisWorkspace
 import domain.port.SharedWorkspaceValue
+import domain.port.WdkugdnLogHeaders
 import domain.session.CarSession
 import ecu.api.EcuLogAdapter
 import ecu.api.EcuModule
@@ -61,9 +63,12 @@ import ui.screens.kfvpdksd.KfvpdksdViewModel
 import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
 import ui.screens.krkte.KrkteViewModel
+import ui.screens.ldrpid.LdrpidViewModel
+import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
+import ui.screens.wdkugdn.WdkugdnViewModel
 import java.io.File
 
 /** Deterministic [DispatcherProvider] backed by a single test dispatcher. */
@@ -180,6 +185,7 @@ class FakeBinWriteGateway(
     var decodeRawResolver: (AxisDefinition, Long) -> Double = { axis, raw ->
         BinWriter.decodeRaw(axis, raw)
     }
+    var storedValueResolver: (AxisDefinition, Double) -> Double = { _, value -> value }
 
     override fun resolveWriteTarget(): WriteTarget = writeTarget
 
@@ -222,6 +228,9 @@ class FakeBinWriteGateway(
 
     override fun decodeRaw(axis: AxisDefinition, raw: Long): Double =
         decodeRawResolver(axis, raw)
+
+    override fun storedValue(axis: AxisDefinition, value: Double): Double =
+        storedValueResolver(axis, value)
 }
 
 /** Pure in-memory [CarSettingsRepository] fake (zero `java.util.prefs`). */
@@ -233,11 +242,19 @@ class FakeCarSettingsRepository(
     initialPlsol: PlsolModelSettings = PlsolModelSettings(),
     initialPlsolFull: PlsolSettings = PlsolSettings(kfurl = initialPlsol.kfurl, pbrints = initialPlsol.pbrints),
     initialPrimaryFueling: PrimaryFuelingSettings = PrimaryFuelingSettings(),
-    initialDualInjection: DualInjectionSettings = DualInjectionSettings()
+    initialDualInjection: DualInjectionSettings = DualInjectionSettings(),
+    initialHack5120: Boolean = false,
+    initialWdkugdnHeaders: WdkugdnLogHeaders = WdkugdnLogHeaders()
 ) : CarSettingsRepository {
 
     private val _profileVersion = MutableStateFlow(0)
     override val profileVersion: StateFlow<Int> = _profileVersion.asStateFlow()
+
+    private val _hack5120 = MutableStateFlow(initialHack5120)
+    override val hack5120: StateFlow<Boolean> = _hack5120.asStateFlow()
+
+    private val _wdkugdnLogHeaders = MutableStateFlow(initialWdkugdnHeaders)
+    override val wdkugdnLogHeaders: StateFlow<WdkugdnLogHeaders> = _wdkugdnLogHeaders.asStateFlow()
 
     private val _closedLoopSettings = MutableStateFlow(initialClosedLoop)
     override val closedLoopSettings: StateFlow<ClosedLoopFilterSettings> = _closedLoopSettings.asStateFlow()
@@ -303,6 +320,16 @@ class FakeCarSettingsRepository(
     override fun loadDualInjectionSettings(): DualInjectionSettings = _dualInjectionSettings.value
     override fun saveDualInjectionSettings(settings: DualInjectionSettings) {
         _dualInjectionSettings.value = settings
+    }
+
+    override fun setHack5120(enabled: Boolean) {
+        _hack5120.value = enabled
+    }
+
+    override fun loadWdkugdnLogHeaders(): WdkugdnLogHeaders = _wdkugdnLogHeaders.value
+
+    fun setWdkugdnLogHeaders(headers: WdkugdnLogHeaders) {
+        _wdkugdnLogHeaders.value = headers
     }
 
     fun bumpProfileVersion() {
@@ -383,6 +410,11 @@ class FakeLogSessionRepository : LogSessionRepository {
     var nextKfzwKnockOverlay: KfzwKnockOverlayResult? = null
     var nextFkkvsResult: FkkvsAnalysisResult? = null
     var nextPfiSplitLogData: Map<Med17LogFileContract.Header, List<Double>> = emptyMap()
+    var nextWdkugdnLogs: ParsedWdkugdnLogs = ParsedWdkugdnLogs()
+    var nextAlphaNLogs: Map<Me7LogFileContract.Header, List<Double>> = emptyMap()
+    var nextLdrpidLogs: EcuLogAdapter.ParsedLdrpidLogs = EcuLogAdapter.ParsedLdrpidLogs(
+        me7FormatValues = emptyMap()
+    )
 
     var suspendGate: CompletableDeferred<Unit>? = null
     var closedLoopLoadCalls = 0
@@ -399,6 +431,9 @@ class FakeLogSessionRepository : LogSessionRepository {
     var kfzwKnockCalls = 0
     var fkkvsAnalyzeCalls = 0
     var pfiSplitParseCalls = 0
+    var wdkugdnParseCalls = 0
+    var alphaNParseCalls = 0
+    var ldrpidParseCalls = 0
 
     override suspend fun loadClosedLoopFiles(
         files: List<File>,
@@ -538,6 +573,34 @@ class FakeLogSessionRepository : LogSessionRepository {
         suspendGate?.await()
         return nextPfiSplitLogData
     }
+
+    override suspend fun parseWdkugdnLogs(files: List<File>, camColumn: String): ParsedWdkugdnLogs {
+        wdkugdnParseCalls++
+        suspendGate?.await()
+        return nextWdkugdnLogs
+    }
+
+    override suspend fun parseAlphaNLogs(files: List<File>): Map<Me7LogFileContract.Header, List<Double>> {
+        alphaNParseCalls++
+        suspendGate?.await()
+        return nextAlphaNLogs
+    }
+
+    override suspend fun parseLdrpidLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        emptyMessage: String?,
+        kfldimxXSlope: Double?,
+        carIs5120: Boolean,
+        onProgress: (Int, Int) -> Unit
+    ): EcuLogAdapter.ParsedLdrpidLogs {
+        ldrpidParseCalls++
+        onProgress(0, files.size.coerceAtLeast(1))
+        suspendGate?.await()
+        onProgress(files.size.coerceAtLeast(1), files.size.coerceAtLeast(1))
+        return nextLdrpidLogs
+    }
 }
 
 /** Builds an isolated Koin module wiring pure in-memory fakes for fast, zero-IO ViewModel tests. */
@@ -606,6 +669,15 @@ fun fakeMxTModule(
         }
         factory { (carContext: CarContext) ->
             DualInjectionViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            Me7ProtectionViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            WdkugdnViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            LdrpidViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

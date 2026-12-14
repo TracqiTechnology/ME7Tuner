@@ -1,5 +1,6 @@
 package data.adapter
 
+import data.contract.Me7LogFileContract
 import data.preferences.closedloopfueling.ClosedLoopFuelingLogPreferences
 import data.preferences.dualinjection.DualInjectionPreferences
 import data.preferences.fueltrim.FuelTrimPreferences
@@ -8,6 +9,7 @@ import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
 import data.preferences.plsol.PlsolPreferences
 import data.preferences.primaryfueling.PrimaryFuelingPreferences
 import data.profile.ProfileManager
+import data.project.CurrentProject
 import domain.model.fueltrim.FuelTrimSettings
 import domain.port.CarSettingsRepository
 import domain.port.ClosedLoopFilterSettings
@@ -17,6 +19,7 @@ import domain.port.OpenLoopFilterSettings
 import domain.port.PlsolModelSettings
 import domain.port.PlsolSettings
 import domain.port.PrimaryFuelingSettings
+import domain.port.WdkugdnLogHeaders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +42,13 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
     override val profileVersion: StateFlow<Int> = ProfileManager.profileVersion
+
+    private var standaloneHack5120: Boolean = false
+    private val _hack5120 = MutableStateFlow(CurrentProject.car.value?.hack5120 ?: standaloneHack5120)
+    override val hack5120: StateFlow<Boolean> = _hack5120.asStateFlow()
+
+    private val _wdkugdnLogHeaders = MutableStateFlow(readWdkugdnLogHeaders())
+    override val wdkugdnLogHeaders: StateFlow<WdkugdnLogHeaders> = _wdkugdnLogHeaders.asStateFlow()
 
     private val _closedLoopSettings = MutableStateFlow(readClosedLoopPrefs())
     override val closedLoopSettings: StateFlow<ClosedLoopFilterSettings> = _closedLoopSettings.asStateFlow()
@@ -65,9 +75,16 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
     override val dualInjectionSettings: StateFlow<DualInjectionSettings> = _dualInjectionSettings.asStateFlow()
 
     init {
+        // Observe active car's 5120-hack flag synchronously
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            CurrentProject.car.collect { openCar ->
+                _hack5120.value = openCar?.hack5120 ?: standaloneHack5120
+            }
+        }
         // Refresh cached settings whenever a configuration profile is applied
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             ProfileManager.profileVersion.collect {
+                _wdkugdnLogHeaders.value = readWdkugdnLogHeaders()
                 _closedLoopSettings.value = readClosedLoopPrefs()
                 _openLoopSettings.value = readOpenLoopPrefs()
                 _fuelTrimSettings.value = FuelTrimPreferences.load()
@@ -197,9 +214,27 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         _dualInjectionSettings.value = settings
     }
 
+    override fun setHack5120(enabled: Boolean) {
+        if (CurrentProject.car.value != null) {
+            CurrentProject.setHack5120(enabled)
+        } else {
+            standaloneHack5120 = enabled
+            _hack5120.value = enabled
+        }
+    }
+
+    override fun loadWdkugdnLogHeaders(): WdkugdnLogHeaders =
+        readWdkugdnLogHeaders().also { _wdkugdnLogHeaders.value = it }
+
     override fun close() {
         scope.cancel()
     }
+
+    private fun readWdkugdnLogHeaders(): WdkugdnLogHeaders = WdkugdnLogHeaders(
+        intakeCamAngle = Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.header,
+        rpm = Me7LogFileContract.Header.RPM_COLUMN_HEADER.header,
+        throttleAngle = Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.header
+    )
 
     private fun readClosedLoopPrefs(): ClosedLoopFilterSettings = ClosedLoopFilterSettings(
         minThrottleAngle = ClosedLoopFuelingLogPreferences.minThrottleAngle,

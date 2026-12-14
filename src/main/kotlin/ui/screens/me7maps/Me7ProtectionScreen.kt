@@ -13,45 +13,66 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import data.model.StabilityLevel
-import data.parser.bin.BinParser
-import data.parser.xdf.TableDefinition
-import data.preferences.bin.BinFilePreferences
-import data.project.CurrentProject
-import data.writer.BinWriter
-import domain.math.map.Map3d
-import domain.model.me7.Hack5120Mode
+import data.project.draft.WriteTarget
+import di.rememberMe7ProtectionViewModel
 import domain.model.me7.MapSensorWizard
-import domain.model.me7.Me7ProtectionMaps
-import domain.model.me7.Me7ProtectionMaps.Me7MapSpec
+import domain.port.BinWriteOutcome
 import kotlinx.coroutines.delay
 import ui.components.BinWriteStatus
 import ui.components.MapTable
 import ui.components.StabilityBadge
 import ui.components.WriteStatusLine
 import ui.components.WriteTargetNote
-import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
-import ui.components.parseDecimalOrNull
 import ui.components.rememberWriteTarget
 import ui.components.writeLabel
-import ui.components.writeQuestion
 import java.util.Locale
 
+private fun BinWriteOutcome?.toWriteStatus(): BinWriteStatus = when (this) {
+    null -> BinWriteStatus.Idle
+    is BinWriteOutcome.Success -> BinWriteStatus.Success
+    is BinWriteOutcome.Error -> BinWriteStatus.Error(message)
+}
+
+/**
+ * ME7 MAP Sensor Linearization & Boost/Protection/WOT Fueling editor screen.
+ *
+ * Pure declarative Compose view backed by [Me7ProtectionViewModel] (injected via Koin `CarScope`
+ * or supplied explicitly in fake-backed tests). Contains zero direct imports of `BinParser`,
+ * `BinFilePreferences`, `CurrentProject`, or `BinWriter`.
+ */
 @Composable
-fun Me7ProtectionScreen(initialTab: Int = 0) {
-    val mapList by BinParser.mapList.collectAsState()
-    val openCar by CurrentProject.car.collectAsState()
-    var standalone5120 by remember { mutableStateOf(false) }
-    val hack5120 = openCar?.hack5120 ?: standalone5120
-    val onHack5120Change: (Boolean) -> Unit = { enabled ->
-        if (openCar != null) {
-            CurrentProject.setHack5120(enabled)
-        } else {
-            standalone5120 = enabled
+fun Me7ProtectionScreen(
+    initialTab: Int = 0,
+    viewModel: Me7ProtectionViewModel? = null
+) {
+    val vm = viewModel ?: rememberMe7ProtectionViewModel()
+    val state by vm.uiState.collectAsState()
+    val writeTarget = rememberWriteTarget()
+
+    LaunchedEffect(initialTab) {
+        if (initialTab != 0) vm.setInitialTab(initialTab)
+    }
+
+    LaunchedEffect(state.mapSensorWriteOutcome) {
+        if (state.mapSensorWriteOutcome is BinWriteOutcome.Success) {
+            delay(3000)
+            vm.clearMapSensorSuccessOutcome()
+        }
+    }
+    LaunchedEffect(state.protectionEditor.writeOutcome) {
+        if (state.protectionEditor.writeOutcome is BinWriteOutcome.Success) {
+            delay(3000)
+            vm.clearEditorSuccessOutcome(isFuelingGroup = false)
+        }
+    }
+    LaunchedEffect(state.fuelingEditor.writeOutcome) {
+        if (state.fuelingEditor.writeOutcome is BinWriteOutcome.Success) {
+            delay(3000)
+            vm.clearEditorSuccessOutcome(isFuelingGroup = true)
         }
     }
 
-    var selectedTab by remember { mutableStateOf(initialTab.coerceIn(0, 2)) }
     val tabs = listOf(
         "MAP Sensor" to "me7-maps-tab-map",
         "Boost & Protection" to "me7-maps-tab-protection",
@@ -59,11 +80,11 @@ fun Me7ProtectionScreen(initialTab: Int = 0) {
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
-        PrimaryTabRow(selectedTabIndex = selectedTab) {
+        PrimaryTabRow(selectedTabIndex = state.selectedTab) {
             tabs.forEachIndexed { idx, (label, tag) ->
                 Tab(
-                    selected = selectedTab == idx,
-                    onClick = { selectedTab = idx },
+                    selected = state.selectedTab == idx,
+                    onClick = { vm.selectTab(idx) },
                     modifier = Modifier.testTag(tag),
                     text = { Text(label, maxLines = 1, softWrap = false) }
                 )
@@ -89,68 +110,55 @@ fun Me7ProtectionScreen(initialTab: Int = 0) {
         }
 
         Box(modifier = Modifier.fillMaxSize().weight(1f)) {
-            when (selectedTab) {
-                0 -> MapSensorWizardTab(
-                    mapList = mapList,
-                    hack5120 = hack5120,
-                    onHack5120Change = onHack5120Change
-                )
+            when (state.selectedTab) {
+                0 -> MapSensorWizardTab(state = state, writeTarget = writeTarget, vm = vm)
                 1 -> Me7MapEditorTab(
-                    specs = Me7MapSpec.entries.filter { !it.isFuelingGroup },
-                    mapList = mapList,
-                    hack5120 = hack5120,
-                    testTagPrefix = "me7-prot"
+                    group = state.protectionEditor,
+                    binLoaded = state.binLoaded,
+                    isFuelingGroup = false,
+                    writeTarget = writeTarget,
+                    testTagPrefix = "me7-prot",
+                    vm = vm
                 )
                 2 -> Me7MapEditorTab(
-                    specs = Me7MapSpec.entries.filter { it.isFuelingGroup },
-                    mapList = mapList,
-                    hack5120 = hack5120,
-                    testTagPrefix = "me7-fuelmap"
+                    group = state.fuelingEditor,
+                    binLoaded = state.binLoaded,
+                    isFuelingGroup = true,
+                    writeTarget = writeTarget,
+                    testTagPrefix = "me7-fuelmap",
+                    vm = vm
                 )
             }
         }
+    }
+
+    state.pendingWrite?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissWrite() },
+            title = { Text(pending.title) },
+            text = { Text(pending.message) },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("write-confirm-yes"),
+                    onClick = { vm.confirmWrite() }
+                ) { Text("Yes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissWrite() }) { Text("No") }
+            }
+        )
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MapSensorWizardTab(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    hack5120: Boolean,
-    onHack5120Change: (Boolean) -> Unit
+    state: Me7ProtectionUiState,
+    writeTarget: WriteTarget,
+    vm: Me7ProtectionViewModel
 ) {
-    val binFile by BinFilePreferences.file.collectAsState()
-    val binLoaded = binFile.exists() && binFile.isFile
-    val writeTarget = rememberWriteTarget()
     val scrollState = rememberScrollState()
-
-    val (dslgradPair, dslofsPair) = remember(mapList) { MapSensorWizard.resolveDslDefinitions(mapList) }
-    val binHint = remember(mapList) { Hack5120Mode.detectHintFromBin(mapList) }
-
-    var selectedPresetIdx by remember { mutableStateOf<Int?>(0) }
-    var v1Text by remember { mutableStateOf(String.format(Locale.ROOT, "%.2f", MapSensorWizard.PRESETS[0].v1)) }
-    var p1Text by remember { mutableStateOf(String.format(Locale.ROOT, "%.1f", MapSensorWizard.PRESETS[0].p1Hpa)) }
-    var v2Text by remember { mutableStateOf(String.format(Locale.ROOT, "%.2f", MapSensorWizard.PRESETS[0].v2)) }
-    var p2Text by remember { mutableStateOf(String.format(Locale.ROOT, "%.1f", MapSensorWizard.PRESETS[0].p2Hpa)) }
-
-    val calcResult = remember(v1Text, p1Text, v2Text, p2Text, hack5120) {
-        val v1 = v1Text.parseDecimalOrNull()
-        val p1 = p1Text.parseDecimalOrNull()
-        val v2 = v2Text.parseDecimalOrNull()
-        val p2 = p2Text.parseDecimalOrNull()
-        if (v1 != null && p1 != null && v2 != null && p2 != null) {
-            runCatching { MapSensorWizard.calculate(v1, p1, v2, p2, hack5120) }.getOrNull()
-        } else null
-    }
-
-    var showConfirm by remember { mutableStateOf(false) }
-    var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
-    LaunchedEffect(writeStatus) {
-        if (writeStatus == BinWriteStatus.Success) {
-            delay(3000)
-            writeStatus = BinWriteStatus.Idle
-        }
-    }
+    val calcResult = state.calcResult
 
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(scrollState),
@@ -177,20 +185,14 @@ private fun MapSensorWizardTab(
                 ) {
                     MapSensorWizard.PRESETS.forEachIndexed { idx, preset ->
                         FilterChip(
-                            selected = selectedPresetIdx == idx,
-                            onClick = {
-                                selectedPresetIdx = idx
-                                v1Text = String.format(Locale.ROOT, "%.2f", preset.v1)
-                                p1Text = String.format(Locale.ROOT, "%.1f", preset.p1Hpa)
-                                v2Text = String.format(Locale.ROOT, "%.2f", preset.v2)
-                                p2Text = String.format(Locale.ROOT, "%.1f", preset.p2Hpa)
-                            },
+                            selected = state.selectedPresetIdx == idx,
+                            onClick = { vm.selectMapPreset(idx) },
                             label = { Text(String.format(Locale.ROOT, "%.1f bar", preset.maxPressureBar)) },
                             modifier = Modifier.testTag("map-preset-$idx")
                         )
                     }
                 }
-                selectedPresetIdx?.let { idx ->
+                state.selectedPresetIdx?.let { idx ->
                     val preset = MapSensorWizard.PRESETS[idx]
                     Text(
                         "${preset.name} — ${preset.notes}",
@@ -204,29 +206,29 @@ private fun MapSensorWizardTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedTextField(
-                        value = v1Text,
-                        onValueChange = { v1Text = it; selectedPresetIdx = null },
+                        value = state.v1Text,
+                        onValueChange = { vm.updateV1(it) },
                         label = { Text("V1 (V)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("map-wizard-v1")
                     )
                     OutlinedTextField(
-                        value = p1Text,
-                        onValueChange = { p1Text = it; selectedPresetIdx = null },
+                        value = state.p1Text,
+                        onValueChange = { vm.updateP1(it) },
                         label = { Text("P1 (hPa abs)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("map-wizard-p1")
                     )
                     OutlinedTextField(
-                        value = v2Text,
-                        onValueChange = { v2Text = it; selectedPresetIdx = null },
+                        value = state.v2Text,
+                        onValueChange = { vm.updateV2(it) },
                         label = { Text("V2 (V)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("map-wizard-v2")
                     )
                     OutlinedTextField(
-                        value = p2Text,
-                        onValueChange = { p2Text = it; selectedPresetIdx = null },
+                        value = state.p2Text,
+                        onValueChange = { vm.updateP2(it) },
                         label = { Text("P2 (hPa abs)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("map-wizard-p2")
@@ -238,8 +240,8 @@ private fun MapSensorWizardTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Checkbox(
-                        checked = hack5120,
-                        onCheckedChange = onHack5120Change,
+                        checked = state.hack5120,
+                        onCheckedChange = { vm.setHack5120(it) },
                         modifier = Modifier.testTag("map-wizard-5120")
                     )
                     Text(
@@ -248,9 +250,9 @@ private fun MapSensorWizardTab(
                     )
                 }
 
-                if (binHint != null) {
+                state.binHint?.let { hint ->
                     Text(
-                        binHint,
+                        hint,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -258,7 +260,6 @@ private fun MapSensorWizardTab(
             }
         }
 
-        // Results & current BIN comparison
         Surface(
             shape = MaterialTheme.shapes.medium,
             tonalElevation = 1.dp,
@@ -266,8 +267,8 @@ private fun MapSensorWizardTab(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Computed Calibration Values", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                val curGrad = dslgradPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
-                val curOfs = dslofsPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
+                val curGrad = state.dslgradPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
+                val curOfs = state.dslofsPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
 
                 Text(
                     text = if (curGrad != null && curOfs != null) {
@@ -345,21 +346,21 @@ private fun MapSensorWizardTab(
                 }
 
                 Spacer(Modifier.height(4.dp))
-                val canWrite = binLoaded && writeTarget.isWritable && calcResult != null &&
-                    dslgradPair != null && dslofsPair != null
+                val canWrite = state.binLoaded && writeTarget.isWritable && calcResult != null &&
+                    state.dslgradPair != null && state.dslofsPair != null
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Button(
-                        onClick = { showConfirm = true },
+                        onClick = { vm.requestMapSensorWrite(writeTarget) },
                         enabled = canWrite,
                         modifier = Modifier.testTag("map-wizard-write")
                     ) {
                         Text(writeTarget.writeLabel("DSLGRAD + DSLOFS"))
                     }
                     WriteStatusLine(
-                        status = writeStatus,
+                        status = state.mapSensorWriteOutcome.toWriteStatus(),
                         modifier = Modifier.testTag("map-wizard-status")
                     )
                 }
@@ -367,118 +368,35 @@ private fun MapSensorWizardTab(
             }
         }
     }
-
-    if (showConfirm && calcResult != null && dslgradPair != null && dslofsPair != null) {
-        val (gradDef, gradMap) = dslgradPair
-        val (ofsDef, ofsMap) = dslofsPair
-        val (gradWriteVal, ofsWriteVal) = MapSensorWizard.writeValuesForDefinitions(calcResult, gradDef, ofsDef)
-        val xdfIs5120Scaled = MapSensorWizard.is5120ScaledDslgrad(gradDef) || MapSensorWizard.is5120ScaledDslofs(ofsDef)
-        val scaleNote = when {
-            calcResult.hack5120 && xdfIs5120Scaled -> "5120-hack (2x-scaled XDF — writing physical values to avoid double-halving)"
-            calcResult.hack5120 -> "5120-hack halved"
-            xdfIs5120Scaled -> "WARNING: 5120-scaled XDF loaded with 5120 mode OFF"
-            else -> "native scaling"
-        }
-        AlertDialog(
-            onDismissRequest = { showConfirm = false },
-            title = { Text(writeTarget.writeQuestion("DSLGRAD + DSLOFS")) },
-            text = {
-                Text(
-                    String.format(
-                        Locale.ROOT,
-                        "Write DSLGRAD = %.3f hPa/V and DSLOFS = %.3f hPa (%s) to the draft BIN?",
-                        gradWriteVal,
-                        ofsWriteVal,
-                        scaleNote
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    modifier = Modifier.testTag("write-confirm-yes"),
-                    onClick = {
-                        showConfirm = false
-                        val gradWrite = Map3d(
-                            gradMap.xAxis.copyOf(),
-                            gradMap.yAxis.copyOf(),
-                            arrayOf(arrayOf(gradWriteVal))
-                        )
-                        val ofsWrite = Map3d(
-                            ofsMap.xAxis.copyOf(),
-                            ofsMap.yAxis.copyOf(),
-                            arrayOf(arrayOf(ofsWriteVal))
-                        )
-                        writeStatus = binWriteStatusToDraft { draftBin ->
-                            BinWriter.writeBatch(draftBin, listOf(gradDef to gradWrite, ofsDef to ofsWrite))
-                        }
-                    }
-                ) { Text("Yes") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfirm = false }) { Text("No") }
-            }
-        )
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Me7MapEditorTab(
-    specs: List<Me7MapSpec>,
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    hack5120: Boolean,
-    testTagPrefix: String
+    group: Me7EditorGroupState,
+    binLoaded: Boolean,
+    isFuelingGroup: Boolean,
+    writeTarget: WriteTarget,
+    testTagPrefix: String,
+    vm: Me7ProtectionViewModel
 ) {
-    val binFile by BinFilePreferences.file.collectAsState()
-    val binLoaded = binFile.exists() && binFile.isFile
-    val writeTarget = rememberWriteTarget()
     val scrollState = rememberScrollState()
-
-    val resolvedBySpec = remember(mapList, specs, hack5120) {
-        specs.associateWith { Me7ProtectionMaps.resolve(mapList, it, hack5120) }
-    }
-    var selectedSpec by remember(specs) {
-        mutableStateOf(specs.firstOrNull { resolvedBySpec[it] != null } ?: specs.first())
-    }
-    val activePair = resolvedBySpec[selectedSpec]
-
-    var editedMap by remember(selectedSpec, activePair?.second) {
-        mutableStateOf(activePair?.second?.let { Map3d(it) })
-    }
-    val isScalar = editedMap != null && editedMap!!.zAxis.size == 1 && (editedMap!!.zAxis.firstOrNull()?.size ?: 0) == 1
-    var scalarText by remember(selectedSpec, activePair?.second) {
-        val v = activePair?.second?.zAxis?.firstOrNull()?.firstOrNull()
-        mutableStateOf(v?.let { String.format(Locale.ROOT, "%.4f", it).trimEnd('0').trimEnd('.') } ?: "")
-    }
-    var scaleFactorText by remember(selectedSpec) { mutableStateOf("1.05") }
-    var capValueText by remember(selectedSpec) { mutableStateOf("") }
-
-    var showConfirm by remember { mutableStateOf(false) }
-    var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
-    LaunchedEffect(writeStatus) {
-        if (writeStatus == BinWriteStatus.Success) {
-            delay(3000)
-            writeStatus = BinWriteStatus.Idle
-        }
-    }
+    val activePair = group.activePair
+    val editedMap = group.editedMap
 
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(scrollState),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Map selector chips
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            specs.forEach { spec ->
-                val found = resolvedBySpec[spec] != null
+            group.specs.forEach { spec ->
+                val found = group.resolvedBySpec[spec] != null
                 FilterChip(
-                    selected = selectedSpec == spec,
-                    onClick = {
-                        selectedSpec = spec
-                        writeStatus = BinWriteStatus.Idle
-                    },
+                    selected = group.selectedSpec == spec,
+                    onClick = { vm.selectSpec(isFuelingGroup, spec) },
                     label = {
                         Text(if (found) spec.displayTitle else "${spec.displayTitle} (N/A)")
                     },
@@ -499,20 +417,16 @@ private fun Me7MapEditorTab(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(selectedSpec.displayTitle, style = MaterialTheme.typography.titleMedium)
+                        Text(group.selectedSpec.displayTitle, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            selectedSpec.subtitle,
+                            group.selectedSpec.subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (activePair != null) {
                         OutlinedButton(
-                            onClick = {
-                                editedMap = Map3d(activePair.second)
-                                val v = activePair.second.zAxis.firstOrNull()?.firstOrNull()
-                                scalarText = v?.let { String.format(Locale.ROOT, "%.4f", it).trimEnd('0').trimEnd('.') } ?: ""
-                            },
+                            onClick = { vm.resetToBin(isFuelingGroup) },
                             modifier = Modifier.testTag("$testTagPrefix-reset")
                         ) {
                             Text("Reset to BIN")
@@ -522,14 +436,14 @@ private fun Me7MapEditorTab(
 
                 if (activePair == null || editedMap == null) {
                     Text(
-                        "${selectedSpec.displayTitle} was not found in the active BIN/XDF.",
+                        "${group.selectedSpec.displayTitle} was not found in the active BIN/XDF.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
                     val (def, origMap) = activePair
                     val zUnit = def.zAxis.unit.ifBlank { "raw" }
-                    val encRange = remember(def) { runCatching { BinWriter.encodableRange(def.zAxis) }.getOrNull() }
+                    val encRange = group.encodableRange
                     Text(
                         text = buildString {
                             append("XDF table: ${def.tableName}  |  Unit: $zUnit")
@@ -548,7 +462,7 @@ private fun Me7MapEditorTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    if (isScalar) {
+                    if (group.isScalar) {
                         val origVal = origMap.zAxis.firstOrNull()?.firstOrNull() ?: 0.0
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -559,49 +473,27 @@ private fun Me7MapEditorTab(
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             OutlinedTextField(
-                                value = scalarText,
-                                onValueChange = { text ->
-                                    scalarText = text
-                                    text.parseDecimalOrNull()?.takeIf { it.isFinite() }?.let { v ->
-                                        editedMap = Map3d(
-                                            origMap.xAxis.copyOf(),
-                                            origMap.yAxis.copyOf(),
-                                            arrayOf(arrayOf(v))
-                                        )
-                                    }
-                                },
+                                value = group.scalarText,
+                                onValueChange = { vm.updateScalarText(isFuelingGroup, it) },
                                 label = { Text("Target ($zUnit)") },
                                 singleLine = true,
                                 modifier = Modifier.width(200.dp).testTag("$testTagPrefix-scalar-input")
                             )
                         }
                     } else {
-                        // Quick bulk helpers (Scale × and Ceiling/Floor adjust)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedTextField(
-                                value = scaleFactorText,
-                                onValueChange = { scaleFactorText = it },
+                                value = group.scaleFactorText,
+                                onValueChange = { vm.updateScaleFactorText(isFuelingGroup, it) },
                                 label = { Text("Scale ×") },
                                 singleLine = true,
                                 modifier = Modifier.width(120.dp).testTag("$testTagPrefix-scale-input")
                             )
                             OutlinedButton(
-                                onClick = {
-                                    val factor = scaleFactorText.parseDecimalOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-                                        ?: return@OutlinedButton
-                                    val cur = editedMap ?: return@OutlinedButton
-                                    val maxEnc = encRange?.endInclusive ?: Double.POSITIVE_INFINITY
-                                    val minEnc = encRange?.start ?: Double.NEGATIVE_INFINITY
-                                    val scaledZ = Array(cur.zAxis.size) { r ->
-                                        Array(cur.zAxis[r].size) { c ->
-                                            (cur.zAxis[r][c] * factor).coerceIn(minEnc, maxEnc)
-                                        }
-                                    }
-                                    editedMap = Map3d(cur.xAxis.copyOf(), cur.yAxis.copyOf(), scaledZ)
-                                },
+                                onClick = { vm.applyScaleTable(isFuelingGroup) },
                                 modifier = Modifier.testTag("$testTagPrefix-scale-apply")
                             ) {
                                 Text("Scale Table")
@@ -609,23 +501,14 @@ private fun Me7MapEditorTab(
 
                             Spacer(Modifier.width(8.dp))
                             OutlinedTextField(
-                                value = capValueText,
-                                onValueChange = { capValueText = it },
+                                value = group.capValueText,
+                                onValueChange = { vm.updateCapValueText(isFuelingGroup, it) },
                                 label = { Text("Set All ($zUnit)") },
                                 singleLine = true,
                                 modifier = Modifier.width(140.dp).testTag("$testTagPrefix-cap-input")
                             )
                             OutlinedButton(
-                                onClick = {
-                                    val v = capValueText.parseDecimalOrNull()?.takeIf { it.isFinite() }
-                                        ?: return@OutlinedButton
-                                    val cur = editedMap ?: return@OutlinedButton
-                                    val clamped = if (encRange != null) v.coerceIn(encRange.start, encRange.endInclusive) else v
-                                    val filledZ = Array(cur.zAxis.size) { r ->
-                                        Array(cur.zAxis[r].size) { clamped }
-                                    }
-                                    editedMap = Map3d(cur.xAxis.copyOf(), cur.yAxis.copyOf(), filledZ)
-                                },
+                                onClick = { vm.applyFillTable(isFuelingGroup) },
                                 modifier = Modifier.testTag("$testTagPrefix-cap-apply")
                             ) {
                                 Text("Fill Table")
@@ -633,31 +516,27 @@ private fun Me7MapEditorTab(
                         }
 
                         MapTable(
-                            map = editedMap!!,
+                            map = editedMap,
                             editable = true,
-                            onMapChanged = { updated ->
-                                // Always preserve original BIN axes so writes are strictly Z-only.
-                                editedMap = Map3d(origMap.xAxis.copyOf(), origMap.yAxis.copyOf(), updated.zAxis)
-                            },
+                            onMapChanged = { vm.updateEditedMap(isFuelingGroup, it) },
                             testTagPrefix = "$testTagPrefix-table"
                         )
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    val validScalar = !isScalar || scalarText.parseDecimalOrNull()?.isFinite() == true
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Button(
-                            onClick = { showConfirm = true },
-                            enabled = binLoaded && writeTarget.isWritable && validScalar,
+                            onClick = { vm.requestTableWrite(isFuelingGroup, writeTarget) },
+                            enabled = binLoaded && writeTarget.isWritable && group.validScalar,
                             modifier = Modifier.testTag("$testTagPrefix-write")
                         ) {
                             Text(writeTarget.writeLabel(def.tableName))
                         }
                         WriteStatusLine(
-                            status = writeStatus,
+                            status = group.writeOutcome.toWriteStatus(),
                             modifier = Modifier.testTag("$testTagPrefix-status")
                         )
                     }
@@ -665,34 +544,5 @@ private fun Me7MapEditorTab(
                 }
             }
         }
-    }
-
-    if (showConfirm && activePair != null && editedMap != null) {
-        val (def, origMap) = activePair
-        val mapToWrite = if (isScalar) {
-            val v = scalarText.parseDecimalOrNull() ?: return
-            Map3d(origMap.xAxis.copyOf(), origMap.yAxis.copyOf(), arrayOf(arrayOf(v)))
-        } else {
-            Map3d(origMap.xAxis.copyOf(), origMap.yAxis.copyOf(), editedMap!!.zAxis)
-        }
-        AlertDialog(
-            onDismissRequest = { showConfirm = false },
-            title = { Text(writeTarget.writeQuestion(def.tableName)) },
-            text = { Text("Write updated ${def.tableName} values to the draft BIN? Axes remain untouched.") },
-            confirmButton = {
-                TextButton(
-                    modifier = Modifier.testTag("write-confirm-yes"),
-                    onClick = {
-                        showConfirm = false
-                        writeStatus = binWriteStatusToDraft { draftBin ->
-                            BinWriter.write(draftBin, def, mapToWrite)
-                        }
-                    }
-                ) { Text("Yes") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfirm = false }) { Text("No") }
-            }
-        )
     }
 }

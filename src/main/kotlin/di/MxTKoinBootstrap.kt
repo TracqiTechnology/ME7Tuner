@@ -26,9 +26,12 @@ import ui.screens.kfvpdksd.KfvpdksdViewModel
 import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
 import ui.screens.krkte.KrkteViewModel
+import ui.screens.ldrpid.LdrpidViewModel
+import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
+import ui.screens.wdkugdn.WdkugdnViewModel
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
 
@@ -185,3 +188,15 @@ fun rememberFuelingViewModel(): FuelingViewModel =
 @Composable
 fun rememberDualInjectionViewModel(): DualInjectionViewModel =
     rememberCarScopedViewModel("standalone-dualinj")
+
+@Composable
+fun rememberMe7ProtectionViewModel(): Me7ProtectionViewModel =
+    rememberCarScopedViewModel("standalone-me7prot")
+
+@Composable
+fun rememberWdkugdnViewModel(): WdkugdnViewModel =
+    rememberCarScopedViewModel("standalone-wdkugdn")
+
+@Composable
+fun rememberLdrpidViewModel(): LdrpidViewModel =
+    rememberCarScopedViewModel("standalone-ldrpid")

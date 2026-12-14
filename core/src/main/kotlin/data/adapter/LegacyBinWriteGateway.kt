@@ -61,4 +61,7 @@ class LegacyBinWriteGateway : BinWriteGateway {
 
     override fun decodeRaw(axis: AxisDefinition, raw: Long): Double =
         BinWriter.decodeRaw(axis, raw)
+
+    override fun storedValue(axis: AxisDefinition, value: Double): Double =
+        BinWriter.storedValue(axis, value)
 }

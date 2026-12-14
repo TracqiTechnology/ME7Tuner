@@ -16,510 +16,115 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.MapPreference
-import data.preferences.MapPreferenceManager
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldrq0.Kfldrq0Preferences
-import data.preferences.kfldrq1.Kfldrq1Preferences
-import data.preferences.kfldrq2.Kfldrq2Preferences
-import data.preferences.ldrpid.LdrpidPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.writer.BinWriter
+import data.project.draft.WriteTarget
+import di.rememberLdrpidViewModel
 import domain.math.map.Map3d
 import domain.model.ldrpid.LdrpidCalculator
-import domain.model.ldrpid.LdrpidOptimizerBridge
-import domain.model.ldrpid.kfldimxAxisConflicts
-import domain.model.ldrpid.scaledKfldimx
-import domain.model.optimizer.OptimizerCalculator
 import domain.model.optimizer.PidGainOptimizer
-import domain.model.optimizer.PullSegmenter
-import ecu.registry.EcuModules
-import kotlinx.coroutines.Dispatchers
+import domain.port.BinWriteOutcome
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import ui.components.BinWriteStatus
 import ui.components.BoundedWriteStatusLine
-import ui.components.LocalFileChooser
-import ui.screens.logs.LogTool
-import ui.screens.logs.ToolLogsBar
-import ui.screens.logs.rememberToolLogs
 import ui.components.MapAxis
 import ui.components.MapTable
 import ui.components.PidGainOptimizationCard
 import ui.components.SettingsAndComparison
 import ui.components.WriteTargetNote
-import ui.components.binWriteStatusOf
-import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
-import ui.components.writeLabel
-import ui.components.writeQuestion
-import data.project.draft.WriteTarget
-import java.io.File
 import ui.components.tq.Kicker
 import ui.components.tq.Plate
 import ui.components.tq.TqOutlineButton
 import ui.components.tq.TqPrimaryButton
 import ui.components.tq.TqSegmented
 import ui.components.tq.UppercaseLabel
+import ui.components.writeLabel
+import ui.screens.logs.LogTool
+import ui.screens.logs.ToolLogsBar
+import ui.screens.logs.rememberToolLogs
 import ui.theme.TqColors
 import ui.theme.TqTheme
+import java.util.Locale
 
-private fun findMap(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    pref: MapPreference
-): Pair<TableDefinition, Map3d>? {
-    val selected = pref.getSelectedMap()
-    return if (selected != null) {
-        mapList.find {
-            it.first.tableName == selected.first.tableName &&
-                it.first.tableDescription == selected.first.tableDescription &&
-                it.first.zAxis.unit == selected.first.zAxis.unit
-        }
-    } else null
+private fun BinWriteOutcome?.toWriteStatus(): BinWriteStatus = when (this) {
+    null -> BinWriteStatus.Idle
+    is BinWriteOutcome.Success -> BinWriteStatus.Success
+    is BinWriteOutcome.Error -> BinWriteStatus.Error(message)
 }
 
-/** The load breakpoint KFLDIMX's x axis reads back once [value] is written to this definition. */
-private fun storedLoad(kfldimx: TableDefinition, value: Double): Double =
-    kfldimx.xAxis?.let { BinWriter.storedValue(it, value) } ?: value
-
-private fun matchesBinaryShape(tableDefinition: TableDefinition, map: Map3d?): Boolean {
-    if (map == null) return false
-    val rows = maxOf(tableDefinition.zAxis.rowCount, 1)
-    val columns = maxOf(tableDefinition.zAxis.columnCount, 1)
-    val xAxis = tableDefinition.xAxis
-    val yAxis = tableDefinition.yAxis
-    return (xAxis == null || map.xAxis.isEmpty() ||
-        map.xAxis.size == xAxis.indexCount) &&
-        (yAxis == null || map.yAxis.isEmpty() ||
-            map.yAxis.size == yAxis.indexCount) &&
-        map.zAxis.size == rows &&
-        map.zAxis.all { it.size == columns }
-}
-
+/**
+ * LDRPID feed-forward boost-control linearization (KFLDRL / KFLDIMX) & PID diagnostics screen.
+ *
+ * Pure declarative Compose view backed by [LdrpidViewModel] (injected via Koin `CarScope`
+ * or supplied explicitly in fake-backed tests). Contains zero direct imports of `BinParser`,
+ * `BinWriter`, `data.preferences.*`, `EcuModules`, or `CurrentProject`.
+ */
 @Composable
-fun LdrpidScreen() {
-    val mapList by BinParser.mapList.collectAsState()
-    val mapPrefVersion by MapPreferenceManager.changeVersion.collectAsState()
-    val projectFamily by data.project.CurrentProject.ecuFamily.collectAsState()
-    val prefFamily by EcuPlatformPreference.platformFlow.collectAsState()
-    val activePlatform = projectFamily ?: prefFamily
-    val scope = rememberCoroutineScope()
-
-    val kfldrlPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldrlPreferences) }
-    val kfldimxPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldimxPreferences) }
-    val kfldrq0Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq0Preferences) }
-    val kfldrq1Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq1Preferences) }
-    val kfldrq2Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq2Preferences) }
-    // #173: another definition of KFLDIMX's load axis storage that reads it at another scale, and which reading
-    // the tuner chose: 0 is KFLDIMX's own axis, i + 1 the i-th other definition's.
-    val kfldimxConflicts = remember(mapList, kfldimxPair) {
-        kfldimxPair?.let { kfldimxAxisConflicts(mapList, it) } ?: emptyList()
-    }
-    var kfldimxAxisChoice by remember { mutableStateOf(0) }
-    val kfldimxChosen = kfldimxConflicts.getOrNull(kfldimxAxisChoice - 1)
-    // KFLDIMX as the tuner reads its load axis: what the derivation bins by and the write encodes through
-    val kfldimxScaled = remember(kfldimxPair, kfldimxChosen) { kfldimxPair?.let { scaledKfldimx(it, kfldimxChosen) } }
-
-    // State for the 4 map tables
-    var nonLinearMap by remember { mutableStateOf<Map3d?>(null) }
-    var linearMap by remember { mutableStateOf<Map3d?>(null) }
-    var kfldrlMap by remember { mutableStateOf<Map3d?>(null) }
-    var kfldimxMap by remember { mutableStateOf<Map3d?>(null) }
-    var kfldimxXAxis by remember { mutableStateOf<Array<Array<Double>>?>(null) }
-    // Sample count state for confidence display
-    var nonLinearSampleCounts by remember { mutableStateOf<Array<IntArray>?>(null) }
-    var kfldrlSampleCounts by remember { mutableStateOf<Array<IntArray>?>(null) }
-    var kfldimxSampleCounts by remember { mutableStateOf<Array<IntArray>?>(null) }
-    var logDiagnostics by remember {
-        mutableStateOf<List<LdrpidCalculator.LogDiagnosticRow>>(emptyList())
-    }
-    var pidOptimization by remember { mutableStateOf<PidGainOptimizer.PidOptimizationResult?>(null) }
-    var rowOutcomes by remember { mutableStateOf<List<LdrpidCalculator.RowOutcome>>(emptyList()) }
-    // ME7: which column each log's boost setpoint came from (the PID analysis' error columns need it)
-    var setpointLine by remember { mutableStateOf<String?>(null) }
-
-    // Optional advanced calibration controls (default off to preserve classic stock behavior)
-    var allowExpandKfldimxAxis by remember { mutableStateOf(false) }
-    var filterSpoolTransients by remember { mutableStateOf(false) }
-    var wastegateSpringPsiText by remember { mutableStateOf("") }
-    val parsedSpringPsi = wastegateSpringPsiText.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 && it.isFinite() }
-
-    fun recomputeFromNonLinear(editedNonLinear: Map3d, kfldimxDef: Pair<TableDefinition, Map3d>? = kfldimxScaled) {
-        val kfldrlDef = kfldrlPair ?: return
-        kfldimxDef ?: return
-        val maxEncX = kfldimxDef.first.xAxis?.let { BinWriter.encodableRange(it)?.endInclusive }
-        val result = LdrpidCalculator.recompute(
-            previous = nonLinearMap ?: return,
-            edited = editedNonLinear,
-            counts = nonLinearSampleCounts ?: return,
-            kfldrlMap = kfldrlDef.second,
-            kfldimxMap = kfldimxDef.second,
-            storedLoad = { storedLoad(kfldimxDef.first, it) },
-            wastegateSpringPsi = parsedSpringPsi,
-            allowExpandPastNative = allowExpandKfldimxAxis,
-            maxEncodableX = maxEncX
-        )
-        nonLinearMap = result.nonLinearOutput
-        linearMap = result.linearOutput
-        kfldrlMap = result.kfldrl
-        kfldimxMap = result.kfldimx
-        kfldimxXAxis = arrayOf(result.kfldimx.xAxis)
-        kfldrlSampleCounts = result.kfldrlSampleCounts
-        kfldimxSampleCounts = result.kfldimxSampleCounts
-        rowOutcomes = result.rowOutcomes
-    }
-
-    // Choosing the other reading of KFLDIMX's load axis re-derives the tables from the boost on screen (edits stay).
-    fun chooseKfldimxAxis(choice: Int) {
-        kfldimxAxisChoice = choice
-        val current = nonLinearMap ?: return
-        val pair = kfldimxPair ?: return
-        recomputeFromNonLinear(current, scaledKfldimx(pair, kfldimxConflicts.getOrNull(choice - 1)))
-    }
-
-    // Progress & log state
-    var progressValue by remember { mutableStateOf(0) }
-    var progressMax by remember { mutableStateOf(1) }
-    var showProgress by remember { mutableStateOf(false) }
-    var logDirName by remember { mutableStateOf("No Directory Selected") }
-    var consistencyWarning by remember { mutableStateOf<String?>(null) }
-
-    // Write state
-    val binFile by BinFilePreferences.file.collectAsState()
+fun LdrpidScreen(viewModel: LdrpidViewModel? = null) {
+    val vm = viewModel ?: rememberLdrpidViewModel()
+    val state by vm.uiState.collectAsState()
     val writeTarget = rememberWriteTarget()
-    val binLoaded = binFile.exists() && binFile.isFile
-    val kfldrlConfigured = kfldrlPair != null
-    val kfldimxConfigured = kfldimxPair != null
-    val hasMeasuredCoverage =
-        nonLinearSampleCounts?.any { row -> row.any { it > 0 } } == true
-    val kfldrlShapeMatches = kfldrlPair?.first?.let { matchesBinaryShape(it, kfldrlMap) } == true
-    val kfldimxShapeMatches = kfldimxPair?.first?.let { matchesBinaryShape(it, kfldimxMap) } == true
-    val writeBlockReason = remember(activePlatform, kfldrlPair?.first, kfldimxPair?.first) {
-        EcuModules.forPlatform(activePlatform).workflow.ldrpidWriteBlockedReason(
-            kfldrlDef = kfldrlPair?.first,
-            kfldimxDef = kfldimxPair?.first
-        )
-    }
-    val effectiveWriteTarget = if (writeBlockReason != null) WriteTarget.Refused(writeBlockReason) else writeTarget
-
-    var writeKfldrlStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
-    var writeKfldimxStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
-    var showWriteKfldrlConfirm by remember { mutableStateOf(false) }
-    var showWriteKfldimxConfirm by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableStateOf(0) }
-
-    // With every row kept from the BIN there is no calibration to write, and the button says so.
-    val nothingToWrite = rowOutcomes.isNotEmpty() && rowOutcomes.all { it.isKept }
-
-    // The refusal is about the tables on screen; it goes with them.
-    LaunchedEffect(nothingToWrite) {
-        if (!nothingToWrite) {
-            val refusal = BinWriteStatus.Error(NOTHING_TO_WRITE)
-            if (writeKfldrlStatus == refusal) writeKfldrlStatus = BinWriteStatus.Idle
-            if (writeKfldimxStatus == refusal) writeKfldimxStatus = BinWriteStatus.Idle
-        }
-    }
-    LaunchedEffect(writeKfldrlStatus) {
-        if (writeKfldrlStatus == BinWriteStatus.Success) { delay(3000); writeKfldrlStatus = BinWriteStatus.Idle }
-    }
-    LaunchedEffect(writeKfldimxStatus) {
-        if (writeKfldimxStatus == BinWriteStatus.Success) { delay(3000); writeKfldimxStatus = BinWriteStatus.Idle }
-    }
-
-    // Write confirmation dialogs
-    if (showWriteKfldrlConfirm) {
-        AlertDialog(
-            onDismissRequest = { showWriteKfldrlConfirm = false },
-            title = { Text(writeTarget.writeQuestion("KFLDRL")) },
-            text = { Text("Are you sure you want to write KFLDRL to the binary?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showWriteKfldrlConfirm = false
-                    if (writeBlockReason != null) return@TextButton
-                    val tableDef = kfldrlPair?.first
-                    if (tableDef != null && kfldrlMap != null) {
-                        writeKfldrlStatus = binWriteStatusToDraft { draftBin ->
-                            BinWriter.write(draftBin, tableDef, kfldrlMap!!)
-                        }
-                    }
-                }) { Text("Yes") }
-            },
-            dismissButton = { TextButton(onClick = { showWriteKfldrlConfirm = false }) { Text("No") } }
-        )
-    }
-
-    if (showWriteKfldimxConfirm) {
-        AlertDialog(
-            onDismissRequest = { showWriteKfldimxConfirm = false },
-            title = { Text(writeTarget.writeQuestion("KFLDIMX")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Are you sure you want to write KFLDIMX to the binary?")
-                    kfldimxConflicts.forEachIndexed { index, conflict ->
-                        Text(
-                            conflict.writeWarning(writesOther = kfldimxAxisChoice == index + 1),
-                            modifier = Modifier.testTag("ldrpid-kfldimx-write-axis-warning"),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showWriteKfldimxConfirm = false
-                    if (writeBlockReason != null) return@TextButton
-                    val tableDef = kfldimxScaled?.first
-                    if (tableDef != null && kfldimxMap != null) {
-                        writeKfldimxStatus = binWriteStatusToDraft { draftBin ->
-                            BinWriter.write(draftBin, tableDef, kfldimxMap!!)
-                        }
-                    }
-                }) { Text("Yes") }
-            },
-            dismissButton = { TextButton(onClick = { showWriteKfldimxConfirm = false }) { Text("No") } }
-        )
-    }
-
-    // Generation token so stale Dispatchers.IO parses never overwrite a newer revision or 0-log clear.
-    val loadRun = remember { longArrayOf(0L) }
-
-    // A definition/BIN change invalidates all outputs derived from the old inputs.
-    LaunchedEffect(kfldrlPair, kfldimxPair) {
-        loadRun[0]++
-        kfldimxAxisChoice = 0
-        nonLinearMap = null
-        linearMap = null
-        kfldrlMap = null
-        kfldimxMap = null
-        kfldimxXAxis = null
-        nonLinearSampleCounts = null
-        kfldrlSampleCounts = null
-        kfldimxSampleCounts = null
-        logDiagnostics = emptyList()
-        pidOptimization = null
-        rowOutcomes = emptyList()
-        consistencyWarning = null
-        setpointLine = null
-        showProgress = false
-    }
-
-    // Loads exactly [files] (a directory's logs, or the revision's chosen logs): the one path both sources use.
-    fun loadLogFiles(files: List<File>, label: String, emptyMessage: String? = null) {
-        val runId = ++loadRun[0]
-        val chosenAxis = kfldimxChosen
-        val derivedChoice = kfldimxAxisChoice
-        logDirName = label
-        showProgress = true
-        progressValue = 0
-        nonLinearMap = null
-        linearMap = null
-        kfldrlMap = null
-        kfldimxMap = null
-        kfldimxXAxis = null
-        nonLinearSampleCounts = null
-        kfldrlSampleCounts = null
-        kfldimxSampleCounts = null
-        logDiagnostics = emptyList()
-        pidOptimization = null
-        rowOutcomes = emptyList()
-        setpointLine = null
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                try {
-                    val activePlat = data.project.CurrentProject.ecuFamily.value
-                        ?: EcuPlatformPreference.platform
-                    val ecuModule = EcuModules.forPlatform(activePlat)
-                    val kfldimxDef = KfldimxPreferences.getSelectedMap()?.let { scaledKfldimx(it, chosenAxis) }
-                    val kfldrlDef = KfldrlPreferences.getSelectedMap()
-                    val kfldimxSlope = kfldimxDef?.let { domain.model.me7.Hack5120Mode.linearSlope(it.first.xAxis) }
-                    val carIs5120 = data.project.CurrentProject.car.value?.hack5120 == true
-
-                    val parsedLogs = ecuModule.logs.parseLdrpidLogs(
-                        files = files,
-                        label = label,
-                        emptyMessage = emptyMessage,
-                        kfldimxXSlope = kfldimxSlope,
-                        carIs5120 = carIs5120
-                    ) { value, max ->
-                        scope.launch(Dispatchers.Main) {
-                            if (runId != loadRun[0]) return@launch
-                            progressValue = value
-                            progressMax = max
-                        }
-                    }
-                    val skippedNote = parsedLogs.skippedNote
-                    withContext(Dispatchers.Main) {
-                        if (runId != loadRun[0]) return@withContext
-                        consistencyWarning = parsedLogs.consistencyWarning
-                        setpointLine = parsedLogs.setpointLine
-                    }
-                    require(kfldimxDef != null && kfldrlDef != null) {
-                        "Select KFLDRL and KFLDIMX map definitions first"
-                    }
-                    val normalizedValues = parsedLogs.me7FormatValues
-                    val maxEncX = kfldimxDef.first.xAxis?.let { BinWriter.encodableRange(it)?.endInclusive }
-                    val result = LdrpidCalculator.calculateWithCounts(
-                        normalizedValues,
-                        kfldrlDef.second,
-                        kfldimxDef.second,
-                        storedLoad = { storedLoad(kfldimxDef.first, it) },
-                        wastegateSpringPsi = parsedSpringPsi,
-                        filterTransients = filterSpoolTransients,
-                        allowExpandPastNative = allowExpandKfldimxAxis,
-                        maxEncodableX = maxEncX
-                    )
-                    // Also compute closed-loop PID gain suggestions (KFLDRQ0/Q1/Q2) directly from LDRPID's
-                    // pressure/duty/RPM columns (without requiring load columns, and never blocking LDRPID).
-                    val q0Map = Kfldrq0Preferences.getSelectedMap()?.second
-                    val q1Map = Kfldrq1Preferences.getSelectedMap()?.second
-                    val q2Map = Kfldrq2Preferences.getSelectedMap()?.second
-                    val computedPidOpt = if (q0Map != null || q1Map != null || q2Map != null) {
-                        runCatching {
-                            val rpms = normalizedValues[data.contract.Me7LogFileContract.Header.RPM_COLUMN_HEADER].orEmpty()
-                            val wdk = normalizedValues[data.contract.Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER].orEmpty()
-                            val act = normalizedValues[data.contract.Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER].orEmpty()
-                            val req = normalizedValues[data.contract.Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER].orEmpty()
-                            val baro = normalizedValues[data.contract.Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER].orEmpty()
-                            val wgdc = normalizedValues[data.contract.Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER].orEmpty()
-                            val times = normalizedValues[data.contract.Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].orEmpty()
-                            val count = listOf(rpms.size, wdk.size, act.size, req.size, baro.size, wgdc.size).minOrNull() ?: 0
-                            val wot = buildList {
-                                for (i in 0 until count) {
-                                    val r = rpms[i]; val t = wdk[i]; val a = act[i]; val q = req[i]; val b = baro[i]; val w = wgdc[i]
-                                    if (!r.isFinite() || !t.isFinite() || !a.isFinite() || !q.isFinite() || !b.isFinite() || !w.isFinite()) continue
-                                    if (t < 80.0 || r < 1000.0 || q <= 0.0 || a <= 0.0) continue
-                                    add(
-                                        OptimizerCalculator.WotLogEntry(
-                                            rpm = r,
-                                            requestedLoad = 100.0,
-                                            actualLoad = 100.0,
-                                            requestedMap = q,
-                                            actualMap = a,
-                                            barometricPressure = b,
-                                            wgdc = w,
-                                            throttleAngle = t,
-                                            timestampSec = times.getOrNull(i)?.takeIf { it.isFinite() }
-                                        )
-                                    )
-                                }
-                            }
-                            val pulls = PullSegmenter.segmentPulls(wot)
-                            val pullLists = pulls.mapNotNull { p ->
-                                if (p.sampleCount >= 5) wot.subList(p.startIdx, (p.endIdx + 1).coerceAtMost(wot.size))
-                                else null
-                            }.ifEmpty { if (wot.size >= 5) listOf(wot) else emptyList() }
-                            PidGainOptimizer.optimize(
-                                pulls = pullLists,
-                                kfldrq0 = q0Map,
-                                kfldrq1 = q1Map,
-                                kfldrq2 = q2Map,
-                                kfldrl = kfldrlDef.second,
-                                kfldimx = kfldimxDef.second,
-                                platform = activePlat
-                            )
-                        }.getOrNull()
-                    } else null
-                    withContext(Dispatchers.Main) {
-                        if (runId != loadRun[0]) return@withContext
-                        if (skippedNote != null) logDirName = skippedNote!!
-                        nonLinearMap = result.nonLinearOutput
-                        linearMap = result.linearOutput
-                        kfldrlMap = result.kfldrl
-                        kfldimxMap = result.kfldimx
-                        kfldimxXAxis = arrayOf(result.kfldimx.xAxis)
-                        nonLinearSampleCounts = result.nonLinearSampleCounts
-                        kfldrlSampleCounts = result.kfldrlSampleCounts
-                        kfldimxSampleCounts = result.kfldimxSampleCounts
-                        logDiagnostics = result.logDiagnostics
-                        pidOptimization = computedPidOpt
-                        rowOutcomes = result.rowOutcomes
-                        showProgress = false
-                        // The scale may have been chosen while the logs were read: the tables follow the choice
-                        // on screen, which is the one the write and its confirmation use.
-                        if (kfldimxAxisChoice != derivedChoice) chooseKfldimxAxis(kfldimxAxisChoice)
-                    }
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        if (runId != loadRun[0]) return@withContext
-                        consistencyWarning = null
-                        logDirName = "Error: ${e.message}"
-                        showProgress = false
-                    }
-                }
-            }
-        }
-    }
-
-    val ldrpidFacts = logDiagnostics.takeIf { it.isNotEmpty() }?.sumOf { it.sampleCount }
-        ?.let { "%,d WOT rows".format(java.util.Locale.ROOT, it) }
-
-    // The open car's logs: the revision's logs are read as soon as the maps they need are known.
     val toolLogs = rememberToolLogs(LogTool.LDRPID)
-    val logSignature = toolLogs?.signature
-    // Keyed on whether the maps are known, not on their values: after its own write the screen drops the
-    // tables it built from the old BIN and waits (Reload) rather than reading the logs against the new one.
-    val mapsKnown = kfldrlPair != null && kfldimxPair != null
-    LaunchedEffect(logSignature, mapsKnown, writeBlockReason, allowExpandKfldimxAxis, filterSpoolTransients, parsedSpringPsi) {
-        if (writeBlockReason != null) {
-            loadRun[0]++
-            nonLinearMap = null
-            linearMap = null
-            kfldrlMap = null
-            kfldimxMap = null
-            kfldimxXAxis = null
-            nonLinearSampleCounts = null
-            kfldrlSampleCounts = null
-            kfldimxSampleCounts = null
-            logDiagnostics = emptyList()
-            pidOptimization = null
-            rowOutcomes = emptyList()
-            consistencyWarning = null
-            setpointLine = null
-            showProgress = false
-            return@LaunchedEffect
-        }
-        val logs = toolLogs ?: return@LaunchedEffect
-        if (logs.logs.isEmpty()) {
-            loadRun[0]++
-            nonLinearMap = null
-            linearMap = null
-            kfldrlMap = null
-            kfldimxMap = null
-            kfldimxXAxis = null
-            nonLinearSampleCounts = null
-            kfldrlSampleCounts = null
-            kfldimxSampleCounts = null
-            logDiagnostics = emptyList()
-            rowOutcomes = emptyList()
-            consistencyWarning = null
-            setpointLine = null
-            logDirName = "No Directory Selected"
-            showProgress = false
-            return@LaunchedEffect
-        }
-        if (!mapsKnown) {
-            loadRun[0]++
-            consistencyWarning = null
-            setpointLine = null
-            logDirName = "No Directory Selected"
-            showProgress = false
-            return@LaunchedEffect
-        }
-        loadLogFiles(logs.files, logs.label)
+
+    LaunchedEffect(toolLogs?.signature) {
+        val logs = toolLogs
+        vm.onToolLogsChanged(
+            signature = logs?.signature,
+            files = logs?.files.orEmpty(),
+            label = logs?.label,
+            hasLogs = logs != null && logs.logs.isNotEmpty()
+        )
     }
 
-    // ── Main layout ───────────────────────────────────────────────────
+    LaunchedEffect(state.writeKfldrlOutcome) {
+        if (state.writeKfldrlOutcome is BinWriteOutcome.Success) {
+            delay(3000)
+            vm.clearKfldrlSuccessOutcome()
+        }
+    }
+    LaunchedEffect(state.writeKfldimxOutcome) {
+        if (state.writeKfldimxOutcome is BinWriteOutcome.Success) {
+            delay(3000)
+            vm.clearKfldimxSuccessOutcome()
+        }
+    }
+
+    state.pendingWrite?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissWrite() },
+            title = { Text(pending.title) },
+            text = {
+                when (pending) {
+                    is LdrpidPendingWrite.Kfldrl -> Text(pending.message)
+                    is LdrpidPendingWrite.Kfldimx -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(pending.message)
+                        pending.axisWarnings.forEach { warning ->
+                            Text(
+                                warning,
+                                modifier = Modifier.testTag("ldrpid-kfldimx-write-axis-warning"),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmWrite() }) { Text("Yes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissWrite() }) { Text("No") }
+            }
+        )
+    }
+
+    val effectiveWriteTarget = state.writeBlockReason?.let { WriteTarget.Refused(it) } ?: writeTarget
+
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        writeBlockReason?.let { reason ->
+        state.writeBlockReason?.let { reason ->
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.errorContainer,
@@ -533,29 +138,28 @@ fun LdrpidScreen() {
                 )
             }
         }
+
         SettingsAndComparison(
             modifier = Modifier.weight(1f),
             minComparisonHeight = 500.dp,
             settings = {
-                // ── Configuration Card ────────────────────────────────────────
                 LdrpidConfigCard(
-                    kfldrlName = kfldrlPair?.first?.tableName,
-                    kfldimxName = kfldimxPair?.first?.tableName,
-                    logDirName = logDirName,
-                    showProgress = showProgress,
-                    progressValue = progressValue,
-                    progressMax = progressMax,
-                    logLine = { toolLogs?.let { ToolLogsBar(it, facts = ldrpidFacts) } },
-                    allowExpandKfldimxAxis = allowExpandKfldimxAxis,
-                    onAllowExpandKfldimxAxis = { allowExpandKfldimxAxis = it },
-                    filterSpoolTransients = filterSpoolTransients,
-                    onFilterSpoolTransients = { filterSpoolTransients = it },
-                    wastegateSpringPsiText = wastegateSpringPsiText,
-                    onWastegateSpringPsiChanged = { wastegateSpringPsiText = it }
+                    kfldrlName = state.kfldrlPair?.first?.tableName,
+                    kfldimxName = state.kfldimxPair?.first?.tableName,
+                    logDirName = state.logDirName,
+                    showProgress = state.showProgress,
+                    progressValue = state.progressValue,
+                    progressMax = state.progressMax,
+                    logLine = { toolLogs?.let { ToolLogsBar(it, facts = state.ldrpidFacts) } },
+                    allowExpandKfldimxAxis = state.allowExpandKfldimxAxis,
+                    onAllowExpandKfldimxAxis = { vm.setAllowExpandKfldimxAxis(it) },
+                    filterSpoolTransients = state.filterSpoolTransients,
+                    onFilterSpoolTransients = { vm.setFilterSpoolTransients(it) },
+                    wastegateSpringPsiText = state.wastegateSpringPsiText,
+                    onWastegateSpringPsiChanged = { vm.updateWastegateSpringPsi(it) }
                 )
 
-                // ── Log Consistency Warning ───────────────────────────────────
-                AnimatedVisibility(visible = consistencyWarning != null) {
+                AnimatedVisibility(visible = state.consistencyWarning != null) {
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -572,7 +176,7 @@ fun LdrpidScreen() {
                                 tint = MaterialTheme.colorScheme.onErrorContainer
                             )
                             Text(
-                                consistencyWarning ?: "",
+                                state.consistencyWarning ?: "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -581,92 +185,52 @@ fun LdrpidScreen() {
                 }
             },
             comparison = {
-                // ── Tabbed Comparison Area ────────────────────────────────────
                 LdrpidComparisonArea(
                     modifier = Modifier.fillMaxSize(),
-                    selectedTab = selectedTab,
-                    onTabSelected = { selectedTab = it },
-                    nonLinearMap = nonLinearMap,
-                    linearMap = linearMap,
-                    kfldrlMap = kfldrlMap,
-                    kfldimxMap = kfldimxMap,
-                    kfldimxXAxis = kfldimxXAxis,
-                    kfldimxAxisNotices = kfldimxConflicts.map { it.notice },
-                    kfldimxAxisOptions = listOf("KFLDIMX's own axis") + kfldimxConflicts.map { "'${it.other.tableName}'" },
-                    kfldimxAxisChoice = kfldimxAxisChoice,
-                    onKfldimxAxisChoice = { chooseKfldimxAxis(it) },
-                    onNonLinearChanged = { recomputeFromNonLinear(it) },
-                    nonLinearSampleCounts = nonLinearSampleCounts,
-                    kfldrlSampleCounts = kfldrlSampleCounts,
-                    kfldimxSampleCounts = kfldimxSampleCounts,
-                    logDiagnostics = logDiagnostics,
-                    setpointLine = setpointLine,
-                    pidOptimization = pidOptimization,
-                    kfldrq0Pair = kfldrq0Pair,
-                    kfldrq1Pair = kfldrq1Pair,
-                    kfldrq2Pair = kfldrq2Pair,
+                    selectedTab = state.selectedTab,
+                    onTabSelected = { vm.selectTab(it) },
+                    nonLinearMap = state.nonLinearMap,
+                    linearMap = state.linearMap,
+                    kfldrlMap = state.kfldrlMap,
+                    kfldimxMap = state.kfldimxMap,
+                    kfldimxXAxis = state.kfldimxXAxis,
+                    kfldimxAxisNotices = state.kfldimxAxisNotices,
+                    kfldimxAxisOptions = state.kfldimxAxisOptions,
+                    kfldimxAxisChoice = state.kfldimxAxisChoice,
+                    onKfldimxAxisChoice = { vm.chooseKfldimxAxis(it) },
+                    onNonLinearChanged = { vm.recomputeFromNonLinear(it) },
+                    nonLinearSampleCounts = state.nonLinearSampleCounts,
+                    kfldrlSampleCounts = state.kfldrlSampleCounts,
+                    kfldimxSampleCounts = state.kfldimxSampleCounts,
+                    logDiagnostics = state.logDiagnostics,
+                    setpointLine = state.setpointLine,
+                    pidOptimization = state.pidOptimization,
+                    kfldrq0Pair = state.kfldrq0Pair,
+                    kfldrq1Pair = state.kfldrq1Pair,
+                    kfldrq2Pair = state.kfldrq2Pair,
                     writeTarget = effectiveWriteTarget,
-                    onExportToOptimizer = {
-                        if (kfldrlMap != null) LdrpidOptimizerBridge.exportKfldrl(kfldrlMap!!)
-                        if (kfldimxMap != null) LdrpidOptimizerBridge.exportKfldimx(kfldimxMap!!)
-                    }
+                    onExportToOptimizer = { vm.exportToOptimizer() }
                 )
             }
         )
 
-        // ── Write to Binary Section ───────────────────────────────────
         LdrpidWriteSection(
-            binLoaded = binLoaded,
-            binFileName = if (binLoaded) binFile.name else null,
-            kfldrlConfigured = kfldrlConfigured,
-            kfldrlName = kfldrlPair?.first?.tableName,
-            kfldimxConfigured = kfldimxConfigured,
-            kfldimxName = kfldimxPair?.first?.tableName,
-            canWriteKfldrl = writeBlockReason == null && binLoaded && kfldrlConfigured && hasMeasuredCoverage && kfldrlShapeMatches && writeTarget.isWritable,
-            canWriteKfldimx = writeBlockReason == null && binLoaded && kfldimxConfigured && hasMeasuredCoverage && kfldimxShapeMatches && writeTarget.isWritable,
+            binLoaded = state.binLoaded,
+            binFileName = state.binFileName,
+            kfldrlConfigured = state.kfldrlConfigured,
+            kfldrlName = state.kfldrlPair?.first?.tableName,
+            kfldimxConfigured = state.kfldimxConfigured,
+            kfldimxName = state.kfldimxPair?.first?.tableName,
+            canWriteKfldrl = state.canWriteKfldrlBase && writeTarget.isWritable,
+            canWriteKfldimx = state.canWriteKfldimxBase && writeTarget.isWritable,
             writeTarget = writeTarget,
-            writeKfldrlStatus = writeKfldrlStatus,
-            writeKfldimxStatus = writeKfldimxStatus,
-            onWriteKfldrl = {
-                if (writeBlockReason != null) writeKfldrlStatus = BinWriteStatus.Error(writeBlockReason)
-                else if (nothingToWrite) writeKfldrlStatus = BinWriteStatus.Error(NOTHING_TO_WRITE)
-                else showWriteKfldrlConfirm = true
-            },
-            onWriteKfldimx = {
-                if (writeBlockReason != null) writeKfldimxStatus = BinWriteStatus.Error(writeBlockReason)
-                else if (nothingToWrite) writeKfldimxStatus = BinWriteStatus.Error(NOTHING_TO_WRITE)
-                else showWriteKfldimxConfirm = true
-            },
-            keptRows = keptRowNotes(nonLinearMap, rowOutcomes)
+            writeKfldrlStatus = state.writeKfldrlOutcome.toWriteStatus(),
+            writeKfldimxStatus = state.writeKfldimxOutcome.toWriteStatus(),
+            onWriteKfldrl = { vm.requestWriteKfldrl(writeTarget) },
+            onWriteKfldimx = { vm.requestWriteKfldimx(writeTarget) },
+            keptRows = state.keptRows
         )
     }
-}
-
-private const val NOTHING_TO_WRITE =
-    "no RPM row of these logs can be linearized. A row needs at least two measured duty cells, " +
-        "with boost rising from each to the next."
-
-/** One line per reason for the RPM rows that stay as the BIN has them. */
-private fun keptRowNotes(
-    nonLinearMap: Map3d?,
-    outcomes: List<LdrpidCalculator.RowOutcome>
-): List<Pair<String, String>> {
-    val rpmAxis = nonLinearMap?.yAxis ?: return emptyList()
-    fun rows(outcome: LdrpidCalculator.RowOutcome) =
-        rpmAxis.indices.filter { outcomes.getOrNull(it) == outcome }
-            .joinToString(", ") { rpmAxis[it].toInt().toString() }
-    return listOf(
-        Triple(
-            "ldrpid-kept-not-rising",
-            "Kept from the BIN, boost does not rise with duty in the logs (two rising duty cells needed)",
-            rows(LdrpidCalculator.RowOutcome.KEPT_NOT_RISING)
-        ),
-        Triple(
-            "ldrpid-kept-no-data",
-            "Kept from the BIN, no log data",
-            rows(LdrpidCalculator.RowOutcome.KEPT_NO_DATA)
-        )
-    ).filter { it.third.isNotEmpty() }.map { (tag, reason, rpms) -> tag to "$reason: $rpms rpm" }
 }
 
 // ── Configuration Card ────────────────────────────────────────────────
@@ -702,7 +266,8 @@ private fun LdrpidConfigCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "LDRPID",
-                        style = TqTheme.typography.headlineLarge, color = TqTheme.colors.text,
+                        style = TqTheme.typography.headlineLarge,
+                        color = TqTheme.colors.text,
                         modifier = Modifier.testTag("ldrpid-title")
                     )
                     Text(
@@ -737,7 +302,6 @@ private fun LdrpidConfigCard(
                     )
                 }
 
-                // The logs line sits where the old load button was, so the card is no taller than it was.
                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                     logLine()
                     if (showProgress) {
@@ -802,15 +366,14 @@ private fun LdrpidConfigCard(
 
 // ── Tabbed Comparison Area ────────────────────────────────────────────
 
-/** Build a cellColorProvider from sample counts: green=high confidence, yellow=low, null=interpolated */
 private fun sampleCountColorProvider(counts: Array<IntArray>?, tq: TqColors): ((Int, Int) -> Color?)? {
     if (counts == null) return null
     return { rowIdx, colIdx ->
         val count = counts.getOrNull(rowIdx)?.getOrNull(colIdx) ?: 0
         when {
-            count >= 5 -> tq.lime.copy(alpha = 0.25f)   // green — high confidence
-            count >= 1 -> tq.chart[8].copy(alpha = 0.25f)   // yellow — low confidence
-            else -> null                       // interpolated — fall back to default HSB
+            count >= 5 -> tq.lime.copy(alpha = 0.25f)
+            count >= 1 -> tq.chart[8].copy(alpha = 0.25f)
+            else -> null
         }
     }
 }
@@ -843,7 +406,6 @@ private fun LdrpidComparisonArea(
     onExportToOptimizer: () -> Unit = {}
 ) {
     Column(modifier = modifier) {
-        // The result sub-views are pills (screens.md section 5, design-system "Segmented / sub-tabs").
         val views = listOf("Boost tables", "KFLDRL", "KFLDIMX", "PID analysis")
         TqSegmented(
             options = views.indices.toList(),
@@ -885,7 +447,6 @@ private fun BoostTablesTab(
 ) {
     val tq = TqTheme.colors
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Non-Linear Boost (editable)
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             Text(
                 text = "Non-Linear Boost (editable)",
@@ -918,7 +479,6 @@ private fun BoostTablesTab(
             }
         }
 
-        // Linear Boost (read-only)
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             Text(
                 text = "Linear Boost",
@@ -936,7 +496,11 @@ private fun BoostTablesTab(
                 }
             } else {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Calculated after log load", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Calculated after log load",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -944,7 +508,12 @@ private fun BoostTablesTab(
 }
 
 @Composable
-private fun KfldrlTab(kfldrlMap: Map3d?, modifier: Modifier = Modifier, sampleCounts: Array<IntArray>? = null, onExportToOptimizer: () -> Unit = {}) {
+private fun KfldrlTab(
+    kfldrlMap: Map3d?,
+    modifier: Modifier = Modifier,
+    sampleCounts: Array<IntArray>? = null,
+    onExportToOptimizer: () -> Unit = {}
+) {
     val tq = TqTheme.colors
     Column(modifier = modifier) {
         Row(
@@ -1100,7 +669,6 @@ private fun PidAnalysisTab(
     Plate(modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()), contentPadding = PaddingValues(16.dp)) {
         Kicker("Measured WOT log diagnostics")
         Spacer(Modifier.height(6.dp))
-        // Said once: what the numbers are and are not (they never claim the loop is stable)
         Text(
             text = "Measured from these logs' WOT rows (throttle 80 % or more), by RPM. They say nothing about PID stability.",
             style = TqTheme.typography.bodySmall,
@@ -1134,9 +702,7 @@ private fun PidAnalysisTab(
         for (row in diagnostics) {
             val rpm = row.rpm.toInt()
             val within = row.percentWithinTolerance
-            // "Not logged" says the setpoint is missing: only for a row that has WOT rows. A row with none has nothing to say.
             val noError = if (row.sampleCount == 0) "\u2014" else "Not logged"
-            // Within ±50 (screens.md section 5): lime from 50 %, amber below 20 %, plain between
             val tone = within?.let { withinTone(it) }
             val withinColor = when (tone) {
                 null -> tq.text3
@@ -1159,12 +725,12 @@ private fun PidAnalysisTab(
                     modifier = Modifier.width(90.dp).testTag("ldrpid-diagnostic-$rpm-duty-cells")
                 )
                 Text(
-                    row.averageAbsolutePressureErrorMbar?.let { "%.1f mbar".format(java.util.Locale.ROOT, it) } ?: noError,
+                    row.averageAbsolutePressureErrorMbar?.let { "%.1f mbar".format(Locale.ROOT, it) } ?: noError,
                     style = numbers, color = if (row.averageAbsolutePressureErrorMbar == null) tq.text3 else tq.text,
                     modifier = Modifier.width(110.dp).testTag("ldrpid-diagnostic-$rpm-avg-error")
                 )
                 Text(
-                    row.maximumOvershootMbar?.let { "%.1f mbar".format(java.util.Locale.ROOT, it) } ?: noError,
+                    row.maximumOvershootMbar?.let { "%.1f mbar".format(Locale.ROOT, it) } ?: noError,
                     style = numbers, color = if (row.maximumOvershootMbar == null) tq.text3 else tq.text,
                     modifier = Modifier.width(110.dp).testTag("ldrpid-diagnostic-$rpm-overshoot")
                 )
@@ -1177,7 +743,6 @@ private fun PidAnalysisTab(
             }
         }
 
-        // Closed-loop PID gain optimization (KFLDRQ0 P / KFLDRQ1 I / KFLDRQ2 D)
         Spacer(Modifier.height(12.dp))
         PidGainOptimizationCard(
             pidOpt = pidOptimization,
@@ -1236,8 +801,6 @@ private fun LdrpidWriteSection(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Right-aligned (screens.md section 5): "Write KFLDIMX to Rn" outlined, "Write KFLDRL to Rn" primary.
-            // A refusal is a sentence or more, so each status line sits under the buttons with the width of the card.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
@@ -1276,7 +839,6 @@ private fun LdrpidWriteSection(
                     !kfldrlConfigured && !kfldimxConfigured -> "Select KFLDRL and KFLDIMX map definitions in Configuration."
                     !kfldrlConfigured -> "Select the KFLDRL map definition in Configuration."
                     !kfldimxConfigured -> "Select the KFLDIMX map definition in Configuration."
-                    // A refused write target already says why (above).
                     else -> if (writeTarget.isWritable) "Load log data to generate maps." else null
                 }
                 if (message != null) Text(
@@ -1314,7 +876,7 @@ internal enum class WithinTone { GOOD, MIXED, POOR }
 /** The share as the row shows it: a whole percent. */
 internal fun withinText(percent: Double): String = "${shownPercent(percent)}%"
 
-private fun shownPercent(percent: Double): Int = String.format(java.util.Locale.ROOT, "%.0f", percent).toInt()
+private fun shownPercent(percent: Double): Int = String.format(Locale.ROOT, "%.0f", percent).toInt()
 
 /**
  * Lime ([WithinTone.GOOD]) from 50 %, amber ([WithinTone.POOR]) below 20 %, plain between. Decided on the percent

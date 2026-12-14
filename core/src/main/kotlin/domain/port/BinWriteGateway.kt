@@ -45,4 +45,7 @@ interface BinWriteGateway {
 
     /** Decode a raw integer count [raw] through [axis]'s equation into engineering units. */
     fun decodeRaw(axis: AxisDefinition, raw: Long): Double
+
+    /** Value that [axis] reads back once [value] is encoded and written to binary storage. */
+    fun storedValue(axis: AxisDefinition, value: Double): Double
 }

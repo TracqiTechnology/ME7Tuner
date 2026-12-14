@@ -103,10 +103,21 @@ data class DualInjectionSettings(
 )
 
 /**
+ * Immutable snapshot of configured ME7 log column names needed by WDKUGDN cam-angle binning.
+ */
+data class WdkugdnLogHeaders(
+    val intakeCamAngle: String = "wnwsrm_w",
+    val rpm: String = "nmot",
+    val throttleAngle: String = "wdkba"
+)
+
+/**
  * Domain port for per-car calibration settings and active profile updates.
  */
 interface CarSettingsRepository {
     val profileVersion: StateFlow<Int>
+    val hack5120: StateFlow<Boolean>
+    val wdkugdnLogHeaders: StateFlow<WdkugdnLogHeaders>
     val closedLoopSettings: StateFlow<ClosedLoopFilterSettings>
     val openLoopSettings: StateFlow<OpenLoopFilterSettings>
     val fuelTrimSettings: StateFlow<FuelTrimSettings>
@@ -139,4 +150,7 @@ interface CarSettingsRepository {
 
     fun loadDualInjectionSettings(): DualInjectionSettings
     fun saveDualInjectionSettings(settings: DualInjectionSettings)
+
+    fun setHack5120(enabled: Boolean)
+    fun loadWdkugdnLogHeaders(): WdkugdnLogHeaders
 }
