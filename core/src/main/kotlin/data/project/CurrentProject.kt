@@ -216,7 +216,16 @@ object CurrentProject {
             } else {
                 current.setup
             }
+            val target = current.copy(
+                activeRevision = revisionNumber,
+                workingBin = revBin.absolutePath,
+                definitions = nextDefs,
+                setup = nextSetup,
+            )
+            applyToPrefs(target)
+            val stamp = captureStamps.incrementAndGet()
             val updated = store.updateCar(current.id) { c ->
+                lastWrittenStamp[current.id] = maxOf(lastWrittenStamp[current.id] ?: 0L, stamp)
                 c.copy(
                     activeRevision = revisionNumber,
                     workingBin = revBin.absolutePath,
@@ -224,7 +233,6 @@ object CurrentProject {
                     setup = nextSetup,
                 )
             }
-            applyToPrefs(updated)
             _car.value = updated
         }
     }
@@ -339,13 +347,19 @@ object CurrentProject {
     private fun applyDefinitionEntryLocked(store: ProjectStore, current: Car, entry: DefinitionEntry) {
         val nextDefs = entry.definitions
         if (nextDefs.normalized() == current.definitions.normalized()) return
+        val target = current.copy(
+            definitions = nextDefs,
+            setup = current.setup.copy(maps = entry.maps, kfzwSwitchMaps = entry.kfzwSwitchMaps),
+        )
+        applyToPrefs(target)
+        val stamp = captureStamps.incrementAndGet()
         val updated = store.updateCar(current.id) { c ->
+            lastWrittenStamp[current.id] = maxOf(lastWrittenStamp[current.id] ?: 0L, stamp)
             c.copy(
                 definitions = nextDefs,
                 setup = c.setup.copy(maps = entry.maps, kfzwSwitchMaps = entry.kfzwSwitchMaps),
             )
         }
-        applyToPrefs(updated)
         _car.value = updated
     }
 

@@ -27,17 +27,43 @@ class Kwp2000Session(
 
     /**
      * Start a diagnostic session (service 0x10, sub-function 0x89).
+     *
+     * When [baudRate] is non-null and differs from the 10400 baud init speed, appends the Bosch
+     * ME7 KWP2000 baud-rate identifier byte (`[0x10, 0x89, baudCode]`) at 10400 baud and switches
+     * the host serial port only AFTER the ECU sends a positive `0x50` response.
      */
-    suspend fun startSession() {
-        val request = byteArrayOf(
-            ProtocolConstants.KWP_START_DIAGNOSTIC_SESSION,
-            ProtocolConstants.KWP_SESSION_DIAGNOSTIC
-        )
+    suspend fun startSession(baudRate: Int? = null) {
+        val targetBaud = baudRate?.takeIf { it > 0 && it != 10400 }
+        val baudCode = if (targetBaud != null) {
+            ProtocolConstants.kwp2000BaudRateCode(targetBaud)
+                ?: throw Kwp2000Exception(
+                    "Unsupported KWP2000 baud rate: $targetBaud (supported: 9600, 10400, 14400, 19200, 38400, 56000, 57600, 76800, 124800, 125000)"
+                )
+        } else {
+            null
+        }
+
+        val request = if (baudCode != null) {
+            byteArrayOf(
+                ProtocolConstants.KWP_START_DIAGNOSTIC_SESSION,
+                ProtocolConstants.KWP_SESSION_DIAGNOSTIC,
+                baudCode
+            )
+        } else {
+            byteArrayOf(
+                ProtocolConstants.KWP_START_DIAGNOSTIC_SESSION,
+                ProtocolConstants.KWP_SESSION_DIAGNOSTIC
+            )
+        }
         val response = sendWithRetry(request)
 
-        // Positive response: 0x50, 0x89
+        // Positive response: 0x50, 0x89 (optionally echoed baudCode)
         if (response.isEmpty() || response[0] != (ProtocolConstants.KWP_START_DIAGNOSTIC_SESSION.toInt() + ProtocolConstants.POSITIVE_RESPONSE_OFFSET).toByte()) {
             throw Kwp2000Exception("Unexpected session response: ${if (response.isNotEmpty()) "0x${String.format(java.util.Locale.ROOT, "%02X", response[0])}" else "empty"}")
+        }
+
+        if (targetBaud != null) {
+            transport.switchBaudRate(targetBaud)
         }
 
         _isActive = true

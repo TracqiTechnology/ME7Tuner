@@ -14,7 +14,8 @@ import kotlinx.coroutines.delay
 class IsoTpTransport(
     private val canTransport: CanTransport,
     private val txId: Int = 0x7E0,
-    private val rxId: Int = 0x7E8
+    private val rxId: Int = 0x7E8,
+    private val flowControlStMinMs: Int = 0
 ) {
     // Flow control parameters (received from ECU)
     private var blockSize: Int = 0
@@ -163,11 +164,11 @@ class IsoTpTransport(
         }
         firstFrame.data.copyInto(result, 0, 2, 2 + firstChunkSize)
 
-        // Send Flow Control (continue, BS=0 unlimited, STmin=0ms for full-speed PCAN/SLCAN streaming)
+        // Send Flow Control (continue, BS=0 unlimited, STmin configurable for SLCAN vs PCAN)
         val fc = ByteArray(ProtocolConstants.CAN_MAX_DATA)
         fc[0] = (PCI_FLOW_CONTROL shl 4 or FC_CONTINUE).toByte()
         fc[1] = 0 // block size = unlimited
-        fc[2] = 0 // STmin = 0ms
+        fc[2] = flowControlStMinMs.coerceIn(0, 0x7F).toByte()
         canTransport.sendFrame(txId, fc)
 
         // Receive Consecutive Frames

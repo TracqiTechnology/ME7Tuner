@@ -1,12 +1,13 @@
 package data.parser.bin
 
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
-import javax.script.Compilable
-import javax.script.Invocable
-import javax.script.ScriptContext
-import javax.script.ScriptEngine
-import javax.script.ScriptEngineManager
+import org.graalvm.polyglot.Context
+import org.graalvm.polyglot.Engine
+import org.graalvm.polyglot.EnvironmentAccess
+import org.graalvm.polyglot.HostAccess
+import org.graalvm.polyglot.PolyglotException
+import org.graalvm.polyglot.ResourceLimits
+import org.graalvm.polyglot.Source
+import org.graalvm.polyglot.Value
 
 /**
  * Evaluates XDF / BIN axis conversion equations with IEEE-754 binary64 semantics.
@@ -18,16 +19,65 @@ import javax.script.ScriptEngineManager
  * without starting or locking GraalJS.
  *
  * Arbitrary JavaScript expressions (`Math.sqrt(X)`, ternaries, bitwise ops, hex
- * literals, etc.) fall back to a lazily-initialized GraalJS engine where each
- * unique equation is compiled once under a unique function name.
+ * literals, etc.) fall back to a tightly sandboxed GraalJS Polyglot context with
+ * host/IO/thread/process access disabled and a strict per-call statement limit.
  */
 object EquationEvaluator {
 
-    private val cache = ConcurrentHashMap<Pair<String, String>, (Double) -> Double>()
-    private val jsCounter = AtomicLong(0)
+    private const val MAX_CACHE_ENTRIES = 4096
+    private const val MAX_EQUATION_LENGTH = 4096
+    private const val MAX_JS_STATEMENTS = 10_000L
 
-    private val graalEngine: ScriptEngine by lazy {
-        ScriptEngineManager().getEngineByName("graal.js")
+    private val VALID_VAR_ID_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<Pair<String, String>, (Double) -> Double>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, (Double) -> Double>): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    private val jsLock = Any()
+    private val graalEngine: Engine by lazy {
+        Engine.newBuilder("js")
+            .option("engine.WarnInterpreterOnly", "false")
+            .build()
+    }
+    private var jsContext: Context? = null
+    private var jsContextGeneration: Long = 0L
+
+    private fun getOrCreateContextLocked(): Pair<Context, Long> {
+        val existing = jsContext
+        if (existing != null) return existing to jsContextGeneration
+        val created = Context.newBuilder("js")
+            .engine(graalEngine)
+            .allowAllAccess(false)
+            .allowHostAccess(HostAccess.NONE)
+            .allowHostClassLookup { false }
+            .allowIO(false)
+            .allowNativeAccess(false)
+            .allowCreateThread(false)
+            .allowCreateProcess(false)
+            .allowEnvironmentAccess(EnvironmentAccess.NONE)
+            .resourceLimits(ResourceLimits.newBuilder().statementLimit(MAX_JS_STATEMENTS, null).build())
+            .build()
+        jsContext = created
+        jsContextGeneration++
+        return created to jsContextGeneration
+    }
+
+    private fun resetContextLocked() {
+        val old = jsContext
+        jsContext = null
+        jsContextGeneration++
+        if (old != null) {
+            runCatching { old.close(true) }
+        }
+    }
+
+    private fun requireValidVarId(varId: String) {
+        require(VALID_VAR_ID_REGEX.matches(varId)) {
+            "Invalid equation variable identifier: '$varId'"
+        }
     }
 
     private val JS_CALL_OR_COLLECTION_REGEX = Regex("""[A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*\s*\(|\[""")
@@ -47,17 +97,31 @@ object EquationEvaluator {
     }
 
     fun compile(equation: String, varId: String = "X"): (Double) -> Double {
+        requireValidVarId(varId)
+        require(equation.length <= MAX_EQUATION_LENGTH) {
+            "Equation exceeds maximum length ($MAX_EQUATION_LENGTH chars)"
+        }
         val normalized = normalizeEquation(equation)
         if (normalized.isBlank() || normalized == varId) return { it }
-        return cache.computeIfAbsent(varId to normalized) { (variable, expr) ->
-            tryCompileArithmetic(expr, variable) ?: compileWithGraalJs(expr, variable)
+        val key = varId to normalized
+        synchronized(cacheLock) {
+            cache[key]?.let { return it }
         }
+        val compiled = tryCompileArithmetic(normalized, varId) ?: compileWithGraalJs(normalized, varId)
+        synchronized(cacheLock) {
+            cache[key] = compiled
+        }
+        return compiled
     }
 
     fun evaluate(value: Double, equation: String, varId: String = "X"): Double =
         compile(equation, varId)(value)
 
     fun evaluateArray(rawValues: DoubleArray, equation: String, varId: String = "X"): DoubleArray {
+        requireValidVarId(varId)
+        require(equation.length <= MAX_EQUATION_LENGTH) {
+            "Equation exceeds maximum length ($MAX_EQUATION_LENGTH chars)"
+        }
         val normalized = normalizeEquation(equation)
         if (normalized.isBlank() || normalized == varId) return rawValues
         val fn = compile(normalized, varId)
@@ -65,21 +129,72 @@ object EquationEvaluator {
     }
 
     /**
-     * Direct GraalJS evaluation exposed to tests so parity with the pure-Kotlin
+     * Direct sandboxed GraalJS evaluation exposed to tests so parity with the pure-Kotlin
      * arithmetic evaluator can be verified across the full XDF equation corpus.
      */
     fun compileWithGraalJs(expr: String, varId: String): (Double) -> Double {
-        val engine = graalEngine
-        val fnName = "__mxt_eq_${jsCounter.incrementAndGet()}"
-        synchronized(engine) {
-            val compiled = (engine as Compilable).compile("function $fnName($varId) { return $expr }")
-            compiled.eval(compiled.engine.getBindings(ScriptContext.ENGINE_SCOPE))
+        requireValidVarId(varId)
+        require(expr.length <= MAX_EQUATION_LENGTH) {
+            "Equation exceeds maximum length ($MAX_EQUATION_LENGTH chars)"
         }
+        val source = Source.newBuilder("js", "(function($varId) { \"use strict\"; return ($expr); })", "mxt-eq.js")
+            .cached(true)
+            .buildLiteral()
+
+        var boundGen = -1L
+        var boundFn: Value? = null
+
+        fun evalSourceLocked(ctx: Context): Value {
+            ctx.resetLimits()
+            return try {
+                val fn = ctx.eval(source)
+                if (!fn.canExecute()) {
+                    throw IllegalArgumentException("Equation did not compile to a callable function: $expr")
+                }
+                fn
+            } catch (e: PolyglotException) {
+                if (e.isResourceExhausted || e.isCancelled) {
+                    resetContextLocked()
+                    throw IllegalArgumentException("Equation exceeded execution limit: $expr", e)
+                }
+                throw IllegalArgumentException("Invalid equation '$expr': ${e.message}", e)
+            }
+        }
+
+        // Validate compilation eagerly under the sandbox so syntax errors fail at compile time.
+        synchronized(jsLock) {
+            val (ctx, gen) = getOrCreateContextLocked()
+            boundFn = evalSourceLocked(ctx)
+            boundGen = gen
+        }
+
         return { value ->
-            synchronized(engine) {
-                val result = (engine as Invocable).invokeFunction(fnName, value) as? Number
-                    ?: throw IllegalArgumentException("Equation did not return a number: $expr")
-                result.toDouble()
+            synchronized(jsLock) {
+                val (ctx, gen) = getOrCreateContextLocked()
+                val fn = if (boundGen == gen && boundFn != null) {
+                    boundFn!!
+                } else {
+                    evalSourceLocked(ctx).also {
+                        boundFn = it
+                        boundGen = gen
+                    }
+                }
+                ctx.resetLimits()
+                val result = try {
+                    fn.execute(value)
+                } catch (e: PolyglotException) {
+                    if (e.isResourceExhausted || e.isCancelled) {
+                        resetContextLocked()
+                        boundFn = null
+                        boundGen = -1L
+                        throw IllegalArgumentException("Equation exceeded execution limit: $expr", e)
+                    }
+                    throw IllegalArgumentException("Equation evaluation failed for '$expr': ${e.message}", e)
+                }
+                if (!result.isNumber) {
+                    throw IllegalArgumentException("Equation did not return a number: $expr")
+                }
+                result.asDouble()
             }
         }
     }

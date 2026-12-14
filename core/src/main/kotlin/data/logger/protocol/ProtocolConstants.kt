@@ -21,6 +21,24 @@ object ProtocolConstants {
     // KWP2000 session types
     const val KWP_SESSION_DIAGNOSTIC: Byte = 0x89.toByte()
 
+    /**
+     * Bosch ME7 KWP2000 `StartDiagnosticSession` (`0x10 0x89 <baudCode>`) baud rate identifier.
+     * Encodes `(E << 5) | M` where `baud = (M + 32) * 200 * 2^E` (`E` in 0..7, `M` in 0..31).
+     * Returns `null` when [baudRate] has no supported Bosch KWP2000 code.
+     */
+    fun kwp2000BaudRateCode(baudRate: Int): Byte? = when (baudRate) {
+        9600 -> 0x10.toByte()
+        10400 -> 0x14.toByte()
+        14400 -> 0x24.toByte()
+        19200 -> 0x30.toByte()
+        38400 -> 0x50.toByte()
+        56000 -> 0x63.toByte()
+        57600 -> 0x64.toByte()
+        76800 -> 0x70.toByte()
+        124800, 125000 -> 0x87.toByte()
+        else -> null
+    }
+
     // KWP2000 DynamicallyDefineLocalIdentifier modes
     const val KWP_DEFINE_BY_MEMORY_ADDRESS: Byte = 0x03.toByte()
     const val KWP_CLEAR_DEFINITION: Byte = 0x04.toByte()

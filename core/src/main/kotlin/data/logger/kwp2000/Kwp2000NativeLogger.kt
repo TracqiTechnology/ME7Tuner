@@ -120,17 +120,18 @@ class Kwp2000NativeLogger(
             val targetAddress = parseTargetAddress(ecu.connectMethod)
             kline.slowInit(targetAddress)
 
-            // Start KWP2000 diagnostic session at 10400 baud BEFORE switching host baud rate
-            _statusMessage.value = "Starting diagnostic session..."
-            val session = Kwp2000Session(kline)
-            session.startSession()
-            kwpSession = session
-
+            // Negotiate KWP2000 diagnostic session (and baud rate if != 10400) at 10400 baud;
+            // Kwp2000Session switches the host serial port only after the ECU acknowledges.
             val baudRate = if (cfg.overrideBaudRate) cfg.baudRate else ecu.logSpeed
-            if (baudRate > 0 && baudRate != 10400) {
-                _statusMessage.value = "Switching baud rate to $baudRate..."
-                kline.switchBaudRate(baudRate)
+            val targetBaud = baudRate.takeIf { it > 0 && it != 10400 }
+            _statusMessage.value = if (targetBaud != null) {
+                "Starting diagnostic session ($targetBaud baud)..."
+            } else {
+                "Starting diagnostic session..."
             }
+            val session = Kwp2000Session(kline)
+            session.startSession(baudRate = targetBaud)
+            kwpSession = session
 
             // Define variables
             _statusMessage.value = "Defining log variables..."

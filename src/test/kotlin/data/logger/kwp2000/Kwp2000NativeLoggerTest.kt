@@ -458,9 +458,8 @@ temp     ;{CoolTemp}   ;{Coolant temperature}
         fakePort.queueResponse(0x57)                         // echo of our ack (~0xA8 = 0x57)
         fakePort.queueResponse(0xFE.toByte())                // ECU ack (~0x01 = 0xFE)
 
-        // ── 2b. Session start: request [0x10, 0x89] ────────────────────
-        // Echo of our request frame: [0x02, 0x10, 0x89, 0x9B]
-        queueEcho(fakePort, byteArrayOf(0x10, 0x89.toByte()))
+        // ── 2b. Session start: request [0x10, 0x89, 0x63] (56000 baud code) ─
+        queueEcho(fakePort, byteArrayOf(0x10, 0x89.toByte(), 0x63))
         // Positive response: [0x50, 0x89]
         queueHm0Response(fakePort, byteArrayOf(0x50, 0x89.toByte()))
 
@@ -575,8 +574,8 @@ temp     ;{CoolTemp}   ;{Coolant temperature}
         fakePort.queueResponse(0x57)
         fakePort.queueResponse(0xFE.toByte())
 
-        // Queue echo for session start
-        queueEcho(fakePort, byteArrayOf(0x10, 0x89.toByte()))
+        // Queue echo for session start (LogSpeed = 56000 -> Bosch baud code 0x63)
+        queueEcho(fakePort, byteArrayOf(0x10, 0x89.toByte(), 0x63))
         // Queue negative response: [0x7F, 0x10, 0x22] (conditionsNotCorrect)
         queueHm0Response(fakePort, byteArrayOf(0x7F, 0x10, 0x22))
 

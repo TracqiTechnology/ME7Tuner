@@ -107,12 +107,26 @@ class Me7LoggerProcess : LoggerManager {
         _statusMessage.value = "Ready. ECU: ${ecuFile.name}, Config: ${effectiveCfgFile.name}"
     }
 
+    private suspend fun stopActiveProcess() {
+        stopping.set(true)
+        val activeProcess = process
+        process = null
+        activeProcess?.destroyForcibly()
+        readerJob?.cancelAndJoin()
+        readerJob = null
+        readerScope?.cancel()
+        readerScope = null
+    }
+
     override suspend fun startLogging() {
         val cfg = config ?: run {
             _status.value = LoggerStatus.ERROR
             _statusMessage.value = "Not configured"
             return
         }
+
+        // Prevent orphaned child processes / duplicate reader coroutines if startLogging() is called twice
+        stopActiveProcess()
 
         _status.value = LoggerStatus.CONNECTING
         _statusMessage.value = "Starting ME7Logger..."
@@ -124,15 +138,18 @@ class Me7LoggerProcess : LoggerManager {
             pb.redirectErrorStream(true)
             pb.directory(File(cfg.me7loggerPath).parentFile)
 
-            process = pb.start()
+            val proc = pb.start()
+            runCatching { proc.outputStream.close() }
+            process = proc
             _session.value = LogSession(variables = emptyList())
 
             val rScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             readerScope = rScope
             readerJob = rScope.launch {
                 try {
-                    val reader = BufferedReader(InputStreamReader(process!!.inputStream, Charsets.ISO_8859_1))
-                    parseOutputStream(reader)
+                    BufferedReader(InputStreamReader(proc.inputStream, Charsets.ISO_8859_1)).use { reader ->
+                        parseOutputStream(reader)
+                    }
                 } catch (e: CancellationException) {
                     // Normal shutdown
                 } catch (e: Exception) {
@@ -140,6 +157,8 @@ class Me7LoggerProcess : LoggerManager {
                         _status.value = LoggerStatus.ERROR
                         _statusMessage.value = "Read error: ${e.message}"
                     }
+                } finally {
+                    runCatching { proc.inputStream.close() }
                 }
             }
         } catch (e: Exception) {
@@ -150,13 +169,7 @@ class Me7LoggerProcess : LoggerManager {
 
     override suspend fun stopLogging() {
         _statusMessage.value = "Stopping..."
-        stopping.set(true)
-        process?.destroyForcibly()
-        process = null
-        readerJob?.cancelAndJoin()
-        readerJob = null
-        readerScope?.cancel()
-        readerScope = null
+        stopActiveProcess()
 
         _session.value?.let { it.endTime = System.currentTimeMillis() }
         _status.value = LoggerStatus.CONNECTED
@@ -173,7 +186,7 @@ class Me7LoggerProcess : LoggerManager {
         tempCfgFile = null
     }
 
-    private fun splitCsvLine(line: String): List<String> {
+    private fun splitCsvLine(line: String, delimiter: Char = ','): List<String> {
         val out = mutableListOf<String>()
         val sb = StringBuilder()
         var inQuote = false
@@ -187,7 +200,7 @@ class Me7LoggerProcess : LoggerManager {
                     i++
                 }
                 c == '"' && inQuote -> inQuote = false
-                c == ',' && !inQuote -> {
+                c == delimiter && !inQuote -> {
                     out.add(sb.toString().trim())
                     sb.clear()
                 }
@@ -205,6 +218,7 @@ class Me7LoggerProcess : LoggerManager {
      */
     suspend fun parseOutputStream(reader: BufferedReader) {
         var headersParsed = false
+        var delimiter = ','
         var namesRow: List<String> = emptyList()
         var unitsRow: List<String> = emptyList()
         var headerRowCount = 0
@@ -224,20 +238,22 @@ class Me7LoggerProcess : LoggerManager {
 
             if (!headersParsed) {
                 if (headerRowCount == 0) {
-                    val cols = splitCsvLine(line)
+                    val detected = if (line.count { it == ';' } > line.count { it == ',' }) ';' else ','
+                    val cols = splitCsvLine(line, detected)
                     val first = cols.firstOrNull()?.removeSurrounding("\"") ?: ""
                     val looksLikeHeader = cols.size >= 2 &&
                         (first.equals("TimeStamp", ignoreCase = true) || first.equals("TIME", ignoreCase = true))
                     if (!looksLikeHeader) return@forEach
+                    delimiter = detected
                     namesRow = cols.map { it.removeSurrounding("\"") }
                     headerRowCount = 1
                     return@forEach
                 }
                 headerRowCount++
                 when (headerRowCount) {
-                    2 -> unitsRow = splitCsvLine(line)
+                    2 -> unitsRow = splitCsvLine(line, delimiter)
                     3 -> {
-                        val aliases = splitCsvLine(line)
+                        val aliases = splitCsvLine(line, delimiter)
                         val vars = namesRow.mapIndexed { i, name ->
                             LogVariable(
                                 name = name,
@@ -257,9 +273,9 @@ class Me7LoggerProcess : LoggerManager {
             }
 
             // Data row
-            val parts = splitCsvLine(line)
+            val parts = splitCsvLine(line, delimiter)
             if (parts.size >= 2) {
-                val values = parts.map { it.toDoubleOrNull() ?: 0.0 }.toDoubleArray()
+                val values = parts.map { parseLogDouble(it, delimiter) ?: 0.0 }.toDoubleArray()
                 val sample = LogSample(
                     timestamp = values.firstOrNull() ?: 0.0,
                     values = values
@@ -282,6 +298,7 @@ class Me7LoggerProcess : LoggerManager {
      */
     fun parseLogFile(file: File): LogSession {
         val allLines = file.readLogLines()
+        val delimiter = detectCsvDelimiter(allLines)
         // ME7-Logger writes an uncommented info block above the names row.
         val lines = allLines.drop(allLines.indexOfLogNamesRow().coerceAtLeast(0))
 
@@ -297,10 +314,10 @@ class Me7LoggerProcess : LoggerManager {
 
             headerRowCount++
             when {
-                headerRowCount == 1 -> namesRow = splitCsvLine(line).map { it.removeSurrounding("\"") }
-                headerRowCount == 2 -> unitsRow = splitCsvLine(line)
+                headerRowCount == 1 -> namesRow = splitCsvLine(line, delimiter).map { it.removeSurrounding("\"") }
+                headerRowCount == 2 -> unitsRow = splitCsvLine(line, delimiter)
                 headerRowCount == 3 -> {
-                    val aliases = splitCsvLine(line)
+                    val aliases = splitCsvLine(line, delimiter)
                     variables = namesRow.mapIndexed { i, name ->
                         LogVariable(
                             name = name,
@@ -311,9 +328,9 @@ class Me7LoggerProcess : LoggerManager {
                     }
                 }
                 else -> {
-                    val parts = splitCsvLine(line)
+                    val parts = splitCsvLine(line, delimiter)
                     if (parts.size >= 2) {
-                        val values = parts.map { it.toDoubleOrNull() ?: 0.0 }.toDoubleArray()
+                        val values = parts.map { parseLogDouble(it, delimiter) ?: 0.0 }.toDoubleArray()
                         samples.add(LogSample(timestamp = values.firstOrNull() ?: 0.0, values = values))
                     }
                 }

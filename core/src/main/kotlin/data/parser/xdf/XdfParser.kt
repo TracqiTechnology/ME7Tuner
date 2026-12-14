@@ -160,8 +160,17 @@ object XdfParser {
         publishDefinitions(file, definitions)
     }
 
+    /** Hardened JDOM2 SAXBuilder blocking DOCTYPE declarations and external XML entities (XXE). */
+    private fun secureSaxBuilder(): SAXBuilder = SAXBuilder().apply {
+        setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        setFeature("http://xml.org/sax/features/external-general-entities", false)
+        setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        setExpandEntities(false)
+    }
+
     private fun parse(file: File, reader: Reader) {
-        val saxBuilder = SAXBuilder()
+        val saxBuilder = secureSaxBuilder()
         val document = saxBuilder.build(reader)
         val (header, definitions) = parseDocument(document)
         _parseError.value = null
@@ -210,8 +219,8 @@ object XdfParser {
             bytes[2] == 0xBF.toByte()
         ) bytes.copyOfRange(3, bytes.size) else bytes
 
-        fun buildFromBytes(): Document = SAXBuilder().build(ByteArrayInputStream(bytes))
-        fun buildIso(): Document = SAXBuilder().build(InputStreamReader(ByteArrayInputStream(bytesNoUtf8Bom), Charsets.ISO_8859_1))
+        fun buildFromBytes(): Document = secureSaxBuilder().build(ByteArrayInputStream(bytes))
+        fun buildIso(): Document = secureSaxBuilder().build(InputStreamReader(ByteArrayInputStream(bytesNoUtf8Bom), Charsets.ISO_8859_1))
 
         val document = try {
             buildFromBytes()
@@ -228,7 +237,7 @@ object XdfParser {
             } catch (isoError: Exception) {
                 val repaired = repairPrematureRootClose(String(bytesNoUtf8Bom, Charsets.ISO_8859_1))
                     ?: throw isoError
-                SAXBuilder().build(StringReader(repaired))
+                secureSaxBuilder().build(StringReader(repaired))
             }
         }
         return parseDocument(document)

@@ -16,6 +16,7 @@ data class StandardUdsDid(
     val unit: String,
     val dataLength: Int,
     val defaultSelected: Boolean = true,
+    val isPayloadValid: (ByteArray) -> Boolean = { true },
     val decode: (ByteArray) -> Double,
 ) {
     /** Low byte equals the SAE J1979 Mode 0x01 PID (`0xF40C` -> `0x0C`). */
@@ -33,12 +34,22 @@ object StandardUdsDids {
     val ALL: List<StandardUdsDid> = listOf(
         StandardUdsDid(0xF40C, "nmot_w", "EngineSpeed", "rpm", 2, true) { u16(it) / 4.0 },
         StandardUdsDid(0xF40B, "pvdks_w", "BoostPressureActual", "mbar", 1, true) { u8(it) * 10.0 },
+        StandardUdsDid(
+            did = 0xF470,
+            name = "pvdks_ext_w",
+            alias = "BoostPressureExtended",
+            unit = "mbar",
+            dataLength = 10,
+            defaultSelected = true,
+            isPayloadValid = { it.size >= 5 && (u8(it, 0) and 0x02) != 0 },
+            decode = { u16(it, 3) * 0.3125 },
+        ),
         StandardUdsDid(0xF433, "pus_w", "BaroPressure", "mbar", 1, true) { u8(it) * 10.0 },
         StandardUdsDid(0xF411, "wdkba", "ThrottlePlateAngle", "%", 1, true) { u8(it) * 100.0 / 255.0 },
         StandardUdsDid(0xF449, "wped_w", "AccelPedalPosition", "%", 1, true) { u8(it) * 100.0 / 255.0 },
         StandardUdsDid(0xF40D, "vfil_w", "VehicleSpeed", "km/h", 1, true) { u8(it).toDouble() },
-        StandardUdsDid(0xF404, "rl_w", "EngineLoad", "%", 1, true) { u8(it) * 100.0 / 255.0 },
-        StandardUdsDid(0xF443, "rl_abs_w", "AbsoluteLoad", "%", 2, false) { u16(it) * 100.0 / 255.0 },
+        StandardUdsDid(0xF443, "rl_w", "AbsoluteEngineLoad", "%", 2, true) { u16(it) * 100.0 / 255.0 },
+        StandardUdsDid(0xF404, "load_calc_pct", "CalculatedLoad", "%", 1, false) { u8(it) * 100.0 / 255.0 },
         StandardUdsDid(0xF40E, "zwout", "IgnitionTimingAngle", "deg", 1, true) { u8(it) / 2.0 - 64.0 },
         StandardUdsDid(0xF410, "mshfm_w", "MassAirFlow", "g/s", 2, true) { u16(it) / 100.0 },
         StandardUdsDid(0xF434, "lamsoni_w", "WidebandLambdaB1", "lambda", 4, true) { u16(it, 0) * 2.0 / 65536.0 },

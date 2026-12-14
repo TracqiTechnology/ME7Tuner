@@ -122,7 +122,7 @@ class UdsNativeLogger(
         val canConfig = buildCanConfig(cfg)
         return try {
             canTransport.open(canConfig)
-            val isotp = IsoTpTransport(canTransport, canConfig.txId, canConfig.rxId)
+            val isotp = IsoTpTransport(canTransport, canConfig.txId, canConfig.rxId, flowControlStMinMs())
             val session = UdsSession(isotp)
 
             // Try extended session first; if rejected, stay in default session (0x22 works in default too!)
@@ -203,7 +203,7 @@ class UdsNativeLogger(
             val canConfig = buildCanConfig(cfg)
             canTransport.open(canConfig)
 
-            val isotp = IsoTpTransport(canTransport, canConfig.txId, canConfig.rxId)
+            val isotp = IsoTpTransport(canTransport, canConfig.txId, canConfig.rxId, flowControlStMinMs())
             isoTp = isotp
 
             if (cfg.udsLoggingMethod == UdsLoggingMethod.STANDARD_DID) {
@@ -231,7 +231,7 @@ class UdsNativeLogger(
         val supportedUds = mutableListOf<StandardUdsDid>()
         for (spec in requested) {
             val payload = session.readDidOrNull(spec.did)
-            if (payload != null && payload.size >= spec.dataLength) {
+            if (payload != null && payload.size >= spec.dataLength && spec.isPayloadValid(payload)) {
                 supportedUds += spec
             }
         }
@@ -417,7 +417,8 @@ class UdsNativeLogger(
     private suspend fun readObdMode01OrNull(session: UdsSession, spec: StandardUdsDid): Double? = try {
         val resp = session.sendService(byteArrayOf(0x01, spec.obdPid))
         if (resp.size >= 2 + spec.dataLength && resp[0] == 0x41.toByte() && resp[1] == spec.obdPid) {
-            spec.decode(resp.copyOfRange(2, 2 + spec.dataLength))
+            val slice = resp.copyOfRange(2, 2 + spec.dataLength)
+            if (spec.isPayloadValid(slice)) spec.decode(slice) else null
         } else null
     } catch (_: Exception) {
         null
@@ -678,9 +679,20 @@ class UdsNativeLogger(
         return values
     }
 
+    private fun flowControlStMinMs(): Int =
+        if (canTransport is SlcanTransport) SLCAN_FLOW_CONTROL_STMIN_MS else 0
+
     private fun cleanup() {
         canTransport.close()
         isoTp = null
         udsSession = null
+    }
+
+    companion object {
+        /**
+         * Pace ECU multi-frame CAN bursts over 115200-baud ASCII SLCAN (~1.91 ms UART time per
+         * 8-byte CAN frame) so consecutive 500 kbps CAN frames do not overrun the adapter FIFO.
+         */
+        internal const val SLCAN_FLOW_CONTROL_STMIN_MS = 5
     }
 }
