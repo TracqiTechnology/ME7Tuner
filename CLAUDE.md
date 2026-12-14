@@ -20,3 +20,9 @@ Read `TESTING.md` before writing or changing any test.
 - **Test-only tasks make no `src/main/` changes.**
 - Test tiers: `./gradlew test` (fast), `replayTest` (real wiring),
   `internalFixtureTest` (private corpus), `contributedFixtureTest`.
+
+## Agents and skills
+
+The agents and skills are canonical and user-level; this repo defines none. Repository knowledge is indexed in the doc map:
+
+@docs/doc-map.md

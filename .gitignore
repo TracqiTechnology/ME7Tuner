@@ -9,6 +9,7 @@
 documentation/*.md
 !documentation/calibration-guide.md
 !documentation/me7-tuning-protocol.md
+!documentation/maintaining-docs.md
 technical/
 
 # ME7 datalogs: only the logs the tests name are tracked. The full corpus is in
