@@ -68,14 +68,14 @@ class ClosedLoopFuelingCorrectionManager(
     }
 
     private fun calculateCorrections(correctionError: MutableMap<Double, MutableList<Double>>, me7LogMap: Map<Me7LogFileContract.Header, List<Double>>, mlhfm: Map3d) {
-        val me7Voltages = me7LogMap[Me7LogFileContract.Header.MAF_VOLTAGE_HEADER]!!
-        val me7Timestamps = me7LogMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER]!!
+        val me7Voltages = me7LogMap[Me7LogFileContract.Header.MAF_VOLTAGE_HEADER] ?: return
+        val me7Timestamps = me7LogMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER] ?: return
         val me7voltageDt = Derivative.getDt(me7Voltages, me7Timestamps)
-        val stft = me7LogMap[Me7LogFileContract.Header.STFT_COLUMN_HEADER]!!
-        val ltft = me7LogMap[Me7LogFileContract.Header.LTFT_COLUMN_HEADER]!!
-        val lambdaControl = me7LogMap[Me7LogFileContract.Header.LAMBDA_CONTROL_ACTIVE_HEADER]!!
-        val throttleAngle = me7LogMap[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]!!
-        val rpm = me7LogMap[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!
+        val stft = me7LogMap[Me7LogFileContract.Header.STFT_COLUMN_HEADER] ?: return
+        val ltft = me7LogMap[Me7LogFileContract.Header.LTFT_COLUMN_HEADER] ?: return
+        val lambdaControl = me7LogMap[Me7LogFileContract.Header.LAMBDA_CONTROL_ACTIVE_HEADER] ?: return
+        val throttleAngle = me7LogMap[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] ?: return
+        val rpm = me7LogMap[Me7LogFileContract.Header.RPM_COLUMN_HEADER] ?: return
         val engineLoad = me7LogMap[Me7LogFileContract.Header.ENGINE_LOAD_HEADER].orEmpty()
 
         // Optional channels — each sample-quality filter applies only when the log

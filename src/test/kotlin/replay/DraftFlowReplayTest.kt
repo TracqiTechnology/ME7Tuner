@@ -77,10 +77,11 @@ class DraftFlowReplayTest : ProjectReplayTest() {
     )
 
     /**
-     * The filling map the second write of the chain targets: [tab] and [label] on the screen, the z storage
-     * from the XDF ([zAt], [rows] x [cols] words, [bigEndian]); a row is one rpm, its [cols] values rise with torque.
+     * The filling map the second write of the chain targets: [tab] and [label] on the screen, the y-axis RPM storage
+     * ([yAt], [rows] words, synced from KFMIOP's edited RPM breakpoint) and z storage ([zAt], [rows] x [cols] words,
+     * [bigEndian]) from the XDF; a row is one rpm, its [cols] values rise with torque.
      */
-    private class Irl(val tab: String, val label: String, val zAt: Int, val rows: Int, val cols: Int, val bigEndian: Boolean)
+    private class Irl(val tab: String, val label: String, val yAt: Int, val zAt: Int, val rows: Int, val cols: Int, val bigEndian: Boolean)
 
     private val cell = "kfmiop-output-y_cell_0_12"
 
@@ -105,7 +106,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
         stockBytes = byteArrayOf(0x20, 0x4E), firstBytes = byteArrayOf(0x40, 0x51), firstText = "5200", firstRpm = 5200.0,
         stockText = "5000.00", secondBytes = byteArrayOf(0xD0.toByte(), 0x52), secondText = "5300",
         sharedAxis = true, mapTitle = "KFMIOP",
-        irl = Irl("KFMIRL", "KFMIRL", 0x14BEE, 16, 12, bigEndian = false),   // XDF "KFMIRL" z 0x14BEE, 16-bit LSB first
+        irl = Irl("KFMIRL", "KFMIRL", 0x14BB6, 0x14BEE, 16, 12, bigEndian = false),   // XDF "KFMIRL" y 0x14BB6, z 0x14BEE, 16-bit LSB first
     )
 
     private fun med17(label: String, binRel: String) = Case(
@@ -116,7 +117,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
         stockBytes = byteArrayOf(0xF0.toByte(), 0x55), firstBytes = byteArrayOf(0x20, 0x4E), firstText = "5000", firstRpm = 5000.0,
         stockText = "5500.00", secondBytes = byteArrayOf(0xB0.toByte(), 0x4F), secondText = "5100",
         sharedAxis = false, mapTitle = "Opt eng tq",
-        irl = Irl("KFLMIRL", "KFLMIRL", 0x4FEFA, 16, 14, bigEndian = false),   // 404E "Tgt filling" z 0x9CFEFA - 0x980000
+        irl = Irl("KFLMIRL", "KFLMIRL", 0x4FEBE, 0x4FEFA, 16, 14, bigEndian = false),   // 404E "Tgt filling" y 0x9CFEBE, z 0x9CFEFA - 0x980000
     )
 
     /**
@@ -326,10 +327,12 @@ class DraftFlowReplayTest : ProjectReplayTest() {
         waitForIdle()
 
         val after = draft.readBytes()
+        val yBytes = irl.yAt until irl.yAt + 2 * irl.rows
         val zBytes = irl.zAt until irl.zAt + 2 * irl.rows * irl.cols
         val changed = SweepOracles.nonChecksumChangedOffsets(before, after)
         assertTrue(changed.isNotEmpty(), "(b) the ${irl.label} write changed the draft")
-        assertTrue(changed.all { it in zBytes }, "(b) only ${irl.label}'s words change, not ${changed.filter { it !in zBytes }.take(5)}")
+        assertTrue(changed.all { it in yBytes || it in zBytes }, "(b) only ${irl.label}'s y/z words change, not ${changed.filter { it !in yBytes && it !in zBytes }.take(5)}")
+        assertContentEquals(case.firstBytes, readBinBytes(draft, (irl.yAt + 2 * 12).toLong(), 2), "(b) ${irl.label} rpm[12] synced to KFMIOP's edited breakpoint")
         assertContentEquals(case.firstBytes, readBinBytes(draft, case.offset, 2), "the KFMIOP write survives the second write")
         val words = irlWords(irl, after)
         for (r in 0 until irl.rows) {

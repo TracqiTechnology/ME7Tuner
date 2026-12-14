@@ -76,7 +76,8 @@ fun ClosedLoopScreen(
     var filterVersion by remember { mutableStateOf(0) }
     var correction by rememberFuelingCalculation(mlhfmPair, me7LogMap, filterVersion, profileVersion) {
         val pair = mlhfmPair
-        if (pair == null || me7LogMap.isEmpty()) null else {
+        val logs = me7LogMap
+        if (pair == null || logs.isEmpty()) null else {
             val manager = ClosedLoopFuelingCorrectionManager(
                 ClosedLoopFuelingLogPreferences.minThrottleAngle,
                 ClosedLoopFuelingLogPreferences.minRpm,
@@ -84,7 +85,7 @@ fun ClosedLoopScreen(
                 mlofsKgH = ClosedLoopFuelingLogPreferences.mlofsKgH,
                 useRobustEstimator = ClosedLoopFuelingLogPreferences.useRobustEstimator
             )
-            manager.correct(me7LogMap, pair.second)
+            manager.correct(logs, pair.second)
             manager.closedLoopMlhfmCorrection
         }
     }

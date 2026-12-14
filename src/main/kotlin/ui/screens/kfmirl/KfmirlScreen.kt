@@ -382,9 +382,12 @@ fun KfmirlScreen() {
                                         val calculated = calculatedResult.value
                                         editedInputMap = Map3d(calculated)
                                         editedXAxis = arrayOf(calculated.xAxis.copyOf())
+                                        val kfmiopYEdited = (inputKfmiop != null && !calculated.yAxis.contentEquals(inputKfmiop.yAxis)) ||
+                                            (kfmiopSyncYAxis != null && calculated.yAxis.contentEquals(kfmiopSyncYAxis))
                                         if (calculated.yAxis.isNotEmpty() &&
                                             editedYAxis.isNotEmpty() &&
                                             calculated.yAxis.size == editedYAxis[0].size &&
+                                            kfmiopYEdited &&
                                             !calculated.yAxis.contentEquals(editedYAxis[0])
                                         ) {
                                             editedYAxis = arrayOf(calculated.yAxis.copyOf())

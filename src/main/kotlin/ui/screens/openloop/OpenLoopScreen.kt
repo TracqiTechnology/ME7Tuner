@@ -86,7 +86,9 @@ fun OpenLoopScreen(
     val profileVersion by data.profile.ProfileManager.profileVersion.collectAsState()
     val calculation by rememberFuelingCalculation(mlhfmPair, me7LogMap, afrLogMap, filterVersion, profileVersion) {
         val pair = mlhfmPair
-        if (pair == null || me7LogMap.isEmpty() || afrLogMap.isEmpty()) null else {
+        val logs = me7LogMap
+        val afrLogs = afrLogMap
+        if (pair == null || logs.isEmpty() || afrLogs.isEmpty()) null else {
             val prefs = OpenLoopFuelingLogFilterPreferences
             val manager = OpenLoopMlhfmCorrectionManager(
                 prefs.minThrottleAngle, prefs.minRpm,
@@ -97,7 +99,7 @@ fun OpenLoopScreen(
                 widebandMe75Mode = prefs.widebandMe75Mode,
                 cleanBinning = prefs.cleanBinning
             )
-            manager.correct(me7LogMap, afrLogMap, pair.second)
+            manager.correct(logs, afrLogs, pair.second)
             val afManager = AirflowEstimationManager(
                 prefs.minThrottleAngle, prefs.minRpm,
                 prefs.minMe7Points, prefs.minAfrPoints,
@@ -106,7 +108,7 @@ fun OpenLoopScreen(
                 tvubDeadTimeMs = prefs.tvubDeadTimeMs,
                 widebandMe75Mode = prefs.widebandMe75Mode
             )
-            afManager.estimate(me7LogMap, afrLogMap)
+            afManager.estimate(logs, afrLogs)
             manager.openLoopCorrection to afManager.airflowEstimation
         }
     }

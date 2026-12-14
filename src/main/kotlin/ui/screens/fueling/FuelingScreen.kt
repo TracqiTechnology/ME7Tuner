@@ -963,14 +963,34 @@ private fun parseFuelingOptionalNonNegativeDouble(raw: String, label: String): D
  * Parse "key:value, key:value" (or semicolon/newline separated "key:value; key:value" for comma decimals)
  * into a Map of positive voltages to non-negative dead times.
  */
+private fun splitPairEntries(input: String): List<String> {
+    if (';' in input || '\n' in input) return input.split(';', '\n')
+    if (input.count { it == ':' } <= 1) return listOf(input)
+    // Split on commas that separate two voltage:deadtime pairs (after a ':' has been seen
+    // in the current pair and followed by a signed/unsigned number + ':'), preserving
+    // European decimal commas inside either side of a pair (e.g. "12,0:1,10, 14,0:0,65").
+    val nextPairPattern = Regex("""^\s*[+-]?\d+(?:[.,]\d+)?\s*:""")
+    val out = mutableListOf<String>()
+    var start = 0
+    var seenColon = false
+    for (i in input.indices) {
+        when (input[i]) {
+            ':' -> seenColon = true
+            ',' -> if (seenColon && nextPairPattern.containsMatchIn(input.substring(i + 1))) {
+                out += input.substring(start, i)
+                start = i + 1
+                seenColon = false
+            }
+        }
+    }
+    out += input.substring(start)
+    return out
+}
+
 private fun parsePairData(input: String): Map<Double, Double> {
     if (input.isBlank()) return emptyMap()
     val result = linkedMapOf<Double, Double>()
-    val entries = when {
-        ';' in input || '\n' in input -> input.split(';', '\n')
-        input.count { it == ':' } <= 1 -> listOf(input)
-        else -> input.split(Regex(""",(?=\s*\d+(?:[.,]\d+)?\s*:)"""))
-    }
+    val entries = splitPairEntries(input)
     for (rawPair in entries) {
         val pair = rawPair.trim()
         if (pair.isEmpty()) continue

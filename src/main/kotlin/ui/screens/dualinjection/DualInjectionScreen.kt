@@ -2340,14 +2340,31 @@ private fun SplitCalculatorTab(
     }
 }
 
+private fun splitTvubEntries(input: String): List<String> {
+    if (';' in input || '\n' in input) return input.split(';', '\n')
+    if (input.count { it == ':' } <= 1) return listOf(input)
+    val nextPairPattern = Regex("""^\s*[+-]?\d+(?:[.,]\d+)?\s*:""")
+    val out = mutableListOf<String>()
+    var start = 0
+    var seenColon = false
+    for (i in input.indices) {
+        when (input[i]) {
+            ':' -> seenColon = true
+            ',' -> if (seenColon && nextPairPattern.containsMatchIn(input.substring(i + 1))) {
+                out += input.substring(start, i)
+                start = i + 1
+                seenColon = false
+            }
+        }
+    }
+    out += input.substring(start)
+    return out
+}
+
 private fun parseTvubPairs(input: String): Map<Double, Double> {
     if (input.isBlank()) return emptyMap()
     val result = linkedMapOf<Double, Double>()
-    val entries = when {
-        ';' in input || '\n' in input -> input.split(';', '\n')
-        input.count { it == ':' } <= 1 -> listOf(input)
-        else -> input.split(Regex(""",(?=\s*\d+(?:[.,]\d+)?\s*:)"""))
-    }
+    val entries = splitTvubEntries(input)
     for (rawPair in entries) {
         val pair = rawPair.trim()
         if (pair.isEmpty()) continue

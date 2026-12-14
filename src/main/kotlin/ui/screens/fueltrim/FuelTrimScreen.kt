@@ -156,6 +156,7 @@ fun FuelTrimScreen() {
     // ── Log analysis state ──
     var trimResult by remember { mutableStateOf<FuelTrimResult?>(null) }
     var diagnosticResult by remember { mutableStateOf<FuelTrimDiagnosticResult?>(null) }
+    var lastWotExcludedCount by remember { mutableStateOf(0) }
     var logStatus by remember { mutableStateOf<String?>(null) }
     var showProgress by remember { mutableStateOf(false) }
     var loadedLogData by remember {
@@ -360,6 +361,9 @@ fun FuelTrimScreen() {
                         loadedLogData = allLogData
                         trimResult = analyzed
                         diagnosticResult = diagResult
+                        lastWotExcludedCount = diagResult.filterStats
+                            .filter { it.label.contains("full-load", ignoreCase = true) || it.label.contains("lambda", ignoreCase = true) }
+                            .sumOf { it.samplesRemoved }
                         analysisVersion++
                         logStatus = analysisStatus(
                             "✓ Loaded ${parsedLogs.size} file(s)$skippedNote",
@@ -374,6 +378,7 @@ fun FuelTrimScreen() {
                         loadedLogData = null
                         trimResult = null
                         diagnosticResult = null
+                        lastWotExcludedCount = 0
                         keptCells = emptySet()
                         analysisVersion++
                         logStatus = "Error: ${e.message}"
@@ -398,6 +403,7 @@ fun FuelTrimScreen() {
             loadedLogData = null
             trimResult = null
             diagnosticResult = null
+            lastWotExcludedCount = 0
             keptCells = emptySet()
             selectedCell = null
             analysedSignature = null
@@ -411,6 +417,7 @@ fun FuelTrimScreen() {
             loadedLogData = null
             trimResult = null
             diagnosticResult = null
+            lastWotExcludedCount = 0
             keptCells = emptySet()
             selectedCell = null
             analysedSignature = null
@@ -739,10 +746,11 @@ fun FuelTrimScreen() {
                         Text(if (showFilterSettings) "Hide Settings" else "Analysis Settings")
                     }
                 }
-                val wotExcludedCount = diagnosticResult?.filterStats
+                val liveWotExcludedCount = diagnosticResult?.filterStats
                     ?.filter { it.label.contains("full-load", ignoreCase = true) || it.label.contains("lambda", ignoreCase = true) }
-                    ?.sumOf { it.samplesRemoved } ?: 0
-                if (!fuelTrimSettings.includeWotWideband && wotExcludedCount > 0 && loadedLogData != null) {
+                    ?.sumOf { it.samplesRemoved }
+                val wotExcludedCount = liveWotExcludedCount ?: if (showProgress) lastWotExcludedCount else 0
+                if (!fuelTrimSettings.includeWotWideband && wotExcludedCount > 0 && (loadedLogData != null || showProgress)) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -756,6 +764,7 @@ fun FuelTrimScreen() {
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedButton(
+                            enabled = loadedLogData != null,
                             modifier = Modifier.testTag("fuel-trim-enable-wot-quick"),
                             onClick = {
                                 val updated = fuelTrimSettings.copy(includeWotWideband = true)

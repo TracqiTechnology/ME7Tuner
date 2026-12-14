@@ -114,6 +114,11 @@ fun FuelTrimGrid(
     val density = LocalDensity.current
     val cellSize = remember(data, textStyle, headerStyle, density) {
         val labels = buildList {
+            // Reserve worst-case value/change widths so cell width and horizontal-scroll
+            // layout never shift when a log analysis clears or finishes during reload.
+            add("0.0000")
+            add("-25.0%")
+            add("+25.0%")
             for (r in data.rpm.indices) for (c in data.load.indices) {
                 add(valueText(data.parent[r][c]))
                 add(valueText(data.proposed[r][c]))
@@ -135,6 +140,7 @@ fun FuelTrimGrid(
     }
     val selectedRing = if (colors.isDark) Color.White else colors.text
 
+    val horizontalScrollState = rememberScrollState()
     BoxWithConstraints(modifier = modifier.testTag("fuel-trim-grid")) {
         // The grid scrolls sideways only when the screen is narrower than its 16 columns need: a scroll
         // container that is not needed would also stop the page's own scroll from reaching a cell.
@@ -146,7 +152,7 @@ fun FuelTrimGrid(
             color = colors.text3,
             modifier = Modifier.padding(start = headerWidth, bottom = 4.dp).testTag("fuel-trim-grid-caption"),
         )
-        val sideways = if (needsScroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+        val sideways = if (needsScroll) Modifier.horizontalScroll(horizontalScrollState) else Modifier
         Column(modifier = sideways, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Spacer(Modifier.width(headerWidth))
