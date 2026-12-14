@@ -47,24 +47,11 @@ internal object KfmiopAxisConvention {
      * When [swap] is false, or the map is scalar/empty (MED17 1×1), the map is
      * returned unchanged.
      */
-    fun normalize(map: Map3d, swap: Boolean): Map3d = if (swap) transpose(map) else map
+    fun normalize(map: Map3d, swap: Boolean): Map3d = KfmiopAxisOrientation.normalize(map, swap)
 
     /**
      * Inverse of [normalize] — restore the original binary layout (RPM on x) before
      * writing. Symmetric with [normalize] for the same [swap] value.
      */
-    fun denormalize(map: Map3d, swap: Boolean): Map3d = if (swap) transpose(map) else map
-
-    /** Swap x/y axes and transpose zAxis. Self-inverse. No-op on empty/degenerate maps. */
-    private fun transpose(map: Map3d): Map3d {
-        if (map.xAxis.isEmpty() || map.yAxis.isEmpty()) return map
-        val rows = map.zAxis.size
-        val cols = if (rows > 0) map.zAxis[0].size else 0
-        if (rows == 0 || cols == 0) return map
-        return Map3d(
-            map.yAxis,
-            map.xAxis,
-            Array(cols) { j -> Array(rows) { i -> map.zAxis[i][j] } }
-        )
-    }
+    fun denormalize(map: Map3d, swap: Boolean): Map3d = KfmiopAxisOrientation.denormalize(map, swap)
 }

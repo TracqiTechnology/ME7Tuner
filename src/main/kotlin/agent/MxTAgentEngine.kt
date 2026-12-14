@@ -490,10 +490,7 @@ class MxTAgentEngine(
             put("definitions_count", tableDefs.size)
             put("maps_parsed", mapList.size)
             putJsonArray("key_maps_found") {
-                val keys = when (platform) {
-                    EcuPlatform.MED17 -> listOf("KFMIOP", "KFMIRL", "KFZW", "KFZWOP", "PFI_SPLIT_WARM", "KRKTE", "KFLDRL", "KFLDIMX")
-                    else -> listOf("MLHFM", "KRKTE", "KFMIOP", "KFMIRL", "KFZW", "KFZWOP", "KFVPDKSD", "WDKUGDN", "KFLDRL", "KFLDIMX", "KFPBRK", "KFURL", "KFPRG", "LDRXN")
-                }
+                val keys = ecu.registry.EcuModules.forPlatform(platform).mapCatalog.agentKeyMapNames
                 for (k in keys) {
                     if (findMap(k) != null) add(k)
                 }

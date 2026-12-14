@@ -1,5 +1,6 @@
 package ecu
 
+import data.logger.LoggerMode
 import data.logs.LogKind
 import data.logs.LogPolicy
 import data.model.EcuPlatform
@@ -7,6 +8,7 @@ import data.parser.bin.BinParser
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
+import data.project.CarContext
 import domain.math.map.Map3d
 import domain.model.simulator.PidSimulator
 import ecu.api.EcuLogAdapter.LogConsumer
@@ -205,6 +207,35 @@ class EcuModuleArchitectureTest {
         assertTrue(EcuModules.forPlatform(EcuPlatform.MED17).logs.acceptedLogKinds.contains(LogKind.DS1_CSV))
         assertTrue(EcuModules.forPlatform(EcuPlatform.ME7).logs.supportsConsumer(LogConsumer.OPEN_LOOP_AFR))
         assertFalse(EcuModules.forPlatform(EcuPlatform.MED17).logs.supportsConsumer(LogConsumer.OPEN_LOOP_AFR))
+
+        // Map catalog & logger adapter parity across all 4 platforms
+        assertEquals(19, EcuModules.forPlatform(EcuPlatform.ME7).mapCatalog.setupSlots.size)
+        assertEquals(14, EcuModules.forPlatform(EcuPlatform.MED17).mapCatalog.setupSlots.size)
+        assertEquals(15, EcuModules.forPlatform(EcuPlatform.MED9).mapCatalog.setupSlots.size)
+        assertEquals(11, EcuModules.forPlatform(EcuPlatform.MOTRONIC).mapCatalog.setupSlots.size)
+        for (platform in EcuPlatform.entries) {
+            val module = EcuModules.forPlatform(platform)
+            assertTrue(module.mapCatalog.agentKeyMapNames.isNotEmpty())
+            assertTrue(module.logger.supportedModes.isNotEmpty())
+            for (mode in LoggerMode.entries) {
+                assertEquals(
+                    mode in module.logger.supportedModes,
+                    platform in mode.platforms,
+                    "LoggerMode.${mode.name} mismatch for $platform"
+                )
+            }
+        }
+        assertEquals(listOf(LoggerMode.NATIVE_UDS), EcuModules.forPlatform(EcuPlatform.MED17).logger.supportedModes)
+        assertEquals(
+            listOf(LoggerMode.ME7LOGGER_EXE, LoggerMode.NATIVE_KWP2000),
+            EcuModules.forPlatform(EcuPlatform.ME7).logger.supportedModes
+        )
+
+        // CarContext scoping respects platform capabilities
+        val med17Ctx = CarContext.forPlatform(EcuPlatform.MED17)
+        assertEquals(EcuPlatform.MED17, med17Ctx.family)
+        assertEquals(EcuModules.forPlatform(EcuPlatform.MED17), med17Ctx.module)
+        assertFalse(med17Ctx.hack5120)
     }
 
     @Test
@@ -284,6 +315,10 @@ class EcuModuleArchitectureTest {
             "ui/screens/optimizer/SignalChainView.kt",
             "ui/screens/optimizer/OptimizerScreen.kt",
             "ui/screens/simulator/SimulatorScreen.kt",
+            "ui/screens/configuration/ConfigurationScreen.kt",
+            "ui/screens/logger/LoggerScreen.kt",
+            "data/logger/LoggerModel.kt",
+            "domain/model/simulator/plant/EcuCalibrationSnapshot.kt",
             "domain/model/logplotter/LogPlotterModel.kt",
             "agent/MxTAgentCalibrators.kt"
         )

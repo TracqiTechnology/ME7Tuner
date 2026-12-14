@@ -87,8 +87,9 @@ fun SimulatorScreen() {
     val profileVersion by ProfileManager.profileVersion.collectAsState()
     val toolLogs = rememberToolLogs(LogTool.SIMULATOR)
 
-    val platform = car?.family ?: EcuPlatformPreference.platform
-    val hack5120 = car?.hack5120 == true
+    val carCtx = ui.navigation.currentCarContext()
+    val platform = carCtx.family
+    val hack5120 = carCtx.hack5120
 
     // Active TableDefinitions used to parse any revision BIN of this car (same merge order as BinParser)
     val activeDefinitions: List<TableDefinition> = remember(xdfDefs, csvDefs, a2lDefs, kpDefs) {

@@ -75,11 +75,11 @@ fun PlsolScreen(initialTab: Int = 0) {
 
     var selectedTab by remember { mutableStateOf(initialTab) }
     val tabTitles = listOf("Load", "Airflow", "Power")
-    val ecuModule = remember(profileVersion) { EcuModules.forPlatform(EcuPlatformPreference.platform) }
+    val carCtx = ui.navigation.currentCarContext()
+    val ecuModule = carCtx.module
     val usesAdaptiveVe = ecuModule.physics.usesAdaptiveVeModel
     val plsolCopy = ecuModule.workflow.plsolCopy
-    val openCar by CurrentProject.car.collectAsState()
-    val hack5120 = ecuModule.workflow.capabilities.has5120Hack && openCar?.hack5120 == true
+    val hack5120 = carCtx.hack5120
     var showMbar by remember { mutableStateOf(false) }
     var showMed17Guide by remember { mutableStateOf(false) }
 

@@ -119,8 +119,9 @@ fun KfmiopScreen() {
     LaunchedEffect(Unit) { KfmiopPreferences.mapChanged.collect { mapVersion++ } }
     val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
     val inputKfmiop = kfmiopPair?.second
-    val platform = EcuPlatformPreference.platform
-    val ecuModule = EcuModules.forPlatform(platform)
+    val carCtx = ui.navigation.currentCarContext()
+    val platform = carCtx.family
+    val ecuModule = carCtx.module
     val physics = ecuModule.physics
     val workflow = ecuModule.workflow
     val caps = workflow.capabilities
@@ -378,8 +379,7 @@ fun KfmiopScreen() {
     }
 
     val binFile by BinFilePreferences.file.collectAsState()
-    val openCar by CurrentProject.car.collectAsState()
-    val hack5120 = caps.has5120Hack && openCar?.hack5120 == true
+    val hack5120 = carCtx.hack5120
     val writeTarget = rememberWriteTarget()
     val binLoaded = binFile.exists() && binFile.isFile
 
@@ -1048,7 +1048,7 @@ private fun ScalarConfigurationCard(
 
             // Boost → load ceiling helper (delegates to EcuPhysicsModel)
             var boostPressureInput by remember { mutableStateOf("") }
-            val helperPhysics = EcuModules.forPlatform(EcuPlatformPreference.platform).physics
+            val helperPhysics = ui.navigation.currentEcuModule().physics
             val suggestedLoad = remember(boostPressureInput, helperPhysics) {
                 val pressure = boostPressureInput.parseDecimalOrNull()
                 if (pressure != null && pressure.isFinite() && pressure > 0.0) {
@@ -1178,7 +1178,7 @@ private fun ConfigurationCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp)
             )
-            if (EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.capabilities.hasKfmizufilAudit) {
+            if (ui.navigation.currentEcuModule().workflow.capabilities.hasKfmizufilAudit) {
                 Text(
                     text = "ME7 torque-model note: After rescaling KFMIOP, verify companion tables KFMIZUFIL / KFMIZUOF (Level-2 torque monitor), KFMDS, and MDNORM so high-load torque does not trip torque intervention.",
                     style = MaterialTheme.typography.labelSmall,

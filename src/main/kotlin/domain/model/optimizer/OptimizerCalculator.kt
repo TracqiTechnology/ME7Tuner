@@ -600,7 +600,7 @@ object OptimizerCalculator {
     }
 
     /** Whether boosted WOT log samples stayed near 0% WGDC (zeroed KFLDRL during logging or external boost control). */
-    private fun isZeroWgdcCondition(wotEntries: List<WotLogEntry>): Boolean {
+    fun isZeroWgdcCondition(wotEntries: List<WotLogEntry>): Boolean {
         val boostEntries = wotEntries.filter { it.relativeBoostPsi > 0.0 }
         if (boostEntries.size < 10) return false
         val zeroCount = boostEntries.count { it.wgdc <= 0.5 }
@@ -1716,303 +1716,37 @@ object OptimizerCalculator {
         invertThroughKfldrl: Boolean = false,
         /** Boost control optimization strategy (AUTO detects repurposed uniform KFLDIMX vs stock Bosch PID). */
         boostControlMode: BoostControlMode = BoostControlMode.AUTO
-    ): OptimizerResult {
-        val filteredData = filterWotEntriesWithOptionalData(values, minThrottleAngle)
-        val wotEntries = filteredData.wotEntries
-
-        // ── Boost Control Strategy Detection ─────────────────────
-        val detectedMode = detectBoostControlMode(kfldimxMap, kfldrlMap)
-        val effectiveMode = resolveBoostControlMode(boostControlMode, kfldimxMap, kfldrlMap)
-        val isFeedForwardMode = effectiveMode == BoostControlMode.FEED_FORWARD_PRECONTROL
-
-        val kfldrlRefusal = if (!isFeedForwardMode && kfldrlMap != null) KFLDRL_DUTY_AXIS_REFUSAL else null
-        val activeKfldrlForSim = kfldrlMap?.takeIf { isFeedForwardMode }
-
-        val calibration = Me7Simulator.CalibrationSet(
-            kfpbrk = kfpbrkMap,
-            kfldrl = activeKfldrlForSim,
-            kfldimx = kfldimxMap,
-            kfurl = kfurl,
-            kfurlMap = kfurlMap,    // Finding 2: RPM-dependent KFURL
-            ldrxn = ldrxnTarget
-        )
-
-        val simulationResults = Me7Simulator.simulateAll(wotEntries, calibration)
-
-        // ── Mechanical limit detection ───────────────────────────
-        val mechanicalLimits = MechanicalLimitDetector.detect(
-            wotEntries = wotEntries,
-            mafValues = filteredData.mafValues,
-            injectorOnTimes = filteredData.injectorOnTimes,
-            rpms = filteredData.wotRpms,
-            mafVoltages = filteredData.mafVoltages
-        )
-
-        // ── v3: MapDelta-based suggestions ──────────────────────
-        val kfldrlDelta = if (isFeedForwardMode && kfldrlMap != null && kfldimxMap != null) {
-            suggestKfldrlFeedForwardDelta(wotEntries, kfldrlMap, kfldimxMap, toleranceMbar)
-        } else null
-
-        val zeroWgdcBlocked = !isFeedForwardMode && isZeroWgdcCondition(wotEntries)
-        val kfldimxNote = when {
-            isFeedForwardMode && kfldimxMap != null -> KFLDIMX_FEED_FORWARD_NOTE
-            zeroWgdcBlocked && kfldimxMap != null -> KFLDIMX_ZERO_WGDC_NOTE
-            else -> null
-        }
-
-        val kfldimxDelta = if (!isFeedForwardMode && !zeroWgdcBlocked && kfldimxMap != null) {
-            suggestKfldimxDelta(
-                wotEntries, kfldrlDelta, kfldimxMap, kfldimxOverheadPercent,
-                currentKfldrl = kfldrlMap,
-                invertThroughKfldrl = invertThroughKfldrl
-            )
-        } else null
-
-        val kfpbrkDelta = if (kfpbrkMap != null) {
-            suggestKfpbrkDelta(wotEntries, kfpbrkMap, toleranceMbar, simulationResults = simulationResults)
-        } else null
-
-        // ── v3: KFMIOP/KFMIRL suggestions (Link 1) ──────────────
-        val kfmiopSuggestion = if (kfmiopMap != null && simulationResults.any { it.torqueLimited }) {
-            suggestKfmiopRows(simulationResults, kfmiopMap, ldrxnTarget, maxEncodable = kfmiopMaxEncodable)
-        } else null
-        val kfmiopDelta = kfmiopSuggestion?.delta
-
-        val kfmirlDelta = if (kfmiopDelta != null && kfmirlMap != null) {
-            suggestKfmirlDelta(kfmiopDelta.suggested, kfmirlMap)
-        } else null
-
-        val suggestedMaps = SuggestedMaps(
-            kfldrl = kfldrlDelta,
-            kfldimx = kfldimxDelta,
-            kfpbrk = kfpbrkDelta,
-            kfmiop = kfmiopDelta,
-            kfmirl = kfmirlDelta
-        )
-
-        // ── Legacy Map3d results (backward compat for existing tabs) ──
-        val suggestedKfldrl = kfldrlDelta?.suggested
-        val suggestedKfldimx = kfldimxDelta?.suggested
-        val kfpbrkMultipliers = kfpbrkDelta?.suggested
-
-        val pressureErrors = computePressureErrors(wotEntries)
-        val loadErrors = computeLoadErrors(wotEntries)
-
-        // ── Warnings ────────────────────────────────────────────
-        val interventionWarnings = checkInterventions(wotEntries, ldrxnTarget)
-        val allWarnings = interventionWarnings + mechanicalLimits.warnings + kfmiopSuggestion?.leftUnchanged.orEmpty()
-
-        // ── Simulation chart series ─────────────────────────────
-        val simulatedPressureSeries = simulationResults.map { Pair(it.rpm, it.simulatedPssol) }
-        val simulatedLoadSeries = simulationResults
-            .filter { it.simulatedRlFromPressure > 0 }
-            .map { Pair(it.rpm, it.simulatedRlFromPressure) }
-
-        // ── Chain diagnosis ─────────────────────────────────────
-        val chainDiagnosis = buildChainDiagnosis(simulationResults, ldrxnTarget, kfurl, kfldrlDelta != null)
-
-        // ── Per-RPM analysis ────────────────────────────────────
-        val rpmBreakpoints = kfldrlMap?.yAxis
-        val perRpmAnalysis = buildPerRpmAnalysis(simulationResults, rpmBreakpoints)
-
-        // ── Prediction ──────────────────────────────────────────
-        val prediction = if (wotEntries.isNotEmpty() && simulationResults.isNotEmpty()) {
-            predictOutcome(wotEntries, simulationResults, suggestedMaps, calibration, kfurl)
-        } else null
-
-        // ── v4: Advanced analysis ─────────────────────────────
-        // Phase 21: Per-pull segmentation
-        val pulls = PullSegmenter.segmentPulls(wotEntries, ldrxnTarget = ldrxnTarget)
-        val pullConsistency = PullSegmenter.checkConsistency(pulls)
-
-        // Phase 17: Safety mode detection
-        val safetyModes = SafetyModeDetector.detect(wotEntries)
-
-        // Phase 16: Transient event detection
-        val transients = TransientDetector.detect(wotEntries, ldrxnTarget)
-
-        // Phase 18: Environmental conditions
-        val environmental = EnvironmentalCorrector.analyzeSummary(wotEntries)
-
-        // Phase 19: Throttle body check
-        val throttleCheck = ThrottleBodyChecker.check(wotEntries, mechanicalLimits.turboMaxed)
-
-        // Phase 22: KFURL solver
-        val kfurlSolverResult = if (wotEntries.size >= 10) {
-            KfurlSolver.solve(wotEntries)
-        } else null
-
-        // Phase 26: KFPRG solver — find optimal per-RPM residual gas values
-        val kfprgSolverResult = if (wotEntries.size >= 10) {
-            KfprgSolver.solve(
-                wotEntries = wotEntries,
-                kfurl = kfurlSolverResult?.optimalKfurl ?: kfurl,
-                kfpbrkMap = kfpbrkMap
-            )
-        } else null
-
-        // Phase 20: Iterative convergence (only if we have enough data and maps)
-        val convergenceHistory = if (wotEntries.size >= 20 &&
-            (kfldrlMap != null || kfpbrkMap != null)) {
-            IterativeConvergence.converge(
-                wotEntries = wotEntries,
-                initialCalibration = calibration,
-                kfldrlMap = activeKfldrlForSim,
-                kfldimxMap = if (isFeedForwardMode) null else kfldimxMap,
-                kfldimxLookupMap = if (isFeedForwardMode) kfldimxMap else null,
+    ): OptimizerResult = requireNotNull(
+        ecu.registry.EcuModules.forPlatform(EcuPlatform.ME7).optimizer.analyze(
+            ecu.api.EcuOptimizerAdapter.AnalysisRequest(
+                values = values,
+                kfldrlMap = kfldrlMap,
+                kfldimxMap = kfldimxMap,
                 kfpbrkMap = kfpbrkMap,
                 kfmiopMap = kfmiopMap,
                 kfmirlMap = kfmirlMap,
+                kfldrq0Map = kfldrq0Map,
+                kfldrq1Map = kfldrq1Map,
+                kfldrq2Map = kfldrq2Map,
+                ldrq0dy = ldrq0dy,
+                kfurl = kfurl,
+                kfurlMap = kfurlMap,
                 ldrxnTarget = ldrxnTarget,
                 toleranceMbar = toleranceMbar,
-                kfldimxOverheadPercent = kfldimxOverheadPercent
+                minThrottleAngle = minThrottleAngle,
+                kfldimxOverheadPercent = kfldimxOverheadPercent,
+                logSummaries = logSummaries,
+                kfmiopMaxEncodable = kfmiopMaxEncodable,
+                invertThroughKfldrl = invertThroughKfldrl,
+                boostControlMode = boostControlMode
             )
-        } else null
-
-        // Phase 15: PID dynamics simulation & closed-loop KFLDRQ0/Q1/Q2 gain optimization
-        val pullEntryLists = pulls.mapNotNull { p ->
-            if (p.sampleCount >= 5) wotEntries.subList(p.startIdx, (p.endIdx + 1).coerceAtMost(wotEntries.size))
-            else null
-        }.ifEmpty { if (wotEntries.size >= 5) listOf(wotEntries) else emptyList() }
-        val pidOptimization = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {
-            PidGainOptimizer.optimize(
-                pulls = pullEntryLists,
-                kfldrq0 = kfldrq0Map,
-                kfldrq1 = kfldrq1Map,
-                kfldrq2 = kfldrq2Map,
-                kfldrl = kfldrlMap,
-                kfldimx = kfldimxMap,
-                platform = EcuPlatform.ME7,
-                toleranceMbar = toleranceMbar
-            )
-        } else null
-        val pidSimulation = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {
-            val bestPull = pulls.filter { it.quality == PullSegmenter.PullQuality.GOOD }
-                .maxByOrNull { it.sampleCount }
-                ?: pulls.maxByOrNull { it.sampleCount }
-
-            if (bestPull != null && bestPull.sampleCount >= 10) {
-                val pullEntries = wotEntries.subList(
-                    bestPull.startIdx,
-                    (bestPull.endIdx + 1).coerceAtMost(wotEntries.size)
-                )
-                PidSimulator.simulate(
-                    pullEntries = pullEntries,
-                    kfldrq0 = kfldrq0Map,
-                    kfldrq1 = kfldrq1Map,
-                    kfldrq2 = kfldrq2Map,
-                    kfldrl = kfldrlMap,
-                    kfldimx = kfldimxMap,
-                    ldrq0dy = ldrq0dy
-                )
-            } else pidOptimization?.baselineSimulation
-        } else null
-
-        // ── Collect v4 warnings ───────────────────────────────
-        val v4Warnings = mutableListOf<String>()
-        v4Warnings.addAll(safetyModes.warnings)
-        v4Warnings.addAll(transients.warnings)
-        v4Warnings.addAll(environmental.warnings)
-        if (throttleCheck.restricted) {
-            v4Warnings.add("WARNING: Throttle restriction: ${throttleCheck.detail}")
-        }
-        if (kfurlSolverResult != null && kfurlSolverResult.errorReductionPercent > 10) {
-            v4Warnings.add("INFO: KFURL solver suggests ${String.format(java.util.Locale.ROOT, "%.4f", kfurlSolverResult.optimalKfurl)} " +
-                "(current: $kfurl) — would reduce pssol RMSE by ${String.format(java.util.Locale.ROOT, "%.0f", kfurlSolverResult.errorReductionPercent)}%")
-        }
-        // Finding 2: Report per-RPM KFURL improvement if significant
-        if (kfurlSolverResult?.perRpmKfurl != null && kfurlSolverResult.perRpmKfurl.improvementPercent > 5) {
-            val perRpm = kfurlSolverResult.perRpmKfurl
-            val rpmRange = perRpm.rpmValues.joinToString(", ") {
-                "${it.first.toInt()}>${String.format(java.util.Locale.ROOT, "%.4f", it.second)}"
-            }
-            v4Warnings.add("INFO: RPM-dependent KFURL would improve pssol RMSE by additional " +
-                "${String.format(java.util.Locale.ROOT, "%.1f", perRpm.improvementPercent)}% vs scalar. " +
-                "Per-RPM values: $rpmRange (me7-raw.txt line 54368)")
-        }
-        // Phase 26: KFPRG solver warnings
-        if (kfprgSolverResult != null && kfprgSolverResult.errorReductionPercent > 5) {
-            v4Warnings.add("INFO: KFPRG solver suggests ${String.format(java.util.Locale.ROOT, "%.1f", kfprgSolverResult.optimalKfprg)} hPa " +
-                "(default: 70.0) — would reduce VE model RMSE by ${String.format(java.util.Locale.ROOT, "%.0f", kfprgSolverResult.errorReductionPercent)}%")
-        }
-        if (kfprgSolverResult?.perRpmKfprg != null && kfprgSolverResult.perRpmKfprg.improvementPercent > 5) {
-            val perRpm = kfprgSolverResult.perRpmKfprg
-            val rpmRange = perRpm.rpmValues.joinToString(", ") {
-                "${it.first.toInt()}>${String.format(java.util.Locale.ROOT, "%.1f", it.second)}"
-            }
-            v4Warnings.add("INFO: RPM-dependent KFPRG would improve VE model RMSE by additional " +
-                "${String.format(java.util.Locale.ROOT, "%.1f", perRpm.improvementPercent)}% vs scalar. " +
-                "Per-RPM values: $rpmRange hPa (me7-raw.txt line 54365)")
-        }
-        if (convergenceHistory != null && convergenceHistory.diverged) {
-            v4Warnings.add("WARNING: Iterative convergence diverged — corrections may be oscillating. Consider reducing LDRXN target.")
-        }
-        pullConsistency.forEach { (pullIdx, note) ->
-            v4Warnings.add("INFO: Pull ${pullIdx + 1}: $note")
-        }
-        pidSimulation?.diagnosis?.recommendations?.forEach { rec ->
-            v4Warnings.add("INFO: PID: $rec")
-        }
-
-        // Data-mining-driven warnings (empirical from 324 tune versions, 185 logs)
-        v4Warnings.addAll(buildConvergenceGuidance(wotEntries, suggestedMaps))
-        v4Warnings.addAll(buildGearCoverageWarnings(wotEntries))
-
-        // Physics-based boost diagnostics
-        v4Warnings.addAll(buildHighRpmOverboostWarnings(wotEntries))
-        v4Warnings.addAll(buildCamChangoverWarnings(wotEntries, isMed17 = false))
-
-        val allWarningsV4 = allWarnings + v4Warnings
-
-        return OptimizerResult(
-            suggestedKfldrl = suggestedKfldrl,
-            suggestedKfldimx = suggestedKfldimx,
-            kfpbrkMultipliers = kfpbrkMultipliers,
-            pressureErrors = pressureErrors,
-            loadErrors = loadErrors,
-            warnings = allWarningsV4,
-            wotEntries = wotEntries,
-            simulationResults = simulationResults,
-            mechanicalLimits = mechanicalLimits,
-            simulatedPressureSeries = simulatedPressureSeries,
-            simulatedLoadSeries = simulatedLoadSeries,
-            chainDiagnosis = chainDiagnosis,
-            suggestedMaps = suggestedMaps,
-            perRpmAnalysis = perRpmAnalysis,
-            prediction = prediction,
-            logSummaries = logSummaries,
-            // v4
-            pulls = pulls,
-            pullConsistency = pullConsistency,
-            safetyModes = safetyModes,
-            transients = transients,
-            environmental = environmental,
-            throttleCheck = throttleCheck,
-            convergenceHistory = convergenceHistory,
-            kfurlSolverResult = kfurlSolverResult,
-            pidSimulation = pidSimulation,
-            pidOptimization = pidOptimization,
-            kfprgSolverResult = kfprgSolverResult,
-            kfldrlRefusal = kfldrlRefusal,
-            boostControlMode = effectiveMode,
-            detectedBoostControlMode = detectedMode,
-            kfldimxNote = kfldimxNote,
-            ldrxnTarget = ldrxnTarget,
-            toleranceMbar = toleranceMbar
         )
-    }
+    )
 
     private fun Double.format(): String = String.format(java.util.Locale.ROOT, "%.2f", this)
 
     /**
-     * MED17 analysis path. Skips ME7-specific components (VE simulator, MAF-based
-     * mechanical limit detection, KFPBRK, KfurlSolver, KfprgSolver, iterative
-     * convergence) and uses synthetic torque-cap detection instead.
-     *
-     * MED17 (speed-density, no MAF) can only diagnose:
-     * - Link 1: Torque structure capping (KFMIOP/KFMIRL)
-     * - Link 3: Boost shortfall (KFLDRL)
-     * Links 2 and 4 (VE model via KFURL/KFPBRK) are always 0%.
+     * MED17 analysis path (delegates to the registered MED17 [ecu.api.EcuOptimizerAdapter]).
      */
     fun analyzeMed17(
         values: Map<Me7LogFileContract.Header, List<Double>>,
@@ -2040,239 +1774,30 @@ object OptimizerCalculator {
         boostControlMode: BoostControlMode = BoostControlMode.AUTO,
         /** Optional raw MED17 channels for unified DI on-time, PFI share, STFT, and HPFP health summary. */
         rawMed17Values: Map<Med17LogFileContract.Header, List<Double>>? = null
-    ): OptimizerResult {
-        val filteredData = filterWotEntriesWithOptionalData(values, minThrottleAngle)
-        val wotEntries = filteredData.wotEntries
-
-        // ── KFLDRL / KFLDIMX suggestions (shared with ME7) ──────────
-        val detectedMode = detectBoostControlMode(kfldimxMap, kfldrlMap)
-        val effectiveMode = resolveBoostControlMode(boostControlMode, kfldimxMap, kfldrlMap)
-        val isFeedForwardMode = effectiveMode == BoostControlMode.FEED_FORWARD_PRECONTROL
-
-        val kfldrlRefusal = if (!isFeedForwardMode && kfldrlMap != null) KFLDRL_DUTY_AXIS_REFUSAL else null
-        val kfldrlDelta = if (isFeedForwardMode && kfldrlMap != null && kfldimxMap != null) {
-            suggestKfldrlFeedForwardDelta(wotEntries, kfldrlMap, kfldimxMap, toleranceMbar)
-        } else null
-
-        val zeroWgdcBlocked = !isFeedForwardMode && isZeroWgdcCondition(wotEntries)
-        val kfldimxNote = when {
-            isFeedForwardMode && kfldimxMap != null -> KFLDIMX_FEED_FORWARD_NOTE
-            zeroWgdcBlocked && kfldimxMap != null -> KFLDIMX_ZERO_WGDC_NOTE
-            else -> null
-        }
-
-        val kfldimxDelta = if (!isFeedForwardMode && !zeroWgdcBlocked && kfldimxMap != null) {
-            suggestKfldimxDelta(
-                wotEntries, kfldrlDelta, kfldimxMap, kfldimxOverheadPercent,
-                currentKfldrl = kfldrlMap,
-                invertThroughKfldrl = invertThroughKfldrl
-            )
-        } else null
-
-        // ── Synthetic torque-cap detection (MED17 — no ME7 simulator) ──
-        // Detect entries where rlsol < ldrxn*0.95 above 3500 RPM
-        val syntheticTorqueLimited = wotEntries.filter { isMed17TorqueCapped(it, ldrxnTarget) }
-
-        // Build synthetic SimulationResults for KFMIOP suggestion
-        val syntheticSimResults = wotEntries.map { entry ->
-            val isCapped = isMed17TorqueCapped(entry, ldrxnTarget)
-            Me7Simulator.SimulationResult(
-                rpm = entry.rpm,
+    ): OptimizerResult = requireNotNull(
+        ecu.registry.EcuModules.forPlatform(EcuPlatform.MED17).optimizer.analyze(
+            ecu.api.EcuOptimizerAdapter.AnalysisRequest(
+                values = values,
+                rawMed17Values = rawMed17Values,
+                kfldrlMap = kfldrlMap,
+                kfldimxMap = kfldimxMap,
+                kfmiopMap = kfmiopMap,
+                kfmirlMap = kfmirlMap,
+                kfldrq0Map = kfldrq0Map,
+                kfldrq1Map = kfldrq1Map,
+                kfldrq2Map = kfldrq2Map,
+                fupsrlsValues = fupsrlsValues,
                 ldrxnTarget = ldrxnTarget,
-                rlsol = entry.requestedLoad,
-                torqueLimited = isCapped,
-                torqueHeadroom = if (isCapped) ldrxnTarget - entry.requestedLoad else 0.0,
-                simulatedPssol = 0.0,
-                actualPssol = entry.requestedMap,
-                pssolError = 0.0,
-                simulatedPlsol = 0.0,
-                actualPvdks = entry.actualMap,
-                boostError = maxOf(entry.requestedMap - entry.actualMap, 0.0),
-                predictedWgdc = 0.0,
-                actualWgdc = entry.wgdc,
-                kfldrlCorrection = 0.0,
-                simulatedRlFromPressure = 0.0,
-                actualRl = entry.actualLoad,
-                kfpbrkCorrectionFactor = 1.0,
-                dominantError = when {
-                    isCapped -> Me7Simulator.ErrorSource.TORQUE_CAPPED
-                    isMed17BoostOff(entry, toleranceMbar) -> Me7Simulator.ErrorSource.BOOST_SHORTFALL
-                    else -> Me7Simulator.ErrorSource.ON_TARGET
-                },
-                totalLoadDeficit = if (isCapped) ldrxnTarget - entry.requestedLoad else 0.0
+                toleranceMbar = toleranceMbar,
+                minThrottleAngle = minThrottleAngle,
+                kfldimxOverheadPercent = kfldimxOverheadPercent,
+                logSummaries = logSummaries,
+                kfmiopMaxEncodable = kfmiopMaxEncodable,
+                invertThroughKfldrl = invertThroughKfldrl,
+                boostControlMode = boostControlMode
             )
-        }
-
-        val kfmiopSuggestion = if (kfmiopMap != null && syntheticSimResults.any { it.torqueLimited }) {
-            suggestKfmiopRows(syntheticSimResults, kfmiopMap, ldrxnTarget, maxEncodable = kfmiopMaxEncodable)
-        } else null
-        val kfmiopDelta = kfmiopSuggestion?.delta
-
-        val kfmirlDelta = if (kfmiopDelta != null && kfmirlMap != null) {
-            suggestKfmirlDelta(kfmiopDelta.suggested, kfmirlMap)
-        } else null
-
-        val suggestedMaps = SuggestedMaps(
-            kfldrl = kfldrlDelta,
-            kfldimx = kfldimxDelta,
-            kfpbrk = null,
-            kfmiop = kfmiopDelta,
-            kfmirl = kfmirlDelta
         )
-
-        val suggestedKfldrl = kfldrlDelta?.suggested
-        val suggestedKfldimx = kfldimxDelta?.suggested
-
-        val pressureErrors = computePressureErrors(wotEntries)
-        val loadErrors = computeLoadErrors(wotEntries)
-
-        // ── Simplified chain diagnosis (2-link: torque + boost only) ─
-        val chainDiagnosis = buildMed17ChainDiagnosis(wotEntries, ldrxnTarget, toleranceMbar, kfldrlDelta != null)
-
-        // ── Per-RPM analysis ────────────────────────────────────────
-        val rpmBreakpoints = kfldrlMap?.yAxis
-        val perRpmAnalysis = buildPerRpmAnalysis(syntheticSimResults, rpmBreakpoints)
-
-        // ── Warnings ────────────────────────────────────────────────
-        val interventionWarnings = checkInterventions(wotEntries, ldrxnTarget, isMed17 = true)
-
-        // ── v4: Advanced analysis ─────────────────────────────────
-        val pulls = PullSegmenter.segmentPulls(wotEntries, ldrxnTarget = ldrxnTarget)
-        val pullConsistency = PullSegmenter.checkConsistency(pulls)
-        val safetyModes = SafetyModeDetector.detect(wotEntries)
-        val transients = TransientDetector.detect(wotEntries, ldrxnTarget)
-        val environmental = EnvironmentalCorrector.analyzeSummary(wotEntries)
-        // ── Mechanical limit detection (turbo/MAP checks — no MAF data) ──
-        val mechanicalLimits = MechanicalLimitDetector.detect(
-            wotEntries = wotEntries,
-            mafValues = null,
-            injectorOnTimes = null,
-            rpms = wotEntries.map { it.rpm },
-            mafVoltages = null
-        )
-        val throttleCheck = ThrottleBodyChecker.check(wotEntries, turboMaxed = mechanicalLimits.turboMaxed)
-
-        // PID dynamics & closed-loop KFLDRQ0/Q1/Q2 gain optimization (if gain maps available)
-        val med17PullEntryLists = pulls.mapNotNull { p ->
-            if (p.sampleCount >= 5) wotEntries.subList(p.startIdx, (p.endIdx + 1).coerceAtMost(wotEntries.size))
-            else null
-        }.ifEmpty { if (wotEntries.size >= 5) listOf(wotEntries) else emptyList() }
-        val pidOptimization = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {
-            PidGainOptimizer.optimize(
-                pulls = med17PullEntryLists,
-                kfldrq0 = kfldrq0Map,
-                kfldrq1 = kfldrq1Map,
-                kfldrq2 = kfldrq2Map,
-                kfldrl = kfldrlMap,
-                kfldimx = kfldimxMap,
-                platform = EcuPlatform.MED17,
-                toleranceMbar = toleranceMbar
-            )
-        } else null
-        val pidSimulation = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {
-            val bestPull = pulls.filter { it.quality == PullSegmenter.PullQuality.GOOD }
-                .maxByOrNull { it.sampleCount }
-                ?: pulls.maxByOrNull { it.sampleCount }
-
-            if (bestPull != null && bestPull.sampleCount >= 10) {
-                val pullEntries = wotEntries.subList(
-                    bestPull.startIdx,
-                    (bestPull.endIdx + 1).coerceAtMost(wotEntries.size)
-                )
-                PidSimulator.simulate(
-                    pullEntries = pullEntries,
-                    kfldrq0 = kfldrq0Map,
-                    kfldrq1 = kfldrq1Map,
-                    kfldrq2 = kfldrq2Map,
-                    kfldrl = kfldrlMap,
-                    kfldimx = kfldimxMap,
-                    platform = EcuPlatform.MED17
-                )
-            } else pidOptimization?.baselineSimulation
-        } else null
-
-        // ── Collect warnings ────────────────────────────────────────
-        val v4Warnings = mutableListOf<String>()
-        v4Warnings.addAll(kfmiopSuggestion?.leftUnchanged.orEmpty())
-        v4Warnings.addAll(mechanicalLimits.warnings)
-        v4Warnings.addAll(safetyModes.warnings)
-        v4Warnings.addAll(transients.warnings)
-        v4Warnings.addAll(environmental.warnings)
-        if (throttleCheck.restricted) {
-            v4Warnings.add("WARNING: Throttle restriction: ${throttleCheck.detail}")
-        }
-        pullConsistency.forEach { (pullIdx, note) ->
-            v4Warnings.add("INFO: Pull ${pullIdx + 1}: $note")
-        }
-        pidSimulation?.diagnosis?.recommendations?.forEach { rec ->
-            v4Warnings.add("INFO: PID: $rec")
-        }
-
-        // fupsrls_w convergence check
-        v4Warnings.addAll(checkFupsrlsConvergence(fupsrlsValues))
-
-        // Altitude PID gain warning
-        if (pidSimulation != null && environmental.avgBaroPressure < 950.0) {
-            val altitudeM = (1 - Math.pow(environmental.avgBaroPressure / 1013.25, 0.190284)) * 44330
-            v4Warnings.add("INFO: PID: High altitude (~${String.format(java.util.Locale.ROOT, "%.0f", altitudeM)}m, baro ${String.format(java.util.Locale.ROOT, "%.0f", environmental.avgBaroPressure)} mbar): " +
-                "PID gains may need altitude adjustment. Consider KFLDRQ0H/Q1H/Q2H if available in your ECU.")
-        }
-
-        // Data-mining-driven warnings (empirical from 324 tune versions, 185 logs)
-        v4Warnings.addAll(buildConvergenceGuidance(wotEntries, suggestedMaps))
-        v4Warnings.addAll(buildGearCoverageWarnings(wotEntries))
-
-        // Physics-based boost diagnostics
-        v4Warnings.addAll(buildHighRpmOverboostWarnings(wotEntries))
-        v4Warnings.addAll(buildCamChangoverWarnings(wotEntries, isMed17 = true))
-
-        val allWarnings = interventionWarnings + v4Warnings
-
-        // ── MED17 Simplified Prediction (boost-only) ────────────────
-        val prediction = predictMed17Outcome(
-            wotEntries, syntheticSimResults, suggestedMaps,
-            ldrxnTarget, toleranceMbar
-        )
-
-        val med17FuelingHealth = summarizeMed17FuelingHealth(rawMed17Values, minThrottleAngle)
-
-        return OptimizerResult(
-            suggestedKfldrl = suggestedKfldrl,
-            suggestedKfldimx = suggestedKfldimx,
-            kfpbrkMultipliers = null,
-            pressureErrors = pressureErrors,
-            loadErrors = loadErrors,
-            warnings = allWarnings,
-            wotEntries = wotEntries,
-            simulationResults = syntheticSimResults,
-            mechanicalLimits = mechanicalLimits,
-            simulatedPressureSeries = emptyList(),
-            simulatedLoadSeries = emptyList(),
-            chainDiagnosis = chainDiagnosis,
-            suggestedMaps = suggestedMaps,
-            perRpmAnalysis = perRpmAnalysis,
-            prediction = prediction,
-            logSummaries = logSummaries,
-            pulls = pulls,
-            pullConsistency = pullConsistency,
-            safetyModes = safetyModes,
-            transients = transients,
-            environmental = environmental,
-            throttleCheck = throttleCheck,
-            convergenceHistory = null,
-            kfurlSolverResult = null,
-            pidSimulation = pidSimulation,
-            pidOptimization = pidOptimization,
-            med17FuelingHealth = med17FuelingHealth,
-            kfprgSolverResult = null,
-            kfldrlRefusal = kfldrlRefusal,
-            boostControlMode = effectiveMode,
-            detectedBoostControlMode = detectedMode,
-            kfldimxNote = kfldimxNote,
-            ldrxnTarget = ldrxnTarget,
-            toleranceMbar = toleranceMbar
-        )
-    }
+    )
 
     // ── Data-mining-driven diagnostics ─────────────────────────────────
 
@@ -2359,7 +1884,7 @@ object OptimizerCalculator {
      * High variance indicates the adaptive VE model hasn't settled, making
      * all pressure→load conversions unreliable.
      */
-    private fun checkFupsrlsConvergence(fupsrlsValues: List<Double>?): List<String> {
+    fun checkFupsrlsConvergence(fupsrlsValues: List<Double>?): List<String> {
         val valid = fupsrlsValues?.filter { it.isFinite() }.orEmpty()
         if (valid.isEmpty()) return emptyList()
 

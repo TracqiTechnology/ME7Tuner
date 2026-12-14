@@ -682,35 +682,12 @@ data class EcuCalibrationSnapshot(
                 ?: mapList.firstOrNull { (d, m) -> (d.tableName.equals("KFMIOP", true) || d.tableName.equals("KFLMIOP", true)) && m.zAxis.size >= 2 }
             val rawKfmiop = rawKfmiopPair?.second ?: byProfile("KFMIOP") ?: byName2d("KFMIOP", "KFLMIOP", "Opt eng tq")
             val kfmiop = rawKfmiop?.let {
-                val swap = ui.screens.kfmiop.KfmiopAxisConvention.storedRpmOnX(rawKfmiopPair?.first, platform)
-                ui.screens.kfmiop.KfmiopAxisConvention.normalize(it, swap)
+                val swap = ecuModule.physics.isKfmiopStoredRpmOnX(rawKfmiopPair?.first)
+                ecu.api.KfmiopAxisOrientation.normalize(it, swap)
             }
             val kfmirl = KfmirlPreferences.resolveIn(mapList)?.second ?: byProfile("KFMIRL") ?: byName2d("KFMIRL", "Tgt filling")
             val ldrxn = byProfile("LDRXN") ?: findLdrxn()
             val kfldhbn = byBoschSymbol("KFLDHBN", require2d = true)
-            val kftarx = if (platform == EcuPlatform.ME7) byBoschSymbol("KFTARX", require2d = true) else null
-            val klmdmxnmot = if (platform == EcuPlatform.MED17) byBoschSymbol("KLMDMXNMOT") else null
-            val kfmdrlmxnmot = if (platform == EcuPlatform.MED17) {
-                byBoschSymbol("KFMDRLMXNMOT", "KFMDMAXNMOTS", require2d = true)
-            } else null
-            val kfrlxtsrn = if (platform == EcuPlatform.MED17) {
-                byBoschSymbol("KFRLXTSRN", require2d = true, preferNameContains = ds1MapSwitchLabel)
-            } else null
-            val kfvntuxs = if (platform == EcuPlatform.MED17) {
-                byBoschSymbol("KFVNTUXS", require2d = true, preferNameContains = ds1MapSwitchLabel)
-            } else null
-            val kfvvtvatu = if (platform == EcuPlatform.MED17) {
-                byBoschSymbol("KFVVTVATU", require2d = true, preferNameContains = ds1MapSwitchLabel)
-            } else null
-            val pvdsrxabs = if (platform == EcuPlatform.MED17) {
-                scalar(byBoschSymbol("PVDSRXABS", requireScalar = true))
-            } else null
-            val mdnorm = if (platform == EcuPlatform.MED17) {
-                scalar(byBoschSymbol("MDNORM", requireScalar = true))
-            } else null
-            val ds1BoostTarget = if (platform == EcuPlatform.MED17) {
-                byBoschSymbol("DS1_BoostTarget", "BstCtl_pTgt", preferNameContains = ds1MapSwitchLabel)
-            } else null
             val rawKfurlPair = KfurlPreferences.resolveIn(mapList)
                 ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFURL", ignoreCase = true) && m.zAxis.isNotEmpty() }
             val rawKfurl = rawKfurlPair?.second ?: byProfile("KFURL") ?: byNameAny("KFURL")
@@ -738,9 +715,6 @@ data class EcuCalibrationSnapshot(
                 // un-halve X-axis to physical mbar so physical relPressureMbar queries align!
                 if (effectiveHack5120 && xMax in 100.0..650.0 && (xSlope == null || xSlope < 0.055)) scaleX(m, 2.0) else m
             }
-            val imxAmbOffset = if (platform == EcuPlatform.MED17) {
-                byBoschSymbol("BstCtl_rIntglLimAmbT_M", require2d = true)
-            } else null
             fun resolvePidMap(spec: domain.model.me7.Me7ProtectionMaps.Me7MapSpec, prefPair: Pair<TableDefinition, Map3d>?, key: String): Map3d? {
                 val pair = if (effectiveHack5120) {
                     domain.model.me7.Me7ProtectionMaps.resolve(mapList, spec, hack5120 = true) ?: prefPair
@@ -760,68 +734,50 @@ data class EcuCalibrationSnapshot(
             val kfldrq0 = Kfldrq0Preferences.resolveIn(mapList)?.second ?: byProfile("KFLDRQ0") ?: byName2d("KFLDRQ0")
             val kfldrq1 = Kfldrq1Preferences.resolveIn(mapList)?.second ?: byProfile("KFLDRQ1") ?: byName2d("KFLDRQ1")
             val kfldrq2 = resolvePidMap(domain.model.me7.Me7ProtectionMaps.Me7MapSpec.KFLDRQ2, Kfldrq2Preferences.resolveIn(mapList), "KFLDRQ2")
-            val ldrq0dy = if (platform == EcuPlatform.ME7) resolvePidMap(domain.model.me7.Me7ProtectionMaps.Me7MapSpec.LDRQ0DY, null, "LDRQ0DY") ?: byBoschSymbol("LDRQ0DY") else null
-            val ldrq1dy = if (platform == EcuPlatform.ME7) resolvePidMap(domain.model.me7.Me7ProtectionMaps.Me7MapSpec.LDRQ1DY, null, "LDRQ1DY") ?: byBoschSymbol("LDRQ1DY") else null
-            val ldrq1st = if (platform == EcuPlatform.ME7) resolvePidMap(domain.model.me7.Me7ProtectionMaps.Me7MapSpec.LDRQ1ST, null, "LDRQ1ST") ?: byBoschSymbol("LDRQ1ST") else null
-            val ldrq0s = if (platform == EcuPlatform.ME7) {
-                val resolved0s = if (effectiveHack5120) {
-                    domain.model.me7.Me7ProtectionMaps.resolve(mapList, domain.model.me7.Me7ProtectionMaps.Me7MapSpec.LDRQ0S, hack5120 = true)
-                } else null
-                val raw0s = scalar(resolved0s?.second ?: byBoschSymbol("LDRQ0S", requireScalar = true))
-                val zSlope = domain.model.me7.Hack5120Mode.linearSlope(resolved0s?.first?.zAxis)
-                if (effectiveHack5120 && raw0s != null && zSlope != null && zSlope > 0.035) raw0s * 0.5 else raw0s
-            } else null
             val mlhfm = MlhfmPreferences.resolveIn(mapList)?.second ?: byProfile("MLHFM") ?: byNameAny("MLHFM")
             val krkteMap = KrktePreferences.resolveIn(mapList)?.second ?: byProfile("KRKTE") ?: byProfile("KRKATE") ?: byScalar("KRKTE", "KRKATE", preferUnitContains = "ms")
             val krktePfiMap = KrktePfiPreferences.resolveIn(mapList)?.second ?: byProfile("KRKTE_PFI") ?: byScalar("KRKTE_PFI", "KRKATEPFI", preferUnitContains = "ms")
             val krkteGdiMap = KrkteGdiPreferences.resolveIn(mapList)?.second ?: byProfile("KRKTE_GDI") ?: byScalar("KRKTE_GDI", "KRKATE", preferUnitContains = "ms")
             val tvub = TvubPfiPreferences.resolveIn(mapList)?.second ?: byProfile("TVUB_PFI") ?: byNameAny("TVUB", "TVUBAT")
-            val pfiSplitWarm = if (platform == EcuPlatform.MED17) {
-                byProfile("PFI_SPLIT_WARM") ?: byName2d("InjSys_facPrtnPfiGdiHomNrmWrm_GM", "PFI share normal op HOM warm")
-            } else null
-            val rkw = if (platform == EcuPlatform.MED17 && ds1MapSwitchLabel != "Gasoline 0") {
-                byBoschSymbol("InjSys_RelMCorHom1_MAP", require2d = true, preferNameContains = ds1MapSwitchLabel)
-                    ?: RkwPreferences.resolveIn(mapList)?.second
-                    ?: byProfile("RKW")
-                    ?: byName2d("InjSys_RelMCorHom1_MAP", "RKW")
-            } else {
-                RkwPreferences.resolveIn(mapList)?.second ?: byProfile("RKW") ?: byName2d("InjSys_RelMCorHom1_MAP", "RKW")
-            }
-            // Prefer lambda-unit KFLBTS over AFR-unit display aliases in dual-view ME7 XDFs
-            val kflbts = run {
-                val btsCandidates = mapList.filter { (d, m) ->
-                    !isCodewordOrSwitch(d) && !isAxisView(d) && m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2 &&
-                        (d.tableName.startsWith("KFLBTS", ignoreCase = true) || d.tableDescription.startsWith("KFLBTS", ignoreCase = true))
-                }
-                val switchFiltered = if (platform == EcuPlatform.MED17) {
-                    btsCandidates.filter { (d, _) -> d.tableName.contains(ds1MapSwitchLabel, ignoreCase = true) }.ifEmpty { btsCandidates }
-                } else btsCandidates
-                val nonAfr = switchFiltered.filterNot { (d, m) ->
-                    d.tableName.contains("afr", ignoreCase = true) ||
-                        d.zAxis.unit.contains("afr", ignoreCase = true) ||
-                        (m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) > 5.0
-                }.ifEmpty { switchFiltered }
-                nonAfr.firstOrNull()?.second ?: byBoschSymbol(
-                    "KFLBTS",
-                    require2d = true,
-                    preferNameContains = if (platform == EcuPlatform.MED17) ds1MapSwitchLabel else null
-                )
-            }
-            val tabgbts = if (platform == EcuPlatform.ME7) scalar(byBoschSymbol("TABGBTS", requireScalar = true)) else null
             val lamfa = byBoschSymbol("LAMFA", require2d = true)
-            val kfzw = if (platform == EcuPlatform.MED17 && ds1MapSwitchLabel != "Gasoline 0") {
-                mapList.firstOrNull { (d, m) ->
-                    m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2 &&
-                        d.tableDescription.contains("IgCtl_agGDIout_GM", ignoreCase = true) &&
-                        d.tableName.contains(ds1MapSwitchLabel, ignoreCase = true)
-                }?.second
-                    ?: KfzwPreferences.resolveIn(mapList)?.second
-                    ?: byProfile("KFZW")
-                    ?: byName2d("KFZW", "IgCtl_agGDIout_GM_0_")
-            } else {
-                KfzwPreferences.resolveIn(mapList)?.second ?: byProfile("KFZW") ?: byName2d("KFZW", "IgCtl_agGDIout_GM_0_")
-            }
             val kfzwop = KfzwopPreferences.resolveIn(mapList)?.second ?: byProfile("KFZWOP") ?: byName2d("KFZWOP", "TrqMod_agOpt_GM")
+
+            val extras = ecuModule.mapCatalog.resolveSnapshotExtras(
+                ecu.api.EcuMapCatalog.SnapshotResolutionContext(
+                    mapList = mapList,
+                    effectiveHack5120 = effectiveHack5120,
+                    ds1MapSwitchLabel = ds1MapSwitchLabel,
+                    byProfile = ::byProfile,
+                    byName2d = { names -> byName2d(*names.toTypedArray()) },
+                    byBoschSymbol = { syms, req2d, reqScalar, pref ->
+                        byBoschSymbol(*syms.toTypedArray(), require2d = req2d, requireScalar = reqScalar, preferNameContains = pref)
+                    },
+                    scalar = ::scalar,
+                    scaleZ = ::scaleZ,
+                    scaleX = ::scaleX,
+                    isCodewordOrSwitch = ::isCodewordOrSwitch,
+                    isAxisView = ::isAxisView
+                )
+            )
+            val kftarx = extras.kftarx
+            val klmdmxnmot = extras.klmdmxnmot
+            val kfmdrlmxnmot = extras.kfmdrlmxnmot
+            val kfrlxtsrn = extras.kfrlxtsrn
+            val kfvntuxs = extras.kfvntuxs
+            val kfvvtvatu = extras.kfvvtvatu
+            val pvdsrxabs = extras.pvdsrxabs
+            val mdnorm = extras.mdnorm
+            val ds1BoostTarget = extras.ds1BoostTarget
+            val imxAmbOffset = extras.imxAmbOffset
+            val ldrq0dy = extras.ldrq0dy
+            val ldrq1dy = extras.ldrq1dy
+            val ldrq1st = extras.ldrq1st
+            val ldrq0s = extras.ldrq0s
+            val pfiSplitWarm = extras.pfiSplitWarm
+            val rkw = extras.rkw
+            val kflbts = extras.kflbts
+            val tabgbts = extras.tabgbts
+            val kfzw = extras.kfzw
 
             return EcuCalibrationSnapshot(
                 label = label,

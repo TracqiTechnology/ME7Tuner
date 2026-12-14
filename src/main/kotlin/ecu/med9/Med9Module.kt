@@ -4,11 +4,14 @@ import data.model.EcuPlatform
 import domain.model.logplotter.VehicleDynoProfile
 import ecu.api.EcuLogAdapter
 import ecu.api.EcuLogAdapter.LogConsumer
+import ecu.api.EcuLoggerAdapter
+import ecu.api.EcuMapCatalog
 import ecu.api.EcuModule
 import ecu.api.EcuOptimizerAdapter
 import ecu.api.EcuPhysicsModel
 import ecu.api.EcuSimulatorAdapter
 import ecu.api.EcuWorkflowDescriptor
+import ecu.api.KlineLoggerAdapter
 import ecu.api.MapWriteTargetPolicy
 import ecu.api.NativeSingleTablePolicy
 import ecu.me7.Me7LogAdapter
@@ -35,7 +38,9 @@ object Med9Module : EcuModule {
         ),
         support5120Scaling = false
     )
-    override val optimizer: EcuOptimizerAdapter = Me7OptimizerAdapter
+    override val logger: EcuLoggerAdapter = KlineLoggerAdapter
+    override val mapCatalog: EcuMapCatalog = Med9MapCatalog
+    override val optimizer: EcuOptimizerAdapter = Me7OptimizerAdapter(EcuPlatform.MED9)
     override val simulator: EcuSimulatorAdapter = Me7SimulatorAdapter(
         defaultProfileResourcePath = "/profiles/MED9_Golf_GTI_2_0_TFSI.mxtprofile.json",
         defaultLogPlotterPreset = VehicleDynoProfile.GOLF_R_S3,

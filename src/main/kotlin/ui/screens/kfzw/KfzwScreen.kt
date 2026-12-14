@@ -95,7 +95,7 @@ private fun computeRescaledOutput(input: Map3d, targetMax: Double): Map3d? {
 
 @Composable
 fun KfzwScreen() {
-    val ecuModule = EcuModules.forPlatform(EcuPlatformPreference.platform)
+    val ecuModule = ui.navigation.currentEcuModule()
     val caps = ecuModule.workflow.capabilities
     val isDs1MapSwitch = caps.hasDs1FlexMapSwitch
     val mapList by BinParser.mapList.collectAsState()
@@ -169,8 +169,9 @@ private fun KfzwMultiSwitchScreen(
     val switchMaps = remember(mapList, switchVersion) {
         KfzwSwitchMapPreferences.getAllSelectedMaps()
     }
-    val discoveredDs1Maps = remember(mapList) {
-        val policy = EcuModules.forPlatform(EcuPlatformPreference.platform).writeTargetPolicy
+    val activeModule = ui.navigation.currentEcuModule()
+    val discoveredDs1Maps = remember(mapList, activeModule) {
+        val policy = activeModule.writeTargetPolicy
         if (policy.supportsMapSwitching) {
             val catalog = policy.discoverTargets(MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN, mapList)
             (catalog.gasolineSlots.map { Triple(it.mapSwitchIndex, 0, it.definition) } +
@@ -770,7 +771,7 @@ private fun SwitchMapConfigCard(
                     editedAxis = editedXAxis,
                     onApply = onApplySyncXAxis,
                     testTagPrefix = "kfzw-switch-sync-x",
-                    stretchWhenSizesDiffer = !EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.capabilities.hasDs1FlexMapSwitch
+                    stretchWhenSizesDiffer = !ui.navigation.currentEcuModule().workflow.capabilities.hasDs1FlexMapSwitch
                 )
             }
             if (editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()) {
@@ -1145,9 +1146,10 @@ private fun KfzwSingleMapScreen(
                 otherAxisReaders(mapList.map { it.first }, tableDef, outputKfzw, kfzwPair?.second)
             } else emptyList()
         }
-        val otherDs1SwitchMapsCount = remember(isDs1MapSwitch, mapList, tableDef, sharedAxisImpacts) {
+        val currentModule = ui.navigation.currentEcuModule()
+        val otherDs1SwitchMapsCount = remember(isDs1MapSwitch, mapList, tableDef, sharedAxisImpacts, currentModule) {
             if (isDs1MapSwitch && tableDef != null && sharedAxisImpacts.isEmpty()) {
-                val policy = EcuModules.forPlatform(EcuPlatformPreference.platform).writeTargetPolicy
+                val policy = currentModule.writeTargetPolicy
                 policy.discoverTargets(MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN, mapList)
                     .allSwitchPairs.count { it.first.zAxis.address != tableDef.zAxis.address }
             } else 0

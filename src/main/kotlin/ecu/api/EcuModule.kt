@@ -18,6 +18,8 @@ interface EcuModule {
     val writeTargetPolicy: MapWriteTargetPolicy
     val workflow: EcuWorkflowDescriptor
     val logs: EcuLogAdapter
+    val logger: EcuLoggerAdapter
+    val mapCatalog: EcuMapCatalog
     val optimizer: EcuOptimizerAdapter
     val simulator: EcuSimulatorAdapter
 }

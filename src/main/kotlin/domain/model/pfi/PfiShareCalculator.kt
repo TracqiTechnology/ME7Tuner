@@ -1082,13 +1082,14 @@ object PfiShareCalculator {
      * `PFI share normal op HOM warm` / `avg temp` Gasoline 0..9 and Ethanol 0..9 tables
      * from the loaded XDF/BIN map list (both DAZA 404A/E/G/J and DNWA 404H/L).
      *
-     * Delegates to [ecu.med17.Ds1MapWriteTargetPolicy] as the single authoritative DS1 policy.
+     * Delegates to the MED17 module's [ecu.api.MapWriteTargetPolicy].
      */
     fun enumerateDs1PfiShareTables(maps: List<Pair<TableDefinition, Map3d>>): Ds1PfiShareCatalog {
-        val warm = ecu.med17.Ds1MapWriteTargetPolicy.discoverTargets(
+        val policy = ecu.registry.EcuModules.forPlatform(data.model.EcuPlatform.MED17).writeTargetPolicy
+        val warm = policy.discoverTargets(
             ecu.api.MapWriteTargetPolicy.CalibrationMapFamily.PFI_SHARE_WARM, maps
         )
-        val avg = ecu.med17.Ds1MapWriteTargetPolicy.discoverTargets(
+        val avg = policy.discoverTargets(
             ecu.api.MapWriteTargetPolicy.CalibrationMapFamily.PFI_SHARE_AVG_TEMP, maps
         )
         return Ds1PfiShareCatalog(

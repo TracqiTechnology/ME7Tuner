@@ -2,12 +2,15 @@ package ecu.med17
 
 import data.model.EcuPlatform
 import ecu.api.EcuLogAdapter
+import ecu.api.EcuLoggerAdapter
+import ecu.api.EcuMapCatalog
 import ecu.api.EcuModule
 import ecu.api.EcuOptimizerAdapter
 import ecu.api.EcuPhysicsModel
 import ecu.api.EcuSimulatorAdapter
 import ecu.api.EcuWorkflowDescriptor
 import ecu.api.MapWriteTargetPolicy
+import ecu.api.UdsCanLoggerAdapter
 
 /**
  * Complete plug-in ECU module for Bosch MED17.x (including DS1 flex/map-switching policy).
@@ -18,6 +21,8 @@ object Med17Module : EcuModule {
     override val writeTargetPolicy: MapWriteTargetPolicy = Ds1MapWriteTargetPolicy
     override val workflow: EcuWorkflowDescriptor = Med17WorkflowDescriptor
     override val logs: EcuLogAdapter = Med17LogAdapter
+    override val logger: EcuLoggerAdapter = UdsCanLoggerAdapter
+    override val mapCatalog: EcuMapCatalog = Med17MapCatalog
     override val optimizer: EcuOptimizerAdapter = Med17OptimizerAdapter
     override val simulator: EcuSimulatorAdapter = Med17SimulatorAdapter
 }

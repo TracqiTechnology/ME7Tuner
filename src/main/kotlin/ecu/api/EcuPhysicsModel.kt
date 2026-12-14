@@ -148,4 +148,22 @@ object KfmiopAxisOrientation {
             else -> defaultRpmOnX
         }
     }
+
+    /** Normalize a raw parsed KFMIOP map to canonical algorithm convention (x=load, y=RPM). */
+    fun normalize(map: Map3d, swap: Boolean): Map3d = if (swap) transpose(map) else map
+
+    /** Inverse of [normalize] — restore binary layout (x=RPM, y=load) before writing. */
+    fun denormalize(map: Map3d, swap: Boolean): Map3d = if (swap) transpose(map) else map
+
+    private fun transpose(map: Map3d): Map3d {
+        if (map.xAxis.isEmpty() || map.yAxis.isEmpty()) return map
+        val rows = map.zAxis.size
+        val cols = if (rows > 0) map.zAxis[0].size else 0
+        if (rows == 0 || cols == 0) return map
+        return Map3d(
+            map.yAxis,
+            map.xAxis,
+            Array(cols) { j -> Array(rows) { i -> map.zAxis[i][j] } }
+        )
+    }
 }

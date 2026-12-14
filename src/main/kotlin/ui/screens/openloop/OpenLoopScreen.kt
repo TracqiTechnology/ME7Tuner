@@ -72,7 +72,7 @@ fun OpenLoopScreen(
     val curve = remember(nativeMlhfmPair) {
         runCatching { nativeMlhfmPair?.let { it.first to MlhfmCurve.toColumn(it.second) } }
     }
-    val hasMlhfm = EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.capabilities.hasMlhfmTable
+    val hasMlhfm = ui.navigation.currentEcuModule().workflow.capabilities.hasMlhfmTable
     val mlhfmPair = curve.getOrNull().takeIf { hasMlhfm }
     val me7LogMap by OpenLoopLogParser.logs.collectAsState(initial = emptyMap())
     val externalAfrLogs by AfrLogParser.logs.collectAsState(initial = emptyMap())

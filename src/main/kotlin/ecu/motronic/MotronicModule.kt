@@ -6,11 +6,14 @@ import domain.model.optimizer.OptimizerCalculator
 import domain.model.optimizer.SignalChain
 import ecu.api.EcuLogAdapter
 import ecu.api.EcuLogAdapter.LogConsumer
+import ecu.api.EcuLoggerAdapter
+import ecu.api.EcuMapCatalog
 import ecu.api.EcuModule
 import ecu.api.EcuOptimizerAdapter
 import ecu.api.EcuPhysicsModel
 import ecu.api.EcuSimulatorAdapter
 import ecu.api.EcuWorkflowDescriptor
+import ecu.api.KlineLoggerAdapter
 import ecu.api.MapWriteTargetPolicy
 import ecu.api.NativeSingleTablePolicy
 import ecu.me7.Me7LogAdapter
@@ -33,6 +36,8 @@ object MotronicModule : EcuModule {
         ),
         support5120Scaling = false
     )
+    override val logger: EcuLoggerAdapter = KlineLoggerAdapter
+    override val mapCatalog: EcuMapCatalog = MotronicMapCatalog
     override val optimizer: EcuOptimizerAdapter = object : EcuOptimizerAdapter {
         override val supported: Boolean = false
         override val hasStaticVeTab: Boolean = false

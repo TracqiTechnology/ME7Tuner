@@ -9,24 +9,27 @@ import kotlinx.coroutines.flow.StateFlow
  */
 enum class LoggerMode(
     val label: String,
-    val description: String,
-    val platforms: Set<EcuPlatform>
+    val description: String
 ) {
     ME7LOGGER_EXE(
         label = "ME7Logger.exe",
-        description = "Windows ME7Logger.exe wrapper",
-        platforms = setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC, EcuPlatform.MED9)
+        description = "Windows ME7Logger.exe wrapper"
     ),
     NATIVE_KWP2000(
         label = "Native KWP",
-        description = "K-line via serial port",
-        platforms = setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC, EcuPlatform.MED9)
+        description = "K-line via serial port"
     ),
     NATIVE_UDS(
         label = "Native UDS",
-        description = "CAN via SLCAN or PCAN adapter",
-        platforms = setOf(EcuPlatform.MED17)
-    )
+        description = "CAN via SLCAN or PCAN adapter"
+    );
+
+    /** Platforms that support this logger transport, derived from registered [ecu.api.EcuModule.logger] adapters. */
+    val platforms: Set<EcuPlatform>
+        get() = ecu.registry.EcuModules.all
+            .filter { this in it.logger.supportedModes }
+            .map { it.platform }
+            .toSet()
 }
 
 /**

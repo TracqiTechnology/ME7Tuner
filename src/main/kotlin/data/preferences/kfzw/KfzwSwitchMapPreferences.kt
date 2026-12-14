@@ -83,10 +83,10 @@ object KfzwSwitchMapPreferences {
      * Auto-discover all DS1 MAIN map-switch ignition tables (`Gasoline 0..N` & `Ethanol 0..N`)
      * from a parsed MED17 BIN/XDF (supports both DAZA `GDI` and DNWA `GDI+-PFI` MAIN naming).
      *
-     * Delegates to [ecu.med17.Ds1MapWriteTargetPolicy] as the single authoritative DS1 policy.
+     * Delegates to the MED17 module's [ecu.api.MapWriteTargetPolicy].
      */
     fun enumerateDs1MainSwitchMaps(mapList: List<Pair<TableDefinition, Map3d>>): List<TableDefinition> {
-        val catalog = ecu.med17.Ds1MapWriteTargetPolicy.discoverTargets(
+        val catalog = ecu.registry.EcuModules.forPlatform(data.model.EcuPlatform.MED17).writeTargetPolicy.discoverTargets(
             ecu.api.MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN,
             mapList
         )

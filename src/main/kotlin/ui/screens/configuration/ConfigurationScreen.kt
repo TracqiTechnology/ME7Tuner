@@ -79,59 +79,14 @@ import javax.swing.SwingUtilities
 private data class MapDefinitionEntry(
     val title: String,
     val preference: MapPreference,
-    val platforms: Set<EcuPlatform> = EcuPlatform.entries.toSet(),
     val recommendedPredicate: ((TableDefinition) -> Boolean)? = null
 )
 
-private val allMapDefinitions = listOf(
-    // ME7 + MED9 — single injector constant (MED9 uses KRKATE, resolved via profile)
-    MapDefinitionEntry("KRKTE", KrktePreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
-    MapDefinitionEntry("MLHFM", MlhfmPreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC)),
-    // MED17-only (dual injection)
-    MapDefinitionEntry("KRKATE (Port)", KrktePfiPreferences, platforms = setOf(EcuPlatform.MED17)),
-    MapDefinitionEntry("KRKATE (Direct)", KrkteGdiPreferences, platforms = setOf(EcuPlatform.MED17)),
-    MapDefinitionEntry("TVUB (Port)", TvubPfiPreferences, platforms = setOf(EcuPlatform.MED17)),
-    // Shared — torque/load/ignition/boost
-    MapDefinitionEntry("KFMIOP", KfmiopPreferences),
-    MapDefinitionEntry("KFMIRL", KfmirlPreferences),
-    MapDefinitionEntry("KFZWOP", KfzwopPreferences),
-    MapDefinitionEntry("KFZW", KfzwPreferences),
-    // ME7 + MED9 — boost transition & throttle body (not in MED17 Funktionsrahmen)
-    MapDefinitionEntry("KFVPDKSD", KfvpdksdPreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
-    MapDefinitionEntry("WDKUGDN", WdkugdnPreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
-    MapDefinitionEntry("KFWDKMSN", KfwdkmsnPreferences, platforms = setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
-    // Shared — boost PID linearization
-    MapDefinitionEntry("KFLDRL", KfldrlPreferences),
-    MapDefinitionEntry("KFLDIMX", KfldimxPreferences),
-    // ME7-only — VE model maps (residual gas / combustion pressure correction).
-    // These maps do not exist in MED9.1; MED9.1 firmware uses a different VE model.
-    MapDefinitionEntry("KFPBRK", KfpbrkPreferences, platforms = setOf(EcuPlatform.ME7)),
-    MapDefinitionEntry("KFPBRKNW", KfpbrknwPreferences, platforms = setOf(EcuPlatform.ME7)),
-    MapDefinitionEntry("KFPRG", KfprgPreferences, platforms = setOf(EcuPlatform.ME7)),
-    // v4: Environmental correction maps
-    MapDefinitionEntry("KFLDIOPU", KfldioPuPreferences),
-    // Charge temperature blending factor — different map name in ME7 vs MED9.1.
-    MapDefinitionEntry("KFFWTBR", KffwtbrPreferences, platforms = setOf(EcuPlatform.ME7)),
-    MapDefinitionEntry("KFWTBR", KffwtbrPreferences, platforms = setOf(EcuPlatform.MED9)),
-    // v4: PID gain maps
-    MapDefinitionEntry("KFLDRQ0", Kfldrq0Preferences),
-    MapDefinitionEntry("KFLDRQ1", Kfldrq1Preferences),
-    MapDefinitionEntry("KFLDRQ2", Kfldrq2Preferences),
-    // MED17-only — fuel trim correction map (prefer map-switch variants on DS1 tunes)
-    MapDefinitionEntry(
-        title = "rk_w (Fuel Trim)",
-        preference = RkwPreferences,
-        platforms = setOf(EcuPlatform.MED17),
-        recommendedPredicate = { def ->
-            FuelTrimAnalyzer.isRkwTable(def.tableDescription) &&
-                FuelTrimAnalyzer.isMapSwitchTable(def.tableDescription)
-        }
-    ),
-)
-
-/** Returns map definitions filtered for the active platform. */
+/** Returns map definitions for the active platform from its registered [ecu.api.EcuModule.mapCatalog]. */
 private fun mapDefinitionsForPlatform(platform: EcuPlatform): List<MapDefinitionEntry> =
-    allMapDefinitions.filter { platform in it.platforms }
+    ecu.registry.EcuModules.forPlatform(platform).mapCatalog.setupSlots.map { slot ->
+        MapDefinitionEntry(slot.title, slot.preference, slot.recommendedPredicate)
+    }
 
 /** How many map slots Setup offers for [family]. */
 internal fun mapSlotsForFamily(family: EcuPlatform): Int = mapDefinitionsForPlatform(family).size

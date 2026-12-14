@@ -1,9 +1,10 @@
 package domain.model.krkte
 
+import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
 import ecu.api.MapWriteTargetPolicy
-import ecu.med17.Ds1MapWriteTargetPolicy
+import ecu.registry.EcuModules
 
 object KrkteCalculator {
     private const val MILLIS_PER_MINUTE = 1.6667e-5
@@ -43,7 +44,7 @@ object KrkteCalculator {
         } else {
             MapWriteTargetPolicy.CalibrationMapFamily.KRKATE_PFI
         }
-        val catalog = Ds1MapWriteTargetPolicy.discoverTargets(family, maps)
+        val catalog = EcuModules.forPlatform(EcuPlatform.MED17).writeTargetPolicy.discoverTargets(family, maps)
         return Ds1KrkteSlots(
             gasolineSlots = catalog.gasolineSlots.map { it.definition },
             ethanolSlots = catalog.ethanolSlots.map { it.definition }

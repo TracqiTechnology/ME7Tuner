@@ -87,7 +87,8 @@ fun KfmirlScreen() {
     LaunchedEffect(Unit) { KfmiopPreferences.mapChanged.collect { mapVersion++ } }
     LaunchedEffect(Unit) { KfmirlPreferences.mapChanged.collect { mapVersion++ } }
 
-    val platform = EcuPlatformPreference.platform
+    val ecuModule = ui.navigation.currentEcuModule()
+    val platform = ecuModule.platform
     val kfmiopLabel = CalibrationTab.KFMIOP.labelFor(platform)
     val kfmirlLabel = CalibrationTab.KFMIRL.labelFor(platform)
 

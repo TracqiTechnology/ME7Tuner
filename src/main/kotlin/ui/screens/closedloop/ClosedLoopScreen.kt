@@ -69,7 +69,7 @@ fun ClosedLoopScreen(
     val curve = remember(nativeMlhfmPair) {
         runCatching { nativeMlhfmPair?.let { it.first to MlhfmCurve.toColumn(it.second) } }
     }
-    val hasMlhfm = EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.capabilities.hasMlhfmTable
+    val hasMlhfm = ui.navigation.currentEcuModule().workflow.capabilities.hasMlhfmTable
     val mlhfmPair = curve.getOrNull().takeIf { hasMlhfm }
     val me7LogMap by ClosedLoopLogParser.logs.collectAsState(initial = emptyMap())
     val profileVersion by data.profile.ProfileManager.profileVersion.collectAsState()

@@ -81,7 +81,10 @@ import java.util.Locale
 
 /** The ECU family of the open car; the Optimizer is a car section, so the fallback is only for a screen drawn with no car. */
 @Composable
-internal fun optimizerEcuFamily(): EcuPlatform = CurrentProject.ecuFamily.collectAsState().value ?: EcuPlatform.ME7
+internal fun optimizerEcuFamily(): EcuPlatform =
+    ui.navigation.LocalCarContext.current?.family
+        ?: CurrentProject.ecuFamily.collectAsState().value
+        ?: EcuPlatform.ME7
 
 private val Mono: FontFamily @Composable get() = optMono
 

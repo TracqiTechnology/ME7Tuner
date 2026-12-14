@@ -77,7 +77,7 @@ private fun findTableInBin(
 @Composable
 fun FuelingScreen() {
     var selectedTab by remember { mutableStateOf(0) }
-    val workflow = EcuModules.forPlatform(EcuPlatformPreference.platform).workflow
+    val workflow = ui.navigation.currentEcuModule().workflow
     val krkteLabel = workflow.nomenclature.fuelingPrimaryTabLabel
     val tabTitles = if (workflow.capabilities.hasFkkvsTab) {
         listOf(krkteLabel, "Injector Scaling", "FKKVS")
@@ -121,7 +121,7 @@ fun FuelingScreen() {
 @Composable
 private fun InjectorScalingTab() {
     val scrollState = rememberScrollState()
-    val workflow = EcuModules.forPlatform(EcuPlatformPreference.platform).workflow
+    val workflow = ui.navigation.currentEcuModule().workflow
     val caps = workflow.capabilities
     val copy = workflow.fuelingCopy
 

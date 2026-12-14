@@ -1268,7 +1268,7 @@ private fun VeModelTab(
 // ── Tab: Overview (Dashboard) ──────────────────────────────────────────
 
 @Composable
-private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Boolean = false) {
+private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, usesAdaptiveVe: Boolean = false) {
     Column(modifier = Modifier.fillMaxWidth()) {
         val diag = result.chainDiagnosis
         val entries = result.wotEntries
@@ -1300,8 +1300,8 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                         style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                 }
 
-                // DS1 torque bypass info note for MED17
-                if (isMed17 && diag.torqueCappedPercent < 5.0) {
+                // DS1 torque bypass info note for adaptive-VE / MED17
+                if (usesAdaptiveVe && diag.torqueCappedPercent < 5.0) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -1328,7 +1328,7 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
                 Text("Mechanical Limits", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 val limits = result.mechanicalLimits
-                if (!isMed17) {
+                if (!usesAdaptiveVe) {
                     MechLimitRow("MAF Sensor", !limits.mafMaxed, if (limits.mafMaxValue > 0) "${String.format(java.util.Locale.ROOT, "%.0f", limits.mafMaxValue)} g/s peak" else "N/A")
                     MechLimitRow("MAF Voltage", !limits.mafVoltageMaxed,
                         if (limits.mafMaxVoltage > 0) "${String.format(java.util.Locale.ROOT, "%.2f", limits.mafMaxVoltage)} V peak (5V = clipped)" else "N/A (log uhfm_w)")
@@ -1382,7 +1382,7 @@ private fun OverviewTab(result: OptimizerCalculator.OptimizerResult, isMed17: Bo
         }
 
         // ── MED17 Unified Fueling, PFI & Rail Health ─────────────
-        if (isMed17) {
+        if (usesAdaptiveVe) {
             result.med17FuelingHealth?.let { fh ->
                 Card(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("opt-med17-fueling-health")) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1938,7 +1938,7 @@ private fun MapDeltaCard(delta: MapDelta, chainLink: String) {
 // ── Tab: Prediction ───────────────────────────────────────────────────
 
 @Composable
-private fun PredictionTab(result: OptimizerCalculator.OptimizerResult, isMed17: Boolean = false) {
+private fun PredictionTab(result: OptimizerCalculator.OptimizerResult, usesAdaptiveVe: Boolean = false) {
     Column(modifier = Modifier.fillMaxWidth()) {
         val pred = result.prediction
 
@@ -1947,9 +1947,9 @@ private fun PredictionTab(result: OptimizerCalculator.OptimizerResult, isMed17: 
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("No prediction data available.", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        if (result.kfldrlRefusal != null && isMed17)
+                        if (result.kfldrlRefusal != null && usesAdaptiveVe)
                             "Boost is predicted only from a KFLDRL correction, and none is offered (see Boost Control)."
-                        else if (isMed17) "Ensure KFLDRL is configured and WOT log data has been loaded."
+                        else if (usesAdaptiveVe) "Ensure KFLDRL is configured and WOT log data has been loaded."
                         else "Ensure map corrections have been computed (KFLDRL and/or KFPBRK configured).",
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -1977,7 +1977,7 @@ private fun PredictionTab(result: OptimizerCalculator.OptimizerResult, isMed17: 
                     Text("Change", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                 }
                 HorizontalDivider()
-                if (!isMed17) {
+                if (!usesAdaptiveVe) {
                     PredictionRow("Avg Load Deficit", pred.currentAvgLoadDeficit, pred.predictedAvgLoadDeficit, "%")
                 }
                 PredictionRow("Avg Pressure Error", pred.currentAvgPressureError, pred.predictedAvgPressureError, " mbar")
@@ -1991,11 +1991,11 @@ private fun PredictionTab(result: OptimizerCalculator.OptimizerResult, isMed17: 
                 Spacer(Modifier.height(8.dp))
                 val predDiag = pred.predictedChainHealth
                 ChainLinkBar("Link 1: LDRXN → rlsol", 100.0 - predDiag.torqueCappedPercent)
-                if (!isMed17) {
+                if (!usesAdaptiveVe) {
                     ChainLinkBar("Link 2: rlsol → pssol", 100.0 - predDiag.pssolErrorPercent)
                 }
                 ChainLinkBar("Link 3: pssol → pvdks", 100.0 - predDiag.boostShortfallPercent)
-                if (!isMed17) {
+                if (!usesAdaptiveVe) {
                     ChainLinkBar("Link 4: pvdks → rl_w", 100.0 - predDiag.veMismatchPercent)
                 }
             }

@@ -94,7 +94,7 @@ fun KfvpdksdScreen() {
         KfvpdksdPreferences.mapChanged.collect { mapVersion++ }
     }
 
-    val workflow = ecu.registry.EcuModules.forPlatform(data.preferences.platform.EcuPlatformPreference.platform).workflow
+    val workflow = ui.navigation.currentEcuModule().workflow
     val mapLabel = workflow.nomenclature.kfvpdksdLabel.substringBefore("/")
     val isDiagnosticRatioTable = mapLabel == "KFVPDKLD"
 

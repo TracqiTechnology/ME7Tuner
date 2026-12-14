@@ -58,7 +58,8 @@ private fun krkteLabel(): String =
 @Composable
 fun KrkteScreen() {
     val scrollState = rememberScrollState()
-    val label = krkteLabel()
+    val module = ui.navigation.currentEcuModule()
+    val label = module.workflow.nomenclature.krkteLabel
     val profileVersion by ProfileManager.profileVersion.collectAsState()
 
     var airDensity by remember(profileVersion) { mutableStateOf(PrimaryFuelingPreferences.airDensity.toString()) }
@@ -128,7 +129,6 @@ fun KrkteScreen() {
     }
 
     // #70: Dual-fuel mode — E0 + E100 KRKATE side-by-side (DS1 flex-fuel capability)
-    val module = EcuModules.forPlatform(EcuPlatformPreference.platform)
     val supportsDualFuelFlex = module.workflow.capabilities.hasDs1FlexMapSwitch
     val usesFgat0 = module.workflow.capabilities.usesFgat0InsteadOfKrkte
     var dualFuelMode by remember { mutableStateOf(false) }

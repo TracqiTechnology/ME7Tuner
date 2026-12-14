@@ -89,9 +89,9 @@ fun LoggerScreen(
     val car by CurrentProject.car.collectAsState()
     val injectedLogger = loggerManager ?: LocalLoggerManager.current
 
-    // Filter logger modes to those available on the current platform
+    // Filter logger modes to those available on the current platform via its EcuModule
     val availableModes = remember(ecuPlatform) {
-        LoggerMode.entries.filter { ecuPlatform in it.platforms }
+        ecu.registry.EcuModules.forPlatform(ecuPlatform).logger.supportedModes
     }
 
     // Logger mode selection — auto-select first valid mode when platform changes
@@ -761,7 +761,7 @@ private fun ConnectionTab(
         SectionTitle("Logger Mode")
 
         val visibleModes = remember(ecuPlatform) {
-            LoggerMode.entries.filter { ecuPlatform in it.platforms }
+            ecu.registry.EcuModules.forPlatform(ecuPlatform).logger.supportedModes
         }
 
         SingleChoiceSegmentedButtonRow(modifier = Modifier.padding(bottom = 8.dp)) {

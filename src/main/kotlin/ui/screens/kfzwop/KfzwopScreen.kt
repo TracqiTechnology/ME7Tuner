@@ -108,7 +108,7 @@ private fun encodeStep(axis: AxisDefinition): Double {
 
 @Composable
 fun KfzwopScreen() {
-    val ecuModule = EcuModules.forPlatform(EcuPlatformPreference.platform)
+    val ecuModule = ui.navigation.currentEcuModule()
     val hasDualInjectionVariants = ecuModule.workflow.capabilities.hasDualInjection
     val mapList by BinParser.mapList.collectAsState()
     val tableDefinitions = rememberTableDefinitions()

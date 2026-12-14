@@ -9,7 +9,9 @@ import androidx.compose.ui.unit.dp
 import data.parser.a2l.A2lCalibrationParser
 import data.parser.kp.KpHintParser
 import data.preferences.bin.BinFilePreferences
+import data.preferences.platform.EcuPlatformPreference
 import data.preferences.xdf.XdfFilePreferences
+import data.project.CarContext
 import data.project.CurrentProject
 import ui.components.tq.ScreenGround
 import ui.theme.TqTheme
@@ -42,8 +44,16 @@ fun MxTApp(navState: NavigationState = remember { NavigationState() }) {
 
     navState.syncOpen(hasCustomer = customer != null, hasCar = car != null)
     val screen = navState.screen
+    EcuPlatformPreference.platformFlow.collectAsState().value
+    val prefPlatform = EcuPlatformPreference.platform
+    val appCarContext = remember(car, family, prefPlatform) {
+        car?.let { CarContext.forCar(it) } ?: CarContext.forPlatform(family ?: prefPlatform)
+    }
 
-    CompositionLocalProvider(LocalNavigationState provides navState) {
+    CompositionLocalProvider(
+        LocalNavigationState provides navState,
+        LocalCarContext provides appCarContext
+    ) {
     ui.screens.logger.RecordingGuardDialog()
     ScreenGround(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxSize()) {
@@ -57,7 +67,14 @@ fun MxTApp(navState: NavigationState = remember { NavigationState() }) {
                     AppScreen.ChooseCustomer -> ChooseCustomerScreen(navState)
                     AppScreen.CustomerHome -> CustomerHomeScreen(navState)
                     AppScreen.NewCar -> NewCarScreen(navState)
-                    is AppScreen.Car -> car?.let { key(it.id) { CarSectionContent(screen.section, it, navState) } }
+                    is AppScreen.Car -> car?.let { activeCar ->
+                        key(activeCar.id) {
+                            val scopedCarContext = remember(activeCar) { CarContext.forCar(activeCar) }
+                            CompositionLocalProvider(LocalCarContext provides scopedCarContext) {
+                                CarSectionContent(screen.section, activeCar, navState)
+                            }
+                        }
+                    }
                 }
             }
         }
