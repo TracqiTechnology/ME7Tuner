@@ -3,6 +3,7 @@ package domain.model.optimizer
 import data.model.EcuPlatform
 import data.parser.med17log.Med17LogParser
 import domain.model.simulator.Me7Simulator
+import ecu.registry.EcuModules
 import java.util.Locale
 
 /**
@@ -157,18 +158,19 @@ object SignalChain {
         mapLabel: (MapKey) -> String = { it.name },
         kfurlDefinedTwice: Boolean = false
     ): Outcome {
-        if (platform == EcuPlatform.MOTRONIC) return Outcome.Unsupported(MOTRONIC_UNSUPPORTED)
+        val ecuModule = EcuModules.forPlatform(platform)
+        if (!ecuModule.optimizer.supported) return Outcome.Unsupported(MOTRONIC_UNSUPPORTED)
         val entries = result.wotEntries
         if (entries.isEmpty()) return Outcome.NoData
 
-        val med17 = platform == EcuPlatform.MED17
+        val adaptedVe = ecuModule.physics.usesAdaptiveVeModel
         val ldrxn = result.ldrxnTarget
         val headline = Headline(entries.map { it.engineLoadRlW }.average(), ldrxn)
 
-        val torque = torqueLink(result, med17, mapLabel)
-        val boost = boostLink(result, med17, mapLabel)
+        val torque = torqueLink(result, adaptedVe, mapLabel)
+        val boost = boostLink(result, adaptedVe, mapLabel)
 
-        val chain = if (med17) {
+        val chain = if (adaptedVe) {
             val actualSignal = when (result.boostChannel) {
                 Med17LogParser.BOOST_FROM_PSRG -> "psrg_w"
                 Med17LogParser.BOOST_FROM_PVDG1 -> "pvdg1_w"
@@ -207,8 +209,9 @@ object SignalChain {
      * Null for Motronic, which has no chain.
      */
     fun structure(platform: EcuPlatform, mapLabel: (MapKey) -> String = { it.name }): Chain? {
-        if (platform == EcuPlatform.MOTRONIC) return null
-        val med17 = platform == EcuPlatform.MED17
+        val ecuModule = EcuModules.forPlatform(platform)
+        if (!ecuModule.optimizer.supported) return null
+        val adaptedVe = ecuModule.physics.usesAdaptiveVeModel
         fun link(id: LinkId, title: String, maps: List<String>, from: String, to: String, unit: String) = Link(
             id, title, maps, from, to, unit, okRows = 0, totalRows = 0, kicker = null, finding = "",
             chartTitle = "$title · requested vs actual", series = emptyList(), fixes = emptyList(), fixNote = null
@@ -217,7 +220,7 @@ object SignalChain {
             LinkId.TORQUE, "Torque", listOf(mapLabel(MapKey.KFMIOP), mapLabel(MapKey.KFMIRL)), "LDRXN", "rlsol", "%"
         )
         val boostMaps = listOf(mapLabel(MapKey.KFLDRL), mapLabel(MapKey.KFLDIMX))
-        return if (med17) {
+        return if (adaptedVe) {
             Chain(
                 platform, null,
                 nodes = listOf(

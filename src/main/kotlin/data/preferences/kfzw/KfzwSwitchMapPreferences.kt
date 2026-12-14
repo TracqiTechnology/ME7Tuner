@@ -82,24 +82,18 @@ object KfzwSwitchMapPreferences {
     /**
      * Auto-discover all DS1 MAIN map-switch ignition tables (`Gasoline 0..N` & `Ethanol 0..N`)
      * from a parsed MED17 BIN/XDF (supports both DAZA `GDI` and DNWA `GDI+-PFI` MAIN naming).
+     *
+     * Delegates to [ecu.med17.Ds1MapWriteTargetPolicy] as the single authoritative DS1 policy.
      */
     fun enumerateDs1MainSwitchMaps(mapList: List<Pair<TableDefinition, Map3d>>): List<TableDefinition> {
-        val pattern = Regex(
-            """^Ignition\s+GDI(?:\+-PFI)?\s+ex\s+cam\s+control/std\s+valve\s+lift\s+\(MAIN\)\s+(Gasoline|Ethanol)\s+(\d+)$""",
-            RegexOption.IGNORE_CASE
+        val catalog = ecu.med17.Ds1MapWriteTargetPolicy.discoverTargets(
+            ecu.api.MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN,
+            mapList
         )
-        val seen = HashSet<Int>()
-        data class Entry(val slot: Int, val isEthanol: Boolean, val def: TableDefinition)
-        val found = mutableListOf<Entry>()
-        for ((def, map) in mapList) {
-            if (map.xAxis.isEmpty() || map.yAxis.isEmpty() || map.zAxis.isEmpty()) continue
-            val m = pattern.find(def.tableName) ?: continue
-            if (!seen.add(def.zAxis.address)) continue
-            val isEth = m.groupValues[1].equals("Ethanol", ignoreCase = true)
-            val slot = m.groupValues[2].toIntOrNull() ?: 0
-            found += Entry(slot, isEth, def)
-        }
-        return found.sortedWith(compareBy<Entry> { it.slot }.thenBy { if (it.isEthanol) 1 else 0 }).map { it.def }
+        val combined = catalog.gasolineSlots.map { Triple(it.mapSwitchIndex, 0, it.definition) } +
+            catalog.ethanolSlots.map { Triple(it.mapSwitchIndex, 1, it.definition) }
+        return combined.sortedWith(compareBy<Triple<Int, Int, TableDefinition>> { it.first }.thenBy { it.second })
+            .map { it.third }
     }
 
     /** Replace all configured switch map slots with [defs] in a single update. */

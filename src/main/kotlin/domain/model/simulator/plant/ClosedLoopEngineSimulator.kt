@@ -380,120 +380,37 @@ object ClosedLoopEngineSimulator {
         referenceBase: EcuCalibrationSnapshot,
         conditions: SimulationConditions
     ): StepTransition {
+        val simAdapter = ecu.registry.EcuModules.forPlatform(calibration.platform).simulator
+
         // ── Link 1: Torque & Load Ceilings -> rlsol ────────────────────
-        val rawCandLdrxn = calibration.ldrxnAt(rpm)
-        // ME7 KFTARX hot-IAT LDRXN derating (typically 1.00 at <=40°C, drops at >=60°C)
-        val candLdrxn = if (rawCandLdrxn != null && calibration.platform == EcuPlatform.ME7) {
-            val kftarxScale = calibration.kftarxAt(rpm, iat) ?: 1.0
-            rawCandLdrxn * kftarxScale
-        } else rawCandLdrxn
-        val baseIrlMax = referenceBase.kfmirlMaxLoadAt(rpm)
-        val candIrlMax = calibration.kfmirlMaxLoadAt(rpm)
-        val med17TqLimPct = if (calibration.platform == EcuPlatform.MED17) {
-            calibration.med17MaxTorquePctAt(rpm, conditions.gear)
-        } else null
-        val med17RlFromTorque = if (med17TqLimPct != null) {
-            calibration.kfmirlAt(rpm, med17TqLimPct) ?: candIrlMax
-        } else null
-        val med17RlFromTemp = if (calibration.platform == EcuPlatform.MED17) {
-            calibration.kfrlxtsrnAt(rpm, iat)
-        } else null
-
-        var torqueCapped = false
-        val uncappedTarget = when {
-            conditions.targetLoadOverridePct != null -> conditions.targetLoadOverridePct
-            // MED17 Funktionsrahmen: WOT load = min(KFMIRL(maxTorquePct), KFRLXTSRN(rpm, iat))
-            calibration.platform == EcuPlatform.MED17 && (med17RlFromTorque != null || med17RlFromTemp != null) -> {
-                val tqRl = med17RlFromTorque ?: Double.POSITIVE_INFINITY
-                val tempRl = med17RlFromTemp ?: Double.POSITIVE_INFINITY
-                if (med17RlFromTorque != null && med17RlFromTemp != null && tqRl < tempRl * 0.96 && rpm >= 2800.0) {
-                    torqueCapped = true
-                }
-                min(tqRl, tempRl)
-            }
-            candLdrxn != null -> candLdrxn
-            plant.airflow.hasLoggedWotRlsol -> {
-                val baseWot = plant.airflow.baselineWotLoadAt(rpm)
-                val irlScale = if (baseIrlMax != null && candIrlMax != null && baseIrlMax > 20.0) {
-                    (candIrlMax / baseIrlMax).coerceIn(0.6, 1.8)
-                } else 1.0
-                baseWot * irlScale
-            }
-            candIrlMax != null -> candIrlMax
-            else -> 185.0
-        }.coerceIn(40.0, 480.0)
-
-        // Check ME7 torque structure cap through KFMIOP -> KFMIRL when LDRXN is explicitly mapped
-        // (or when a draft lowers KFMIRL/KFMIOP relative to base). On MED17, KLMDMXNMOT/KFMDRLMXNMOT
-        // already applied the torque ceiling directly through KFMIRL above.
-        val enforceMe7TorqueCap = calibration.platform != EcuPlatform.MED17 && (
-            candLdrxn != null ||
-                conditions.targetLoadOverridePct != null ||
-                (baseIrlMax != null && candIrlMax != null && candIrlMax < baseIrlMax * 0.98)
-            )
-        var rlsol = uncappedTarget
-        if (enforceMe7TorqueCap && candIrlMax != null && candIrlMax < uncappedTarget * 0.97 && rpm >= 3000.0) {
-            rlsol = candIrlMax
-            torqueCapped = true
-        }
-        val iopMaxAxis = calibration.kfmiopMaxLoadAxis()
-        if (enforceMe7TorqueCap && iopMaxAxis != null && calibration.kfmiop != null && calibration.kfmirl != null && rpm >= 3200.0) {
-            val maxTqFromIop = calibration.kfmiopAt(rpm, min(uncappedTarget, iopMaxAxis))
-            if (maxTqFromIop != null && maxTqFromIop > 0.0) {
-                val loadFromIopTq = calibration.kfmirlAt(rpm, maxTqFromIop)
-                if (loadFromIopTq != null && loadFromIopTq < rlsol * 0.95) {
-                    rlsol = loadFromIopTq
-                    torqueCapped = true
-                }
-            }
-        }
+        val targetLoad = simAdapter.computeTargetLoadCeiling(
+            rpm = rpm,
+            iatC = iat,
+            calibration = calibration,
+            referenceBase = referenceBase,
+            plant = plant,
+            conditions = conditions
+        )
+        val rlsol = targetLoad.rlsol
+        val uncappedTarget = targetLoad.uncappedTarget
+        val torqueCapped = targetLoad.torqueCapped
 
         // ── Link 2: rlsol -> pssol -> plsol (+ pressure-ratio & absolute boost ceilings) ──
-        val isMed17 = calibration.platform == EcuPlatform.MED17
-        val med17Fups = if (isMed17) plant.airflow.med17FupsrlsAt(rpm) else null
-        val med17Pbrints = if (isMed17) plant.airflow.med17PbrintsAt(rpm) ?: 0.0 else 0.0
-        val veScale = interpolateGrid(plant.airflow.rpmGrid, plant.airflow.veScaleByRpm, rpm).coerceIn(0.50, 1.85)
-        // On ME7, ECU computes pssol from its own calibrated KFURL/KFPRG/KFPBRK when KFURL is mapped;
-        // on MED17, native FR psrs_w = rlsol / fupsrls_w + pbrints_w (no VPSSPLS = 1.016 factor!).
-        val ecuKfurl = if (!isMed17 && calibration.kfurl != null) {
-            me7Cal.kfurlAt(rpm)
-        } else {
-            me7Cal.kfurlAt(rpm) * veScale
-        }
-        var plsol: Double
-        val pssol: Double
-        if (isMed17 && med17Fups != null) {
-            val ds1Direct = if (conditions.targetLoadOverridePct == null) calibration.ds1BoostTargetAt(rpm) else null
-            val rawMed17Ps = (rlsol / med17Fups + med17Pbrints).coerceIn(baro, 5500.0)
-            plsol = (ds1Direct ?: rawMed17Ps).coerceIn(baro, 5500.0)
-        } else {
-            val rawPssol = Plsol.pssol(
-                pu = baro,
-                ps = pvdksIn.coerceAtLeast(100.0),
-                tans = iat,
-                tmot = clt,
-                kfurl = ecuKfurl,
-                rlsol = rlsol,
-                kfprg = me7Cal.kfprgAt(rpm),
-                fpbrkds = me7Cal.kfpbrkAt(rlsol.coerceIn(0.0, 480.0), rpm)
-            ).coerceIn(baro, 5500.0)
-            plsol = if (isMed17) rawPssol else (rawPssol / VPSSPLS).coerceAtLeast(baro)
-        }
-
-        // Apply compressor pressure-ratio ceilings (ME7 KFLDHBN; MED17 KFVNTUXS, KFVVTVATU, PVDSRXABS)
-        if (conditions.targetLoadOverridePct == null) {
-            var pressureCeiling = 5500.0
-            calibration.kfldhbnAt(rpm, iat)?.let { pr -> pressureCeiling = min(pressureCeiling, baro * pr) }
-            calibration.kfvntuxsAt(rpm, baro)?.let { pr -> pressureCeiling = min(pressureCeiling, baro * pr) }
-            calibration.kfvvtvatuAt(rpm, iat)?.let { pr -> pressureCeiling = min(pressureCeiling, baro * pr) }
-            calibration.pvdsrxabs?.takeIf { it in 1200.0..5500.0 }?.let { absMax ->
-                pressureCeiling = min(pressureCeiling, absMax)
-            }
-            if (plsol > pressureCeiling) {
-                plsol = pressureCeiling.coerceAtLeast(baro)
-            }
-        }
-        pssol = if (isMed17) plsol else (plsol * VPSSPLS).coerceAtLeast(baro)
+        val targetPressures = simAdapter.computeTargetPressures(
+            rpm = rpm,
+            rlsol = rlsol,
+            pvdksIn = pvdksIn,
+            baroMbar = baro,
+            iatC = iat,
+            cltC = clt,
+            calibration = calibration,
+            me7Cal = me7Cal,
+            plant = plant,
+            conditions = conditions
+        )
+        val plsol = targetPressures.plsol
+        val pssol = targetPressures.pssol
+        val ecuKfurl = targetPressures.ecuKfurl
 
         // ── Link 3: Closed-Loop Bosch LDRPID <-> TurboPlantModel ───────
         val lde = plsol - pvdksIn
@@ -509,7 +426,7 @@ object ClosedLoopEngineSimulator {
                 else PidSimulator.PidMode.QUASI_STATIONARY
         }
 
-        val maxWgdcPct = if (isMed17) 100.0 else 95.0
+        val maxWgdcPct = simAdapter.maxWgdcPct
         val nextLditv: Double
         val wgdc: Double
         val imxLimit: Double
@@ -576,24 +493,22 @@ object ClosedLoopEngineSimulator {
         // ── Link 4: Physical airflow & ECU measured load ───────────────
         val rlTrue = plant.airflow.trueLoadPct(rpm, pvdksIn, baro, iat, clt, referenceBase)
         val airflowKgH = plant.airflow.trueAirflowKgH(rpm, rlTrue)
-        // On MAF-based ME7, MLHFM directly determines ECU measured load (rl_w); on speed-density MED17,
-        // rl_w comes from native (ps - pbrints_w) * fupsrls_w.
-        val mlhfmRatio = if (!isMed17) plant.fueling.mlhfmAirflowRatio(referenceBase, calibration, airflowKgH) else 1.0
-        val rlEcu = if (isMed17 && med17Fups != null) {
-            ((pvdksIn.coerceAtLeast(100.0) - med17Pbrints).coerceAtLeast(0.0) * med17Fups).coerceIn(5.0, 500.0)
-        } else {
-            val baseModelRl = Rlsol.rlsol(
-                pu = baro,
-                ps = pvdksIn.coerceAtLeast(100.0),
-                tans = iat,
-                tmot = clt,
-                kfurl = ecuKfurl,
-                plsol = pvdksIn.coerceAtLeast(100.0),
-                kfprg = me7Cal.kfprgAt(rpm),
-                fpbrkds = me7Cal.kfpbrkAt(rlTrue.coerceIn(0.0, 480.0), rpm)
-            )
-            (baseModelRl * mlhfmRatio).coerceIn(5.0, 500.0)
-        }
+        val measuredLoad = simAdapter.computeEcuMeasuredLoad(
+            actualPressureMbar = pvdksIn,
+            rpm = rpm,
+            baroMbar = baro,
+            iatC = iat,
+            cltC = clt,
+            trueLoadPct = rlTrue,
+            ecuKfurl = ecuKfurl,
+            airflowKgH = airflowKgH,
+            calibration = calibration,
+            referenceBase = referenceBase,
+            me7Cal = me7Cal,
+            plant = plant
+        )
+        val rlEcu = measuredLoad.rlEcu
+        val mlhfmRatio = measuredLoad.mlhfmRatio
 
         // ── Link 5: Fueling & Lambda ───────────────────────────────────
         val estimatedEgtC = 520.0 + rlTrue * 1.9 + (rpm - 2500.0).coerceAtLeast(0.0) * 0.035
@@ -619,7 +534,7 @@ object ClosedLoopEngineSimulator {
         val totalFuelErrorFactor = (baseTrim / fuelRatio).coerceIn(0.50, 1.60)
         // Closed-loop wideband (MED17 / ME7.5) absorbs up to ±25% via STFT before lambda drifts off target;
         // narrowband ME7.1 runs open-loop at WOT enrichment so lambda shifts directly with fueling error.
-        val closedLoopWideband = isMed17 || plant.fueling.hasWidebandClosedLoopWot
+        val closedLoopWideband = simAdapter.wotWidebandClosedLoop || plant.fueling.hasWidebandClosedLoopWot
         val predictedStftPct: Double
         val predictedLambda: Double
         if (closedLoopWideband) {
@@ -633,8 +548,8 @@ object ClosedLoopEngineSimulator {
         }
 
         // ── Link 6: Ignition, Knock Risk & Virtual Dyno ────────────────
-        // On MAF-based ME7, editing MLHFM shifts ECU load lookup (rl_w) in KFZW/KFZWOP!
-        val candLoadForTiming = if (!isMed17 && abs(mlhfmRatio - 1.0) > 1e-4) {
+        // On MAF-based ECUs, editing MLHFM shifts ECU load lookup (rl_w) in KFZW/KFZWOP!
+        val candLoadForTiming = if (abs(mlhfmRatio - 1.0) > 1e-4) {
             (rlTrue * mlhfmRatio).coerceIn(5.0, 500.0)
         } else rlTrue
         val baseTiming = referenceBase.kfzwAt(rpm, rlTrue) ?: 10.0

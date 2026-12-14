@@ -31,8 +31,8 @@ import domain.math.AxisRescaler
 import domain.math.RescaleMap
 import domain.model.kfmirl.KfmirlInverse
 import domain.math.map.Map3d
-import data.model.EcuPlatform
 import data.preferences.platform.EcuPlatformPreference
+import ecu.registry.EcuModules
 import kotlinx.coroutines.delay
 import ui.components.rememberTableDefinitions
 import ui.components.MapAxis
@@ -398,8 +398,9 @@ fun KfmirlScreen() {
                     }
                 }
 
-                // DS1 note for MED17 users
-                if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+                // Platform torque-structure note (e.g. DS1 note on MED17)
+                val platformNote = EcuModules.forPlatform(platform).workflow.kfmirlPlatformNote(kfmiopIsScalar)
+                if (platformNote != null) {
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         tonalElevation = 1.dp,
@@ -407,13 +408,7 @@ fun KfmirlScreen() {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            if (kfmiopIsScalar)
-                                "DS1 Note: $kfmiopLabel is a scalar on this ECU. " +
-                                    "$kfmirlLabel will be rescaled to the target max load using its own axis."
-                            else
-                                "DS1 Note (2D Torque Structure): $kfmirlLabel is the inverse of $kfmiopLabel " +
-                                    "(requested torque % of MDNORM → target load %). Click 'Use in $kfmirlLabel' above " +
-                                    "after rescaling $kfmiopLabel (or raising MDNORM) to keep both tables synchronized.",
+                            platformNote,
                             modifier = Modifier.padding(12.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer

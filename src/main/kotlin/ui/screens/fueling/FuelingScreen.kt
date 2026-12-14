@@ -13,7 +13,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import data.model.EcuPlatform
 import data.model.StabilityLevel
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
@@ -23,6 +22,7 @@ import data.preferences.platform.EcuPlatformPreference
 import data.preferences.tvub.TvubPfiPreferences
 import data.writer.BinWriter
 import domain.math.map.Map3d
+import ecu.registry.EcuModules
 import domain.model.fkkvs.FkkvsAnalysisResult
 import domain.model.fkkvs.FkkvsAnalyzer
 import domain.model.injector.InjectorScalingSolver
@@ -77,19 +77,12 @@ private fun findTableInBin(
 @Composable
 fun FuelingScreen() {
     var selectedTab by remember { mutableStateOf(0) }
-    val platform = EcuPlatformPreference.platform
-    val isMed17 = platform == EcuPlatform.MED17
-    val isMed9 = platform == EcuPlatform.MED9
-    val isMotronic = platform == EcuPlatform.MOTRONIC
-    val krkteLabel = when {
-        isMed17 || isMed9 -> "KRKATE"
-        isMotronic -> "FGAT0"
-        else -> "KRKTE"
-    }
-    val tabTitles = if (isMed17 || isMotronic) {
-        listOf(krkteLabel, "Injector Scaling")
-    } else {
+    val workflow = EcuModules.forPlatform(EcuPlatformPreference.platform).workflow
+    val krkteLabel = workflow.nomenclature.fuelingPrimaryTabLabel
+    val tabTitles = if (workflow.capabilities.hasFkkvsTab) {
         listOf(krkteLabel, "Injector Scaling", "FKKVS")
+    } else {
+        listOf(krkteLabel, "Injector Scaling")
     }
     val safeTab = selectedTab.coerceIn(0, tabTitles.lastIndex)
 
@@ -128,8 +121,9 @@ fun FuelingScreen() {
 @Composable
 private fun InjectorScalingTab() {
     val scrollState = rememberScrollState()
-    val isMed17 = EcuPlatformPreference.platform == EcuPlatform.MED17
-    val isMed9 = EcuPlatformPreference.platform == EcuPlatform.MED9
+    val workflow = EcuModules.forPlatform(EcuPlatformPreference.platform).workflow
+    val caps = workflow.capabilities
+    val copy = workflow.fuelingCopy
 
     // Old injector specs
     var oldFlowRate by remember { mutableStateOf("") }
@@ -157,8 +151,8 @@ private fun InjectorScalingTab() {
     val binLoaded = binFile.exists() && binFile.isFile
     val writeTarget = rememberWriteTarget()
 
-    val tvubPair = remember(mapList, isMed17) {
-        if (isMed17) TvubPfiPreferences.getSelectedMap() ?: findTableInBin(mapList, "TVUB_PFI", "TVUBAT", "TVUB")
+    val tvubPair = remember(mapList, caps.hasDualInjection) {
+        if (caps.hasDualInjection) TvubPfiPreferences.getSelectedMap() ?: findTableInBin(mapList, "TVUB_PFI", "TVUBAT", "TVUB")
         else findTableInBin(mapList, "TVUB", "TVUBAT")
     }
     val teminPair = remember(mapList) { findTableInBin(mapList, "TEMIN") }
@@ -194,7 +188,7 @@ private fun InjectorScalingTab() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        val krkteLabel = if (isMed17 || isMed9) "KRKATE" else "KRKTE"
+        val krkteLabel = workflow.nomenclature.krkteLabel
         // --- Header ---
         Surface(
             shape = MaterialTheme.shapes.medium,
@@ -206,21 +200,13 @@ private fun InjectorScalingTab() {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     "Compute $krkteLabel scale factor and TVUB dead time table when swapping " +
-                        "injectors. " + when {
-                            isMed17 -> "In MED17, injection time for port injectors is computed as:"
-                            isMed9 -> "In MED9, injection time for direct injectors is computed as:"
-                            else -> "In ME7, injection time is computed as:"
-                        },
+                        "injectors. ${copy.formulaIntro}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    when {
-                        isMed17 -> "te_pfi = rk_w × KRKATE_PFI × portShare + TVUB_PFI(ubat)"
-                        isMed9 -> "te = rk_w × KRKATE + TVUB(ubat)"
-                        else -> "te = rk_w × KRKTE + TVUB(ubat)"
-                    },
+                    copy.formulaEquation,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace
                 )
@@ -260,11 +246,7 @@ private fun InjectorScalingTab() {
                         value = oldPressure,
                         onValueChange = { oldPressure = it },
                         label = "Fuel Pressure (bar, gauge)",
-                        tooltip = when {
-                            isMed17 -> "Datasheet test pressure at which the stock injector flow rate was rated. MED17 port injectors are typically rated at 3.0 bar gauge."
-                            isMed9 -> "Datasheet test pressure at which the stock injector flow rate was rated (e.g. 100 bar for MED9 DI)."
-                            else -> "Datasheet test pressure at which the stock injector flow rate was rated (typically 3.0 bar gauge for ME7)."
-                        },
+                        tooltip = copy.ratedPressureTooltip,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)
                     )
@@ -281,11 +263,7 @@ private fun InjectorScalingTab() {
                         value = oldDeadTime,
                         onValueChange = { oldDeadTime = it },
                         label = "Dead Time @ 14V (ms)",
-                        tooltip = when {
-                            isMed17 -> "Injector opening delay at 14V battery voltage (ms). MED17 compensates for this via the TVUB map. Stock port injectors are typically 0.7–1.0 ms."
-                            isMed9 -> "Injector opening delay at 14V battery voltage (ms). MED9 compensates for this via the TVUB map. Direct injectors typically have shorter dead times."
-                            else -> "Injector opening delay at 14V battery voltage (ms). ME7 compensates for this via the TVUB map. Stock injectors are typically 0.7–1.0 ms."
-                        },
+                        tooltip = copy.deadTimeTooltip,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)
                     )
@@ -546,7 +524,7 @@ private fun InjectorScalingTab() {
         }
 
         // --- ME7/MED9 TEMIN / TEMINVA Minimum Pulse-Width Section ---
-        if (!isMed17 && (teminPair != null || currentBinKrkte != null)) {
+        if (caps.hasTeminCard && (teminPair != null || currentBinKrkte != null)) {
             val effectiveKrkte = when {
                 currentBinKrkte != null && scalingResult != null -> currentBinKrkte * scalingResult!!.scaleFactor
                 currentBinKrkte != null -> currentBinKrkte
@@ -717,11 +695,7 @@ private fun InjectorScalingTab() {
                         "4. Click Calculate to get the $krkteLabel scale factor and TVUB table\n" +
                         "5. Update $krkteLabel in your BIN (or use the $krkteLabel tab for absolute calculation)\n" +
                         "6. Update TVUB values in your BIN\n" +
-                        if (isMed17) {
-                            "7. Reset ECU fuel trims/adaptations after flashing, then verify STFT/LTFT and wideband lambda"
-                        } else {
-                            "7. Reset ECU adaptations after flashing, then drive with MAF connected to re-learn"
-                        },
+                        copy.finalUsageStep,
                     style = MaterialTheme.typography.bodySmall
                 )
 
@@ -729,62 +703,19 @@ private fun InjectorScalingTab() {
 
                 Text("Important Notes", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    when {
-                        isMed17 ->
-                            "• Changing injectors affects fueling, not air measurement\n" +
-                                "• MED17 has separate KRKATE_PFI and KRKATE_GDI scalars — use the Dual Injection tab for separate bank scaling\n" +
-                                "• TVUB_PFI is the port injector dead time table\n" +
-                                "• Always reset ECU adaptations after an injector change"
-                        isMed9 ->
-                            "• Changing injectors affects fueling, not air measurement\n" +
-                                "• KRKATE is the MED9 equivalent of ME7's KRKTE — same scalar constant concept\n" +
-                                "• MED9 uses direct injection only (no port injectors)\n" +
-                                "• TVUB is the injector dead time table\n" +
-                                "• Always reset ECU adaptations after an injector change\n" +
-                                "• Drive with the MAF connected to re-learn adaptation values"
-                        else ->
-                            "• Changing injectors affects fueling, not air measurement (msdk_w / alpha-n)\n" +
-                                "• KRKTE is a scalar constant — ME7 does not have a 2D injection time map\n" +
-                                "• TVUB is the only injector-specific table besides KRKTE\n" +
-                                "• Always reset ECU adaptations after an injector change\n" +
-                                "• Drive with the MAF connected to re-learn msndko_w / fkmsdk_w adaptation values\n" +
-                                "• Use the Alpha-N Diagnostic (WDKUGDN tab) to verify msdk_w accuracy afterward"
-                    },
+                    copy.importantNotes,
                     style = MaterialTheme.typography.bodySmall
                 )
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
                 Text(
-                    when {
-                        isMed17 -> "MED17 Injection Architecture"
-                        isMed9 -> "MED9 Injection Architecture"
-                        else -> "ME7 Injection Architecture"
-                    },
+                    copy.architectureTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    when {
-                        isMed17 ->
-                            "MED17 (dual fuel) computes injection time per injector bank:\n" +
-                                "• te_pfi = rk_w × KRKATE_PFI × portShare + TVUB_PFI(ubat)\n" +
-                                "• te_gdi = rk_w × KRKATE_GDI × (1 − portShare)\n" +
-                                "• KRKATE_PFI — port injector constant [ms/%] (XDF: 'Conversion relative Fuel mass rk → te for PFI')\n" +
-                                "• KRKATE_GDI — direct injector constant [ms/%] (XDF: 'Conversion relative Fuel mass rk → te')"
-                        isMed9 ->
-                            "MED9 (direct injection only) computes injection time as: te = rk_w × KRKATE + TVUB(ubat)\n" +
-                                "• KRKATE — scalar injector constant [ms/%] (Umrechnung relative Kraftstoffmasse rk in effektive Einspritzzeit te)\n" +
-                                "• TVUB — dead time vs battery voltage\n" +
-                                "• Same formula as ME7 KRKTE, but for high-pressure direct injectors\n" +
-                                "• HPFP rail pressure (typically 50–110 bar) affects effective flow rate"
-                        else ->
-                            "ME7 computes injection time as: te = rk_w × KRKTE + TVUB(ubat)\n" +
-                                "• KRKTE — scalar injector constant [ms/%] (me7-raw.txt line 222175)\n" +
-                                "• TVUB — dead time vs battery voltage (me7-raw.txt line 183466)\n" +
-                                "• KFLF — misnamed 'Lambda map at partial load'; actually an injection correction factor (1.0=neutral)\n" +
-                                "• There is no KFTI (2D injection time map) or KFLFW (linearization) in ME7"
-                    },
+                    copy.architectureDetails,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

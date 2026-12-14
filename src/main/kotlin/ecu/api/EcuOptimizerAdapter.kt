@@ -1,0 +1,51 @@
+package ecu.api
+
+import data.contract.Me7LogFileContract
+import data.contract.Med17LogFileContract
+import domain.math.map.Map3d
+import domain.model.optimizer.LogSummary
+import domain.model.optimizer.OptimizerCalculator
+import domain.model.optimizer.SignalChain
+
+/**
+ * Encapsulates ECU-family-specific Optimizer behavior: signal chain structure, tab set,
+ * and dispatching into the right optimization pipeline without `if (isMed17)` in UI/CLI/Agent.
+ */
+interface EcuOptimizerAdapter {
+
+    /** Inputs needed to run one Optimizer analysis pass across any supported ECU family. */
+    data class AnalysisRequest(
+        val values: Map<Me7LogFileContract.Header, List<Double>>,
+        val rawMed17Values: Map<Med17LogFileContract.Header, List<Double>>? = null,
+        val kfldrlMap: Map3d? = null,
+        val kfldimxMap: Map3d? = null,
+        val kfpbrkMap: Map3d? = null,
+        val kfmiopMap: Map3d? = null,
+        val kfmirlMap: Map3d? = null,
+        val kfldrq0Map: Map3d? = null,
+        val kfldrq1Map: Map3d? = null,
+        val kfldrq2Map: Map3d? = null,
+        val kfurl: Double = 0.106,
+        val kfurlMap: Map3d? = null,
+        val ldrxnTarget: Double = 191.0,
+        val toleranceMbar: Double = 30.0,
+        val minThrottleAngle: Double = 80.0,
+        val kfldimxOverheadPercent: Double = 8.0,
+        val logSummaries: List<LogSummary> = emptyList(),
+        val kfmiopMaxEncodable: Double? = null,
+        val invertThroughKfldrl: Boolean = false,
+        val boostControlMode: OptimizerCalculator.BoostControlMode = OptimizerCalculator.BoostControlMode.AUTO
+    )
+
+    /** True when the Optimizer supports this ECU family. */
+    val supported: Boolean
+
+    /** True when this ECU family has a calibratable static VE (`KFPBRK`) tab. */
+    val hasStaticVeTab: Boolean
+
+    /** Signal-chain links evaluated for this ECU family. */
+    val checkedLinks: List<SignalChain.LinkId>
+
+    /** Run the platform-appropriate Optimizer analysis pass. */
+    fun analyze(request: AnalysisRequest): OptimizerCalculator.OptimizerResult?
+}

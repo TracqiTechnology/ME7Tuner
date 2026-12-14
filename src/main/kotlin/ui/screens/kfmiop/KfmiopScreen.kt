@@ -28,8 +28,9 @@ import domain.math.map.Map3d
 import domain.model.kfmiop.Kfmiop
 import domain.model.plsol.Plsol
 import domain.model.rlsol.Rlsol
-import data.model.EcuPlatform
 import data.preferences.platform.EcuPlatformPreference
+import ecu.api.EcuPhysicsModel
+import ecu.registry.EcuModules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -119,6 +120,10 @@ fun KfmiopScreen() {
     val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
     val inputKfmiop = kfmiopPair?.second
     val platform = EcuPlatformPreference.platform
+    val ecuModule = EcuModules.forPlatform(platform)
+    val physics = ecuModule.physics
+    val workflow = ecuModule.workflow
+    val caps = workflow.capabilities
 
     // MED9 stores KFMIOP with RPM on x and load on y — the inverse of the algorithm
     // convention. Detect the stored orientation from axis metadata and normalize to
@@ -175,10 +180,10 @@ fun KfmiopScreen() {
         mutableStateOf(PlsolPreferences.pbrints.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0)
     }
     var showChartGuide by remember { mutableStateOf(false) }
-    val med17ToolLogs = if (platform == EcuPlatform.MED17) rememberToolLogs(LogTool.PLSOL) else null
+    val med17ToolLogs = if (physics.usesAdaptiveVeModel) rememberToolLogs(LogTool.PLSOL) else null
     var loggedEnvelope by remember { mutableStateOf<Kfmiop.LoggedEnvelopeSummary?>(null) }
-    LaunchedEffect(platform, med17ToolLogs?.signature, normalizedKfmiop) {
-        if (platform != EcuPlatform.MED17) {
+    LaunchedEffect(ecuModule, med17ToolLogs?.signature, normalizedKfmiop) {
+        if (!physics.usesAdaptiveVeModel) {
             loggedEnvelope = null
             return@LaunchedEffect
         }
@@ -188,32 +193,39 @@ fun KfmiopScreen() {
             return@LaunchedEffect
         }
         loggedEnvelope = withContext(Dispatchers.IO) {
-            runCatching {
-                val parser = Med17LogParser()
-                val parsed = parser.parseLogFiles(Med17LogParser.LogType.PLSOL, files) { _, _ -> }
-                Kfmiop.summarizeMed17LogEnvelope(parsed, normalizedKfmiop)
-            }.getOrNull()
+            ecuModule.logs.summarizeKfmiopEnvelope(files, normalizedKfmiop)
         }
     }
-    val pressureToLoadFn: (Double) -> Double = remember(platform, useMed17PlsolModel, med17Fupsrls, med17Pbrints) {
-        if (platform == EcuPlatform.MED17 && useMed17PlsolModel) {
-            { p -> (p - med17Pbrints) * med17Fupsrls }
-        } else {
-            { p -> Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, p, 0.0, 96.0, 0.106, p) }
-        }
+    val pressureToLoadFn: (Double) -> Double = remember(physics, useMed17PlsolModel, med17Fupsrls, med17Pbrints) {
+        val params = EcuPhysicsModel.LoadPressureParams(
+            baroMbar = Kfmiop.AMBIENT_PRESSURE_MBAR,
+            intakeTempC = 0.0,
+            coolantTempC = 96.0,
+            kfurl = 0.106,
+            fupsrls = med17Fupsrls,
+            pbrintsMbar = med17Pbrints,
+            useNativeMed17Model = physics.usesAdaptiveVeModel && useMed17PlsolModel
+        )
+        val fn: (Double) -> Double = { p -> physics.pressureToLoad(p, params) }
+        fn
     }
-    val loadToPressureFn: (Double) -> Double = remember(platform, useMed17PlsolModel, med17Fupsrls, med17Pbrints) {
-        if (platform == EcuPlatform.MED17 && useMed17PlsolModel) {
-            { load -> Plsol.psrs(load, med17Fupsrls, med17Pbrints) }
-        } else {
-            Kfmiop::loadToPressure
-        }
+    val loadToPressureFn: (Double) -> Double = remember(physics, useMed17PlsolModel, med17Fupsrls, med17Pbrints) {
+        val params = EcuPhysicsModel.LoadPressureParams(
+            baroMbar = Kfmiop.AMBIENT_PRESSURE_MBAR,
+            intakeTempC = 0.0,
+            coolantTempC = 96.0,
+            kfurl = 0.106,
+            fupsrls = med17Fupsrls,
+            pbrintsMbar = med17Pbrints,
+            useNativeMed17Model = physics.usesAdaptiveVeModel && useMed17PlsolModel
+        )
+        val fn: (Double) -> Double = { load -> physics.loadToPressure(load, params) }
+        fn
     }
 
-    // MED17 MDNORM torque normalization scalar (Nm) — raising MDNORM scales KFMIOP Z down cleanly
-    // so high-boost targets (e.g. 5200 mbar on 3500 MAP) stay below the 16-bit 99.998% ceiling.
-    val mdnormPair = remember(mapList, platform, isScalar) {
-        if (platform == EcuPlatform.MED17 && !isScalar) Kfmiop.findMdnormMap(mapList) else null
+    // Torque normalization scalar (MDNORM, Nm) — supported on MED17.
+    val mdnormPair = remember(mapList, physics.supportsMdnormScaling, isScalar) {
+        if (physics.supportsMdnormScaling && !isScalar) Kfmiop.findMdnormMap(mapList) else null
     }
     val currentMdnormNm = mdnormPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
     val mdnormEncodableRange = remember(mdnormPair) {
@@ -367,7 +379,7 @@ fun KfmiopScreen() {
 
     val binFile by BinFilePreferences.file.collectAsState()
     val openCar by CurrentProject.car.collectAsState()
-    val hack5120 = platform == EcuPlatform.ME7 && openCar?.hack5120 == true
+    val hack5120 = caps.has5120Hack && openCar?.hack5120 == true
     val writeTarget = rememberWriteTarget()
     val binLoaded = binFile.exists() && binFile.isFile
 
@@ -382,9 +394,9 @@ fun KfmiopScreen() {
     }
     val publishedKfmiop: Map3d? = writtenCalculatedMap ?: writableKfmiop
 
-    // ME7 Level-2 torque monitor companion audit (KFMIZUFIL vs rescaled KFMIOP)
-    val kfmizufilPair = remember(mapList, platform, isScalar) {
-        if (platform == EcuPlatform.ME7 && !isScalar) {
+    // Level-2 torque monitor companion audit (KFMIZUFIL vs rescaled KFMIOP) on platforms that support it
+    val kfmizufilPair = remember(mapList, caps.hasKfmizufilAudit, isScalar) {
+        if (caps.hasKfmizufilAudit && !isScalar) {
             Me7ProtectionMaps.resolve(mapList, Me7ProtectionMaps.Me7MapSpec.KFMIZUFIL, hack5120)
         } else null
     }
@@ -589,7 +601,8 @@ fun KfmiopScreen() {
     ) {
         // Scalar mode: simplified UI for DS1 max load ceiling
         if (isScalar) {
-            if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+            val scalarNote = workflow.kfmiopPlatformNote(isScalar = true)
+            if (scalarNote != null) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     tonalElevation = 1.dp,
@@ -597,10 +610,7 @@ fun KfmiopScreen() {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        "DS1 Note: DS1 reduces $mapLabel/KFLMIRL to scalar values and bypasses " +
-                            "the native torque model. Load values are maxed out; only boost pressure " +
-                            "acts as the torque regulator. Use this as a simple inverse calculator " +
-                            "if adjusting the maximum load ceiling.",
+                        scalarNote,
                         modifier = Modifier.padding(12.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -631,7 +641,8 @@ fun KfmiopScreen() {
                 modifier = Modifier.weight(1f),
                 minComparisonHeight = 380.dp,
                 settings = {
-                    if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+                    val gridNote = workflow.kfmiopPlatformNote(isScalar = false)
+                    if (gridNote != null) {
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             tonalElevation = 1.dp,
@@ -639,8 +650,7 @@ fun KfmiopScreen() {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "DS1 Note (2D Torque Structure): $mapLabel Z values are normalised to MDNORM (Nm). " +
-                                    "Raise MDNORM below when extending load past 400%+ to avoid exceeding 99.998%.",
+                                gridNote,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -680,7 +690,7 @@ fun KfmiopScreen() {
                             },
                             hack5120 = hack5120
                         )
-                        if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+                        if (physics.supportsMdnormScaling) {
                             Surface(
                                 shape = MaterialTheme.shapes.small,
                                 tonalElevation = 1.dp,
@@ -1036,19 +1046,22 @@ private fun ScalarConfigurationCard(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
-            // Boost → load ceiling helper (MED17: inverse of psrs_w = rlsol / fupsrls_w + pbrints_w; ME7: Rlsol)
+            // Boost → load ceiling helper (delegates to EcuPhysicsModel)
             var boostPressureInput by remember { mutableStateOf("") }
-            val isMed17Platform = EcuPlatformPreference.platform == EcuPlatform.MED17
-            val suggestedLoad = remember(boostPressureInput, isMed17Platform) {
+            val helperPhysics = EcuModules.forPlatform(EcuPlatformPreference.platform).physics
+            val suggestedLoad = remember(boostPressureInput, helperPhysics) {
                 val pressure = boostPressureInput.parseDecimalOrNull()
                 if (pressure != null && pressure.isFinite() && pressure > 0.0) {
-                    if (isMed17Platform) {
-                        val fups = data.preferences.plsol.PlsolPreferences.kfurl.takeIf { it > 0.0 } ?: 0.106
-                        val pbrints = data.preferences.plsol.PlsolPreferences.pbrints
-                        ((pressure - pbrints) * fups).takeIf { it.isFinite() && it > 0.0 }
-                    } else {
-                        Rlsol.rlsol(1013.0, pressure, 20.0, 90.0, 0.106, pressure).takeIf { it.isFinite() && it > 0.0 }
-                    }
+                    val params = EcuPhysicsModel.LoadPressureParams(
+                        baroMbar = 1013.0,
+                        intakeTempC = 20.0,
+                        coolantTempC = 90.0,
+                        kfurl = 0.106,
+                        fupsrls = data.preferences.plsol.PlsolPreferences.kfurl.takeIf { it > 0.0 } ?: 0.106,
+                        pbrintsMbar = data.preferences.plsol.PlsolPreferences.pbrints,
+                        useNativeMed17Model = helperPhysics.usesAdaptiveVeModel
+                    )
+                    helperPhysics.pressureToLoad(pressure, params).takeIf { it.isFinite() && it > 0.0 }
                 } else null
             }
 
@@ -1058,7 +1071,7 @@ private fun ScalarConfigurationCard(
                 modifier = Modifier.padding(bottom = 4.dp)
             )
             Text(
-                text = if (isMed17Platform)
+                text = if (helperPhysics.usesAdaptiveVeModel)
                     "Enter desired manifold pressure to calculate the load ceiling using MED17 psrs_w (rlsol = (psrs − pbrints_w) × fupsrls_w)."
                 else
                     "Enter desired manifold pressure to calculate the corresponding load ceiling.",
@@ -1165,7 +1178,7 @@ private fun ConfigurationCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp)
             )
-            if (EcuPlatformPreference.platform == EcuPlatform.ME7) {
+            if (EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.capabilities.hasKfmizufilAudit) {
                 Text(
                     text = "ME7 torque-model note: After rescaling KFMIOP, verify companion tables KFMIZUFIL / KFMIZUOF (Level-2 torque monitor), KFMDS, and MDNORM so high-load torque does not trip torque intervention.",
                     style = MaterialTheme.typography.labelSmall,

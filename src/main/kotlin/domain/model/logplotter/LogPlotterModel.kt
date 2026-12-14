@@ -438,11 +438,7 @@ data class VehicleDynoProfile(
             if (lower.contains("s6") || lower.contains("s7") || lower.contains("rs6") || lower.contains("rs7") || lower.contains("4.0")) {
                 return S6_C7_5
             }
-            return when (platform) {
-                EcuPlatform.MED17 -> RS3_8V
-                EcuPlatform.MED9 -> GOLF_R_S3
-                EcuPlatform.ME7, EcuPlatform.MOTRONIC -> B5_S4
-            }
+            return ecu.registry.EcuModules.forPlatform(platform).simulator.defaultLogPlotterPreset
         }
     }
 }

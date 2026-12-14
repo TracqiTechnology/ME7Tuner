@@ -32,6 +32,8 @@ import data.logs.LogPolicy
 import data.logs.LogVerdicts
 import data.logs.Tone
 import data.model.EcuPlatform
+import ecu.api.EcuLogAdapter.LogConsumer
+import ecu.registry.EcuModules
 import ui.navigation.CalibrationTab
 import data.logs.ProjectAccess
 import data.logs.StoredLog
@@ -129,31 +131,30 @@ class ToolLogs internal constructor(
 enum class LogTool(
     val key: String,
     val label: String,
-    private val families: Set<EcuPlatform>,
+    val consumer: LogConsumer,
     /** The tool reads one log, not all of a revision's (Open Loop's pair, Dual Injection's PFI log). */
     val single: Boolean = false,
-    private val onlyKinds: Set<LogKind>? = null,
 ) {
-    LDRPID("ldrpid", "LDRPID", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17)),
-    OPTIMIZER("optimizer", "Optimizer", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17)),
-    FUEL_TRIM("fuel-trim", "Fuel trim", setOf(EcuPlatform.MED17)),
-    PLSOL("plsol", "PLSOL", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17)),
-    CLOSED_LOOP("closed-loop", "Closed loop", setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC)),
-    OPEN_LOOP("open-loop", "Open loop", setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC), single = true),
-    OPEN_LOOP_AFR("open-loop-afr", "Open loop (Zeitronix)", setOf(EcuPlatform.ME7, EcuPlatform.MOTRONIC), single = true, onlyKinds = setOf(LogKind.WIDEBAND_CSV)),
-    KFVPDKSD("kfvpdksd", "KFVPDKSD/E", setOf(EcuPlatform.ME7)),
-    WDKUGDN("wdkugdn", "WDKUGDN", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MOTRONIC)),
-    DUAL_INJECTION("dual-injection", "Dual injection", setOf(EcuPlatform.MED17), single = true),
-    FKKVS("fkkvs", "FKKVS Linearization", setOf(EcuPlatform.ME7, EcuPlatform.MED9)),
-    KFZW("kfzw", "KFZW Knock Overlay", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17)),
-    SIMULATOR("simulator", "Simulate", setOf(EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MED17));
+    LDRPID("ldrpid", "LDRPID", LogConsumer.LDRPID),
+    OPTIMIZER("optimizer", "Optimizer", LogConsumer.OPTIMIZER),
+    FUEL_TRIM("fuel-trim", "Fuel trim", LogConsumer.FUEL_TRIM),
+    PLSOL("plsol", "PLSOL", LogConsumer.PLSOL),
+    CLOSED_LOOP("closed-loop", "Closed loop", LogConsumer.CLOSED_LOOP),
+    OPEN_LOOP("open-loop", "Open loop", LogConsumer.OPEN_LOOP, single = true),
+    OPEN_LOOP_AFR("open-loop-afr", "Open loop (Zeitronix)", LogConsumer.OPEN_LOOP_AFR, single = true),
+    KFVPDKSD("kfvpdksd", "KFVPDKSD/E", LogConsumer.KFVPDKSD),
+    WDKUGDN("wdkugdn", "WDKUGDN", LogConsumer.WDKUGDN),
+    DUAL_INJECTION("dual-injection", "Dual injection", LogConsumer.DUAL_INJECTION, single = true),
+    FKKVS("fkkvs", "FKKVS Linearization", LogConsumer.FKKVS),
+    KFZW("kfzw", "KFZW Knock Overlay", LogConsumer.KFZW_KNOCK),
+    SIMULATOR("simulator", "Simulate", LogConsumer.SIMULATOR);
 
-    fun appliesTo(family: EcuPlatform) = family in families
+    fun appliesTo(family: EcuPlatform): Boolean =
+        EcuModules.forPlatform(family).logs.supportsConsumer(consumer)
 
-    /** The kinds this tool's parser reads for a car of [family]: the family's logs, not the Zeitronix companion. */
+    /** The kinds this tool's parser reads for a car of [family]: delegated to the family's [ecu.api.EcuLogAdapter]. */
     fun kinds(family: EcuPlatform): Set<LogKind> =
-        onlyKinds?.let { only -> LogPolicy.accepted(family).filter { it in only }.toSet() }
-            ?: LogPolicy.accepted(family).filter { it != LogKind.WIDEBAND_CSV }.toSet()
+        EcuModules.forPlatform(family).logs.supportedLogKinds(consumer)
 
     /** Where the tool lives in the car's sections. */
     fun section(): CarSection = when (this) {

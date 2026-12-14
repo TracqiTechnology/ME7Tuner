@@ -772,8 +772,11 @@ internal object MxTAgentCalibrators {
         val apply = args.bool("apply_to_draft", default = false)
         val dryRun = args.bool("dry_run", default = false)
 
-        val logMap: Map<Me7LogFileContract.Header, List<Double>> = if (engine.platform == EcuPlatform.MED17) {
-            Med17LogAdapter.toMe7OptimizerFormat(engine.ensureMed17LogMap(Med17LogParser.LogType.OPTIMIZER))
+        val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+        val rawMed17: Map<data.contract.Med17LogFileContract.Header, List<Double>>? =
+            if (ecuModule.physics.usesAdaptiveVeModel) engine.ensureMed17LogMap(Med17LogParser.LogType.OPTIMIZER) else null
+        val logMap: Map<Me7LogFileContract.Header, List<Double>> = if (rawMed17 != null) {
+            Med17LogAdapter.toMe7OptimizerFormat(rawMed17)
         } else {
             engine.ensureMe7LogMap(Me7LogParser.LogType.OPTIMIZER)
         }
@@ -795,24 +798,29 @@ internal object MxTAgentCalibrators {
             "BOSCH", "BOSCH_LINEARIZED_PID", "KFLDIMX" -> OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID
             else -> OptimizerCalculator.BoostControlMode.AUTO
         }
-        val result = OptimizerCalculator.analyze(
-            values = logMap,
-            kfldrlMap = kfldrlPair?.second,
-            kfldimxMap = kfldimxPair?.second,
-            kfpbrkMap = kfpbrkPair?.second,
-            kfmiopMap = kfmiopPair?.second,
-            kfmirlMap = kfmirlPair?.second,
-            ldrxnTarget = args.dbl("ldrxn_target") ?: 191.0,
-            toleranceMbar = args.dbl("tolerance_mbar") ?: 30.0,
-            minThrottleAngle = args.dbl("min_throttle_pct") ?: 80.0,
-            kfldimxOverheadPercent = args.dbl("kfldimx_overhead_pct") ?: 8.0,
-            kfurlMap = kfurlPair?.second,
-            kfldrq0Map = kfldrq0Pair?.second,
-            kfldrq1Map = kfldrq1Pair?.second,
-            kfldrq2Map = kfldrq2Pair?.second,
-            kfmiopMaxEncodable = kfmiopMaxEncodable,
-            boostControlMode = boostMode,
-        )
+        val result = requireNotNull(
+            ecuModule.optimizer.analyze(
+                ecu.api.EcuOptimizerAdapter.AnalysisRequest(
+                    values = logMap,
+                    rawMed17Values = rawMed17,
+                    kfldrlMap = kfldrlPair?.second,
+                    kfldimxMap = kfldimxPair?.second,
+                    kfpbrkMap = kfpbrkPair?.second,
+                    kfmiopMap = kfmiopPair?.second,
+                    kfmirlMap = kfmirlPair?.second,
+                    ldrxnTarget = args.dbl("ldrxn_target") ?: 191.0,
+                    toleranceMbar = args.dbl("tolerance_mbar") ?: 30.0,
+                    minThrottleAngle = args.dbl("min_throttle_pct") ?: 80.0,
+                    kfldimxOverheadPercent = args.dbl("kfldimx_overhead_pct") ?: 8.0,
+                    kfurlMap = kfurlPair?.second,
+                    kfldrq0Map = kfldrq0Pair?.second,
+                    kfldrq1Map = kfldrq1Pair?.second,
+                    kfldrq2Map = kfldrq2Pair?.second,
+                    kfmiopMaxEncodable = kfmiopMaxEncodable,
+                    boostControlMode = boostMode,
+                )
+            )
+        ) { "Optimizer is not supported for ECU platform ${engine.platform.name}" }
 
         engine.latestDeltas.clear()
         val proposedWrites = mutableListOf<Pair<TableDefinition, Map3d>>()

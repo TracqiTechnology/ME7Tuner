@@ -2,6 +2,8 @@ package domain.model.krkte
 
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
+import ecu.api.MapWriteTargetPolicy
+import ecu.med17.Ds1MapWriteTargetPolicy
 
 object KrkteCalculator {
     private const val MILLIS_PER_MINUTE = 1.6667e-5
@@ -29,42 +31,22 @@ object KrkteCalculator {
      * Enumerates DS1 map-switched flex-fuel KRKATE scalar slots (`Gasoline 0..N` and
      * `Ethanol 0..N`) from the loaded XDF definitions for either PFI (`KRKATEPFI`) or
      * GDI (`KRKATE` excluding `KRKATEPFI`).
+     *
+     * Delegates to [Ds1MapWriteTargetPolicy] as the single authoritative DS1 target policy.
      */
     fun enumerateDs1Slots(
         maps: List<Pair<TableDefinition, Map3d>>,
         isGdi: Boolean
     ): Ds1KrkteSlots {
-        val gasRegex = if (isGdi) {
-            Regex("""\bKRKATE\s+Gasoline\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+        val family = if (isGdi) {
+            MapWriteTargetPolicy.CalibrationMapFamily.KRKATE_GDI
         } else {
-            Regex("""\bKRKATEPFI\s+Gasoline\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+            MapWriteTargetPolicy.CalibrationMapFamily.KRKATE_PFI
         }
-        val ethRegex = if (isGdi) {
-            Regex("""\bKRKATE\s+Ethanol\s+(\d+)\b""", RegexOption.IGNORE_CASE)
-        } else {
-            Regex("""\bKRKATEPFI\s+Ethanol\s+(\d+)\b""", RegexOption.IGNORE_CASE)
-        }
-        val gas = mutableListOf<Pair<Int, TableDefinition>>()
-        val eth = mutableListOf<Pair<Int, TableDefinition>>()
-        val seenAddrs = HashSet<Int>()
-
-        for ((def, _) in maps) {
-            if (def.zAxis.rowCount > 1 || def.zAxis.columnCount > 1) continue
-            val text = "${def.tableDescription} ${def.tableName}"
-            if (isGdi && text.contains("KRKATEPFI", ignoreCase = true)) continue
-            val gm = gasRegex.find(text)
-            if (gm != null && seenAddrs.add(def.zAxis.address)) {
-                gas.add((gm.groupValues[1].toIntOrNull() ?: 0) to def)
-                continue
-            }
-            val em = ethRegex.find(text)
-            if (em != null && seenAddrs.add(def.zAxis.address)) {
-                eth.add((em.groupValues[1].toIntOrNull() ?: 0) to def)
-            }
-        }
+        val catalog = Ds1MapWriteTargetPolicy.discoverTargets(family, maps)
         return Ds1KrkteSlots(
-            gasolineSlots = gas.sortedBy { it.first }.map { it.second },
-            ethanolSlots = eth.sortedBy { it.first }.map { it.second }
+            gasolineSlots = catalog.gasolineSlots.map { it.definition },
+            ethanolSlots = catalog.ethanolSlots.map { it.definition }
         )
     }
 }

@@ -242,12 +242,13 @@ fun SimulatorScreen() {
                 } ?: EcuCalibrationSnapshot.defaultProfileFor(platform)
                 // Prefer the open car's profile displacement/cylinders so an ME7 global preference (2.7L/6-cyl)
                 // never leaks into a MED17 RS3 (2.48L/5-cyl) or vice versa.
+                val ecuModule = ecu.registry.EcuModules.forPlatform(platform)
                 val disp = activeProfile?.primaryFueling?.displacement?.takeIf { it in 0.5..10.0 }
                     ?: PrimaryFuelingPreferences.displacement.takeIf { it in 0.5..10.0 && car == null }
-                    ?: if (platform == EcuPlatform.MED17) 2.48 else 2.7
+                    ?: ecuModule.physics.defaultDisplacementLiters
                 val cyl = activeProfile?.primaryFueling?.numCylinders?.takeIf { it in 2..16 }
                     ?: PrimaryFuelingPreferences.numCylinders.takeIf { it in 2..16 && car == null }
-                    ?: if (platform == EcuPlatform.MED17) 5 else 6
+                    ?: ecuModule.physics.defaultCylinders
 
                 fun snapshotFor(choice: BinChoice?, fallbackLabel: String): EcuCalibrationSnapshot {
                     if (choice != null && choice.file.isFile && activeDefinitions.isNotEmpty()) {
@@ -517,7 +518,8 @@ fun SimulatorScreen() {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Kicker("GEAR")
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val gears = if (platform == EcuPlatform.MED17) listOf(2, 3, 4, 5, 6, 7) else listOf(2, 3, 4, 5, 6)
+                            val simModule = ecu.registry.EcuModules.forPlatform(platform)
+                            val gears = (2..simModule.simulator.defaultGearRatios().lastIndex).toList()
                             for (g in gears) {
                                 val sel = selectedGear == g
                                 Box(
@@ -541,7 +543,7 @@ fun SimulatorScreen() {
                         }
                     }
 
-                    if (platform == EcuPlatform.MED17) {
+                    if (ecu.registry.EcuModules.forPlatform(platform).writeTargetPolicy.supportsMapSwitching) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Kicker("DS1 MAP SWITCH")
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

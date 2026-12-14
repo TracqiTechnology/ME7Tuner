@@ -662,10 +662,10 @@ private fun MapDefinitionsSection(navState: NavigationState, modifier: Modifier 
         KfurlPreferences.mapChanged.onSubscription { version++ }.collect { version++ }
     }
 
-    // KFURL has no row of its own: the Optimizer reads the one table a definition file holds. A file with two
-    // (the 551M XDF's, at one address) needs the car's setup to name one, so Setup offers the choice then.
+    // KFURL has no row of its own: the Optimizer reads the one table a definition file holds.
     val kfurlTables = remember(mapList, platform) {
-        if (platform == EcuPlatform.MED17) emptyList() else KfurlSolver.kfurlCandidates(mapList).map { it.first }
+        if (ecu.registry.EcuModules.forPlatform(platform).physics.usesAdaptiveVeModel) emptyList()
+        else KfurlSolver.kfurlCandidates(mapList).map { it.first }
     }
 
     for (entry in mapDefinitions) {
@@ -849,7 +849,7 @@ private fun ReasonText(text: String, modifier: Modifier) {
 
 @Composable
 private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Modifier) {
-    val isMed17 = navState.ecuPlatform == EcuPlatform.MED17
+    val usesAutoDetectedLogs = ecu.registry.EcuModules.forPlatform(navState.ecuPlatform).physics.usesAdaptiveVeModel
     val profileVersion by ProfileManager.profileVersion.collectAsState()
     var expanded by remember { mutableStateOf(false) }
     var headerVersion by remember { mutableStateOf(0) }
@@ -869,7 +869,7 @@ private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Mo
             modifier = Modifier.padding(bottom = 12.dp)
         )
 
-        if (isMed17) {
+        if (usesAutoDetectedLogs) {
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 tonalElevation = 1.dp,
@@ -1019,7 +1019,7 @@ private fun VinField() {
 private fun Hack5120Card() {
     val car by CurrentProject.car.collectAsState()
     val open = car ?: return
-    if (open.family != EcuPlatform.ME7) return
+    if (!ecu.registry.EcuModules.forPlatform(open.family).workflow.capabilities.has5120Hack) return
     val mapList by BinParser.mapList.collectAsState()
     val detectedHint = remember(mapList) { Hack5120Mode.detectHintFromBin(mapList) }
 

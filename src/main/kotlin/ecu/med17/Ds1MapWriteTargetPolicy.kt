@@ -1,0 +1,252 @@
+package ecu.med17
+
+import data.parser.xdf.TableDefinition
+import domain.math.map.Map3d
+import domain.model.fueltrim.RkwTableMetadata
+import ecu.api.MapWriteTargetPolicy
+import ecu.api.MapWriteTargetPolicy.CalibrationMapFamily
+import ecu.api.MapWriteTargetPolicy.SwitchCatalog
+import ecu.api.MapWriteTargetPolicy.SwitchSlot
+
+/**
+ * Authoritative DS1 map-switching & flex-fuel write-target policy for Bosch MED17.
+ *
+ * Consolidates discovery, active-switch targeting, and native-overwrite warnings across all 6
+ * DS1 map-switched calibration families (`KRKATE_PFI`, `KRKATE_GDI`, `PFI_SHARE_WARM`,
+ * `PFI_SHARE_AVG_TEMP`, `KFZW_MAIN`, `RKW_TRIM`) on both DAZA (`404A/E/G/J`) and DNWA (`404H/L`) XDFs.
+ */
+object Ds1MapWriteTargetPolicy : MapWriteTargetPolicy {
+
+    override val supportsMapSwitching: Boolean = true
+
+    private val KRKATE_GDI_GAS_REGEX = Regex("""\bKRKATE\s+Gasoline\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val KRKATE_GDI_ETH_REGEX = Regex("""\bKRKATE\s+Ethanol\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val KRKATE_PFI_GAS_REGEX = Regex("""\bKRKATEPFI\s+Gasoline\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val KRKATE_PFI_ETH_REGEX = Regex("""\bKRKATEPFI\s+Ethanol\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+
+    private val PFI_WARM_GAS_REGEX = Regex("""^PFI share normal op HOM warm Gasoline (\d+)$""", RegexOption.IGNORE_CASE)
+    private val PFI_WARM_ETH_REGEX = Regex("""^PFI share normal op HOM warm Ethanol (\d+)$""", RegexOption.IGNORE_CASE)
+    private val PFI_AVG_GAS_REGEX = Regex("""^PFI share normal op HOM avg temp Gasoline (\d+)$""", RegexOption.IGNORE_CASE)
+    private val PFI_AVG_ETH_REGEX = Regex("""^PFI share normal op HOM avg temp Ethanol (\d+)$""", RegexOption.IGNORE_CASE)
+
+    private val KFZW_MAIN_REGEX = Regex(
+        """^Ignition\s+GDI(?:\+-PFI)?\s+ex\s+cam\s+control/std\s+valve\s+lift\s+\(MAIN\)\s+(Gasoline|Ethanol)\s+(\d+)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    override fun discoverTargets(
+        family: CalibrationMapFamily,
+        maps: List<Pair<TableDefinition, Map3d>>
+    ): SwitchCatalog = when (family) {
+        CalibrationMapFamily.KRKATE_PFI -> discoverKrkte(family, maps, isGdi = false)
+        CalibrationMapFamily.KRKATE_GDI -> discoverKrkte(family, maps, isGdi = true)
+        CalibrationMapFamily.PFI_SHARE_WARM -> discoverPfiShare(family, maps, avgTemp = false)
+        CalibrationMapFamily.PFI_SHARE_AVG_TEMP -> discoverPfiShare(family, maps, avgTemp = true)
+        CalibrationMapFamily.KFZW_MAIN -> discoverKfzwMain(maps)
+        CalibrationMapFamily.RKW_TRIM -> discoverRkw(maps)
+    }
+
+    override fun resolveActiveTargets(
+        family: CalibrationMapFamily,
+        maps: List<Pair<TableDefinition, Map3d>>,
+        mapSwitch: Int?,
+        ethanolPercent: Double?
+    ): List<Pair<TableDefinition, Map3d>> {
+        val catalog = discoverTargets(family, maps)
+        if (!catalog.hasSwitchSlots) {
+            return catalog.nativeTables
+        }
+        val sw = mapSwitch ?: 0
+        val chosen = mutableListOf<Pair<TableDefinition, Map3d>>()
+        val seen = HashSet<Int>()
+
+        fun addAll(slots: List<SwitchSlot>) {
+            val matched = slots.filter { it.mapSwitchIndex == sw }
+                .ifEmpty { slots.take(1) }
+            for (slot in matched) {
+                if (seen.add(slot.definition.zAxis.address)) {
+                    chosen.add(slot.definition to slot.map)
+                }
+            }
+        }
+
+        when {
+            ethanolPercent != null && ethanolPercent >= 60.0 -> addAll(catalog.ethanolSlots)
+            ethanolPercent != null && ethanolPercent <= 20.0 -> addAll(catalog.gasolineSlots)
+            else -> {
+                addAll(catalog.gasolineSlots)
+                addAll(catalog.ethanolSlots)
+            }
+        }
+        return chosen
+    }
+
+    override fun nativeWriteOverwriteWarning(
+        family: CalibrationMapFamily,
+        maps: List<Pair<TableDefinition, Map3d>>
+    ): String? {
+        val catalog = discoverTargets(family, maps)
+        if (!catalog.hasSwitchSlots) return null
+        return "DS1 map-switching is active (${catalog.totalSwitchSlots} ${family.displayName} " +
+            "Gasoline/Ethanol switch tables detected). Writing ONLY the native table will be " +
+            "overwritten by the active DS1 map-switch slot at runtime."
+    }
+
+    private fun discoverKrkte(
+        family: CalibrationMapFamily,
+        maps: List<Pair<TableDefinition, Map3d>>,
+        isGdi: Boolean
+    ): SwitchCatalog {
+        val gasRegex = if (isGdi) KRKATE_GDI_GAS_REGEX else KRKATE_PFI_GAS_REGEX
+        val ethRegex = if (isGdi) KRKATE_GDI_ETH_REGEX else KRKATE_PFI_ETH_REGEX
+        val native = mutableListOf<Pair<TableDefinition, Map3d>>()
+        val gas = mutableListOf<SwitchSlot>()
+        val eth = mutableListOf<SwitchSlot>()
+        val seenAddrs = HashSet<Int>()
+
+        for ((def, map) in maps) {
+            if (def.zAxis.rowCount > 1 || def.zAxis.columnCount > 1) continue
+            val text = "${def.tableDescription} ${def.tableName}"
+            if (isGdi && text.contains("KRKATEPFI", ignoreCase = true)) continue
+            val gm = gasRegex.find(text)
+            if (gm != null && seenAddrs.add(def.zAxis.address)) {
+                gas.add(SwitchSlot(def, map, "Gasoline", gm.groupValues[1].toIntOrNull() ?: 0))
+                continue
+            }
+            val em = ethRegex.find(text)
+            if (em != null && seenAddrs.add(def.zAxis.address)) {
+                eth.add(SwitchSlot(def, map, "Ethanol", em.groupValues[1].toIntOrNull() ?: 0))
+                continue
+            }
+            val isNativeMatch = if (isGdi) {
+                def.tableDescription.contains("KRKATE", ignoreCase = true) &&
+                    !text.contains("Gasoline", ignoreCase = true) &&
+                    !text.contains("Ethanol", ignoreCase = true)
+            } else {
+                def.tableDescription.contains("KRKATEPFI", ignoreCase = true) &&
+                    !text.contains("Gasoline", ignoreCase = true) &&
+                    !text.contains("Ethanol", ignoreCase = true)
+            }
+            if (isNativeMatch && seenAddrs.add(def.zAxis.address)) {
+                native.add(def to map)
+            }
+        }
+        return SwitchCatalog(
+            family = family,
+            nativeTables = native,
+            gasolineSlots = gas.sortedBy { it.mapSwitchIndex },
+            ethanolSlots = eth.sortedBy { it.mapSwitchIndex }
+        )
+    }
+
+    private fun discoverPfiShare(
+        family: CalibrationMapFamily,
+        maps: List<Pair<TableDefinition, Map3d>>,
+        avgTemp: Boolean
+    ): SwitchCatalog {
+        val gasRegex = if (avgTemp) PFI_AVG_GAS_REGEX else PFI_WARM_GAS_REGEX
+        val ethRegex = if (avgTemp) PFI_AVG_ETH_REGEX else PFI_WARM_ETH_REGEX
+        val native = mutableListOf<Pair<TableDefinition, Map3d>>()
+        val gas = mutableListOf<SwitchSlot>()
+        val eth = mutableListOf<SwitchSlot>()
+        val seenAddrs = HashSet<Int>()
+
+        for ((def, map) in maps) {
+            if (def.zAxis.rowCount <= 1 || def.zAxis.columnCount <= 1) continue
+            if (map.zAxis.isEmpty() || map.zAxis[0].isEmpty()) continue
+            val title = def.tableName.trim()
+            val addr = def.zAxis.address
+
+            if (!avgTemp && title.equals("PFI share normal op HOM warm", ignoreCase = true) && native.isEmpty()) {
+                native.add(def to map)
+                continue
+            }
+            if (avgTemp && title.equals("PFI share normal op HOM avg temp", ignoreCase = true) && native.isEmpty()) {
+                native.add(def to map)
+                continue
+            }
+
+            gasRegex.matchEntire(title)?.let { m ->
+                if (seenAddrs.add(addr)) {
+                    gas.add(SwitchSlot(def, map, "Gasoline", m.groupValues[1].toInt(), if (avgTemp) "avg temp" else "warm"))
+                }
+                continue
+            }
+            ethRegex.matchEntire(title)?.let { m ->
+                if (seenAddrs.add(addr)) {
+                    eth.add(SwitchSlot(def, map, "Ethanol", m.groupValues[1].toInt(), if (avgTemp) "avg temp" else "warm"))
+                }
+                continue
+            }
+        }
+        return SwitchCatalog(
+            family = family,
+            nativeTables = native,
+            gasolineSlots = gas.sortedBy { it.mapSwitchIndex },
+            ethanolSlots = eth.sortedBy { it.mapSwitchIndex }
+        )
+    }
+
+    private fun discoverKfzwMain(maps: List<Pair<TableDefinition, Map3d>>): SwitchCatalog {
+        val native = mutableListOf<Pair<TableDefinition, Map3d>>()
+        val gas = mutableListOf<SwitchSlot>()
+        val eth = mutableListOf<SwitchSlot>()
+        val seenAddrs = HashSet<Int>()
+
+        for ((def, map) in maps) {
+            if (map.xAxis.isEmpty() || map.yAxis.isEmpty() || map.zAxis.isEmpty()) continue
+            val m = KFZW_MAIN_REGEX.find(def.tableName)
+            if (m != null) {
+                if (!seenAddrs.add(def.zAxis.address)) continue
+                val fuel = m.groupValues[1]
+                val slot = m.groupValues[2].toIntOrNull() ?: 0
+                if (fuel.equals("Ethanol", ignoreCase = true)) {
+                    eth.add(SwitchSlot(def, map, "Ethanol", slot, "MAIN"))
+                } else {
+                    gas.add(SwitchSlot(def, map, "Gasoline", slot, "MAIN"))
+                }
+            } else if (
+                def.tableName.contains("ex cam control/std valve lift (MAIN)", ignoreCase = true) &&
+                !def.tableName.contains("Gasoline", ignoreCase = true) &&
+                !def.tableName.contains("Ethanol", ignoreCase = true) &&
+                seenAddrs.add(def.zAxis.address)
+            ) {
+                native.add(def to map)
+            }
+        }
+        return SwitchCatalog(
+            family = CalibrationMapFamily.KFZW_MAIN,
+            nativeTables = native,
+            gasolineSlots = gas.sortedBy { it.mapSwitchIndex },
+            ethanolSlots = eth.sortedBy { it.mapSwitchIndex }
+        )
+    }
+
+    private fun discoverRkw(maps: List<Pair<TableDefinition, Map3d>>): SwitchCatalog {
+        val native = mutableListOf<Pair<TableDefinition, Map3d>>()
+        val gas = mutableListOf<SwitchSlot>()
+        val eth = mutableListOf<SwitchSlot>()
+        for ((def, map) in maps) {
+            val meta = RkwTableMetadata.parse(def.tableName, def.tableDescription) ?: continue
+            if (!meta.isMapSwitch) {
+                native.add(def to map)
+            } else {
+                val hoLabel = if (meta.hoVariant > 0) "HO${meta.hoVariant}" else ""
+                when (meta.fuelType) {
+                    RkwTableMetadata.FuelType.ETHANOL ->
+                        eth.add(SwitchSlot(def, map, "Ethanol", meta.mapSwitchIndex.coerceAtLeast(0), hoLabel))
+                    RkwTableMetadata.FuelType.GASOLINE ->
+                        gas.add(SwitchSlot(def, map, "Gasoline", meta.mapSwitchIndex.coerceAtLeast(0), hoLabel))
+                    RkwTableMetadata.FuelType.UNKNOWN ->
+                        native.add(def to map)
+                }
+            }
+        }
+        return SwitchCatalog(
+            family = CalibrationMapFamily.RKW_TRIM,
+            nativeTables = native,
+            gasolineSlots = gas.sortedWith(compareBy<SwitchSlot> { it.mapSwitchIndex }.thenBy { it.variantLabel }),
+            ethanolSlots = eth.sortedWith(compareBy<SwitchSlot> { it.mapSwitchIndex }.thenBy { it.variantLabel })
+        )
+    }
+}

@@ -17,10 +17,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import data.parser.bin.BinParser
-import data.parser.me7log.Me7LogParser
-import data.parser.me7log.SetpointSource
-import data.parser.med17log.Med17LogAdapter
-import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
 import data.preferences.MapPreference
 import data.preferences.MapPreferenceManager
@@ -32,7 +28,6 @@ import data.preferences.kfldrq1.Kfldrq1Preferences
 import data.preferences.kfldrq2.Kfldrq2Preferences
 import data.preferences.ldrpid.LdrpidPreferences
 import data.preferences.platform.EcuPlatformPreference
-import data.model.EcuPlatform
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.ldrpid.LdrpidCalculator
@@ -42,6 +37,7 @@ import domain.model.ldrpid.scaledKfldimx
 import domain.model.optimizer.OptimizerCalculator
 import domain.model.optimizer.PidGainOptimizer
 import domain.model.optimizer.PullSegmenter
+import ecu.registry.EcuModules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -322,112 +318,37 @@ fun LdrpidScreen() {
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
-                    var skippedNote: String? = null
-                    val values = if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
-                        // Parse each file individually for consistency check; skip incomplete logs
-                        // when at least one valid log is present (matching Optimizer & PLSOL).
-                        require(files.isNotEmpty()) { emptyMessage ?: "No CSV log files to read" }
-                        val validFiles = mutableListOf<File>()
-                        val skipped = mutableListOf<Pair<String, String>>()
-                        val perFileData = mutableListOf<Map<data.contract.Me7LogFileContract.Header, List<Double>>>()
-                        files.forEachIndexed { idx, csvFile ->
-                            try {
-                                val parser = Med17LogParser()
-                                val fileData = parser.parseLogFile(
-                                    Med17LogParser.LogType.LDRPID,
-                                    csvFile
-                                )
-                                validFiles.add(csvFile)
-                                perFileData.add(Med17LogAdapter.toMe7LdrpidFormat(fileData))
-                            } catch (e: Exception) {
-                                skipped.add(csvFile.name to (e.message ?: e::class.simpleName ?: "unreadable"))
-                            }
-                            withContext(Dispatchers.Main) {
-                                if (runId != loadRun[0]) return@withContext
-                                progressValue = idx + 1
-                                progressMax = files.size
-                            }
-                        }
-                        if (validFiles.isEmpty()) {
-                            throw IllegalArgumentException(
-                                "No usable log data in $label: " +
-                                    skipped.joinToString("; ") { "${it.first}: ${it.second}" }
-                            )
-                        }
-                        if (skipped.isNotEmpty()) {
-                            skippedNote = "$label (skipped ${skipped.size} incomplete log(s): " +
-                                skipped.joinToString("; ") { "${it.first} (${it.second})" } + ")"
-                        }
-                        val warning = LdrpidCalculator.checkLogConsistency(perFileData)
-                        withContext(Dispatchers.Main) {
-                            if (runId != loadRun[0]) return@withContext
-                            consistencyWarning = warning
-                        }
-
-                        val med17Parser = Med17LogParser()
-                        val med17Values = med17Parser.parseLogFiles(
-                            Med17LogParser.LogType.LDRPID, validFiles
-                        ) { _, _ -> }
-                        Med17LogAdapter.toMe7LdrpidFormat(med17Values)
-                    } else {
-                        withContext(Dispatchers.Main) {
-                            if (runId != loadRun[0]) return@withContext
-                            consistencyWarning = null
-                        }
-                        val parser = Me7LogParser()
-                        val parsed = parser.parseLogFiles(
-                            Me7LogParser.LogType.LDRPID, files
-                        ) { value, max ->
-                            scope.launch(Dispatchers.Main) {
-                                if (runId != loadRun[0]) return@launch
-                                progressValue = value
-                                progressMax = max
-                            }
-                        }
-                        // #180: a log the parser skipped for a missing column is a refusal to say, not a log of no WOT rows.
-                        require(!parsed[data.contract.Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
-                            Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
-                        }
-                        val folders = files.associate { it.name to it.parentFile }
-                        val line = SetpointSource.describe(parser.setpointSources) { folders[it.file] }
-                        withContext(Dispatchers.Main) {
-                            if (runId != loadRun[0]) return@withContext
-                            setpointLine = line
-                        }
-                        parsed
-                    }
+                    val activePlat = data.project.CurrentProject.ecuFamily.value
+                        ?: EcuPlatformPreference.platform
+                    val ecuModule = EcuModules.forPlatform(activePlat)
                     val kfldimxDef = KfldimxPreferences.getSelectedMap()?.let { scaledKfldimx(it, chosenAxis) }
                     val kfldrlDef = KfldrlPreferences.getSelectedMap()
+                    val kfldimxSlope = kfldimxDef?.let { domain.model.me7.Hack5120Mode.linearSlope(it.first.xAxis) }
+                    val carIs5120 = data.project.CurrentProject.car.value?.hack5120 == true
+
+                    val parsedLogs = ecuModule.logs.parseLdrpidLogs(
+                        files = files,
+                        label = label,
+                        emptyMessage = emptyMessage,
+                        kfldimxXSlope = kfldimxSlope,
+                        carIs5120 = carIs5120
+                    ) { value, max ->
+                        scope.launch(Dispatchers.Main) {
+                            if (runId != loadRun[0]) return@launch
+                            progressValue = value
+                            progressMax = max
+                        }
+                    }
+                    val skippedNote = parsedLogs.skippedNote
+                    withContext(Dispatchers.Main) {
+                        if (runId != loadRun[0]) return@withContext
+                        consistencyWarning = parsedLogs.consistencyWarning
+                        setpointLine = parsedLogs.setpointLine
+                    }
                     require(kfldimxDef != null && kfldrlDef != null) {
                         "Select KFLDRL and KFLDIMX map definitions first"
                     }
-                    // Reconcile ME7 5120 pressure scaling between log pressures and KFLDIMX X-axis
-                    val isMed17Platform = (data.project.CurrentProject.ecuFamily.value
-                        ?: data.preferences.platform.EcuPlatformPreference.platform) == data.model.EcuPlatform.MED17
-                    val normalizedValues = if (!isMed17Platform) {
-                        val baroList = values[data.contract.Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER].orEmpty()
-                        val logIsRaw5120 = domain.model.me7.Hack5120Mode.detectHintFromBaro(baroList) != null
-                        val carIs5120 = data.project.CurrentProject.car.value?.hack5120 == true
-                        val kfldimxSlope = domain.model.me7.Hack5120Mode.linearSlope(kfldimxDef.first.xAxis) ?: 0.0
-                        val kfldimxIsPhysical5120 = kfldimxSlope >= 0.055
-                        val pScale = when {
-                            logIsRaw5120 && kfldimxIsPhysical5120 -> 2.0
-                            !logIsRaw5120 && carIs5120 && !kfldimxIsPhysical5120 -> 0.5
-                            else -> 1.0
-                        }
-                        if (pScale != 1.0) {
-                            val pressureHeaders = setOf(
-                                data.contract.Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER,
-                                data.contract.Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER,
-                                data.contract.Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER,
-                                data.contract.Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER,
-                                data.contract.Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER
-                            )
-                            values.mapValues { (hdr, list) ->
-                                if (hdr in pressureHeaders) list.map { if (it.isFinite()) it * pScale else it } else list
-                            }
-                        } else values
-                    } else values
+                    val normalizedValues = parsedLogs.me7FormatValues
                     val maxEncX = kfldimxDef.first.xAxis?.let { BinWriter.encodableRange(it)?.endInclusive }
                     val result = LdrpidCalculator.calculateWithCounts(
                         normalizedValues,
@@ -441,8 +362,6 @@ fun LdrpidScreen() {
                     )
                     // Also compute closed-loop PID gain suggestions (KFLDRQ0/Q1/Q2) directly from LDRPID's
                     // pressure/duty/RPM columns (without requiring load columns, and never blocking LDRPID).
-                    val activePlat = data.project.CurrentProject.ecuFamily.value
-                        ?: EcuPlatformPreference.platform
                     val q0Map = Kfldrq0Preferences.getSelectedMap()?.second
                     val q1Map = Kfldrq1Preferences.getSelectedMap()?.second
                     val q2Map = Kfldrq2Preferences.getSelectedMap()?.second

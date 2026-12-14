@@ -3,6 +3,7 @@ package domain.model.optimizer
 import data.model.EcuPlatform
 import domain.math.map.Map3d
 import domain.model.simulator.PidSimulator
+import ecu.registry.EcuModules
 import kotlin.math.abs
 import kotlin.math.sign
 
@@ -294,6 +295,7 @@ object PidGainOptimizer {
             }
         }
 
+        val physics = EcuModules.forPlatform(platform).physics
         val rawFactors = Array(rows) { DoubleArray(cols) { 1.0 } }
         val touched = Array(rows) { BooleanArray(cols) }
 
@@ -346,7 +348,7 @@ object PidGainOptimizer {
                     }
 
                     GainRole.D -> when {
-                        platform == EcuPlatform.ME7 && rpm < 2500.0 -> 1.0 // FR Finding 10: keep 0 below 2500 RPM
+                        physics.isPidDForbiddenAtRpm(rpm) -> 1.0 // e.g. ME7 FR Finding 10: keep 0 below 2500 RPM
                         overRate >= 0.12 || approachRate >= 0.18 || cell.maxOvershootMbar >= 40.0 -> {
                             val sev = ((maxOf(cell.maxOvershootMbar - 30.0, 20.0)) / 150.0).coerceIn(0.0, 1.0)
                             (1.0 + 0.10 + 0.20 * sev).coerceIn(1.10, 1.30)
@@ -391,16 +393,9 @@ object PidGainOptimizer {
                     oldVal * smoothedFactor
                 }
 
-                // Enforce ME7 FR Finding 10 on KFLDRQ2
-                if (role == GainRole.D && platform == EcuPlatform.ME7) {
-                    if (map.yAxis[r] < 2500.0) {
-                        candidate = 0.0
-                    } else if (referencePMap != null) {
-                        val pCap = referencePMap.lookup(map.xAxis[c], map.yAxis[r]) * 0.6
-                        if (pCap.isFinite() && pCap > 0.0) {
-                            candidate = candidate.coerceAtMost(pCap)
-                        }
-                    }
+                // Enforce platform-specific KFLDRQ2 bounds (e.g. ME7 FR Finding 10)
+                if (role == GainRole.D) {
+                    candidate = physics.enforcePidDConstraints(candidate, map.yAxis[r], map.xAxis[c], referencePMap)
                 }
 
                 candidate = candidate.coerceAtLeast(0.0)

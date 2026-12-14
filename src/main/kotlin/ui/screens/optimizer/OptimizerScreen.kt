@@ -21,11 +21,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import data.parser.bin.BinParser
-import data.contract.Me7LogFileContract
-import data.parser.me7log.Me7LogParser
-import data.parser.med17log.Med17LogAdapter
 import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
+import ecu.api.EcuOptimizerAdapter
+import ecu.registry.EcuModules
 import data.preferences.MapPreferenceManager
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kfldimx.KfldimxPreferences
@@ -320,115 +319,27 @@ fun OptimizerScreen() {
             withContext(Dispatchers.IO) {
                 val minAngle = minThrottleAngle.parseDecimalOrNull()?.takeIf { it in 0.0..100.0 } ?: OptimizerPreferences.minThrottleAngle
                 val activeFamily = CurrentProject.ecuFamily.value ?: data.preferences.platform.EcuPlatformPreference.platform
-                val isMed17 = activeFamily == EcuPlatform.MED17
+                val ecuModule = EcuModules.forPlatform(activeFamily)
 
-                // Parse each file individually for per-log summaries
-                val logFiles = files
-                val summaries = mutableListOf<domain.model.optimizer.LogSummary>()
-
-                // Parse merged data for main analysis — platform-aware
-                var rawMed17Values: Map<data.contract.Med17LogFileContract.Header, List<Double>>? = null
-                var boostChannel: String? = null
-                var problem: String? = null
-                var fatalProblem = false
-                var diagnostics: Med17LogParser.ParseDiagnostics? = null
-                val mergedValues: Map<Me7LogFileContract.Header, List<Double>> = try {
-                    if (isMed17) {
-                        val validFiles = mutableListOf<File>()
-                        val skipped = mutableListOf<Pair<String, String>>()
-                        for (file in files) {
-                            try {
-                                val probe = Med17LogParser()
-                                probe.parseLogFile(Med17LogParser.LogType.OPTIMIZER, file)
-                                validFiles.add(file)
-                            } catch (e: Exception) {
-                                skipped.add(file.name to (e.message ?: e::class.simpleName ?: "unreadable"))
-                            }
-                        }
-                        if (validFiles.isEmpty()) {
-                            fatalProblem = true
-                            problem = "No usable log data in $label: " +
-                                skipped.joinToString("; ") { "${it.first}: ${it.second}" }
-                            emptyMap()
-                        } else {
-                            val med17Parser = Med17LogParser()
-                            val med17Values = med17Parser.parseLogFiles(
-                                Med17LogParser.LogType.OPTIMIZER, validFiles
-                            ) { _, _ -> }
-                            diagnostics = med17Parser.lastDiagnostics
-                            rawMed17Values = med17Values
-                            boostChannel = med17Parser.optimizerBoostChannel
-                            if (skipped.isNotEmpty()) {
-                                problem = "Skipped ${skipped.size} incomplete log(s): " +
-                                    skipped.joinToString("; ") { "${it.first} (${it.second})" }
-                            }
-                            Med17LogAdapter.toMe7OptimizerFormat(med17Values)
-                        }
-                    } else {
-                        val parser = Me7LogParser()
-                        parser.parseLogFiles(
-                            Me7LogParser.LogType.OPTIMIZER, files
-                        ) { _, _ -> }.also {
-                            // #180: a log the parser skipped for a missing column is a refusal to say, not a log of no WOT rows.
-                            if (it[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
-                                problem = Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
-                                fatalProblem = true
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    fatalProblem = true
-                    problem = "Could not read log data in $label: ${e.message ?: e::class.simpleName}"
-                    emptyMap()
-                }
-
-                // Build per-log summaries — platform-aware
-                for (logFile in logFiles) {
-                    try {
-                        val fileValues = if (isMed17) {
-                            val fileParser = Med17LogParser()
-                            val med17Values = fileParser.parseLogFile(Med17LogParser.LogType.OPTIMIZER, logFile)
-                            Med17LogAdapter.toMe7OptimizerFormat(med17Values)
-                        } else {
-                            val fileParser = Me7LogParser()
-                            fileParser.parseLogFile(Me7LogParser.LogType.OPTIMIZER, logFile)
-                        }
-                        val wotEntries = OptimizerCalculator.filterWotEntries(fileValues, minAngle)
-                        if (wotEntries.isNotEmpty()) {
-                            val rpmRange = "${wotEntries.minOf { it.rpm }.toInt()} – ${wotEntries.maxOf { it.rpm }.toInt()}"
-                            val avgPressureError = wotEntries.map { it.requestedMap - it.actualMap }.average()
-                            summaries.add(domain.model.optimizer.LogSummary(
-                                fileName = logFile.name,
-                                wotSampleCount = wotEntries.size,
-                                rpmRange = rpmRange,
-                                avgPressureError = avgPressureError
-                            ))
-                        }
-                    } catch (_: Exception) { /* skip unparseable files */ }
-                }
+                val parsedLogs = ecuModule.logs.parseOptimizerLogs(
+                    files = files,
+                    label = label,
+                    minThrottleAngle = minAngle
+                )
+                val normalizedMergedValues = parsedLogs.me7FormatValues
+                val rawMed17Values = parsedLogs.rawMed17Values
+                val summaries = parsedLogs.logSummaries
+                val boostChannel = parsedLogs.boostChannel
+                val diagnostics = parsedLogs.diagnostics
+                var problem = parsedLogs.fatalError ?: parsedLogs.warning
+                var fatalProblem = parsedLogs.fatalError != null
+                val isRaw5120Normalized = parsedLogs.normalizedFrom5120
 
                 val safeLdrxn = ldrxnTarget.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.ldrxnTarget
                 val safeTolerance = toleranceMbar.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.mapToleranceMbar
                 val safeOverhead = kfldimxOverhead.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: OptimizerPreferences.kfldimxOverheadPercent
                 val safeKfurl = kfurl.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.kfurl
 
-                val normalizedMergedValues: Map<Me7LogFileContract.Header, List<Double>> =
-                    if (!isMed17 && domain.model.me7.Hack5120Mode.detectHintFromBaro(
-                            mergedValues[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER].orEmpty()
-                        ) != null
-                    ) {
-                        val pressureHeaders = setOf(
-                            Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER,
-                            Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER,
-                            Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER,
-                            Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER,
-                            Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER
-                        )
-                        mergedValues.mapValues { (hdr, list) ->
-                            if (hdr in pressureHeaders) list.map { if (it.isFinite()) it * 2.0 else it } else list
-                        }
-                    } else mergedValues
-                val isRaw5120Normalized = normalizedMergedValues !== mergedValues
                 val normKfurlMap = autoKfurlMap?.let { m ->
                     val maxU = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
                     if (isRaw5120Normalized && maxU > 0.17) {
@@ -445,53 +356,33 @@ fun OptimizerScreen() {
                     val swap = ui.screens.kfmiop.KfmiopAxisConvention.storedRpmOnX(def, activeFamily)
                     ui.screens.kfmiop.KfmiopAxisConvention.normalize(m, swap)
                 }
-                val analysisResult = if (fatalProblem || activeFamily == EcuPlatform.MOTRONIC) {
+                val analysisResult = if (fatalProblem || !ecuModule.optimizer.supported) {
                     null
                 } else try {
-                    if (isMed17) {
-                        OptimizerCalculator.analyzeMed17(
+                    ecuModule.optimizer.analyze(
+                        EcuOptimizerAdapter.AnalysisRequest(
                             values = normalizedMergedValues,
-                            kfldrlMap = kfldrlPair?.second,
-                            kfldimxMap = kfldimxScaled?.second,
-                            kfmiopMap = normKfmiopMap,
-                            kfmirlMap = kfmirlPair?.second,
-                            ldrxnTarget = safeLdrxn,
-                            toleranceMbar = safeTolerance,
-                            minThrottleAngle = minAngle,
-                            kfldimxOverheadPercent = safeOverhead,
-                            logSummaries = summaries,
-                            kfldrq0Map = kfldrq0Pair?.second,
-                            kfldrq1Map = kfldrq1Pair?.second,
-                            kfldrq2Map = normKfldrq2Map,
-                            fupsrlsValues = rawMed17Values?.get(data.contract.Med17LogFileContract.Header.FUPSRLS_HEADER),
-                            kfmiopMaxEncodable = kfmiopMaxEncodable,
-                            invertThroughKfldrl = invertThroughKfldrl,
-                            boostControlMode = boostControlMode,
-                            rawMed17Values = rawMed17Values
-                        )
-                    } else {
-                        OptimizerCalculator.analyze(
-                            values = normalizedMergedValues,
+                            rawMed17Values = rawMed17Values,
                             kfldrlMap = kfldrlPair?.second,
                             kfldimxMap = kfldimxScaled?.second,
                             kfpbrkMap = kfpbrkPair?.second,
                             kfmiopMap = normKfmiopMap,
                             kfmirlMap = kfmirlPair?.second,
+                            kfldrq0Map = kfldrq0Pair?.second,
+                            kfldrq1Map = kfldrq1Pair?.second,
+                            kfldrq2Map = normKfldrq2Map,
+                            kfurl = safeKfurl,
+                            kfurlMap = normKfurlMap,
                             ldrxnTarget = safeLdrxn,
                             toleranceMbar = safeTolerance,
                             minThrottleAngle = minAngle,
                             kfldimxOverheadPercent = safeOverhead,
-                            kfurl = safeKfurl,
-                            kfurlMap = normKfurlMap,
                             logSummaries = summaries,
-                            kfldrq0Map = kfldrq0Pair?.second,
-                            kfldrq1Map = kfldrq1Pair?.second,
-                            kfldrq2Map = normKfldrq2Map,
                             kfmiopMaxEncodable = kfmiopMaxEncodable,
                             invertThroughKfldrl = invertThroughKfldrl,
                             boostControlMode = boostControlMode
                         )
-                    }
+                    )
                 } catch (e: Exception) {
                     fatalProblem = true
                     problem = "Optimizer analysis failed: ${e.message ?: e::class.simpleName}"
@@ -539,8 +430,9 @@ fun OptimizerScreen() {
         kfurl.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.kfurl,
     )
     val activeFamily = optimizerEcuFamily()
+    val activeModule = EcuModules.forPlatform(activeFamily)
     LaunchedEffect(logSignature, mapsKnown, mapSource, reanalyse, kfldimxAxisChoice, optimizerParamKey, invertThroughKfldrl, boostControlMode, activeFamily) {
-        if (activeFamily == EcuPlatform.MOTRONIC) {
+        if (!activeModule.optimizer.supported) {
             analysisRun[0]++
             analysed = null
             logProblem = null
@@ -569,8 +461,9 @@ fun OptimizerScreen() {
     }
 
     val family = optimizerEcuFamily()
-    val isMed17 = family == EcuPlatform.MED17
-    val hasKfpbrk = kfpbrkPair != null
+    val ecuModule = EcuModules.forPlatform(family)
+    val isAdaptiveVe = ecuModule.physics.usesAdaptiveVeModel
+    val hasKfpbrk = kfpbrkPair != null && ecuModule.optimizer.hasStaticVeTab
     val tabTitles = if (hasKfpbrk) {
         listOf("Signal chain", "Details", "Boost Control", "VE Model", "Calibration", "Prediction", "Pulls", "Export")
     } else {
@@ -584,7 +477,9 @@ fun OptimizerScreen() {
     val unassignedMaps = buildList {
         if (kfmiopPair == null) add(SignalChain.MapKey.KFMIOP)
         if (kfmirlPair == null) add(SignalChain.MapKey.KFMIRL)
-        if (kfpbrkPair == null && family == EcuPlatform.ME7) add(SignalChain.MapKey.KFPBRK)
+        if (kfpbrkPair == null && ecuModule.workflow.capabilities.hasKfpbrkVeModel && ecuModule.workflow.capabilities.has5120Hack) {
+            add(SignalChain.MapKey.KFPBRK)
+        }
         if (kfldrlPair == null) add(SignalChain.MapKey.KFLDRL)
         if (kfldimxPair == null) add(SignalChain.MapKey.KFLDIMX)
     }
@@ -658,8 +553,8 @@ fun OptimizerScreen() {
                                 OptimizerPreferences.ldrxnTarget = v
                             }
                         },
-                        label = if (isMed17) "Target Load (%)" else "LDRXN Target (%)",
-                        tooltip = if (isMed17) {
+                        label = if (isAdaptiveVe) "Target Load (%)" else "LDRXN Target (%)",
+                        tooltip = if (isAdaptiveVe) {
                             "Target peak specified engine load (%) for MED17 torque-capping detection. " +
                                 "Used to flag samples where rlsol_w falls below target due to torque/load limiters (KFMIOP/KFMIRL, KLMDMXNMOT, or DS1 limits)."
                         } else {
@@ -697,7 +592,7 @@ fun OptimizerScreen() {
                             "Typical value: 80\u00B0. Lower values include partial-throttle data which may skew results.",
                         modifier = Modifier.weight(1f)
                     )
-                    if (!isMed17) {
+                    if (!isAdaptiveVe) {
                         ParameterField(
                             value = kfurl,
                             onValueChange = {
@@ -809,8 +704,7 @@ fun OptimizerScreen() {
                         Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("opt-boost-channel"))
                     }
                     if (r.wotEntries.isEmpty()) {
-                        val isMed17 = family == EcuPlatform.MED17
-                        val headerList = if (isMed17) {
+                        val headerList = if (isAdaptiveVe) {
                             "nmot_w, rl_w, rlsol_w (or rlmds_w), pvdg1_w (or psrg_w), pvds_w, pu_w, tvldste_w (or ldtvm_w), wdkba"
                         } else {
                             "nmot, rl_w, rlsol_w, pvdks_w, pssol_w, pus_w, ldtvm, wdkba"
@@ -844,7 +738,7 @@ fun OptimizerScreen() {
                     result, family, hasKfpbrk, ::openTab, kfurlDefinedTwice = twice,
                     unassigned = unassignedMaps, logsPresent = logsPresent
                 )
-                1 -> OverviewTab(result, isMed17)
+                1 -> OverviewTab(result, isAdaptiveVe)
                 2 -> BoostControlTab(
                     result, kfldrlPair, kfldimxPair, kfldimxConflicts, kfldimxAxisChoice,
                     onKfldimxAxisChoice = { kfldimxAxisChoice = it },
@@ -855,8 +749,8 @@ fun OptimizerScreen() {
                     kfldrq2Pair = kfldrq2Pair
                 )
                 3 -> if (hasKfpbrk) VeModelTab(result, kfpbrkPair, kfpbrknwPair, twice) else CalibrationTab(result, kfpbrkPair, kfmirlPair)
-                4 -> if (hasKfpbrk) CalibrationTab(result, kfpbrkPair, kfmirlPair) else PredictionTab(result, isMed17)
-                5 -> if (hasKfpbrk) PredictionTab(result, isMed17) else PullsTab(result)
+                4 -> if (hasKfpbrk) CalibrationTab(result, kfpbrkPair, kfmirlPair) else PredictionTab(result, isAdaptiveVe)
+                5 -> if (hasKfpbrk) PredictionTab(result, isAdaptiveVe) else PullsTab(result)
                 6 -> if (hasKfpbrk) PullsTab(result) else ExportTab(result, kfldrlPair, kfldimxPair, kfpbrkPair, kfmiopPair, kfmirlPair, twice)
                 7 -> if (hasKfpbrk) ExportTab(result, kfldrlPair, kfldimxPair, kfpbrkPair, kfmiopPair, kfmirlPair, twice)
             }

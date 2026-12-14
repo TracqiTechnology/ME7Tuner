@@ -88,15 +88,12 @@ data class EcuCalibrationSnapshot(
     val kfzw: Map3d? = null,
     val kfzwop: Map3d? = null,
     // Physical metadata
-    val displacementLiters: Double = if (platform == EcuPlatform.MED17) 2.48 else 2.7,
-    val cylinders: Int = if (platform == EcuPlatform.MED17) 5 else 6,
+    val displacementLiters: Double = ecu.registry.EcuModules.forPlatform(platform).physics.defaultDisplacementLiters,
+    val cylinders: Int = ecu.registry.EcuModules.forPlatform(platform).physics.defaultCylinders,
 ) {
     /** Effective scalar KRKTE used for fuel-scaling ratio comparisons across platforms. */
     val effectiveKrkte: Double?
-        get() = when (platform) {
-            EcuPlatform.MED17 -> krktePfi ?: krkteGdi ?: krkte
-            else -> krkte ?: krktePfi ?: krkteGdi
-        }
+        get() = ecu.registry.EcuModules.forPlatform(platform).simulator.effectiveKrkte(this)
 
     /** Look up LDRXN target load (%) at [rpm], or null if LDRXN is not present in this snapshot. */
     fun ldrxnAt(rpm: Double): Double? {
@@ -458,12 +455,7 @@ data class EcuCalibrationSnapshot(
 
         /** Loads the primary bundled profile for [platform] so headless runs resolve platform-specific XDF names. */
         fun defaultProfileFor(platform: EcuPlatform): ConfigurationProfile? {
-            val resourcePath = when (platform) {
-                EcuPlatform.ME7 -> "/profiles/MBox.mxtprofile.json"
-                EcuPlatform.MED17 -> "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json"
-                EcuPlatform.MED9 -> "/profiles/MED9_Golf_GTI_2_0_TFSI.mxtprofile.json"
-                EcuPlatform.MOTRONIC -> "/profiles/Motronic_18T_AGU.mxtprofile.json"
-            }
+            val resourcePath = ecu.registry.EcuModules.forPlatform(platform).simulator.defaultProfileResourcePath
             val stream = EcuCalibrationSnapshot::class.java.getResourceAsStream(resourcePath) ?: return null
             return runCatching {
                 stream.bufferedReader().use { profileJson.decodeFromString(ConfigurationProfile.serializer(), it.readText()) }
@@ -482,9 +474,9 @@ data class EcuCalibrationSnapshot(
             label: String = binFile.name,
             profile: ConfigurationProfile? = defaultProfileFor(platform),
             displacementLiters: Double = profile?.primaryFueling?.displacement
-                ?: if (platform == EcuPlatform.MED17) 2.48 else 2.7,
+                ?: ecu.registry.EcuModules.forPlatform(platform).physics.defaultDisplacementLiters,
             cylinders: Int = profile?.primaryFueling?.numCylinders
-                ?: if (platform == EcuPlatform.MED17) 5 else 6,
+                ?: ecu.registry.EcuModules.forPlatform(platform).physics.defaultCylinders,
             ds1MapSwitchLabel: String = "Gasoline 0",
             hack5120: Boolean = false
         ): EcuCalibrationSnapshot {
@@ -513,13 +505,14 @@ data class EcuCalibrationSnapshot(
             binFile: File? = null,
             profile: ConfigurationProfile? = defaultProfileFor(platform),
             displacementLiters: Double = profile?.primaryFueling?.displacement
-                ?: if (platform == EcuPlatform.MED17) 2.48 else 2.7,
+                ?: ecu.registry.EcuModules.forPlatform(platform).physics.defaultDisplacementLiters,
             cylinders: Int = profile?.primaryFueling?.numCylinders
-                ?: if (platform == EcuPlatform.MED17) 5 else 6,
+                ?: ecu.registry.EcuModules.forPlatform(platform).physics.defaultCylinders,
             ds1MapSwitchLabel: String = "Gasoline 0",
             hack5120: Boolean = false
         ): EcuCalibrationSnapshot {
-            val effectiveHack5120 = platform == EcuPlatform.ME7 &&
+            val ecuModule = ecu.registry.EcuModules.forPlatform(platform)
+            val effectiveHack5120 = ecuModule.workflow.capabilities.has5120Hack &&
                 (hack5120 || domain.model.me7.Hack5120Mode.detectHintFromBin(mapList) != null)
             fun scaleZ(m: Map3d, factor: Double): Map3d = Map3d(
                 m.xAxis.copyOf(),

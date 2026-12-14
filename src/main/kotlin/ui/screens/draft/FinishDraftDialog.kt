@@ -23,7 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import data.model.EcuPlatform
+import ecu.registry.EcuModules
 import data.project.CurrentProject
 import data.project.draft.DraftCar
 import data.project.draft.DraftRefused
@@ -50,8 +50,8 @@ fun FinishDraftDialog(
     val title = if (number != null) "Finish R$number" else "Finish draft"
     val openCar by CurrentProject.car.collectAsState()
     val projectCar = openCar?.takeIf { it.id == car.id }
-    val isMe7 = projectCar?.family == EcuPlatform.ME7 ||
-        (projectCar == null && openDraft?.binFile?.isFile == true && openDraft.binFile.length().let { it == 524_288L || it == 1_048_576L })
+    val isMe7 = projectCar?.family?.let { EcuModules.forPlatform(it).physics.supportsNativeChecksums }
+        ?: (openDraft?.binFile?.isFile == true && openDraft.binFile.length().let { it == 524_288L || it == 1_048_576L })
 
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }

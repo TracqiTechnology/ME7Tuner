@@ -475,7 +475,9 @@ class MxTAgentEngine(
             reparseActiveBin()
         }
 
-        val hint5120 = if (platform == EcuPlatform.ME7) Hack5120Mode.detectHintFromBin(mapList) else null
+        val hint5120 = if (ecu.registry.EcuModules.forPlatform(platform).workflow.capabilities.has5120Hack) {
+            Hack5120Mode.detectHintFromBin(mapList)
+        } else null
 
         return okObj {
             put("bin", binFile.absolutePath)
@@ -520,7 +522,7 @@ class MxTAgentEngine(
         baseBinFile = baseBin ?: binFile
         activeBinFile = binFile
         platform = plat
-        hack5120 = is5120 || (plat == EcuPlatform.ME7 && Hack5120Mode.detectHintFromBin(parsed) != null)
+        hack5120 = is5120 || (ecu.registry.EcuModules.forPlatform(plat).workflow.capabilities.has5120Hack && Hack5120Mode.detectHintFromBin(parsed) != null)
         tableDefs = defs
         mapList = parsed
         cachedPlant = null
@@ -1013,7 +1015,7 @@ class MxTAgentEngine(
     internal fun analyzeMechanicalAndRailLimits(): JsonObject {
         require(loadedLogFiles.isNotEmpty()) { "No logs loaded. Call mxt_logs(action='load', ...) first." }
         return okObj {
-            if (platform == EcuPlatform.MED17) {
+            if (ecu.registry.EcuModules.forPlatform(platform).workflow.capabilities.hasDualInjection) {
                 val med17 = ensureMed17LogMap(Med17LogParser.LogType.PFI_SPLIT)
                 val rail = FuelRailDiagnostics.analyze(med17)
                 put("platform", "MED17")

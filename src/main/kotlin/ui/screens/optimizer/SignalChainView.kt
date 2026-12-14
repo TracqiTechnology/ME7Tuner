@@ -165,17 +165,19 @@ internal fun SignalChainTab(
     logsPresent: Boolean = false,
     isLoading: Boolean = false
 ) {
+    val ecuModule = ecu.registry.EcuModules.forPlatform(platform)
+    val optimizerSupported = ecuModule.optimizer.supported
     val labels = remember(platform) { mapLabelsFor(platform) }
     val outcome = remember(result, platform, kfurlDefinedTwice) {
         if (result == null) null else SignalChain.build(result, platform, labels, kfurlDefinedTwice)
     }
     val unassignedLabels = remember(unassigned, labels) { unassigned.map(labels) }
     // Logs the screen has but did not analyse because a map the analysis needs is not assigned.
-    val notAnalysed = result == null && logsPresent && unassignedLabels.isNotEmpty() && platform != EcuPlatform.MOTRONIC
+    val notAnalysed = result == null && logsPresent && unassignedLabels.isNotEmpty() && optimizerSupported
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         when {
-            platform == EcuPlatform.MOTRONIC -> UnsupportedPlate(SignalChain.MOTRONIC_UNSUPPORTED)
+            !optimizerSupported -> UnsupportedPlate(SignalChain.MOTRONIC_UNSUPPORTED)
             outcome is SignalChain.Outcome.Unsupported -> UnsupportedPlate(outcome.reason)
             outcome is SignalChain.Outcome.Ready -> ReadyChain(outcome.chain, result!!, hasVeTab, onOpenTab)
             else -> {
@@ -190,7 +192,7 @@ internal fun SignalChainTab(
                 }
             }
         }
-        if (platform != EcuPlatform.MOTRONIC && (result != null || notAnalysed)) {
+        if (optimizerSupported && (result != null || notAnalysed)) {
             // #317: the definitions that read KFLDIMX's load axis words at another scale, named in the confirmation
             val mapList by BinParser.mapList.collectAsState()
             var kfldimxMapVersion by remember { mutableStateOf(0) }
@@ -204,7 +206,11 @@ internal fun SignalChainTab(
             ChangesPlate(
                 changes,
                 emptyReason = emptyChangesReason(
-                    result, unassignedLabels, kfurlDefinedTwice, offersKfpbrk = platform == EcuPlatform.ME7 && hasVeTab
+                    result,
+                    unassignedLabels,
+                    kfurlDefinedTwice,
+                    offersKfpbrk = ecuModule.workflow.capabilities.hasKfpbrkVeModel &&
+                        ecuModule.workflow.capabilities.has5120Hack && hasVeTab
                 ),
                 kfldimxAxis = result?.kfldimxAxis,
                 kfldimxConflicts = kfldimxConflicts

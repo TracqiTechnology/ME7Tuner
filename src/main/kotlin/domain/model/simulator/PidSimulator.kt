@@ -3,6 +3,7 @@ package domain.model.simulator
 import data.model.EcuPlatform
 import domain.math.map.Map3d
 import domain.model.optimizer.OptimizerCalculator
+import ecu.registry.EcuModules
 import kotlin.math.abs
 import kotlin.math.sign
 
@@ -154,6 +155,7 @@ object PidSimulator {
             return PidSimulationResult(emptyList(), emptyDiagnosis())
         }
 
+        val physics = EcuModules.forPlatform(platform).physics
         val states = mutableListOf<PidState>()
         var previousLde = 0.0
         var lditv = 0.0  // I-term accumulator
@@ -214,52 +216,22 @@ object PidSimulator {
             val q2 = kfldrq2?.lookup(ldeAbs, rpm) ?: 0.0
             val effectiveDynamicPGain = if (q0 != null && q0.isFinite()) q0 else ldrq0dy
 
-            val ldptv: Double
-            val ldrdtv: Double
-            val isMed17Style = platform == EcuPlatform.MED17 || platform == EcuPlatform.MED9
-
-            if (isMed17Style) {
-                // Bosch MED17 LDRPID: KFLDRQ0/Q1/Q2(nmot, lde) are 2D maps scaled in %/1000 hPa
-                // with independent parallel P, I, D terms (low-lde columns already encode gentle
-                // quasi-stationary gains; do NOT subtract Q2 from Q0 as ME7 velocity form does).
-                val dtScale = if (dtMs > 0.0) (DEFAULT_SAMPLE_INTERVAL_MS / dtMs).coerceIn(0.1, 4.0) else 1.0
-                ldptv = effectiveDynamicPGain * lde / 1000.0
-                ldrdtv = if (i > 0) {
-                    q2 * (lde - previousLde) * dtScale / 1000.0
-                } else 0.0
-                if (i > 0) {
-                    val dtSteps = (dtMs / DEFAULT_SAMPLE_INTERVAL_MS).coerceIn(0.1, 10.0)
-                    lditv += q1 * previousLde * dtSteps / 1000.0
-                }
-            } else {
-                when (currentMode) {
-                    PidMode.DYNAMIC -> {
-                        // ME7 FR LDRPID P-term: (LDRQ0DY / KFLDRQ0 − Q2) × lde
-                        val effectivePGain = effectiveDynamicPGain - q2
-                        ldptv = effectivePGain * lde / 100.0
-
-                        // D-term scaled to 20 ms reference cycle for variable log rates
-                        val dtScale = if (dtMs > 0.0) (DEFAULT_SAMPLE_INTERVAL_MS / dtMs).coerceIn(0.1, 4.0) else 1.0
-                        ldrdtv = if (i > 0) {
-                            q2 * (lde - previousLde) * dtScale / 100.0
-                        } else 0.0
-                    }
-                    PidMode.QUASI_STATIONARY -> {
-                        ldptv = ldrq0s * lde / 100.0
-                        ldrdtv = 0.0
-                    }
-                }
-
-                // I-term scaled by dt / 20 ms reference cycle
-                if (i > 0) {
-                    val effectiveIGain = when (currentMode) {
-                        PidMode.DYNAMIC -> q1
-                        PidMode.QUASI_STATIONARY -> ldrq1st
-                    }
-                    val dtSteps = (dtMs / DEFAULT_SAMPLE_INTERVAL_MS).coerceIn(0.1, 10.0)
-                    lditv += effectiveIGain * previousLde * dtSteps / 100.0
-                }
-            }
+            val step = physics.computePidStep(
+                mode = currentMode,
+                stepIndex = i,
+                lde = lde,
+                previousLde = previousLde,
+                q0 = effectiveDynamicPGain,
+                q1 = q1,
+                q2 = q2,
+                ldrq0s = ldrq0s,
+                ldrq1st = ldrq1st,
+                dtMs = dtMs,
+                referenceCycleMs = DEFAULT_SAMPLE_INTERVAL_MS
+            )
+            val ldptv = step.ldptv
+            val ldrdtv = step.ldrdtv
+            lditv += step.deltaLditv
 
             // Clamp I-term by KFLDIMX (x-axis is relative boost setpoint plsolr_w in hPa)
             val plsolrMbar = entry.relativeRequestedMbar.coerceAtLeast(0.0)
@@ -297,51 +269,15 @@ object PidSimulator {
             previousLde = lde
         }
 
-        // Finding 10: ME7-specific KFLDRQ2 sanity checks (compared against actual P-gain)
+        // Platform-specific KFLDRQ2 sanity checks (e.g. ME7 FR Finding 10; empty on MED17)
         val effectiveMaxP = kfldrq0?.zAxis?.flatMap { it.toList() }?.filter { it.isFinite() }?.maxOrNull() ?: ldrq0dy
-        val q2Warnings = if (platform == EcuPlatform.ME7) checkKfldrq2Sanity(kfldrq2, effectiveMaxP) else emptyList()
+        val q2Warnings = physics.validatePidDMap(kfldrq2, effectiveMaxP)
 
         val diagnosis = analyzePidBehavior(states, sampleIntervalMs, q2Warnings)
         return PidSimulationResult(states, diagnosis)
     }
 
     // ── Diagnostic analysis ─────────────────────────────────────────
-
-    /**
-     * Finding 10: Check KFLDRQ2 map for common calibration issues.
-     *
-     * ME7 Reference (line 144453): "KFLDRQ2: bei n < 2500/min = 0;
-     * bei n > 2500 schrittweise bis auf max. 0.6 × LDRQ0DY steigern"
-     */
-    private fun checkKfldrq2Sanity(kfldrq2: Map3d?, ldrq0dy: Double): List<String> {
-        if (kfldrq2 == null) return emptyList()
-        val warnings = mutableListOf<String>()
-
-        // Check if Q2 is non-zero below 2500 RPM
-        for (rpmIdx in kfldrq2.yAxis.indices) {
-            if (rpmIdx >= kfldrq2.zAxis.size) break
-            val rpm = kfldrq2.yAxis[rpmIdx]
-            if (rpm < 2500) {
-                for (pIdx in kfldrq2.xAxis.indices) {
-                    if (pIdx >= kfldrq2.zAxis[rpmIdx].size) break
-                    if (kfldrq2.zAxis[rpmIdx][pIdx] > 0.001) { warnings.add("WARNING: KFLDRQ2: D-gain ${String.format(java.util.Locale.ROOT, "%.3f", kfldrq2.zAxis[rpmIdx][pIdx])} at " +
-                            "${rpm.toInt()} RPM — ME7 recommends 0 below 2500 RPM (line 144453)")
-                        break  // One warning per RPM row
-                    }
-                }
-            }
-        }
-
-        // Check if Q2 exceeds 0.9 × LDRQ0DY at any point
-        val maxQ2 = kfldrq2.zAxis.flatMap { it.toList() }.maxOrNull() ?: 0.0
-        if (maxQ2 > 0.9 * ldrq0dy) {
-            warnings.add("WARNING: KFLDRQ2: max D-gain ${String.format(java.util.Locale.ROOT, "%.3f", maxQ2)} exceeds 90% of " +
-                "LDRQ0DY (${String.format(java.util.Locale.ROOT, "%.3f", ldrq0dy)}). ME7 recommends max 0.6 x LDRQ0DY = " +
-                "${String.format(java.util.Locale.ROOT, "%.3f", 0.6 * ldrq0dy)} (line 144453)")
-        }
-
-        return warnings
-    }
 
     private fun analyzePidBehavior(
         states: List<PidState>,

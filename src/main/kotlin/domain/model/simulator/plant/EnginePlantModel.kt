@@ -144,9 +144,9 @@ data class AirflowPlantModel(
     ): Double {
         val pSafe = absPressureMbar.coerceAtLeast(100.0)
         val ve = interpolateGrid(rpmGrid, veScaleByRpm, rpm).coerceIn(0.50, 1.85)
-        // MED17 native VE model: rl = (ps - pbrints_w) * fupsrls_w (FR BGRLSOL Bild PSRS)
+        // Adaptive VE model (MED17): rl = (ps - pbrints_w) * fupsrls_w (FR BGRLSOL Bild PSRS)
         val fups = med17FupsrlsAt(rpm)
-        if (baseCal.platform == EcuPlatform.MED17 && fups != null) {
+        if (ecu.registry.EcuModules.forPlatform(baseCal.platform).physics.usesAdaptiveVeModel && fups != null) {
             val pbrints = med17PbrintsAt(rpm) ?: 0.0
             val nominalRl = ((pSafe - pbrints).coerceAtLeast(0.0)) * fups
             return (nominalRl * ve).coerceIn(5.0, 500.0)
@@ -270,8 +270,8 @@ data class FuelingPlantModel(
     ): Double {
         var ratio = 1.0
 
-        // 1) KRKTE scalar ratio — weighted PFI + GDI on MED17 when both scalars exist!
-        val hasMed17Dual = base.platform == EcuPlatform.MED17 &&
+        // 1) KRKTE scalar ratio — weighted PFI + GDI on dual-injection platforms when both scalars exist
+        val hasMed17Dual = ecu.registry.EcuModules.forPlatform(base.platform).workflow.capabilities.hasDualInjection &&
             base.krktePfi != null && candidate.krktePfi != null &&
             base.krkteGdi != null && candidate.krkteGdi != null &&
             base.krktePfi > 1e-6 && base.krkteGdi > 1e-6
@@ -390,15 +390,10 @@ data class DynoPlantModel(
             return (1.0 - 0.00055 * delta * delta).coerceIn(0.75, 1.0)
         }
 
-        /** Returns `r_ref / r_target` using platform-authentic 01E 6-speed (ME7) or DQ500 dual-final-drive 7-speed (MED17) ratios. */
+        /** Returns `r_ref / r_target` using the platform module's default drivetrain gear ratios. */
         internal fun gearRatioScale(platform: EcuPlatform, refGear: Int, targetGear: Int): Double {
             if (refGear <= 0 || targetGear <= 0 || refGear == targetGear) return 1.0
-            val ratios = when (platform) {
-                // Audi RS3 / TTRS DQ500 7-speed DSG total drive ratios (FD1=4.769 for G1/4/5; FD2=3.444 for G2/3/6/7)
-                EcuPlatform.MED17 -> doubleArrayOf(5.78, 16.99, 8.70, 5.78, 4.87, 3.76, 2.62, 2.19)
-                // Audi B5 S4 01E 6-speed manual ratios
-                else -> doubleArrayOf(1.23, 3.50, 1.89, 1.23, 0.97, 0.81, 0.68)
-            }
+            val ratios = ecu.registry.EcuModules.forPlatform(platform).simulator.defaultGearRatios()
             val rRef = ratios.getOrElse(refGear) { ratios[0] }
             val rTgt = ratios.getOrElse(targetGear) { ratios[0] }
             return (rRef / rTgt).coerceIn(0.35, 2.8)

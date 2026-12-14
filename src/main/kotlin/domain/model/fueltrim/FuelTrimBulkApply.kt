@@ -26,6 +26,13 @@ object FuelTrimBulkApply {
         }
     }
 
+    /** Returns a DS1 overwrite warning when native rk_w tables would be shadowed by map-switch slots. */
+    fun nativeOverwriteWarning(mapList: List<Pair<TableDefinition, Map3d>>): String? =
+        ecu.med17.Ds1MapWriteTargetPolicy.nativeWriteOverwriteWarning(
+            ecu.api.MapWriteTargetPolicy.CalibrationMapFamily.RKW_TRIM,
+            mapList
+        )
+
     /**
      * Apply corrections to a target rk_w map.
      *

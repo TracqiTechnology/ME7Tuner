@@ -16,8 +16,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import data.contract.AfrLogFileContract
 import data.contract.Me7LogFileContract
-import data.model.EcuPlatform
 import data.parser.afrlog.AfrLogParser
+import ecu.registry.EcuModules
 import data.parser.me7log.OpenLoopLogParser
 import data.preferences.bin.BinFilePreferences
 import data.preferences.mlhfm.MlhfmPreferences
@@ -72,9 +72,8 @@ fun OpenLoopScreen(
     val curve = remember(nativeMlhfmPair) {
         runCatching { nativeMlhfmPair?.let { it.first to MlhfmCurve.toColumn(it.second) } }
     }
-    // MED9 has no MLHFM, whatever an earlier platform left selected.
-    val isMed9 = EcuPlatformPreference.platform == EcuPlatform.MED9
-    val mlhfmPair = curve.getOrNull().takeUnless { isMed9 }
+    val hasMlhfm = EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.capabilities.hasMlhfmTable
+    val mlhfmPair = curve.getOrNull().takeIf { hasMlhfm }
     val me7LogMap by OpenLoopLogParser.logs.collectAsState(initial = emptyMap())
     val externalAfrLogs by AfrLogParser.logs.collectAsState(initial = emptyMap())
     // Embedded wideband data belongs to this ME7 log, never to a previous load.
@@ -201,7 +200,7 @@ fun OpenLoopScreen(
             }
         }
 
-        if (isMed9) {
+        if (!hasMlhfm) {
             Med9MlhfmUnavailable("ol-platform-unavailable")
         } else if (!hasMap) {
             Text(

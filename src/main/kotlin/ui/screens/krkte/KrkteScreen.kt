@@ -14,13 +14,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.preferences.bin.BinFilePreferences
 import data.preferences.krkte.KrkteGdiPreferences
 import data.preferences.krkte.KrktePreferences
 import data.preferences.krkte.KrktePfiPreferences
 import data.preferences.platform.EcuPlatformPreference
+import ecu.api.MapWriteTargetPolicy
+import ecu.registry.EcuModules
 import data.preferences.primaryfueling.PrimaryFuelingPreferences
 import data.profile.ProfileManager
 import data.writer.BinWriter
@@ -51,10 +52,8 @@ import kotlin.math.sqrt
 private val decimalFormat = DecimalFormat("#.####", DecimalFormatSymbols(Locale.ROOT))
 
 /** Platform-aware label: KRKATE on MED17/MED9, KRKTE elsewhere */
-private fun krkteLabel(): String {
-    val platform = EcuPlatformPreference.platform
-    return if (platform == EcuPlatform.MED17 || platform == EcuPlatform.MED9) "KRKATE" else "KRKTE"
-}
+private fun krkteLabel(): String =
+    EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.nomenclature.krkteLabel
 
 @Composable
 fun KrkteScreen() {
@@ -128,10 +127,10 @@ fun KrkteScreen() {
         }
     }
 
-    // #70: Dual-fuel mode — E0 + E100 KRKATE side-by-side (MED17 DS1 flex-fuel)
-    val platform = EcuPlatformPreference.platform
-    val isMed17 = platform == EcuPlatform.MED17
-    val isMotronic = platform == EcuPlatform.MOTRONIC
+    // #70: Dual-fuel mode — E0 + E100 KRKATE side-by-side (DS1 flex-fuel capability)
+    val module = EcuModules.forPlatform(EcuPlatformPreference.platform)
+    val supportsDualFuelFlex = module.workflow.capabilities.hasDs1FlexMapSwitch
+    val usesFgat0 = module.workflow.capabilities.usesFgat0InsteadOfKrkte
     var dualFuelMode by remember { mutableStateOf(false) }
     var writeE100InDualMode by remember { mutableStateOf(false) }
     var targetGdiOnMed17 by remember { mutableStateOf(false) }
@@ -184,12 +183,12 @@ fun KrkteScreen() {
     val writeTarget = rememberWriteTarget()
     val binLoaded = binFile.exists() && binFile.isFile
 
-    val krktePreference = remember(profileVersion, targetGdiOnMed17) {
-        if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+    val krktePreference = remember(profileVersion, targetGdiOnMed17, supportsDualFuelFlex) {
+        if (supportsDualFuelFlex) {
             if (targetGdiOnMed17) KrkteGdiPreferences else KrktePfiPreferences
         } else KrktePreferences
     }
-    val activeLabel = if (isMed17) {
+    val activeLabel = if (supportsDualFuelFlex) {
         if (targetGdiOnMed17) "KRKATE_GDI" else label
     } else label
 
@@ -200,21 +199,31 @@ fun KrkteScreen() {
     val krkteMap = remember(parsedMaps, mapVersion, krktePreference) { krktePreference.getSelectedMap() }
     val krkteMapConfigured = krkteMap != null
     val krkteMapName = krkteMap?.first?.tableName
-    val valueToWrite = if (isMed17 && dualFuelMode) {
+    val valueToWrite = if (supportsDualFuelFlex && dualFuelMode) {
         if (writeE100InDualMode) e100Krkte else e0Krkte
     } else adjustedKrkte
     val krkteValid = inputsValid && valueToWrite.isFinite() && valueToWrite > 0.0
 
-    val canWrite = !isMotronic && binLoaded && krkteMapConfigured && krkteValid
+    val canWrite = !usesFgat0 && binLoaded && krkteMapConfigured && krkteValid
 
     val binValue = remember(krkteMap) {
         krkteMap?.second?.zAxis?.firstOrNull()?.firstOrNull()
     }
-    val ds1Slots = remember(parsedMaps, isMed17, targetGdiOnMed17) {
-        if (isMed17) KrkteCalculator.enumerateDs1Slots(parsedMaps, isGdi = targetGdiOnMed17)
-        else KrkteCalculator.Ds1KrkteSlots(emptyList(), emptyList())
+    val ds1Slots = remember(parsedMaps, module, targetGdiOnMed17) {
+        if (module.writeTargetPolicy.supportsMapSwitching) {
+            val family = if (targetGdiOnMed17) {
+                MapWriteTargetPolicy.CalibrationMapFamily.KRKATE_GDI
+            } else {
+                MapWriteTargetPolicy.CalibrationMapFamily.KRKATE_PFI
+            }
+            val catalog = module.writeTargetPolicy.discoverTargets(family, parsedMaps)
+            KrkteCalculator.Ds1KrkteSlots(
+                gasolineSlots = catalog.gasolineSlots.map { it.definition },
+                ethanolSlots = catalog.ethanolSlots.map { it.definition }
+            )
+        } else KrkteCalculator.Ds1KrkteSlots(emptyList(), emptyList())
     }
-    val canWriteDs1Slots = isMed17 && binLoaded && ds1Slots.hasSlots && inputsValid &&
+    val canWriteDs1Slots = supportsDualFuelFlex && binLoaded && ds1Slots.hasSlots && inputsValid &&
         e0Krkte.isFinite() && e0Krkte > 0.0 && e100Krkte.isFinite() && e100Krkte > 0.0
 
     var showWriteConfirmation by remember { mutableStateOf(false) }
@@ -236,7 +245,7 @@ fun KrkteScreen() {
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Motronic safety notice: M2.x/M3.x/M5.x uses dimensionless FGAT0, not ME7 ms/% KRKTE
-        if (isMotronic) {
+        if (usesFgat0) {
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.errorContainer,
@@ -253,7 +262,7 @@ fun KrkteScreen() {
         }
 
         // Result card(s)
-        if (isMed17 && dualFuelMode) {
+        if (supportsDualFuelFlex && dualFuelMode) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth()) {
                 KrkteResultCard(e0Krkte, "$label (E0 Gasoline)", modifier = Modifier.weight(1f))
                 KrkteResultCard(e100Krkte, "$label (E100 Ethanol)", modifier = Modifier.weight(1f))
@@ -267,7 +276,7 @@ fun KrkteScreen() {
             offsetPercent = offsetPercent,
             onOffsetChange = { offsetPercent = it },
             dualFuelMode = dualFuelMode,
-            isMed17 = isMed17,
+            supportsDualFuelFlex = supportsDualFuelFlex,
             onDualFuelToggle = { dualFuelMode = it },
             targetGdiOnMed17 = targetGdiOnMed17,
             onTargetGdiChange = { targetGdiOnMed17 = it },
@@ -348,7 +357,7 @@ fun KrkteScreen() {
                     operatingPressureBar = operatingPressureBar,
                     onOperatingPressureChange = { operatingPressureBar = it },
                     effectiveFlowCcMin = effectiveInjectorSize,
-                    isAbsoluteRailPressure = isMed17 && targetGdiOnMed17
+                    isAbsoluteRailPressure = supportsDualFuelFlex && targetGdiOnMed17
                 )
             }
         }
@@ -408,7 +417,7 @@ fun KrkteScreen() {
     }
 
     if (showWriteConfirmation) {
-        val writeFuelSuffix = if (isMed17 && dualFuelMode) {
+        val writeFuelSuffix = if (supportsDualFuelFlex && dualFuelMode) {
             if (writeE100InDualMode) " (E100 = ${decimalFormat.format(valueToWrite)} ms/%)"
             else " (E0 = ${decimalFormat.format(valueToWrite)} ms/%)"
         } else ""
@@ -489,7 +498,7 @@ private fun InjectorOffsetSection(
     offsetPercent: Float,
     onOffsetChange: (Float) -> Unit,
     dualFuelMode: Boolean,
-    isMed17: Boolean,
+    supportsDualFuelFlex: Boolean,
     onDualFuelToggle: (Boolean) -> Unit,
     targetGdiOnMed17: Boolean = false,
     onTargetGdiChange: (Boolean) -> Unit = {},
@@ -527,7 +536,7 @@ private fun InjectorOffsetSection(
                 steps = 49
             )
 
-            if (isMed17) {
+            if (supportsDualFuelFlex) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

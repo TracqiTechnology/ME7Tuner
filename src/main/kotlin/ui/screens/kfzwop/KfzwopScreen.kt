@@ -24,8 +24,8 @@ import data.preferences.kfmiop.KfmiopPreferences
 import domain.math.SharedAxisResample
 import domain.math.map.Map3d
 import domain.math.map.snappedTo
-import data.model.EcuPlatform
 import data.preferences.platform.EcuPlatformPreference
+import ecu.registry.EcuModules
 import kotlinx.coroutines.delay
 import ui.components.rememberTableDefinitions
 import ui.components.MapAxis
@@ -108,7 +108,8 @@ private fun encodeStep(axis: AxisDefinition): Double {
 
 @Composable
 fun KfzwopScreen() {
-    val isMed17 = EcuPlatformPreference.platform == EcuPlatform.MED17
+    val ecuModule = EcuModules.forPlatform(EcuPlatformPreference.platform)
+    val hasDualInjectionVariants = ecuModule.workflow.capabilities.hasDualInjection
     val mapList by BinParser.mapList.collectAsState()
     val tableDefinitions = rememberTableDefinitions()
 
@@ -122,9 +123,9 @@ fun KfzwopScreen() {
     val kfzwopPair = remember(mapList, mapVersion) { findMap(mapList, KfzwopPreferences) }
     val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
 
-    // On MED17, resolve all 4 torque-model optimal ignition variants (Native, GDI, PFI, GDI+PFI)
-    val med17Variants: List<Pair<String, TableDefinition?>> = remember(mapList, isMed17) {
-        if (!isMed17) emptyList()
+    // On dual-injection ECUs (MED17), resolve all 4 torque-model optimal ignition variants (Native, GDI, PFI, GDI+PFI)
+    val med17Variants: List<Pair<String, TableDefinition?>> = remember(mapList, hasDualInjectionVariants) {
+        if (!hasDualInjectionVariants) emptyList()
         else {
             fun resolveVariant(descToken: String, nameHint: String): TableDefinition? =
                 mapList.firstOrNull { (def, _) ->
@@ -304,8 +305,8 @@ fun KfzwopScreen() {
         SettingsAndComparison(
             modifier = Modifier.weight(1f),
             settings = {
-                // DS1 note for MED17 users
-                if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
+                // DS1 note for dual-injection MED17 users
+                if (hasDualInjectionVariants) {
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         tonalElevation = 1.dp,
@@ -343,7 +344,7 @@ fun KfzwopScreen() {
                     // maps, so a size mismatch shows KFMIOP's axis as a read-only
                     // reference there. Same-size axes are copied directly (ME7 551M
                     // shared storage); other platforms keep the stretch unchanged.
-                    stretchLoadAxis = !isMed17,
+                    stretchLoadAxis = !hasDualInjectionVariants,
                     // #281: a legacy-read KP KFMIOP has axes MxT cannot read reliably (#138); refuse applying them, as KFZW does.
                     syncRefusal = if (kfmiopPair?.first?.kpAddressNote == true) {
                         "Not applied: MxT reads this KP's KFMIOP only by guessing its layout (the KP stores no counted record for it), so its axes can't be trusted"
@@ -352,7 +353,7 @@ fun KfzwopScreen() {
                         val native = inputKfzwop?.xAxis
                         if (native == null || syncAxis.size == native.size) {
                             editedXAxis = arrayOf(syncAxis.copyOf())
-                        } else if (!isMed17 && syncAxis.isNotEmpty() && native.size >= 2 &&
+                        } else if (!hasDualInjectionVariants && syncAxis.isNotEmpty() && native.size >= 2 &&
                             native.last() > native.first() && syncAxis.last().isFinite() && syncAxis.last() > native.first()
                         ) {
                             editedXAxis = arrayOf(domain.math.RescaleAxis.rescaleAxis(native, syncAxis.last()))

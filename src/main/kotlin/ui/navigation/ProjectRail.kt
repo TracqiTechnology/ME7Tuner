@@ -43,7 +43,7 @@ import ui.screens.projects.TierChip
 import ui.screens.projects.projectColors
 
 /** The ECU families in the order the screens list them. */
-val familyOrder = listOf(EcuPlatform.ME7, EcuPlatform.MED17, EcuPlatform.MED9, EcuPlatform.MOTRONIC)
+val familyOrder: List<EcuPlatform> = ecu.registry.EcuModules.all.map { it.platform }
 
 /**
  * The rail inside a customer: the customer switcher, "All cars", the customer's cars grouped by ECU

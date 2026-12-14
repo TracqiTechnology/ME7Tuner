@@ -1,6 +1,7 @@
 package data.logs
 
 import data.model.EcuPlatform
+import ecu.registry.EcuModules
 
 /** Which kinds of log a car of each ECU family reads, as MxT reads logs today. */
 object LogPolicy {
@@ -10,12 +11,8 @@ object LogPolicy {
         data class Refused(val text: String) : Verdict
     }
 
-    fun accepted(family: EcuPlatform): List<LogKind> = when (family) {
-        // Open Loop pairs an ME7Logger log with a Zeitronix one on every family that has the screen.
-        EcuPlatform.ME7, EcuPlatform.MED9, EcuPlatform.MOTRONIC ->
-            listOf(LogKind.ME7LOGGER_CSV, LogKind.MXT_LOGGER_CSV, LogKind.WIDEBAND_CSV)
-        EcuPlatform.MED17 -> listOf(LogKind.DS1_CSV, LogKind.MXT_LOGGER_CSV)
-    }
+    fun accepted(family: EcuPlatform): List<LogKind> =
+        EcuModules.forPlatform(family).logs.acceptedLogKinds
 
     /** "ME7Logger CSV, MxT Logger CSV, Zeitronix" */
     fun reads(family: EcuPlatform): String = accepted(family).joinToString(", ") { it.label }

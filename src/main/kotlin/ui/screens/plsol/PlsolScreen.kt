@@ -7,20 +7,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import data.contract.Me7LogFileContract
-import data.contract.Med17LogFileContract
-import data.model.EcuPlatform
-import data.parser.me7log.Me7LogParser
 import data.parser.med17log.Med17LogParser
 import data.preferences.plsol.PlsolPreferences
 import data.preferences.platform.EcuPlatformPreference
 import data.profile.ProfileManager
 import data.project.CurrentProject
-import domain.model.me7.Hack5120Mode
 import domain.model.optimizer.KfurlSolver
 import domain.model.plsol.Airflow
 import domain.model.plsol.Horsepower
 import domain.model.plsol.Plsol
+import ecu.registry.EcuModules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,9 +75,11 @@ fun PlsolScreen(initialTab: Int = 0) {
 
     var selectedTab by remember { mutableStateOf(initialTab) }
     val tabTitles = listOf("Load", "Airflow", "Power")
-    val isMed17 = remember(profileVersion) { EcuPlatformPreference.platform == EcuPlatform.MED17 }
+    val ecuModule = remember(profileVersion) { EcuModules.forPlatform(EcuPlatformPreference.platform) }
+    val usesAdaptiveVe = ecuModule.physics.usesAdaptiveVeModel
+    val plsolCopy = ecuModule.workflow.plsolCopy
     val openCar by CurrentProject.car.collectAsState()
-    val hack5120 = !isMed17 && openCar?.hack5120 == true
+    val hack5120 = ecuModule.workflow.capabilities.has5120Hack && openCar?.hack5120 == true
     var showMbar by remember { mutableStateOf(false) }
     var showMed17Guide by remember { mutableStateOf(false) }
 
@@ -99,7 +97,7 @@ fun PlsolScreen(initialTab: Int = 0) {
     val scope = rememberCoroutineScope()
 
     // Calculate all chart data
-    val chartData by remember(barometricPressure, intakeAirTemp, kfurl, pbrints, displacement, maxRpm, isMed17) {
+    val chartData by remember(barometricPressure, intakeAirTemp, kfurl, pbrints, displacement, maxRpm, usesAdaptiveVe) {
         derivedStateOf {
             val pu = barometricPressure.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: PlsolPreferences.barometricPressure
             val tans = intakeAirTemp.parseDecimalOrNull()?.takeIf { it > -273.0 } ?: PlsolPreferences.intakeAirTemperature
@@ -108,9 +106,9 @@ fun PlsolScreen(initialTab: Int = 0) {
             val dispVal = displacement.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: PlsolPreferences.displacement
             val rpmVal = maxRpm.toIntOrNull()?.takeIf { it > 0 } ?: PlsolPreferences.rpm
 
-            // MED17: psrs_w = rlsol / fupsrls_w + pbrints_w (MED17 FR BGRLSOL Bild PSRS), the fields hold the logged
-            // values themselves. ME7: the KFURL slope, scaled by ftbr, with pirg, fpbrkds and vpsspls.
-            val plsol = if (isMed17) Plsol.med17(kfurlVal, pbrintsVal)
+            // Adaptive VE (MED17): psrs_w = rlsol / fupsrls_w + pbrints_w.
+            // Static VE (ME7/MED9): KFURL slope, scaled by ftbr, with pirg, fpbrkds and vpsspls.
+            val plsol = if (usesAdaptiveVe) Plsol.med17(kfurlVal, pbrintsVal)
             else Plsol(pu, tans, kfurlVal)
 
             // Pressure/Load chart: both PSI and mbar absolute
@@ -144,78 +142,27 @@ fun PlsolScreen(initialTab: Int = 0) {
         scope.launch {
             try {
             withContext(Dispatchers.IO) {
-                val loadValues: List<Double>
-                val pressureValues: List<Double>
-                val baroValues: List<Double>
-                val throttleValues: List<Double>
-                var fupsrlsValues: List<Double> = emptyList()
-                var pbrintsValues: List<Double> = emptyList()
-                var intakeTempValues: List<Double> = emptyList()
-                var problem: String? = null
-                var diagnostics: Med17LogParser.ParseDiagnostics? = null
-
-                if (isMed17) {
-                    val validFiles = mutableListOf<java.io.File>()
-                    val skipped = mutableListOf<Pair<String, String>>()
-                    for (file in files) {
-                        try {
-                            Med17LogParser().parseLogFile(Med17LogParser.LogType.PLSOL, file)
-                            validFiles.add(file)
-                        } catch (e: Exception) {
-                            skipped.add(file.name to (e.message ?: e::class.simpleName ?: "unreadable"))
-                        }
-                    }
-                    if (validFiles.isEmpty()) {
-                        problem = "No usable log data in $label: " +
-                            skipped.joinToString("; ") { "${it.first}: ${it.second}" }
-                        loadValues = emptyList()
-                        pressureValues = emptyList()
-                        baroValues = emptyList()
-                        throttleValues = emptyList()
-                    } else {
-                        val parser = Med17LogParser()
-                        val values = parser.parseLogFiles(
-                            Med17LogParser.LogType.PLSOL, validFiles
-                        ) { value, max ->
-                            scope.launch(Dispatchers.Main) {
-                                if (runId != loadRun[0]) return@launch
-                                progressValue = value
-                                progressMax = max
-                            }
-                        }
-                        diagnostics = parser.lastDiagnostics
-                        if (skipped.isNotEmpty()) {
-                            problem = "Skipped ${skipped.size} incomplete log(s): " +
-                                skipped.joinToString("; ") { "${it.first} (${it.second})" }
-                        }
-                        loadValues = values[Med17LogFileContract.Header.ENGINE_LOAD_HEADER] ?: emptyList()
-                        pressureValues = values[Med17LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] ?: emptyList()
-                        baroValues = values[Med17LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER] ?: emptyList()
-                        throttleValues = values[Med17LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] ?: emptyList()
-                        fupsrlsValues = values[Med17LogFileContract.Header.FUPSRLS_HEADER] ?: emptyList()
-                        pbrintsValues = values[Med17LogFileContract.Header.PBRINTS_HEADER] ?: emptyList()
-                        intakeTempValues = values[Med17LogFileContract.Header.INTAKE_TEMPERATURE_HEADER] ?: emptyList()
-                    }
-                } else {
-                    val parser = Me7LogParser()
-                    val values = parser.parseLogFiles(
-                        Me7LogParser.LogType.PLSOL, files
-                    ) { value, max ->
-                        scope.launch(Dispatchers.Main) {
-                            if (runId != loadRun[0]) return@launch
-                            progressValue = value
-                            progressMax = max
-                        }
-                    }
-                    loadValues = values[Me7LogFileContract.Header.ENGINE_LOAD_HEADER] ?: emptyList()
-                    pressureValues = values[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] ?: emptyList()
-                    baroValues = values[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER] ?: emptyList()
-                    throttleValues = values[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] ?: emptyList()
-                    // #180: a log the parser skipped for a missing column is a refusal to say, not a log of no WOT rows.
-                    if (values[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
-                        problem = Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
+                val parsed = ecuModule.logs.parsePlsolLogs(
+                    files = files,
+                    label = label,
+                    carIs5120 = hack5120
+                ) { value, max ->
+                    scope.launch(Dispatchers.Main) {
+                        if (runId != loadRun[0]) return@launch
+                        progressValue = value
+                        progressMax = max
                     }
                 }
+                val loadValues = parsed.loadValues
+                val pressureValues = parsed.pressureValues
+                val baroValues = parsed.baroValues
+                val throttleValues = parsed.throttleValues
+                val fupsrlsValues = parsed.fupsrlsValues
+                val pbrintsValues = parsed.pbrintsValues
+                val intakeTempValues = parsed.intakeTempValues
+                val problem = parsed.problem
+                val diagnostics = parsed.diagnostics
+                val pressureScale = parsed.pressureScale
 
                 // WOT filter: keep rows where throttle > 90%
                 val wotPoints = mutableListOf<Pair<Double, Double>>()
@@ -226,9 +173,6 @@ fun PlsolScreen(initialTab: Int = 0) {
                 val wotFupsrls = mutableListOf<Double>()
                 val wotPbrints = mutableListOf<Double>()
                 val wotIntakeTemps = mutableListOf<Double>()
-                // In ME7 5120-hack mode, raw logged pressures (pvdks_w, pus_w) may be halved; scale to physical hPa.
-                val baroHint5120 = !isMed17 && Hack5120Mode.detectHintFromBaro(baroValues) != null
-                val pressureScale = if (!isMed17 && (hack5120 || baroHint5120) && (baroValues.isEmpty() || baroHint5120)) 2.0 else 1.0
                 for (i in loadValues.indices) {
                     if (i < throttleValues.size && throttleValues[i].isFinite() && throttleValues[i] > 90.0) {
                         val load = loadValues[i]
@@ -284,9 +228,9 @@ fun PlsolScreen(initialTab: Int = 0) {
                     }
 
                     // Auto-fill kfurl from log data
-                    val logKfurl = if (isMed17 && wotFupsrls.isNotEmpty()) {
+                    val logKfurl = if (usesAdaptiveVe && wotFupsrls.isNotEmpty()) {
                         wotFupsrls.average()
-                    } else if (!isMed17 && wotLoads.isNotEmpty()) {
+                    } else if (!usesAdaptiveVe && wotLoads.isNotEmpty()) {
                         KfurlSolver.solveFromActuals(wotLoads, wotPressures, wotBaros)
                     } else {
                         null
@@ -296,9 +240,8 @@ fun PlsolScreen(initialTab: Int = 0) {
                         PlsolPreferences.kfurl = kfurl.toDouble()
                     }
 
-                    // MED17: auto-fill pbrints_w from the WOT mean. A log without it leaves the field as it was
-                    // (0 by default) and the note under the field says so.
-                    if (isMed17) {
+                    // Adaptive VE (MED17): auto-fill pbrints_w from the WOT mean.
+                    if (usesAdaptiveVe) {
                         if (wotPbrints.isNotEmpty()) {
                             val meanPbrints = wotPbrints.average()
                             if (meanPbrints.isFinite()) {
@@ -452,11 +395,11 @@ fun PlsolScreen(initialTab: Int = 0) {
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 12.dp)
                     ) {
-                        if (isMed17) {
+                        if (plsolCopy.guideToggleLabel != null && plsolCopy.guideText != null) {
                             FilterChip(
                                 selected = showMed17Guide,
                                 onClick = { showMed17Guide = !showMed17Guide },
-                                label = { Text(if (showMed17Guide) "Hide Guide" else "MED17 Guide") },
+                                label = { Text(if (showMed17Guide) "Hide Guide" else plsolCopy.guideToggleLabel) },
                                 modifier = Modifier.padding(end = 8.dp).testTag("plsol-med17-guide-toggle")
                             )
                         }
@@ -473,7 +416,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                     }
                 }
             }
-            if (isMed17 && showMed17Guide) {
+            if (plsolCopy.guideText != null && showMed17Guide) {
                 Surface(
                     tonalElevation = 1.dp,
                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -481,10 +424,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                         .testTag("plsol-med17-guide-body")
                 ) {
                     Text(
-                        "MED17 PLSOL Guide: On MED17, the ECU computes target manifold pressure via " +
-                            "psrs_w = rl / fupsrls_w + pbrints_w. Use this tab to verify your car's logged VE slope " +
-                            "(fupsrls_w) and residual gas pressure (pbrints_w) against actual psrg_w boost — the logged " +
-                            "values automatically feed KFLMIOP's MED17 PLSOL pressure model.",
+                        plsolCopy.guideText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(10.dp)
@@ -523,7 +463,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                             )
                         }
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (isMed17 && pbrintsSource != PbrintsSource.LOGGED) {
+                            if (usesAdaptiveVe && pbrintsSource != PbrintsSource.LOGGED) {
                                 Text(
                                     text = pbrintsNote(pbrintsSource, pbrints),
                                     style = MaterialTheme.typography.labelMedium,
@@ -604,10 +544,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                         label = "Intake Air Temperature",
                         value = intakeAirTemp,
                         unit = "C",
-                        tooltip = if (isMed17)
-                            "Logged charge air temperature (°C) for reference. On MED17, fupsrls_w already incorporates intake air temperature; the psrs_w curve uses fupsrls_w and pbrints_w directly."
-                        else
-                            "Charge air temperature entering the manifold (°C). Affects air density and VE calculations. Typical ambient = 20°C.",
+                        tooltip = plsolCopy.iatTooltip,
                         onValueChange = {
                             intakeAirTemp = it
                             it.parseDecimalOrNull()?.takeIf { v -> v > -273.0 }?.let { v ->
@@ -617,13 +554,10 @@ fun PlsolScreen(initialTab: Int = 0) {
                         modifier = Modifier.weight(1f)
                     )
                     ColumnParameterField(
-                        label = if (isMed17) "fupsrls_w (≈KFURL)" else "KFURL",
+                        label = plsolCopy.kfurlLabel,
                         value = kfurl,
                         unit = "%/hPa",
-                        tooltip = if (isMed17)
-                            "MED17 pressure→load conversion slope fupsrls_w (%/hPa, temperature-compensated). Computed and adapted at runtime; auto-filled from WOT log mean."
-                        else
-                            "Volumetric Efficiency slope constant from the KFURL map (%/hPa). Scales how much load (%) the ECU calculates per hPa of manifold pressure.",
+                        tooltip = plsolCopy.kfurlTooltip,
                         onValueChange = {
                             kfurl = it
                             it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
@@ -632,7 +566,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                         },
                         modifier = Modifier.weight(1f)
                     )
-                    if (isMed17) {
+                    if (usesAdaptiveVe) {
                         ColumnParameterField(
                             label = "pbrints_w",
                             value = pbrints,
@@ -675,7 +609,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                         modifier = Modifier.weight(1f)
                     )
                 }
-                if (isMed17 && pbrintsSource != PbrintsSource.LOGGED) {
+                if (usesAdaptiveVe && pbrintsSource != PbrintsSource.LOGGED) {
                     Text(
                         text = pbrintsNote(pbrintsSource, pbrints),
                         style = MaterialTheme.typography.labelSmall,

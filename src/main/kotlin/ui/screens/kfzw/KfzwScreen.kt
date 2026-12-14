@@ -31,9 +31,10 @@ import domain.math.map.snappedTo
 import domain.model.kfzw.Kfzw
 import domain.model.kfzw.KfzwKnockOverlay
 import domain.model.kfzw.KfzwKnockOverlayResult
-import data.model.EcuPlatform
 import data.model.StabilityLevel
 import data.preferences.platform.EcuPlatformPreference
+import ecu.api.MapWriteTargetPolicy
+import ecu.registry.EcuModules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -94,8 +95,9 @@ private fun computeRescaledOutput(input: Map3d, targetMax: Double): Map3d? {
 
 @Composable
 fun KfzwScreen() {
-    val isMed17 = EcuPlatformPreference.platform == EcuPlatform.MED17
-    val isMed9 = EcuPlatformPreference.platform == EcuPlatform.MED9
+    val ecuModule = EcuModules.forPlatform(EcuPlatformPreference.platform)
+    val caps = ecuModule.workflow.capabilities
+    val isDs1MapSwitch = caps.hasDs1FlexMapSwitch
     val mapList by BinParser.mapList.collectAsState()
     val tableDefinitions = rememberTableDefinitions()
 
@@ -116,12 +118,13 @@ fun KfzwScreen() {
     // Detect scalar KFMIOP (DS1: 1x1 map with empty axes)
     val kfmiopIsScalar = inputKfmiop != null && inputKfmiop.xAxis.isEmpty() && inputKfmiop.yAxis.isEmpty()
 
-    // Use multi-switch-map mode when MED17 + scalar KFMIOP (DS1 pattern),
-    // MED9 with switch maps loaded, or when MED17/MED9 user toggles Multi-Switch mode explicitly.
+    // Use multi-switch-map mode when DS1 + scalar KFMIOP, or when multi-switch platforms toggle it explicitly.
     val hasSwitchMaps = KfzwSwitchMapPreferences.count > 0
-    val canToggleMultiSwitch = (isMed17 || isMed9) && !kfmiopIsScalar && hasSwitchMaps
-    var forceMultiSwitch by remember(isMed9, hasSwitchMaps) { mutableStateOf(isMed9 && hasSwitchMaps) }
-    val useMultiSwitchMode = (isMed17 && kfmiopIsScalar) || (canToggleMultiSwitch && forceMultiSwitch)
+    val canToggleMultiSwitch = caps.hasMultiSwitchKfzw && !kfmiopIsScalar && hasSwitchMaps
+    var forceMultiSwitch by remember(caps.defaultForceMultiSwitchKfzw, hasSwitchMaps) {
+        mutableStateOf(caps.defaultForceMultiSwitchKfzw && hasSwitchMaps)
+    }
+    val useMultiSwitchMode = (isDs1MapSwitch && kfmiopIsScalar) || (canToggleMultiSwitch && forceMultiSwitch)
 
     if (useMultiSwitchMode) {
         KfzwMultiSwitchScreen(
@@ -137,7 +140,7 @@ fun KfzwScreen() {
             kfzwPair = kfzwPair,
             kfmiopPair = kfmiopPair,
             kfmiopIsScalar = kfmiopIsScalar,
-            isMed17 = isMed17,
+            isDs1MapSwitch = isDs1MapSwitch,
             showKfzwPicker = showKfzwPicker,
             onShowKfzwPicker = { showKfzwPicker = it },
             showKfmiopPicker = showKfmiopPicker,
@@ -167,8 +170,13 @@ private fun KfzwMultiSwitchScreen(
         KfzwSwitchMapPreferences.getAllSelectedMaps()
     }
     val discoveredDs1Maps = remember(mapList) {
-        if (EcuPlatformPreference.platform == EcuPlatform.MED17) {
-            KfzwSwitchMapPreferences.enumerateDs1MainSwitchMaps(mapList)
+        val policy = EcuModules.forPlatform(EcuPlatformPreference.platform).writeTargetPolicy
+        if (policy.supportsMapSwitching) {
+            val catalog = policy.discoverTargets(MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN, mapList)
+            (catalog.gasolineSlots.map { Triple(it.mapSwitchIndex, 0, it.definition) } +
+                catalog.ethanolSlots.map { Triple(it.mapSwitchIndex, 1, it.definition) })
+                .sortedWith(compareBy<Triple<Int, Int, TableDefinition>> { it.first }.thenBy { it.second })
+                .map { it.third }
         } else emptyList()
     }
     val kfmiopSyncXAxis by SharedAxisPreferences.kfmiopEditedXAxis.collectAsState(initial = null)
@@ -762,7 +770,7 @@ private fun SwitchMapConfigCard(
                     editedAxis = editedXAxis,
                     onApply = onApplySyncXAxis,
                     testTagPrefix = "kfzw-switch-sync-x",
-                    stretchWhenSizesDiffer = EcuPlatformPreference.platform != EcuPlatform.MED17
+                    stretchWhenSizesDiffer = !EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.capabilities.hasDs1FlexMapSwitch
                 )
             }
             if (editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()) {
@@ -965,7 +973,7 @@ private fun KfzwSingleMapScreen(
     kfzwPair: Pair<TableDefinition, Map3d>?,
     kfmiopPair: Pair<TableDefinition, Map3d>?,
     kfmiopIsScalar: Boolean,
-    isMed17: Boolean,
+    isDs1MapSwitch: Boolean,
     showKfzwPicker: Boolean,
     onShowKfzwPicker: (Boolean) -> Unit,
     showKfmiopPicker: Boolean,
@@ -1137,10 +1145,11 @@ private fun KfzwSingleMapScreen(
                 otherAxisReaders(mapList.map { it.first }, tableDef, outputKfzw, kfzwPair?.second)
             } else emptyList()
         }
-        val otherDs1SwitchMapsCount = remember(isMed17, mapList, tableDef, sharedAxisImpacts) {
-            if (isMed17 && tableDef != null && sharedAxisImpacts.isEmpty()) {
-                KfzwSwitchMapPreferences.enumerateDs1MainSwitchMaps(mapList)
-                    .count { it.zAxis.address != tableDef.zAxis.address }
+        val otherDs1SwitchMapsCount = remember(isDs1MapSwitch, mapList, tableDef, sharedAxisImpacts) {
+            if (isDs1MapSwitch && tableDef != null && sharedAxisImpacts.isEmpty()) {
+                val policy = EcuModules.forPlatform(EcuPlatformPreference.platform).writeTargetPolicy
+                policy.discoverTargets(MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN, mapList)
+                    .allSwitchPairs.count { it.first.zAxis.address != tableDef.zAxis.address }
             } else 0
         }
         AlertDialog(
@@ -1205,8 +1214,8 @@ private fun KfzwSingleMapScreen(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // DS1 note for MED17 users
-        if (isMed17) {
+        // DS1 note for map-switched ECUs
+        if (isDs1MapSwitch) {
             Surface(
                 shape = MaterialTheme.shapes.small,
                 tonalElevation = 1.dp,
@@ -1256,7 +1265,7 @@ private fun KfzwSingleMapScreen(
                     ConfigurationCard(
                         kfzwMapName = kfzwPair?.first?.tableName,
                         kfmiopMapName = kfmiopPair?.first?.tableName,
-                        isMed17 = isMed17,
+                        isDs1MapSwitch = isDs1MapSwitch,
                         onSelectKfzw = { onShowKfzwPicker(true) },
                         onSelectKfmiop = { onShowKfmiopPicker(true) },
                         editedXAxis = editedXAxis,
@@ -1275,7 +1284,7 @@ private fun KfzwSingleMapScreen(
                         // KFMIOP's max rewrote an axis dozens of other maps read; a
                         // size mismatch shows the KFMIOP axis as a read-only reference
                         // there. Other platforms keep the stretch (ME7 unchanged).
-                        stretchLoadAxis = !isMed17,
+                        stretchLoadAxis = !isDs1MapSwitch,
                         // #138: a KP KFMIOP with no counted record (kpAddressNote) has guessed axes; applying them would
                         // write breakpoints computed from misread values.
                         syncRefusal = if (kfmiopPair?.first?.kpAddressNote == true) {
@@ -1285,7 +1294,7 @@ private fun KfzwSingleMapScreen(
                             val native = inputKfzw?.xAxis
                             if (native == null || syncAxis.size == native.size) {
                                 editedXAxis = arrayOf(syncAxis.copyOf())
-                            } else if (!isMed17 && syncAxis.isNotEmpty() && native.size >= 2 &&
+                            } else if (!isDs1MapSwitch && syncAxis.isNotEmpty() && native.size >= 2 &&
                                 native.last() > native.first() && syncAxis.last().isFinite() && syncAxis.last() > native.first()
                             ) {
                                 editedXAxis = arrayOf(RescaleAxis.rescaleAxis(native, syncAxis.last()))
@@ -1493,7 +1502,7 @@ private fun ScalarRescaleConfigCard(
 private fun ConfigurationCard(
     kfzwMapName: String?,
     kfmiopMapName: String?,
-    isMed17: Boolean = false,
+    isDs1MapSwitch: Boolean = false,
     onSelectKfzw: () -> Unit,
     onSelectKfmiop: () -> Unit,
     editedXAxis: Array<Array<Double>>,
@@ -1547,7 +1556,7 @@ private fun ConfigurationCard(
                     modifier = Modifier.padding(bottom = 4.dp)
                 ) {
                     Text(
-                        text = if (isMed17) "KFZW Load Axis (Editable)" else "KFMIOP Load Axis (Editable)",
+                        text = if (isDs1MapSwitch) "KFZW Load Axis (Editable)" else "KFMIOP Load Axis (Editable)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )

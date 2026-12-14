@@ -28,7 +28,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import data.model.EcuPlatform
+import ecu.registry.EcuModules
 import data.preferences.a2l.A2lFilePreferences
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kp.KpFilePreferences
@@ -106,8 +106,8 @@ fun DraftBanner(onViewRevision: ((Int) -> Unit)? = null, modifier: Modifier = Mo
     val onPickDef: (() -> Unit)? = if (projectCar != null) ({ showDefPicker = true }) else null
 
     if (open != null && isOpenFile) {
-        val isMe7 = projectCar?.family == EcuPlatform.ME7 ||
-            (projectCar == null && open.binFile.isFile && open.binFile.length().let { it == 524_288L || it == 1_048_576L })
+        val isMe7 = projectCar?.family?.let { EcuModules.forPlatform(it).physics.supportsNativeChecksums }
+            ?: (open.binFile.isFile && open.binFile.length().let { it == 524_288L || it == 1_048_576L })
         OpenDraftBar(
             car = currentCar,
             draft = open,

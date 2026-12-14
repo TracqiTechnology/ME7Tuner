@@ -1077,67 +1077,26 @@ object PfiShareCalculator {
         NATIVE_ONLY
     }
 
-    private val PFI_WARM_GAS_REGEX = Regex("""^PFI share normal op HOM warm Gasoline (\d+)$""", RegexOption.IGNORE_CASE)
-    private val PFI_WARM_ETH_REGEX = Regex("""^PFI share normal op HOM warm Ethanol (\d+)$""", RegexOption.IGNORE_CASE)
-    private val PFI_AVG_GAS_REGEX = Regex("""^PFI share normal op HOM avg temp Gasoline (\d+)$""", RegexOption.IGNORE_CASE)
-    private val PFI_AVG_ETH_REGEX = Regex("""^PFI share normal op HOM avg temp Ethanol (\d+)$""", RegexOption.IGNORE_CASE)
-
     /**
      * Enumerate native `PFI share normal op HOM warm` and all DS1 map-switched
      * `PFI share normal op HOM warm` / `avg temp` Gasoline 0..9 and Ethanol 0..9 tables
      * from the loaded XDF/BIN map list (both DAZA 404A/E/G/J and DNWA 404H/L).
+     *
+     * Delegates to [ecu.med17.Ds1MapWriteTargetPolicy] as the single authoritative DS1 policy.
      */
     fun enumerateDs1PfiShareTables(maps: List<Pair<TableDefinition, Map3d>>): Ds1PfiShareCatalog {
-        var nativeWarm: Pair<TableDefinition, Map3d>? = null
-        val warmGas = mutableListOf<Ds1PfiShareSlot>()
-        val warmEth = mutableListOf<Ds1PfiShareSlot>()
-        val avgGas = mutableListOf<Ds1PfiShareSlot>()
-        val avgEth = mutableListOf<Ds1PfiShareSlot>()
-        val seenAddrs = HashSet<Int>()
-
-        for ((def, map) in maps) {
-            if (def.zAxis.rowCount <= 1 || def.zAxis.columnCount <= 1) continue
-            if (map.zAxis.isEmpty() || map.zAxis[0].isEmpty()) continue
-            val title = def.tableName.trim()
-            val addr = def.zAxis.address
-
-            if (title.equals("PFI share normal op HOM warm", ignoreCase = true) && nativeWarm == null) {
-                nativeWarm = def to map
-                continue
-            }
-
-            PFI_WARM_GAS_REGEX.matchEntire(title)?.let { m ->
-                if (seenAddrs.add(addr)) {
-                    warmGas.add(Ds1PfiShareSlot(def, map, "Gasoline", m.groupValues[1].toInt(), isAvgTemp = false))
-                }
-                continue
-            }
-            PFI_WARM_ETH_REGEX.matchEntire(title)?.let { m ->
-                if (seenAddrs.add(addr)) {
-                    warmEth.add(Ds1PfiShareSlot(def, map, "Ethanol", m.groupValues[1].toInt(), isAvgTemp = false))
-                }
-                continue
-            }
-            PFI_AVG_GAS_REGEX.matchEntire(title)?.let { m ->
-                if (seenAddrs.add(addr)) {
-                    avgGas.add(Ds1PfiShareSlot(def, map, "Gasoline", m.groupValues[1].toInt(), isAvgTemp = true))
-                }
-                continue
-            }
-            PFI_AVG_ETH_REGEX.matchEntire(title)?.let { m ->
-                if (seenAddrs.add(addr)) {
-                    avgEth.add(Ds1PfiShareSlot(def, map, "Ethanol", m.groupValues[1].toInt(), isAvgTemp = true))
-                }
-                continue
-            }
-        }
-
+        val warm = ecu.med17.Ds1MapWriteTargetPolicy.discoverTargets(
+            ecu.api.MapWriteTargetPolicy.CalibrationMapFamily.PFI_SHARE_WARM, maps
+        )
+        val avg = ecu.med17.Ds1MapWriteTargetPolicy.discoverTargets(
+            ecu.api.MapWriteTargetPolicy.CalibrationMapFamily.PFI_SHARE_AVG_TEMP, maps
+        )
         return Ds1PfiShareCatalog(
-            nativeWarm = nativeWarm,
-            warmGasoline = warmGas.sortedBy { it.mapSwitchIndex },
-            warmEthanol = warmEth.sortedBy { it.mapSwitchIndex },
-            avgTempGasoline = avgGas.sortedBy { it.mapSwitchIndex },
-            avgTempEthanol = avgEth.sortedBy { it.mapSwitchIndex }
+            nativeWarm = warm.nativeTables.firstOrNull(),
+            warmGasoline = warm.gasolineSlots.map { Ds1PfiShareSlot(it.definition, it.map, it.fuelType, it.mapSwitchIndex, isAvgTemp = false) },
+            warmEthanol = warm.ethanolSlots.map { Ds1PfiShareSlot(it.definition, it.map, it.fuelType, it.mapSwitchIndex, isAvgTemp = false) },
+            avgTempGasoline = avg.gasolineSlots.map { Ds1PfiShareSlot(it.definition, it.map, it.fuelType, it.mapSwitchIndex, isAvgTemp = true) },
+            avgTempEthanol = avg.ethanolSlots.map { Ds1PfiShareSlot(it.definition, it.map, it.fuelType, it.mapSwitchIndex, isAvgTemp = true) }
         )
     }
 

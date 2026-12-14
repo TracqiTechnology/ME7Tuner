@@ -4,6 +4,8 @@ import data.model.EcuPlatform
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
+import ecu.api.KfmiopAxisOrientation
+import ecu.registry.EcuModules
 
 /**
  * KFMIOP axis-convention normalization.
@@ -25,49 +27,20 @@ import domain.math.map.Map3d
  */
 internal object KfmiopAxisConvention {
 
-    private val RPM_UNIT = Regex("""rpm|1\s*/\s*min|/\s*min|min-1|min\^-1|u/min""", RegexOption.IGNORE_CASE)
-    private val RPM_ID = Regex("""nmot|drehz|rpm""", RegexOption.IGNORE_CASE)
-    private val LOAD_UNIT = Regex("""%|mg|load""", RegexOption.IGNORE_CASE)
-    private val LOAD_ID = Regex("""\brl\b|rl_w|load""", RegexOption.IGNORE_CASE)
-
     /** True when this axis is positively identifiable as an engine-speed (RPM) axis. */
-    fun isRpmAxis(axis: AxisDefinition?): Boolean {
-        if (axis == null) return false
-        return RPM_UNIT.containsMatchIn(axis.unit) ||
-            RPM_ID.containsMatchIn(axis.id) ||
-            RPM_ID.containsMatchIn(axis.varId)
-    }
+    fun isRpmAxis(axis: AxisDefinition?): Boolean = KfmiopAxisOrientation.isRpmAxis(axis)
 
     /** True when this axis is positively identifiable as a load axis. */
-    fun isLoadAxis(axis: AxisDefinition?): Boolean {
-        if (axis == null) return false
-        return LOAD_UNIT.containsMatchIn(axis.unit) ||
-            LOAD_ID.containsMatchIn(axis.id) ||
-            LOAD_ID.containsMatchIn(axis.varId)
-    }
+    fun isLoadAxis(axis: AxisDefinition?): Boolean = KfmiopAxisOrientation.isLoadAxis(axis)
 
     /**
      * True when [tableDef] stores KFMIOP with RPM on the x-axis (MED9 binary
      * convention) and therefore needs a normalize/denormalize swap.
      *
-     * Precedence — identity first, platform only as a fallback:
-     *  1. x is RPM        → swap (true)
-     *  2. x is load       → no swap (false)
-     *  3. y is RPM        → x is the other axis (load) → no swap (false)
-     *  4. y is load       → x is RPM → swap (true)
-     *  5. unlabeled       → fall back to `platform == MED9`
+     * Delegates to [ecu.api.EcuPhysicsModel.isKfmiopStoredRpmOnX] for [platform].
      */
-    fun storedRpmOnX(tableDef: TableDefinition?, platform: EcuPlatform): Boolean {
-        val x = tableDef?.xAxis
-        val y = tableDef?.yAxis
-        return when {
-            isRpmAxis(x) -> true
-            isLoadAxis(x) -> false
-            isRpmAxis(y) -> false
-            isLoadAxis(y) -> true
-            else -> platform == EcuPlatform.MED9
-        }
-    }
+    fun storedRpmOnX(tableDef: TableDefinition?, platform: EcuPlatform): Boolean =
+        EcuModules.forPlatform(platform).physics.isKfmiopStoredRpmOnX(tableDef)
 
     /**
      * Normalize a raw parsed KFMIOP map to algorithm convention (load on x, RPM on y).

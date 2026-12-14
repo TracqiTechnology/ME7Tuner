@@ -48,7 +48,7 @@ object OptimizerW9Interactions {
             Json { ignoreUnknownKeys = true }
                 .decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
         )
-        if (assignKfurl) assignKfurl(pair)
+        if (assignKfurl) assignKfurl(pair) else KfurlPreferences.clear()
     }
 
     /**

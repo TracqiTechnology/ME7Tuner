@@ -446,10 +446,10 @@ object EnginePlantCalibrator {
                 it.actualLoadPct.isFinite() && it.actualLoadPct > 15.0
         }
 
-        // MED17 native VE identification: fit logged fupsrls_w and pbrints_w across RPM when present
+        // Adaptive VE identification (MED17): fit logged fupsrls_w and pbrints_w across RPM when present
         var med17FupsByRpm: DoubleArray? = null
         var med17PbrintsByRpm: DoubleArray? = null
-        if (baseCal.platform == EcuPlatform.MED17) {
+        if (ecu.registry.EcuModules.forPlatform(baseCal.platform).physics.usesAdaptiveVeModel) {
             val fupsPts = validVe.filter { it.fupsrls.isFinite() && it.fupsrls in 0.03..0.25 }
             if (fupsPts.size >= 10) {
                 val fupsArr = DoubleArray(RPM_GRID.size)
@@ -654,9 +654,10 @@ object EnginePlantCalibrator {
             )
         }
 
-        // Fit logged MED17 PFI share across FUEL_RPM_GRID when InjSys_facPrtnPfiTar is present
+        val ecuModule = ecu.registry.EcuModules.forPlatform(platform)
+        // Fit logged PFI share across FUEL_RPM_GRID on dual-injection platforms when InjSys_facPrtnPfiTar is present
         val pfiPts = samples.filter { it.rpm.isFinite() && it.pfiShareFrac.isFinite() && it.pfiShareFrac in 0.0..1.0 }
-        val pfiShareByRpm: DoubleArray? = if (platform == EcuPlatform.MED17 && pfiPts.size >= 10) {
+        val pfiShareByRpm: DoubleArray? = if (ecuModule.workflow.capabilities.hasDualInjection && pfiPts.size >= 10) {
             DoubleArray(FUEL_RPM_GRID.size) { r ->
                 val rpmBin = FUEL_RPM_GRID[r]
                 var sw = 0.0
@@ -673,7 +674,7 @@ object EnginePlantCalibrator {
         } else null
 
         val refVBat = medianOrNull(samples.map { it.batteryVolts }.filter { it.isFinite() && it in 10.0..16.0 }) ?: 14.0
-        val hasWidebandClosedLoopWot = platform == EcuPlatform.MED17 ||
+        val hasWidebandClosedLoopWot = ecuModule.simulator.wotWidebandClosedLoop ||
             (wotWithClFlagCount >= 10 && wotClosedLoopCount.toDouble() / wotWithClFlagCount > 0.5)
 
         val globalMedian = medianOrNull(obs.map { it.trimFactor }) ?: 1.0

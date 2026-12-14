@@ -94,8 +94,9 @@ fun KfvpdksdScreen() {
         KfvpdksdPreferences.mapChanged.collect { mapVersion++ }
     }
 
-    val isMed9 = data.preferences.platform.EcuPlatformPreference.platform == data.model.EcuPlatform.MED9
-    val mapLabel = if (isMed9) "KFVPDKLD" else "KFVPDKSD"
+    val workflow = ecu.registry.EcuModules.forPlatform(data.preferences.platform.EcuPlatformPreference.platform).workflow
+    val mapLabel = workflow.nomenclature.kfvpdksdLabel.substringBefore("/")
+    val isDiagnosticRatioTable = mapLabel == "KFVPDKLD"
 
     // Find the KFVPDKSD/KFVPDKLD map based on preference
     val kfvpdksdPair = remember(mapList, mapVersion) { findMap(mapList, KfvpdksdPreferences) }
@@ -105,11 +106,11 @@ fun KfvpdksdScreen() {
     val pspvdkug = remember(mapList) { Kfvpdksd.readPspvdkug(mapList) }
 
     // Why the selected map cannot hold a KFVPDKSD (or its fill values cannot be known); nothing is suggested then
-    val layoutProblem = remember(kfvpdksdPair, pspvdkug, isMed9) {
+    val layoutProblem = remember(kfvpdksdPair, pspvdkug, isDiagnosticRatioTable) {
         val baseProblem = kfvpdksdPair?.first?.let {
             Kfvpdksd.layoutProblem(it) ?: (pspvdkug as? Kfvpdksd.Companion.Pspvdkug.Unreadable)?.reason
         }
-        baseProblem ?: if (isMed9) {
+        baseProblem ?: if (isDiagnosticRatioTable) {
             "MED9 KFVPDKLD is a boost-pressure diagnostic ratio table, not ME7's PSPVDKUG throttle-body delta switch. " +
                 "ME7 0.95/1.00 fill calibration is disabled on MED9 to protect boost diagnostics."
         } else null

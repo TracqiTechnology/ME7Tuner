@@ -14,8 +14,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import data.contract.Me7LogFileContract
-import data.model.EcuPlatform
 import data.parser.me7log.ClosedLoopLogParser
+import ecu.registry.EcuModules
 import ui.screens.logs.LogTool
 import ui.screens.logs.ToolLogs
 import ui.screens.logs.ToolLogsBar
@@ -69,9 +69,8 @@ fun ClosedLoopScreen(
     val curve = remember(nativeMlhfmPair) {
         runCatching { nativeMlhfmPair?.let { it.first to MlhfmCurve.toColumn(it.second) } }
     }
-    // MED9 has no MLHFM, whatever an earlier platform left selected.
-    val isMed9 = EcuPlatformPreference.platform == EcuPlatform.MED9
-    val mlhfmPair = curve.getOrNull().takeUnless { isMed9 }
+    val hasMlhfm = EcuModules.forPlatform(EcuPlatformPreference.platform).workflow.capabilities.hasMlhfmTable
+    val mlhfmPair = curve.getOrNull().takeIf { hasMlhfm }
     val me7LogMap by ClosedLoopLogParser.logs.collectAsState(initial = emptyMap())
     val profileVersion by data.profile.ProfileManager.profileVersion.collectAsState()
     var filterVersion by remember { mutableStateOf(0) }
@@ -108,9 +107,9 @@ fun ClosedLoopScreen(
 
     // The open car's logs: its revision's logs are read as soon as the MLHFM map is known.
     val toolLogs = rememberToolLogs(LogTool.CLOSED_LOOP)
-    LaunchedEffect(toolLogs?.signature, mlhfmMapConfigured, isMed9) {
+    LaunchedEffect(toolLogs?.signature, mlhfmMapConfigured, hasMlhfm) {
         val logs = toolLogs ?: return@LaunchedEffect
-        if (isMed9 || logs.logs.isEmpty()) {
+        if (!hasMlhfm || logs.logs.isEmpty()) {
             logProblem = null
             selectedTab = 0
             ClosedLoopLogParser.clear()
@@ -170,7 +169,7 @@ fun ClosedLoopScreen(
             }
         }
 
-        if (isMed9) {
+        if (!hasMlhfm) {
             Med9MlhfmUnavailable("cl-platform-unavailable")
         } else if (!hasMap) {
             Text(
@@ -186,7 +185,7 @@ fun ClosedLoopScreen(
                 mlhfm = mlhfmPair?.second,
                 mlhfmMapConfigured = mlhfmMapConfigured,
                 mlhfmMapName = mlhfmMapName,
-                platformHasMlhfm = !isMed9,
+                platformHasMlhfm = hasMlhfm,
                 toolLogs = toolLogs,
                 filterVersion = filterVersion + profileVersion,
                 onFilterChanged = { filterVersion++ },
