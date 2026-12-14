@@ -19,102 +19,43 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import data.contract.Me7LogFileContract
 import data.model.EcuPlatform
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.bin.BinParser
-import data.parser.xdf.TableDefinition
-import data.parser.xdf.XdfParser
-import data.preferences.MapPreference
-import data.preferences.MapPreferenceManager
-import data.preferences.a2l.A2lFilePreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.filechooser.BinFileChooserPreferences
-import data.preferences.filechooser.XdfFileChooserPreferences
-import data.preferences.xdf.XdfFilePreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldiopu.KfldioPuPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldrq0.Kfldrq0Preferences
-import data.preferences.kfldrq1.Kfldrq1Preferences
-import data.preferences.kfldrq2.Kfldrq2Preferences
-import data.preferences.kffwtbr.KffwtbrPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfpbrk.KfpbrkPreferences
-import data.preferences.kfpbrknw.KfpbrknwPreferences
-import data.preferences.kfprg.KfprgPreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.preferences.kfwdkmsn.KfwdkmsnPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfurl.KfurlPreferences
-import data.preferences.kfzw.KfzwSwitchMapPreferences
-import domain.model.optimizer.KfurlSolver
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.kp.KpFileChooserPreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.krkte.KrktePreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.logheaderdefinition.LogHeaderPreference
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.rkw.RkwPreferences
-import data.preferences.tvub.TvubPfiPreferences
-import data.preferences.wdkugdn.WdkugdnPreferences
-import data.profile.MapDefinitionRef
-import data.profile.ProfileManager
+import data.profile.ConfigurationProfile
 import data.project.Car
-import data.project.CurrentProject
-import domain.model.fueltrim.FuelTrimAnalyzer
-import domain.model.me7.Hack5120Mode
-import kotlinx.coroutines.flow.onSubscription
-import ui.components.rememberTableDefinitions
+import di.rememberCalibrationRepository
+import di.rememberConfigurationViewModel
+import di.rememberProjectWorkspace
+import ecu.registry.EcuModules
+import ui.components.InfoTooltip
 import ui.components.LocalFileChooser
 import ui.components.MapPickerDialog
-import ui.components.InfoTooltip
 import ui.navigation.NavigationState
 import java.awt.KeyboardFocusManager
 import java.io.File
 import javax.swing.JOptionPane
 import javax.swing.SwingUtilities
 
-private data class MapDefinitionEntry(
-    val title: String,
-    val preference: MapPreference,
-    val recommendedPredicate: ((TableDefinition) -> Boolean)? = null
-)
-
-/** Returns map definitions for the active platform from its registered [ecu.api.EcuModule.mapCatalog]. */
-private fun mapDefinitionsForPlatform(platform: EcuPlatform): List<MapDefinitionEntry> =
-    ecu.registry.EcuModules.forPlatform(platform).mapCatalog.setupSlots.map { slot ->
-        MapDefinitionEntry(slot.title, slot.preference, slot.recommendedPredicate)
-    }
-
 /** How many map slots Setup offers for [family]. */
-internal fun mapSlotsForFamily(family: EcuPlatform): Int = mapDefinitionsForPlatform(family).size
+internal fun mapSlotsForFamily(family: EcuPlatform): Int =
+    EcuModules.forPlatform(family).mapCatalog.setupSlots.size
 
 /** How many of [car]'s family's map slots its record assigns. */
-internal fun assignedMapSlots(car: data.project.Car): Int =
-    mapDefinitionsForPlatform(car.family).count { car.setup.maps[it.preference.id]?.assigned == true }
-
-private val defaultHeaderValues: Map<Me7LogFileContract.Header, String> =
-    Me7LogFileContract.Header.entries.associateWith { it.defaultHeader }
+internal fun assignedMapSlots(car: Car): Int =
+    EcuModules.forPlatform(car.family).mapCatalog.setupSlots.count {
+        car.setup.maps[it.preference.id]?.assigned == true
+    }
 
 @Composable
 fun ConfigurationScreen(
     navState: NavigationState,
     trailingContent: (@Composable ColumnScope.() -> Unit)? = null
 ) {
+    val vm = rememberConfigurationViewModel()
+    val platform = navState.ecuPlatform
+    if (vm.uiState.value.platform != platform) {
+        vm.setPlatform(platform)
+    }
+    val state by vm.uiState.collectAsState()
     val scrollState = rememberScrollState()
-
-    val xdfFile by XdfFilePreferences.file.collectAsState()
-    val binFile by BinFilePreferences.file.collectAsState()
-    val a2lFile by A2lFilePreferences.file.collectAsState()
-    val kpFile by KpFilePreferences.file.collectAsState()
-
-    val xdfLoaded = xdfFile.exists() && xdfFile.isFile
-    val binLoaded = binFile.exists() && binFile.isFile
-    val a2lLoaded = a2lFile.exists() && a2lFile.isFile
-    val kpLoaded = kpFile.exists() && kpFile.isFile
-    val filesLoaded = binLoaded && (xdfLoaded || a2lLoaded || kpLoaded)
 
     Column(
         modifier = Modifier
@@ -122,56 +63,44 @@ fun ConfigurationScreen(
             .padding(16.dp)
             .verticalScroll(scrollState)
     ) {
-        VinField()
-        Hack5120Card()
-        FileLoadSection(xdfFile, xdfLoaded, binFile, binLoaded, a2lFile, a2lLoaded, kpFile, kpLoaded)
-
-        // Show XDF parse error if present
-        val xdfParseError by XdfParser.parseError.collectAsState()
-        xdfParseError?.let { error ->
-            Spacer(modifier = Modifier.height(8.dp))
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    "⚠ XDF parse error: $error",
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-            }
+        if (state.hasOpenCar) {
+            OutlinedTextField(
+                value = state.vinText,
+                onValueChange = vm::onVinChanged,
+                label = { Text("VIN") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("setup-vin")
+            )
         }
 
-        // Show A2L parse error if present
-        val a2lParseError by A2lCalibrationParser.parseError.collectAsState()
-        a2lParseError?.let { error ->
+        if (state.showHack5120Card) {
+            Hack5120Card(
+                enabled = state.hack5120Enabled,
+                detectedHint = state.hack5120Hint,
+                onToggle = vm::onHack5120Changed
+            )
+        }
+
+        FileLoadSection(state = state, vm = vm)
+
+        state.xdfParseError?.let { error ->
             Spacer(modifier = Modifier.height(8.dp))
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    "⚠ A2L parse error: $error",
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-            }
+            ParseErrorBanner("⚠ XDF parse error: $error")
+        }
+
+        state.a2lParseError?.let { error ->
+            Spacer(modifier = Modifier.height(8.dp))
+            ParseErrorBanner("⚠ A2L parse error: $error")
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        if (!filesLoaded) {
+        if (!state.filesLoaded) {
             FilesNotLoadedPlaceholder()
         } else {
-            // Auto-apply the matching default profile when both files are loaded
-            // and no map definitions have been configured yet.
             AutoApplyProfile(navState = navState)
 
-            QuickSetupSection(navState = navState)
+            QuickSetupSection(state = state, vm = vm)
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -182,8 +111,16 @@ fun ConfigurationScreen(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                MapDefinitionsSection(navState = navState, modifier = Modifier.weight(1f))
-                LogHeadersSection(navState = navState, modifier = Modifier.weight(1f))
+                MapDefinitionsSection(
+                    state = state,
+                    vm = vm,
+                    modifier = Modifier.weight(1f)
+                )
+                LogHeadersSection(
+                    state = state,
+                    vm = vm,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             if (trailingContent != null) {
@@ -197,16 +134,28 @@ fun ConfigurationScreen(
 }
 
 @Composable
+private fun ParseErrorBanner(message: String) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            message,
+            modifier = Modifier.padding(12.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer
+        )
+    }
+}
+
+@Composable
 private fun FileLoadSection(
-    xdfFile: File, xdfLoaded: Boolean,
-    binFile: File, binLoaded: Boolean,
-    a2lFile: File, a2lLoaded: Boolean,
-    kpFile: File, kpLoaded: Boolean
+    state: ConfigurationUiState,
+    vm: ConfigurationViewModel
 ) {
-    val a2lCharCount by A2lCalibrationParser.characteristicCount.collectAsState()
     val fileChooser = LocalFileChooser.current
 
-    /** Asks for a file ending in [extension], starting in [lastDirectory]; null when the user cancels. */
     fun pick(title: String, extension: String, lastDirectory: String): File? = fileChooser.open(
         title,
         { name -> name.endsWith(extension, ignoreCase = true) },
@@ -230,13 +179,10 @@ private fun FileLoadSection(
             FileCard(
                 kind = "xdf",
                 label = "XDF Definition File",
-                fileName = if (xdfLoaded) xdfFile.name else "Not loaded",
-                isLoaded = xdfLoaded,
+                fileName = if (state.xdfLoaded) state.xdfFile.name else "Not loaded",
+                isLoaded = state.xdfLoaded,
                 onOpen = {
-                    pick("Select XDF File", ".xdf", XdfFileChooserPreferences.lastDirectory)?.let { selected ->
-                        CurrentProject.switchDefinitionFile(xdf = selected, clearMapsOnNew = true)
-                        XdfFileChooserPreferences.lastDirectory = selected.parent
-                    }
+                    pick("Select XDF File", ".xdf", vm.lastXdfDirectory())?.let(vm::onXdfSelected)
                 },
                 modifier = Modifier.weight(1f)
             )
@@ -244,13 +190,10 @@ private fun FileLoadSection(
             FileCard(
                 kind = "bin",
                 label = "BIN ECU File",
-                fileName = if (binLoaded) binFile.name else "Not loaded",
-                isLoaded = binLoaded,
+                fileName = if (state.binLoaded) state.binFile.name else "Not loaded",
+                isLoaded = state.binLoaded,
                 onOpen = {
-                    pick("Open Bin File", ".bin", BinFileChooserPreferences.lastDirectory)?.let { selected ->
-                        BinFilePreferences.setFile(selected)
-                        BinFileChooserPreferences.lastDirectory = selected.parent
-                    }
+                    pick("Open Bin File", ".bin", vm.lastBinDirectory())?.let(vm::onBinSelected)
                 },
                 modifier = Modifier.weight(1f)
             )
@@ -260,36 +203,28 @@ private fun FileLoadSection(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            // A2L as an alternative map definition source (MED9: use instead of or alongside XDF)
             FileCard(
                 kind = "a2l",
                 label = "A2L Calibration File (MED9)",
                 fileName = when {
-                    a2lLoaded && a2lCharCount > 0 -> "${a2lFile.name}  ($a2lCharCount maps)"
-                    a2lLoaded -> a2lFile.name
+                    state.a2lLoaded && state.a2lCharCount > 0 -> "${state.a2lFile.name}  (${state.a2lCharCount} maps)"
+                    state.a2lLoaded -> state.a2lFile.name
                     else -> "Optional \u2014 use without XDF"
                 },
-                isLoaded = a2lLoaded,
+                isLoaded = state.a2lLoaded,
                 onOpen = {
-                    pick("Select A2L File", ".a2l", XdfFileChooserPreferences.lastDirectory)?.let { selected ->
-                        CurrentProject.switchDefinitionFile(a2l = selected, clearMapsOnNew = false)
-                        XdfFileChooserPreferences.lastDirectory = selected.parent
-                    }
+                    pick("Select A2L File", ".a2l", vm.lastXdfDirectory())?.let(vm::onA2lSelected)
                 },
                 modifier = Modifier.weight(1f)
             )
 
-            // A WinOLS KP: definitions on its own, or filling the gaps of an XDF.
             FileCard(
                 kind = "kp",
                 label = "WinOLS KP File",
-                fileName = if (kpLoaded) kpFile.name else "Optional \u2014 use without XDF",
-                isLoaded = kpLoaded,
+                fileName = if (state.kpLoaded) state.kpFile.name else "Optional \u2014 use without XDF",
+                isLoaded = state.kpLoaded,
                 onOpen = {
-                    pick("Open WinOLS KP File", ".kp", KpFileChooserPreferences.lastDirectory)?.let { selected ->
-                        CurrentProject.switchDefinitionFile(kp = selected, clearMapsOnNew = true)
-                        KpFileChooserPreferences.lastDirectory = selected.parent
-                    }
+                    pick("Open WinOLS KP File", ".kp", vm.lastKpDirectory())?.let(vm::onKpSelected)
                 },
                 modifier = Modifier.weight(1f)
             )
@@ -319,7 +254,7 @@ private fun FileCard(
                 imageVector = if (isLoaded) Icons.Default.Check else Icons.Default.Warning,
                 contentDescription = if (isLoaded) "Loaded" else "Not loaded",
                 tint = if (isLoaded) MaterialTheme.colorScheme.tertiary
-                       else MaterialTheme.colorScheme.error,
+                else MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(20.dp)
             )
 
@@ -366,74 +301,45 @@ private fun FilesNotLoadedPlaceholder() {
 }
 
 /**
- * Automatically applies the matching default profile when both XDF and BIN
- * are loaded (mapList is non-empty) and no map definitions are configured yet.
- * Fires at most once per composition lifecycle — switching files or platform
- * resets the guard via the key parameters.
+ * Automatically applies the matching default profile when both definition and BIN files
+ * are loaded (tables non-empty) and no map definitions are configured yet.
  */
 @Composable
 internal fun AutoApplyProfile(navState: NavigationState, onlyWhenRecorded: Boolean = false) {
-    val mapList by BinParser.mapList.collectAsState()
-    val allDefaultProfiles by ProfileManager.defaultProfiles.collectAsState()
+    val calibration = rememberCalibrationRepository()
+    val workspace = rememberProjectWorkspace()
+    val calState by calibration.state.collectAsState()
+    val wsState by workspace.state.collectAsState()
     val platform = navState.ecuPlatform
+    val profileName = wsState.openCarProfileName
 
-    val allUserProfiles by ProfileManager.userProfiles.collectAsState()
-    val car by CurrentProject.car.collectAsState()
-    val profileName = car?.profileName
-
-    // The profile the car recorded; a car with none recorded (migrated or adopted) keeps today's
-    // behaviour on Setup (the first bundled profile of its platform), while Calibration/Optimizer
-    // only auto-apply when the car explicitly recorded a profile (so KP-only / unprofiled sessions
-    // let the user pick maps manually). "No profile" applies nothing.
-    val profileToApply = remember(allDefaultProfiles, allUserProfiles, platform, profileName, onlyWhenRecorded) {
+    val profileToApply = remember(wsState.defaultProfiles, wsState.userProfiles, platform, profileName, onlyWhenRecorded) {
         when (profileName) {
-            null -> if (onlyWhenRecorded) null else allDefaultProfiles.firstOrNull { it.ecuPlatform == platform.name }
+            null -> if (onlyWhenRecorded) null else wsState.defaultProfiles.firstOrNull { it.ecuPlatform == platform.name }
             Car.NO_PROFILE -> null
-            else -> (allDefaultProfiles + allUserProfiles)
+            else -> (wsState.defaultProfiles + wsState.userProfiles)
                 .firstOrNull { it.name == profileName && it.ecuPlatform == platform.name }
         }
     }
-    LaunchedEffect(mapList, profileToApply) {
-        if (mapList.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(calState.tables, profileToApply) {
+        if (calState.tables.isEmpty()) return@LaunchedEffect
         val profile = profileToApply ?: return@LaunchedEffect
-
-        // Only auto-apply when no maps are currently configured (check every registered
-        // MapPreference, including platform-extra maps like MLHFM on Motronic, so an
-        // already-configured car is never re-applied after a BIN re-parse/write).
-        val configuredCount = MapPreferenceManager.all().count { it.getSelectedMap() != null }
-        if (configuredCount > 0) return@LaunchedEffect
-
-        ProfileManager.applyProfile(profile)
-        CurrentProject.captureNow()
+        if (workspace.configuredMapCount(calState.tables) > 0) return@LaunchedEffect
+        workspace.autoApplyProfile(profile)
     }
 }
 
 @Composable
-private fun QuickSetupSection(navState: NavigationState) {
+private fun QuickSetupSection(
+    state: ConfigurationUiState,
+    vm: ConfigurationViewModel
+) {
     val fileChooser = LocalFileChooser.current
-    val allDefaultProfiles by ProfileManager.defaultProfiles.collectAsState()
-    val allUserProfiles by ProfileManager.userProfiles.collectAsState()
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-
-    // Filter profiles to current platform only
-    val currentPlatform = navState.ecuPlatform.name
-    val defaultsForPlatform = remember(allDefaultProfiles, currentPlatform) {
-        allDefaultProfiles.filter { it.ecuPlatform == currentPlatform }
-    }
-    val usersForPlatform = remember(allUserProfiles, currentPlatform) {
-        allUserProfiles.filter { it.ecuPlatform == currentPlatform }
-    }
-
-    /**
-     * Applies a profile to the car. A profile of another ECU family is refused with the reason: the
-     * car carries its ECU, so a profile can no longer switch the platform. Returns the reason, or null.
-     */
-    fun applyToCar(profile: data.profile.ConfigurationProfile): String? = CurrentProject.applyProfile(profile)
 
     Column {
         Text(
             text = "Quick Setup",
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium
         )
         Text(
             text = "Apply a preset profile to configure all map definitions and log headers at once.",
@@ -448,20 +354,16 @@ private fun QuickSetupSection(navState: NavigationState) {
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                for (profile in defaultsForPlatform) {
-                    ProfileRow(profile = profile, onApply = {
-                        statusMessage = applyToCar(profile) ?: "Applied profile: ${profile.name}"
-                    })
+                for (profile in state.defaultsForPlatform) {
+                    ProfileRow(profile = profile, onApply = { vm.onApplyProfile(profile) })
                 }
-                for (profile in usersForPlatform) {
-                    ProfileRow(profile = profile, onApply = {
-                        statusMessage = applyToCar(profile) ?: "Applied profile: ${profile.name}"
-                    })
+                for (profile in state.usersForPlatform) {
+                    ProfileRow(profile = profile, onApply = { vm.onApplyProfile(profile) })
                 }
 
-                if (defaultsForPlatform.isEmpty() && usersForPlatform.isEmpty()) {
+                if (state.defaultsForPlatform.isEmpty() && state.usersForPlatform.isEmpty()) {
                     Text(
-                        text = "No bundled profiles for ${currentPlatform}. Load a custom profile below.",
+                        text = "No bundled profiles for ${state.platform.name}. Load a custom profile below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 8.dp)
@@ -470,22 +372,13 @@ private fun QuickSetupSection(navState: NavigationState) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
                         val picked = fileChooser.open("Load Profile") { name ->
                             name.endsWith(".mxtprofile.json", ignoreCase = true)
                         }
                         if (picked != null) {
-                            runCatching {
-                                val profile = ProfileManager.loadFromFile(picked)
-                                val refusal = applyToCar(profile)
-                                if (refusal == null) ProfileManager.addUserProfile(profile)
-                                statusMessage = refusal ?: "Loaded and applied profile: ${profile.name}"
-                            }.onFailure {
-                                statusMessage = "Failed to load profile: ${it.message}"
-                            }
+                            vm.onLoadProfileFile(picked)
                         }
                     }) {
                         Text("Load Profile\u2026")
@@ -504,13 +397,7 @@ private fun QuickSetupSection(navState: NavigationState) {
                                 val safeName = name.replace(Regex("[^a-zA-Z0-9_ -]"), "").trim().trimEnd('.').ifBlank { "profile" }
                                 val targetFile = fileChooser.save("Save Profile", "$safeName.mxtprofile.json")
                                 if (targetFile != null) {
-                                    runCatching {
-                                        val profile = ProfileManager.exportCurrentProfile(name)
-                                        ProfileManager.saveToFile(profile, targetFile)
-                                        statusMessage = "Saved profile: $name"
-                                    }.onFailure {
-                                        statusMessage = "Failed to save profile: ${it.message}"
-                                    }
+                                    vm.onSaveCurrentProfile(name, targetFile)
                                 }
                             }
                         }
@@ -519,9 +406,9 @@ private fun QuickSetupSection(navState: NavigationState) {
                     }
                 }
 
-                if (statusMessage != null) {
+                state.profileStatusMessage?.let { statusMessage ->
                     Text(
-                        text = statusMessage!!,
+                        text = statusMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 8.dp)
@@ -550,7 +437,7 @@ private fun ManualConfigDivider() {
 }
 
 @Composable
-private fun ProfileRow(profile: data.profile.ConfigurationProfile, onApply: () -> Unit) {
+private fun ProfileRow(profile: ConfigurationProfile, onApply: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -588,59 +475,14 @@ private fun ProfileRow(profile: data.profile.ConfigurationProfile, onApply: () -
 }
 
 @Composable
-private fun MapDefinitionsSection(navState: NavigationState, modifier: Modifier = Modifier) {
-    val tableDefinitions = rememberTableDefinitions()
-    val mapList by BinParser.mapList.collectAsState()
-    val platform = navState.ecuPlatform
-    val mapDefinitions = remember(platform) { mapDefinitionsForPlatform(platform) }
-
-    // What the last applied profile named and the loaded definitions do not have. A reference
-    // is only reported while that is still so for the definitions loaded now.
-    val unresolved by ProfileManager.unresolvedRefs.collectAsState()
-    fun isMissing(ref: MapDefinitionRef) =
-        tableDefinitions.isNotEmpty() && ProfileManager.resolveMapRef(ref, tableDefinitions) == null
-    val missingMaps = remember(unresolved, tableDefinitions) { unresolved.maps.filterValues(::isMissing) }
-    val missingSwitchMaps = remember(unresolved, tableDefinitions) {
-        unresolved.kfzwSwitch.filter(::isMissing).map { it.tableName }
-    }
-
-    var pickerDialogEntry by remember { mutableStateOf<MapDefinitionEntry?>(null) }
-    var kfurlPickerOpen by remember { mutableStateOf(false) }
-
-    // Force recomposition when maps change by collecting mapChanged for each preference
-    var version by remember { mutableStateOf(0) }
-
-    LaunchedEffect(Unit) {
-        KfzwSwitchMapPreferences.switchMapsChanged.onSubscription { version++ }.collect { version++ }
-    }
-    LaunchedEffect(Unit) {
-        KfurlPreferences.mapChanged.onSubscription { version++ }.collect { version++ }
-    }
-
-    // KFURL has no row of its own: the Optimizer reads the one table a definition file holds.
-    val kfurlTables = remember(mapList, platform) {
-        if (ecu.registry.EcuModules.forPlatform(platform).physics.usesAdaptiveVeModel) emptyList()
-        else KfurlSolver.kfurlCandidates(mapList).map { it.first }
-    }
-
-    for (entry in mapDefinitions) {
-        LaunchedEffect(entry.preference) {
-            // mapChanged does not replay, and AutoApplyProfile above can apply a profile before
-            // this subscribes (the BIN list is still the one from before the files were
-            // reopened), so read the selection once more on subscribing.
-            entry.preference.mapChanged.onSubscription { version++ }.collect {
-                version++
-            }
-        }
-    }
-
-    val configuredCount = remember(version, tableDefinitions, mapList) {
-        mapDefinitions.count { it.preference.getSelectedMap() != null }
-    }
-
+private fun MapDefinitionsSection(
+    state: ConfigurationUiState,
+    vm: ConfigurationViewModel,
+    modifier: Modifier = Modifier
+) {
     Column(modifier = modifier) {
         Text(
-            text = "Map Definitions ($configuredCount of ${mapDefinitions.size} configured)",
+            text = "Map Definitions (${state.configuredMapCount} of ${state.mapRows.size} configured)",
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(bottom = 12.dp).testTag("config-map-count")
         )
@@ -651,88 +493,56 @@ private fun MapDefinitionsSection(navState: NavigationState, modifier: Modifier 
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                // Read version to trigger recomposition
-                @Suppress("UNUSED_EXPRESSION")
-                version
-
-                for (entry in mapDefinitions) {
-                    val selectedMap = remember(entry, version, tableDefinitions, mapList) {
-                        entry.preference.getSelectedMap()
-                    }
-                    val isConfigured = selectedMap != null
-                    val selectedName = selectedMap?.first?.tableName ?: "Undefined"
-                    val selectedUnit = selectedMap?.first?.zAxis?.unit ?: "-"
-
+                for (row in state.mapRows) {
                     MapDefinitionRow(
-                        title = entry.title,
-                        isConfigured = isConfigured,
-                        selectedName = selectedName,
-                        selectedUnit = selectedUnit,
-                        reason = missingMaps[entry.preference]?.takeUnless { isConfigured }?.let { ref ->
-                            "The profile names \"${ref.tableName}\". This definition file has no such table: " +
-                                "select the ${entry.title} map yourself."
-                        },
-                        onSelect = { pickerDialogEntry = entry }
+                        title = row.title,
+                        isConfigured = row.isConfigured,
+                        selectedName = row.selectedName,
+                        selectedUnit = row.selectedUnit,
+                        reason = row.missingReason,
+                        onSelect = { vm.openMapPicker(row.slotId) }
                     )
-                    // The switch maps have no row of their own: they are reported under KFZW's.
-                    if (entry.preference == KfzwPreferences && missingSwitchMaps.isNotEmpty()) {
-                        val heldSwitchMaps = remember(version, tableDefinitions, mapList) {
-                            KfzwSwitchMapPreferences.getAllSelectedMaps().mapNotNull { it.second?.first?.tableName }
-                        }
-                        if (missingSwitchMaps.none { it in heldSwitchMaps }) {
-                            ReasonText(
-                                text = "This definition file has no table for these KFZW switch maps the profile names: " +
-                                    missingSwitchMaps.joinToString { "\"$it\"" } + ". They are not set.",
-                                modifier = Modifier.testTag("config-map-switch-reason")
-                            )
-                        }
+                    if (row.isKfzwPrimary && state.missingKfzwSwitchReason != null) {
+                        ReasonText(
+                            text = state.missingKfzwSwitchReason,
+                            modifier = Modifier.testTag("config-map-switch-reason")
+                        )
                     }
                 }
 
-                if (kfurlTables.size > 1) {
-                    val selectedKfurl = remember(version, tableDefinitions, mapList) { KfurlPreferences.getSelectedMap() }
+                if (state.kfurlTables.size > 1) {
                     MapDefinitionRow(
                         title = "KFURL",
-                        isConfigured = selectedKfurl != null,
-                        selectedName = selectedKfurl?.first?.tableName ?: "Undefined",
-                        selectedUnit = selectedKfurl?.first?.zAxis?.unit ?: "-",
-                        reason = if (selectedKfurl == null) {
-                            "This definition file holds KFURL ${kfurlTables.size} times: select the table this BIN uses. " +
-                                "Until then the Optimizer does not suggest KFPBRK."
-                        } else null,
-                        onSelect = { kfurlPickerOpen = true }
+                        isConfigured = state.kfurlSelectedDefinition != null,
+                        selectedName = state.kfurlSelectedDefinition?.tableName ?: "Undefined",
+                        selectedUnit = state.kfurlSelectedDefinition?.zAxis?.unit ?: "-",
+                        reason = state.kfurlMissingReason,
+                        onSelect = vm::openKfurlPicker
                     )
                 }
             }
         }
     }
 
-    if (kfurlPickerOpen) {
-        val current = remember { KfurlPreferences.getSelectedMap()?.first }
+    if (state.kfurlPickerOpen) {
         MapPickerDialog(
             title = "Select KFURL",
-            tableDefinitions = kfurlTables,
-            initialValue = current,
-            onSelected = { KfurlPreferences.setSelectedMap(it) },
-            onDismiss = { kfurlPickerOpen = false },
-            // The tables of one file can share a title and an address: the scale tells them apart.
+            tableDefinitions = state.kfurlTables,
+            initialValue = state.kfurlSelectedDefinition,
+            onSelected = vm::selectKfurlMap,
+            onDismiss = vm::dismissKfurlPicker,
             subtitleProvider = { "@ 0x${it.zAxis.address.toString(16).uppercase()} \u00B7 ${it.zAxis.equation}" }
         )
     }
 
-    if (pickerDialogEntry != null) {
-        val entry = pickerDialogEntry!!
-        val currentSelection = remember { entry.preference.getSelectedMap()?.first }
-
+    state.activePickerRow?.let { row ->
         MapPickerDialog(
-            title = "Select ${entry.title}",
-            tableDefinitions = tableDefinitions,
-            initialValue = currentSelection,
-            onSelected = { tableDefinition ->
-                entry.preference.setSelectedMap(tableDefinition)
-            },
-            onDismiss = { pickerDialogEntry = null },
-            recommendedPredicate = entry.recommendedPredicate
+            title = "Select ${row.title}",
+            tableDefinitions = state.tableDefinitions,
+            initialValue = row.selectedDefinition,
+            onSelected = vm::selectMapForActivePicker,
+            onDismiss = vm::dismissMapPicker,
+            recommendedPredicate = row.recommendedPredicate
         )
     }
 }
@@ -743,7 +553,6 @@ private fun MapDefinitionRow(
     isConfigured: Boolean,
     selectedName: String,
     selectedUnit: String,
-    /** Why the applied profile left this slot empty, if it did. */
     reason: String?,
     onSelect: () -> Unit
 ) {
@@ -758,7 +567,7 @@ private fun MapDefinitionRow(
             imageVector = if (isConfigured) Icons.Default.Check else Icons.Default.Close,
             contentDescription = if (isConfigured) "Configured" else "Not configured",
             tint = if (isConfigured) MaterialTheme.colorScheme.tertiary
-                   else MaterialTheme.colorScheme.onSurfaceVariant,
+            else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp)
         )
 
@@ -803,19 +612,13 @@ private fun ReasonText(text: String, modifier: Modifier) {
 }
 
 @Composable
-private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Modifier) {
-    val usesAutoDetectedLogs = ecu.registry.EcuModules.forPlatform(navState.ecuPlatform).physics.usesAdaptiveVeModel
-    val profileVersion by ProfileManager.profileVersion.collectAsState()
-    var expanded by remember { mutableStateOf(false) }
-    var headerVersion by remember { mutableStateOf(0) }
-
-    val customizedCount = remember(headerVersion, profileVersion) {
-        Me7LogFileContract.Header.entries.count { header ->
-            LogHeaderPreference.getHeader(header) != defaultHeaderValues[header]
-        }
-    }
-
-    val subtitle = if (customizedCount == 0) "(using defaults)" else "($customizedCount customized)"
+private fun LogHeadersSection(
+    state: ConfigurationUiState,
+    vm: ConfigurationViewModel,
+    modifier: Modifier = Modifier
+) {
+    val subtitle = if (state.customizedHeaderCount == 0) "(using defaults)"
+    else "(${state.customizedHeaderCount} customized)"
 
     Column(modifier = modifier) {
         Text(
@@ -824,7 +627,7 @@ private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Mo
             modifier = Modifier.padding(bottom = 12.dp)
         )
 
-        if (usesAutoDetectedLogs) {
+        if (state.usesAutoDetectedLogs) {
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 tonalElevation = 1.dp,
@@ -849,14 +652,14 @@ private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Mo
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { expanded = !expanded }
+                            .clickable(onClick = vm::toggleLogHeadersExpanded)
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (expanded) Icons.Default.KeyboardArrowUp
-                                         else Icons.Default.KeyboardArrowDown,
-                            contentDescription = if (expanded) "Collapse" else "Expand",
+                            imageVector = if (state.logHeadersExpanded) Icons.Default.KeyboardArrowUp
+                            else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (state.logHeadersExpanded) "Collapse" else "Expand",
                             modifier = Modifier.size(20.dp)
                         )
 
@@ -869,10 +672,14 @@ private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Mo
                         )
                     }
 
-                    AnimatedVisibility(visible = expanded) {
+                    AnimatedVisibility(visible = state.logHeadersExpanded) {
                         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                             for (header in Me7LogFileContract.Header.entries) {
-                                LogHeaderRow(header, profileVersion) { headerVersion++ }
+                                LogHeaderRow(
+                                    header = header,
+                                    value = state.logHeaders[header] ?: header.defaultHeader,
+                                    onValueChange = { vm.onLogHeaderChanged(header, it) }
+                                )
                             }
                         }
                     }
@@ -883,11 +690,11 @@ private fun LogHeadersSection(navState: NavigationState, modifier: Modifier = Mo
 }
 
 @Composable
-private fun LogHeaderRow(header: Me7LogFileContract.Header, profileVersion: Int, onChanged: () -> Unit) {
-    var headerValue by remember(header, profileVersion) {
-        mutableStateOf(LogHeaderPreference.getHeader(header))
-    }
-
+private fun LogHeaderRow(
+    header: Me7LogFileContract.Header,
+    value: String,
+    onValueChange: (String) -> Unit
+) {
     val headerTooltip = when (header) {
         Me7LogFileContract.Header.START_TIME_HEADER -> "The CSV column header for the log start timestamp. Must match the exact string in your ME7Logger CSV file."
         Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER -> "The CSV column header for the per-row timestamp (elapsed time). Used to compute derivatives and filter transients."
@@ -941,12 +748,8 @@ private fun LogHeaderRow(header: Me7LogFileContract.Header, profileVersion: Int,
             InfoTooltip(title = header.title, text = headerTooltip)
         }
         OutlinedTextField(
-            value = headerValue,
-            onValueChange = { newValue ->
-                headerValue = newValue
-                LogHeaderPreference.setHeader(header, newValue)
-                onChanged()
-            },
+            value = value,
+            onValueChange = onValueChange,
             singleLine = true,
             textStyle = MaterialTheme.typography.bodySmall,
             modifier = Modifier.weight(1f)
@@ -954,30 +757,12 @@ private fun LogHeaderRow(header: Me7LogFileContract.Header, profileVersion: Int,
     }
 }
 
-/** The open car's VIN: what is typed is kept as it is typed, the record keeps it trimmed and upper-case. */
 @Composable
-private fun VinField() {
-    val car by CurrentProject.car.collectAsState()
-    val open = car ?: return
-    var text by remember(open.id) { mutableStateOf(open.vin.orEmpty()) }
-    OutlinedTextField(
-        value = text,
-        onValueChange = { text = it; CurrentProject.setVin(it) },
-        label = { Text("VIN") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("setup-vin"),
-    )
-}
-
-/** Per-car ME7 5120-hack pressure scaling toggle with automatic BIN indicator detection. */
-@Composable
-private fun Hack5120Card() {
-    val car by CurrentProject.car.collectAsState()
-    val open = car ?: return
-    if (!ecu.registry.EcuModules.forPlatform(open.family).workflow.capabilities.has5120Hack) return
-    val mapList by BinParser.mapList.collectAsState()
-    val detectedHint = remember(mapList) { Hack5120Mode.detectHintFromBin(mapList) }
-
+private fun Hack5120Card(
+    enabled: Boolean,
+    detectedHint: String?,
+    onToggle: (Boolean) -> Unit
+) {
     Surface(
         shape = MaterialTheme.shapes.small,
         tonalElevation = 1.dp,
@@ -999,8 +784,8 @@ private fun Hack5120Card() {
                 }
                 Spacer(Modifier.width(12.dp))
                 Switch(
-                    checked = open.hack5120,
-                    onCheckedChange = { CurrentProject.setHack5120(it) },
+                    checked = enabled,
+                    onCheckedChange = onToggle,
                     modifier = Modifier.testTag("setup-5120-toggle")
                 )
             }
@@ -1016,9 +801,9 @@ private fun Hack5120Card() {
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f).testTag("setup-5120-hint")
                     )
-                    if (!open.hack5120) {
+                    if (!enabled) {
                         TextButton(
-                            onClick = { CurrentProject.setHack5120(true) },
+                            onClick = { onToggle(true) },
                             modifier = Modifier.testTag("setup-5120-enable-hint")
                         ) {
                             Text("Enable 5120 Mode")

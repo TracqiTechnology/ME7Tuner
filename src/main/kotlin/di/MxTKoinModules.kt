@@ -2,7 +2,9 @@ package di
 
 import data.adapter.LegacyBinWriteGateway
 import data.adapter.LegacyCalibrationRepository
+import data.adapter.LegacyProjectWorkspaceRepository
 import data.adapter.LegacySharedAxisWorkspace
+import data.adapter.LegacySimulationGateway
 import data.adapter.ParserLogSessionRepository
 import data.adapter.PreferencesCarSettingsRepository
 import data.project.CarContext
@@ -11,12 +13,15 @@ import domain.port.CalibrationRepository
 import domain.port.CarSettingsRepository
 import domain.port.DispatcherProvider
 import domain.port.LogSessionRepository
+import domain.port.ProjectWorkspaceRepository
 import domain.port.SharedAxisWorkspace
+import domain.port.SimulationGateway
 import domain.session.CarSession
 import org.koin.core.module.Module
 import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.configuration.ConfigurationViewModel
 import ui.screens.dualinjection.DualInjectionViewModel
 import ui.screens.fueling.FuelingViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
@@ -31,6 +36,7 @@ import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
+import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
 
 /** Marker type for Koin's per-open-car scope (`AppScope -> CarScope`). */
@@ -50,6 +56,8 @@ val mxTAppModule: Module = module {
     single<BinWriteGateway> { LegacyBinWriteGateway() }
     single<CarSettingsRepository> { PreferencesCarSettingsRepository() }
     single<SharedAxisWorkspace> { LegacySharedAxisWorkspace() }
+    single<ProjectWorkspaceRepository> { LegacyProjectWorkspaceRepository() }
+    single<SimulationGateway> { LegacySimulationGateway() }
 
     scope<CarScopeOwner> {
         scoped<LogSessionRepository> { ParserLogSessionRepository(dispatchers = get()) }
@@ -61,6 +69,8 @@ val mxTAppModule: Module = module {
                 settings = get(),
                 logs = get(),
                 sharedAxes = get(),
+                workspace = get(),
+                simulator = get(),
                 dispatchers = get()
             )
         }
@@ -111,6 +121,12 @@ val mxTAppModule: Module = module {
         }
         factory { (carContext: CarContext) ->
             LdrpidViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            ConfigurationViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            SimulatorViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

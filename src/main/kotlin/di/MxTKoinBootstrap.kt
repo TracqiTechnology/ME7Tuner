@@ -6,6 +6,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import data.project.CarContext
+import domain.port.CalibrationRepository
+import domain.port.ProjectWorkspaceRepository
 import domain.session.CarSession
 import org.koin.core.Koin
 import org.koin.core.KoinApplication
@@ -17,6 +19,7 @@ import org.koin.dsl.koinApplication
 import ui.navigation.LocalCarContext
 import ui.navigation.currentCarContext
 import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.configuration.ConfigurationViewModel
 import ui.screens.dualinjection.DualInjectionViewModel
 import ui.screens.fueling.FuelingViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
@@ -31,6 +34,7 @@ import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
+import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
@@ -200,3 +204,25 @@ fun rememberWdkugdnViewModel(): WdkugdnViewModel =
 @Composable
 fun rememberLdrpidViewModel(): LdrpidViewModel =
     rememberCarScopedViewModel("standalone-ldrpid")
+
+@Composable
+fun rememberConfigurationViewModel(): ConfigurationViewModel =
+    rememberCarScopedViewModel("standalone-config")
+
+@Composable
+fun rememberSimulatorViewModel(): SimulatorViewModel =
+    rememberCarScopedViewModel("standalone-sim")
+
+@Composable
+fun rememberProjectWorkspace(): ProjectWorkspaceRepository {
+    LocalCarSession.current?.workspace?.let { return it }
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}
+
+@Composable
+fun rememberCalibrationRepository(): CalibrationRepository {
+    LocalCarSession.current?.calibration?.let { return it }
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}

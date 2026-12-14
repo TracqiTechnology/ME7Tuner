@@ -7,6 +7,8 @@ import data.parser.afrlog.AfrLogParser
 import data.parser.me7log.LogLoadProgress
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
+import data.profile.ConfigurationProfile
+import data.profile.MapDefinitionRef
 import data.project.CarContext
 import data.project.draft.WriteTarget
 import data.writer.BinWriter
@@ -16,6 +18,10 @@ import domain.model.fkkvs.FkkvsAnalyzer
 import domain.model.fueltrim.FuelTrimSettings
 import domain.model.kfmiop.Kfmiop
 import domain.model.kfzw.KfzwKnockOverlayResult
+import domain.model.simulator.plant.BinComparisonResult
+import domain.model.simulator.plant.ClosedLoopEngineSimulator
+import domain.model.simulator.plant.EcuCalibrationSnapshot
+import domain.model.simulator.plant.EnginePlantCalibrator
 import domain.port.AfrLogOutcome
 import domain.port.BinWriteGateway
 import domain.port.BinWriteOutcome
@@ -37,12 +43,18 @@ import domain.port.ParsedWdkugdnLogs
 import domain.port.PlsolModelSettings
 import domain.port.PlsolSettings
 import domain.port.PrimaryFuelingSettings
+import domain.port.ProjectWorkspaceRepository
+import domain.port.ProjectWorkspaceState
+import domain.port.SetupMapSlotDescriptor
 import domain.port.SharedAxisWorkspace
 import domain.port.SharedWorkspaceValue
+import domain.port.SimulationGateway
+import domain.port.SimulationRunRequest
 import domain.port.WdkugdnLogHeaders
 import domain.session.CarSession
 import ecu.api.EcuLogAdapter
 import ecu.api.EcuModule
+import ecu.registry.EcuModules
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
@@ -54,6 +66,7 @@ import org.koin.core.module.Module
 import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.configuration.ConfigurationViewModel
 import ui.screens.dualinjection.DualInjectionViewModel
 import ui.screens.fueling.FuelingViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
@@ -68,6 +81,7 @@ import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
+import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
 import java.io.File
 
@@ -603,6 +617,169 @@ class FakeLogSessionRepository : LogSessionRepository {
     }
 }
 
+class FakeProjectWorkspaceRepository(
+    initial: ProjectWorkspaceState = ProjectWorkspaceState()
+) : ProjectWorkspaceRepository {
+    private val _state = MutableStateFlow(initial)
+    override val state: StateFlow<ProjectWorkspaceState> = _state.asStateFlow()
+
+    var lastXdfDir: String = ""
+    var lastBinDir: String = ""
+    var lastKpDir: String = ""
+    val selectedXdfFiles = mutableListOf<File>()
+    val selectedBinFiles = mutableListOf<File>()
+    val selectedA2lFiles = mutableListOf<File>()
+    val selectedKpFiles = mutableListOf<File>()
+    val appliedProfiles = mutableListOf<ConfigurationProfile>()
+    val autoAppliedProfiles = mutableListOf<ConfigurationProfile>()
+    val addedUserProfiles = mutableListOf<ConfigurationProfile>()
+    val savedProfiles = mutableListOf<Pair<ConfigurationProfile, File>>()
+    var nextApplyRefusal: String? = null
+    var nextLoadedProfile: Result<ConfigurationProfile>? = null
+    var nextExportedProfile: ConfigurationProfile? = null
+    var nextSaveResult: Result<Unit> = Result.success(Unit)
+    val customSetupSlots = mutableMapOf<EcuPlatform, List<SetupMapSlotDescriptor>>()
+    val assignedSetupMaps = mutableMapOf<String, TableDefinition>()
+
+    fun setState(next: ProjectWorkspaceState) {
+        _state.value = next
+    }
+
+    fun updateState(transform: (ProjectWorkspaceState) -> ProjectWorkspaceState) {
+        _state.value = transform(_state.value)
+    }
+
+    override fun lastXdfDirectory(): String = lastXdfDir
+    override fun lastBinDirectory(): String = lastBinDir
+    override fun lastKpDirectory(): String = lastKpDir
+
+    override fun selectXdfFile(file: File) {
+        selectedXdfFiles += file
+        lastXdfDir = file.parent.orEmpty()
+        updateState { it.copy(xdfFile = file) }
+    }
+
+    override fun selectBinFile(file: File) {
+        selectedBinFiles += file
+        lastBinDir = file.parent.orEmpty()
+        updateState { it.copy(binFile = file) }
+    }
+
+    override fun selectA2lFile(file: File) {
+        selectedA2lFiles += file
+        lastXdfDir = file.parent.orEmpty()
+        updateState { it.copy(a2lFile = file) }
+    }
+
+    override fun selectKpFile(file: File) {
+        selectedKpFiles += file
+        lastKpDir = file.parent.orEmpty()
+        updateState { it.copy(kpFile = file) }
+    }
+
+    override fun setVin(vin: String) {
+        updateState { it.copy(openCarVin = vin.trim().uppercase()) }
+    }
+
+    override fun setHack5120(enabled: Boolean) {
+        updateState { it.copy(openCarHack5120 = enabled) }
+    }
+
+    override fun setupSlots(platform: EcuPlatform): List<SetupMapSlotDescriptor> =
+        customSetupSlots[platform] ?: EcuModules.forPlatform(platform).mapCatalog.setupSlots.map { slot ->
+            SetupMapSlotDescriptor(
+                slotId = slot.preference.id,
+                title = slot.title,
+                isKfzwPrimary = slot.title == "KFZW",
+                recommendedPredicate = slot.recommendedPredicate
+            )
+        }
+
+    override fun selectedSetupMap(
+        slotId: String,
+        tables: List<Pair<TableDefinition, Map3d>>
+    ): Pair<TableDefinition, Map3d>? {
+        val def = assignedSetupMaps[slotId] ?: return null
+        return tables.firstOrNull { it.first.tableName == def.tableName }
+    }
+
+    override fun selectSetupMap(slotId: String, definition: TableDefinition) {
+        assignedSetupMaps[slotId] = definition
+    }
+
+    override fun configuredMapCount(tables: List<Pair<TableDefinition, Map3d>>): Int =
+        assignedSetupMaps.keys.count { selectedSetupMap(it, tables) != null }
+
+    override fun resolveMapRef(
+        ref: MapDefinitionRef,
+        definitions: List<TableDefinition>
+    ): TableDefinition? = definitions.firstOrNull { it.tableName == ref.tableName }
+
+    override fun applyProfileToCar(profile: ConfigurationProfile): String? {
+        appliedProfiles += profile
+        return nextApplyRefusal
+    }
+
+    override fun autoApplyProfile(profile: ConfigurationProfile) {
+        autoAppliedProfiles += profile
+    }
+
+    override fun loadProfileFromFile(file: File): Result<ConfigurationProfile> =
+        nextLoadedProfile ?: Result.failure(IllegalStateException("No fake profile configured"))
+
+    override fun addUserProfile(profile: ConfigurationProfile) {
+        addedUserProfiles += profile
+        updateState { it.copy(userProfiles = it.userProfiles + profile) }
+    }
+
+    override fun exportCurrentProfile(name: String): ConfigurationProfile =
+        nextExportedProfile ?: ConfigurationProfile(name = name, ecuPlatform = _state.value.openCarFamily?.name ?: "ME7")
+
+    override fun saveProfileToFile(profile: ConfigurationProfile, file: File): Result<Unit> {
+        savedProfiles += profile to file
+        return nextSaveResult
+    }
+
+    override fun setLogHeader(header: Me7LogFileContract.Header, value: String) {
+        updateState { it.copy(logHeaders = it.logHeaders + (header to value)) }
+    }
+}
+
+class FakeSimulationGateway(
+    var runner: (SimulationRunRequest) -> BinComparisonResult = { req -> defaultComparison(req) }
+) : SimulationGateway {
+    val requests = mutableListOf<SimulationRunRequest>()
+    var nextFailure: Throwable? = null
+
+    override fun runComparison(request: SimulationRunRequest): BinComparisonResult {
+        requests += request
+        nextFailure?.let { throw it }
+        return runner(request)
+    }
+
+    companion object {
+        fun defaultComparison(request: SimulationRunRequest): BinComparisonResult {
+            val baseSnap = EcuCalibrationSnapshot(
+                label = request.baseChoice?.label ?: "Base BIN",
+                platform = request.platform
+            )
+            val candSnap = EcuCalibrationSnapshot(
+                label = request.candidateChoice?.label ?: "Candidate BIN",
+                platform = request.platform
+            )
+            val plant = EnginePlantCalibrator.calibrate(emptyList(), baseSnap)
+            val cond = ClosedLoopEngineSimulator.defaultConditionsFor(plant).copy(
+                gear = request.gear,
+                hardwareInjectorFlowRatio = request.injectorFlowRatio,
+                baroMbar = request.baroOverrideMbar ?: 1013.0,
+                iatC = request.iatOverrideC ?: 25.0,
+                targetLoadOverridePct = request.targetLoadOverridePct
+            )
+            return ClosedLoopEngineSimulator.compareBins(plant, baseSnap, candSnap, cond)
+        }
+    }
+}
+
 /** Builds an isolated Koin module wiring pure in-memory fakes for fast, zero-IO ViewModel tests. */
 fun fakeMxTModule(
     dispatchers: DispatcherProvider,
@@ -610,6 +787,8 @@ fun fakeMxTModule(
     binWriter: FakeBinWriteGateway = FakeBinWriteGateway(),
     settings: FakeCarSettingsRepository = FakeCarSettingsRepository(),
     sharedAxes: FakeSharedAxisWorkspace = FakeSharedAxisWorkspace(),
+    workspace: FakeProjectWorkspaceRepository = FakeProjectWorkspaceRepository(),
+    simulator: FakeSimulationGateway = FakeSimulationGateway(),
     logsFactory: () -> FakeLogSessionRepository = { FakeLogSessionRepository() }
 ): Module = module {
     single<DispatcherProvider> { dispatchers }
@@ -617,6 +796,8 @@ fun fakeMxTModule(
     single<BinWriteGateway> { binWriter }
     single<CarSettingsRepository> { settings }
     single<SharedAxisWorkspace> { sharedAxes }
+    single<ProjectWorkspaceRepository> { workspace }
+    single<SimulationGateway> { simulator }
 
     scope<CarScopeOwner> {
         scoped<LogSessionRepository> { logsFactory() }
@@ -628,6 +809,8 @@ fun fakeMxTModule(
                 settings = get(),
                 logs = get(),
                 sharedAxes = get(),
+                workspace = get(),
+                simulator = get(),
                 dispatchers = get()
             )
         }
@@ -678,6 +861,12 @@ fun fakeMxTModule(
         }
         factory { (carContext: CarContext) ->
             LdrpidViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            ConfigurationViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            SimulatorViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

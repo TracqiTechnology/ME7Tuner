@@ -6,7 +6,9 @@ import domain.port.CalibrationRepository
 import domain.port.CarSettingsRepository
 import domain.port.DispatcherProvider
 import domain.port.LogSessionRepository
+import domain.port.ProjectWorkspaceRepository
 import domain.port.SharedAxisWorkspace
+import domain.port.SimulationGateway
 import ecu.api.EcuModule
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +30,8 @@ class CarSession(
     val settings: CarSettingsRepository,
     val logs: LogSessionRepository,
     val sharedAxes: SharedAxisWorkspace,
+    val workspace: ProjectWorkspaceRepository,
+    val simulator: SimulationGateway,
     val dispatchers: DispatcherProvider
 ) : Closeable {
 

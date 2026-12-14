@@ -1,0 +1,433 @@
+package ui.screens.simulator
+
+import data.model.EcuPlatform
+import domain.model.simulator.plant.BinComparisonResult
+import domain.port.CalibrationState
+import domain.port.ProjectWorkspaceState
+import domain.port.SimulationBinChoice
+import domain.port.SimulationLogRef
+import domain.port.SimulationRunRequest
+import domain.session.CarSession
+import ecu.registry.EcuModules
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ui.components.parseDecimalOrNull
+import java.io.Closeable
+import java.io.File
+
+/** Snapshot of ToolLogs state passed from [SimulatorScreen] to [SimulatorViewModel]. */
+data class SimulatorToolLogsInput(
+    val reloads: Int,
+    val customised: Boolean,
+    val selectedLogs: List<SimulationLogRef>,
+    val sameEcuLogsByRevision: Map<Int, List<SimulationLogRef>>
+)
+
+/**
+ * Immutable presentation state for [SimulatorScreen].
+ *
+ * Mapped cleanly from [CarSession] domain ports so the Composable never touches
+ * `CurrentProject`, `Drafts`, `BinParser`, `XdfParser`, `ProfileManager`, or preferences.
+ */
+data class SimulatorUiState(
+    val platform: EcuPlatform = EcuPlatform.ME7,
+    val availableGears: List<Int> = listOf(2, 3, 4, 5, 6),
+    val supportsMapSwitching: Boolean = false,
+    val binChoices: List<SimulationBinChoice> = emptyList(),
+    val selectedBaseId: String = "",
+    val selectedCandidateId: String = "",
+    val fallbackLogRevisions: List<Int> = emptyList(),
+    val baroText: String = "",
+    val iatText: String = "",
+    val injRatioText: String = "1.00",
+    val targetLoadText: String = "",
+    val selectedGear: Int = 3,
+    val ds1MapSwitchLabel: String = "Gasoline 0",
+    val selectedTab: Int = 0,
+    val isRunning: Boolean = false,
+    val errorMessage: String? = null,
+    val comparison: BinComparisonResult? = null
+) {
+    val baseChoice: SimulationBinChoice?
+        get() = binChoices.firstOrNull { it.id == selectedBaseId } ?: binChoices.lastOrNull()
+
+    val candidateChoice: SimulationBinChoice?
+        get() = binChoices.firstOrNull { it.id == selectedCandidateId } ?: binChoices.firstOrNull()
+}
+
+private data class SimulationRunKey(
+    val carId: String?,
+    val platform: EcuPlatform,
+    val hack5120: Boolean,
+    val baseId: String?,
+    val baseFileMod: Long,
+    val candidateId: String?,
+    val candidateFileMod: Long,
+    val definitionCount: Int,
+    val tableCount: Int,
+    val readCommit: Long,
+    val profileVersion: Int,
+    val logSignature: String,
+    val baroText: String,
+    val iatText: String,
+    val injRatioText: String,
+    val targetLoadText: String,
+    val selectedGear: Int,
+    val ds1MapSwitchLabel: String
+)
+
+/**
+ * Presentation ViewModel for the closed-loop Engine & ECU Simulator screen, scoped to [CarSession].
+ */
+class SimulatorViewModel(
+    private val session: CarSession
+) : Closeable {
+
+    private val viewModelScope = CoroutineScope(
+        SupervisorJob(session.scope.coroutineContext[Job]) + session.dispatchers.default
+    )
+    private val stateLock = Any()
+
+    private var toolLogsInput: SimulatorToolLogsInput? = null
+    private var toolLogsReady = false
+    private var lastCarId: String? = null
+    private var lastCarIdInitialized = false
+    private var lastDefaultBaseId: String = ""
+    private var lastDefaultCandidateId: String = ""
+    private var lastRunKey: SimulationRunKey? = null
+    private var runSequence = 0L
+    private var simulationJob: Job? = null
+
+    private val _uiState = MutableStateFlow(SimulatorUiState(platform = session.context.family))
+    val uiState: StateFlow<SimulatorUiState> = _uiState.asStateFlow()
+
+    init {
+        recomputeAndMaybeSimulate()
+
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            session.workspace.state.collect { recomputeAndMaybeSimulate() }
+        }
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            session.calibration.state.collect { recomputeAndMaybeSimulate() }
+        }
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            session.settings.profileVersion.collect { recomputeAndMaybeSimulate() }
+        }
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            session.settings.hack5120.collect { recomputeAndMaybeSimulate() }
+        }
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            session.settings.primaryFuelingSettings.collect { recomputeAndMaybeSimulate() }
+        }
+    }
+
+    fun onToolLogsChanged(input: SimulatorToolLogsInput?) {
+        val changed = synchronized(stateLock) {
+            if (toolLogsReady && toolLogsInput == input) false
+            else {
+                toolLogsReady = true
+                toolLogsInput = input
+                true
+            }
+        }
+        if (changed) recomputeAndMaybeSimulate()
+    }
+
+    fun selectBaseBin(choiceId: String) {
+        synchronized(stateLock) {
+            _uiState.update { it.copy(selectedBaseId = choiceId) }
+        }
+        recomputeAndMaybeSimulate()
+    }
+
+    fun selectCandidateBin(choiceId: String) {
+        synchronized(stateLock) {
+            _uiState.update { it.copy(selectedCandidateId = choiceId) }
+        }
+        recomputeAndMaybeSimulate()
+    }
+
+    fun onBaroTextChanged(value: String) {
+        synchronized(stateLock) { _uiState.update { it.copy(baroText = value) } }
+        recomputeAndMaybeSimulate()
+    }
+
+    fun onIatTextChanged(value: String) {
+        synchronized(stateLock) { _uiState.update { it.copy(iatText = value) } }
+        recomputeAndMaybeSimulate()
+    }
+
+    fun onInjRatioTextChanged(value: String) {
+        synchronized(stateLock) { _uiState.update { it.copy(injRatioText = value) } }
+        recomputeAndMaybeSimulate()
+    }
+
+    fun onTargetLoadTextChanged(value: String) {
+        synchronized(stateLock) { _uiState.update { it.copy(targetLoadText = value) } }
+        recomputeAndMaybeSimulate()
+    }
+
+    fun selectGear(gear: Int) {
+        synchronized(stateLock) { _uiState.update { it.copy(selectedGear = gear) } }
+        recomputeAndMaybeSimulate()
+    }
+
+    fun selectDs1MapSwitch(label: String) {
+        synchronized(stateLock) { _uiState.update { it.copy(ds1MapSwitchLabel = label) } }
+        recomputeAndMaybeSimulate()
+    }
+
+    fun selectTab(tabIndex: Int) {
+        synchronized(stateLock) { _uiState.update { it.copy(selectedTab = tabIndex) } }
+    }
+
+    override fun close() {
+        simulationJob?.cancel()
+        viewModelScope.cancel()
+    }
+
+    private fun recomputeAndMaybeSimulate() {
+        val ws = session.workspace.state.value
+        val cal = session.calibration.state.value
+        val profileVersion = session.settings.profileVersion.value
+        val primaryFueling = session.settings.primaryFuelingSettings.value
+        val platform = ws.openCarFamily ?: session.context.family
+        val hack5120 = if (ws.hasOpenCar) ws.openCarHack5120 else session.settings.hack5120.value
+
+        var pendingRequest: Pair<Long, SimulationRunRequest>? = null
+
+        synchronized(stateLock) {
+            val ecuModule = EcuModules.forPlatform(platform)
+            val availableGears = (2..ecuModule.simulator.defaultGearRatios().lastIndex).toList()
+            val supportsMapSwitching = ecuModule.writeTargetPolicy.supportsMapSwitching
+
+            val binChoices = buildBinChoices(ws, cal)
+            val activeBin = cal.binFile?.takeIf { it.isFile } ?: ws.binFile.takeIf { it.isFile }
+            val openDraft = ws.openDraft
+
+            val defaultCandidateId = when {
+                openDraft != null -> binChoices.firstOrNull { it.id == "draft-${openDraft.number}" }?.id
+                activeBin != null -> binChoices.firstOrNull { sameFile(it.file, activeBin) }?.id
+                else -> binChoices.firstOrNull()?.id
+            } ?: ""
+
+            val defaultBaseId = when {
+                openDraft != null -> binChoices.firstOrNull { it.id == "rev-${openDraft.parent}" }?.id
+                ws.hasOpenCar -> {
+                    val onCar = ws.revisions.firstOrNull { it.onTheCar }?.let { "rev-${it.number}" }
+                    if (onCar != null && onCar != defaultCandidateId && binChoices.any { it.id == onCar }) onCar
+                    else binChoices.lastOrNull()?.id
+                }
+                else -> binChoices.lastOrNull()?.id
+            } ?: defaultCandidateId
+
+            val carChanged = !lastCarIdInitialized || ws.openCarId != lastCarId
+            val current = _uiState.value
+            val nextSelectedBaseId = when {
+                carChanged || defaultBaseId != lastDefaultBaseId -> defaultBaseId
+                else -> current.selectedBaseId
+            }
+            val nextSelectedCandidateId = when {
+                carChanged || defaultCandidateId != lastDefaultCandidateId -> defaultCandidateId
+                else -> current.selectedCandidateId
+            }
+            val nextBaroText = if (carChanged) "" else current.baroText
+            val nextIatText = if (carChanged) "" else current.iatText
+            val nextInjRatioText = if (carChanged) "1.00" else current.injRatioText
+            val nextTargetLoadText = if (carChanged) "" else current.targetLoadText
+            val nextSelectedGear = if (carChanged) 3 else current.selectedGear
+            val nextDs1Label = if (carChanged) "Gasoline 0" else current.ds1MapSwitchLabel
+
+            lastCarId = ws.openCarId
+            lastCarIdInitialized = true
+            lastDefaultBaseId = defaultBaseId
+            lastDefaultCandidateId = defaultCandidateId
+
+            val baseChoice = binChoices.firstOrNull { it.id == nextSelectedBaseId } ?: binChoices.lastOrNull()
+            val candChoice = binChoices.firstOrNull { it.id == nextSelectedCandidateId } ?: binChoices.firstOrNull()
+            val baseRevNumber = baseChoice?.id?.removePrefix("rev-")?.toIntOrNull()
+
+            val logsInput = toolLogsInput
+            val effectiveLogs = resolveEffectiveLogs(logsInput, baseRevNumber)
+            val fallbackLogRevisions = if (
+                logsInput != null &&
+                !logsInput.customised &&
+                logsInput.selectedLogs.isEmpty() &&
+                effectiveLogs.isNotEmpty()
+            ) {
+                effectiveLogs.map { it.revision }.distinct().sorted()
+            } else emptyList()
+
+            val logSignature = "${logsInput?.reloads ?: 0}#" +
+                effectiveLogs.joinToString("|") { "${it.id}:${it.sha256}" }
+
+            val runKey = SimulationRunKey(
+                carId = ws.openCarId,
+                platform = platform,
+                hack5120 = hack5120,
+                baseId = baseChoice?.id,
+                baseFileMod = baseChoice?.file?.lastModified() ?: 0L,
+                candidateId = candChoice?.id,
+                candidateFileMod = candChoice?.file?.lastModified() ?: 0L,
+                definitionCount = cal.tableDefinitions.size,
+                tableCount = cal.tables.size,
+                readCommit = cal.readCommit,
+                profileVersion = profileVersion,
+                logSignature = logSignature,
+                baroText = nextBaroText,
+                iatText = nextIatText,
+                injRatioText = nextInjRatioText,
+                targetLoadText = nextTargetLoadText,
+                selectedGear = nextSelectedGear,
+                ds1MapSwitchLabel = nextDs1Label
+            )
+
+            val shouldLaunch = toolLogsReady && runKey != lastRunKey
+            if (shouldLaunch) {
+                lastRunKey = runKey
+                val runId = ++runSequence
+                val request = SimulationRunRequest(
+                    platform = platform,
+                    hack5120 = hack5120,
+                    hasOpenCar = ws.hasOpenCar,
+                    openCarProfileName = ws.openCarProfileName,
+                    allProfiles = ws.defaultProfiles + ws.userProfiles,
+                    primaryDisplacementLiters = primaryFueling.displacement,
+                    primaryNumCylinders = primaryFueling.numCylinders,
+                    activeBinFile = activeBin,
+                    activeTables = cal.tables,
+                    activeDefinitions = cal.tableDefinitions,
+                    baseChoice = baseChoice,
+                    candidateChoice = candChoice,
+                    baseRevisionNumber = baseRevNumber,
+                    effectiveLogs = effectiveLogs,
+                    allowSupplementalTurboScan = logsInput != null && !logsInput.customised,
+                    sameEcuLogsByRevision = logsInput?.sameEcuLogsByRevision.orEmpty(),
+                    baroOverrideMbar = nextBaroText.parseDecimalOrNull()?.takeIf { it in 650.0..1120.0 },
+                    iatOverrideC = nextIatText.parseDecimalOrNull()?.takeIf { it in -20.0..110.0 },
+                    injectorFlowRatio = nextInjRatioText.parseDecimalOrNull()?.takeIf { it in 0.3..3.5 } ?: 1.0,
+                    targetLoadOverridePct = nextTargetLoadText.parseDecimalOrNull()?.takeIf { it in 50.0..480.0 },
+                    gear = nextSelectedGear,
+                    ds1MapSwitchLabel = nextDs1Label
+                )
+                pendingRequest = runId to request
+            }
+
+            _uiState.update { prev ->
+                prev.copy(
+                    platform = platform,
+                    availableGears = availableGears,
+                    supportsMapSwitching = supportsMapSwitching,
+                    binChoices = binChoices,
+                    selectedBaseId = nextSelectedBaseId,
+                    selectedCandidateId = nextSelectedCandidateId,
+                    fallbackLogRevisions = fallbackLogRevisions,
+                    baroText = nextBaroText,
+                    iatText = nextIatText,
+                    injRatioText = nextInjRatioText,
+                    targetLoadText = nextTargetLoadText,
+                    selectedGear = nextSelectedGear,
+                    ds1MapSwitchLabel = nextDs1Label,
+                    isRunning = if (shouldLaunch) true else prev.isRunning,
+                    errorMessage = if (shouldLaunch) null else prev.errorMessage
+                )
+            }
+        }
+
+        pendingRequest?.let { (runId, request) ->
+            simulationJob?.cancel()
+            simulationJob = viewModelScope.launch {
+                try {
+                    val result = withContext(session.dispatchers.io) {
+                        session.simulator.runComparison(request)
+                    }
+                    synchronized(stateLock) {
+                        if (runId == runSequence) {
+                            _uiState.update { it.copy(comparison = result, isRunning = false, errorMessage = null) }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    synchronized(stateLock) {
+                        if (runId == runSequence) {
+                            _uiState.update {
+                                it.copy(
+                                    errorMessage = e.message ?: e::class.simpleName ?: "Simulation failed",
+                                    isRunning = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildBinChoices(
+        ws: ProjectWorkspaceState,
+        cal: CalibrationState
+    ): List<SimulationBinChoice> {
+        val list = mutableListOf<SimulationBinChoice>()
+        if (ws.hasOpenCar) {
+            val draft = ws.openDraft
+            if (draft != null && draft.binFile.isFile) {
+                list += SimulationBinChoice(
+                    id = "draft-${draft.number}",
+                    label = "R${draft.number} DRAFT (from R${draft.parent})",
+                    file = draft.binFile
+                )
+            }
+            for (rev in ws.revisions.sortedByDescending { it.number }) {
+                if (rev.file.isFile) {
+                    val tag = if (rev.onTheCar) " · on car" else ""
+                    val desc = rev.name.takeIf { it.isNotBlank() && !it.equals("R${rev.number}", ignoreCase = true) }
+                        ?.let { " ($it)" } ?: ""
+                    list += SimulationBinChoice(
+                        id = "rev-${rev.number}",
+                        label = "R${rev.number}$desc$tag",
+                        file = rev.file
+                    )
+                }
+            }
+        }
+        val activeBin = cal.binFile?.takeIf { it.isFile } ?: ws.binFile.takeIf { it.isFile }
+        if (activeBin != null && list.none { sameFile(it.file, activeBin) }) {
+            list.add(0, SimulationBinChoice("active", activeBin.name, activeBin))
+        }
+        return list
+    }
+
+    private fun resolveEffectiveLogs(
+        input: SimulatorToolLogsInput?,
+        baseRevNumber: Int?
+    ): List<SimulationLogRef> {
+        if (input == null) return emptyList()
+        if (input.customised) return input.selectedLogs
+
+        val fromBase = baseRevNumber?.let { input.sameEcuLogsByRevision[it] }.orEmpty()
+        if (fromBase.isNotEmpty()) return fromBase
+        if (input.selectedLogs.isNotEmpty()) return input.selectedLogs
+
+        val candidates = input.sameEcuLogsByRevision.entries
+            .mapNotNull { (rev, list) -> list.takeIf { it.isNotEmpty() }?.let { rev to it } }
+        val prior = baseRevNumber?.let { b ->
+            candidates.filter { it.first <= b }.maxByOrNull { it.first }
+        }
+        return (prior ?: candidates.maxByOrNull { it.first })?.second.orEmpty()
+    }
+
+    private fun sameFile(a: File, b: File): Boolean =
+        runCatching { a.canonicalFile == b.canonicalFile }.getOrDefault(a.absolutePath == b.absolutePath)
+}

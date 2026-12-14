@@ -17,32 +17,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import data.logs.LogVerdicts
-import data.logs.StoredLog
-import data.model.EcuPlatform
 import data.model.StabilityLevel
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.bin.BinParser
-import data.parser.kp.KpDefinitionAdapter
-import data.parser.kp.KpHintParser
-import data.parser.xdf.TableDefinition
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.primaryfueling.PrimaryFuelingPreferences
-import data.profile.ProfileManager
-import data.project.CurrentProject
-import data.project.draft.DraftState
-import data.project.draft.Drafts
+import di.rememberSimulatorViewModel
 import domain.model.simulator.Me7Simulator
-import domain.model.simulator.plant.*
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import domain.model.simulator.plant.BinComparisonResult
+import domain.model.simulator.plant.KnockRiskLevel
+import domain.model.simulator.plant.PlantCalibrationSummary
+import domain.port.SimulationBinChoice
+import domain.port.SimulationLogRef
 import ui.components.ChartSeries
 import ui.components.LineChart
 import ui.components.StabilityBadge
-import ui.components.parseDecimalOrNull
 import ui.components.tq.Kicker
 import ui.screens.logs.LogTool
 import ui.screens.logs.ToolLogsBar
@@ -50,16 +35,8 @@ import ui.screens.logs.rememberToolLogs
 import ui.screens.projects.ProjectType
 import ui.screens.projects.projectColors
 import ui.theme.TqTheme
-import java.io.File
 import java.util.Locale
 import kotlin.math.abs
-
-/** Selectable BIN source for Base or Candidate comparison. */
-private data class BinChoice(
-    val id: String,
-    val label: String,
-    val file: File
-)
 
 /**
  * Interactive closed-loop engine & ECU digital twin screen.
@@ -74,309 +51,29 @@ fun SimulatorScreen() {
     val c = projectColors()
     val tq = TqTheme.colors
 
-    val car by CurrentProject.car.collectAsState()
-    val store by CurrentProject.store.collectAsState()
-    val draftCar by Drafts.car.collectAsState()
-    val draftVersion by Drafts.version.collectAsState()
-    val activeBin by BinFilePreferences.file.collectAsState()
-    val mapList by BinParser.mapList.collectAsState()
-    val xdfDefs by XdfParser.tableDefinitions.collectAsState()
-    val csvDefs by data.parser.csv.WinOlsCsvParser.definitions.collectAsState()
-    val a2lDefs by A2lCalibrationParser.tableDefinitions.collectAsState()
-    val kpDefs by KpHintParser.definitions.collectAsState()
-    val profileVersion by ProfileManager.profileVersion.collectAsState()
+    val vm = rememberSimulatorViewModel()
+    val state by vm.uiState.collectAsState()
     val toolLogs = rememberToolLogs(LogTool.SIMULATOR)
 
-    val carCtx = ui.navigation.currentCarContext()
-    val platform = carCtx.family
-    val hack5120 = carCtx.hack5120
-
-    // Active TableDefinitions used to parse any revision BIN of this car (same merge order as BinParser)
-    val activeDefinitions: List<TableDefinition> = remember(xdfDefs, csvDefs, a2lDefs, kpDefs) {
-        BinParser.mergeDefinitions(xdfDefs, csvDefs, kpDefs, a2lDefs)
-    }
-
-    // Build list of selectable BIN revisions (all stored revisions + active Draft/Working BIN)
-    val openDraft = remember(draftCar, draftVersion, activeBin) {
-        draftCar?.let { (Drafts.stateOf(it) as? DraftState.Open)?.draft }
-    }
-
-    val binChoices: List<BinChoice> = remember(car, store, openDraft, activeBin, draftVersion) {
-        val list = mutableListOf<BinChoice>()
-        val openCar = car
-        if (openCar != null) {
-            if (openDraft != null && openDraft.binFile.isFile) {
-                list += BinChoice(
-                    id = "draft-${openDraft.number}",
-                    label = "R${openDraft.number} DRAFT (from R${openDraft.parent})",
-                    file = openDraft.binFile
-                )
-            }
-            for (rev in openCar.revisions.sortedByDescending { it.number }) {
-                val f = store.revisionBin(openCar.id, rev.number)
-                if (f.isFile) {
-                    val tag = if (rev.onTheCar) " · on car" else ""
-                    val desc = rev.name.takeIf { it.isNotBlank() && !it.equals("R${rev.number}", ignoreCase = true) }
-                        ?.let { " ($it)" } ?: ""
-                    list += BinChoice(
-                        id = "rev-${rev.number}",
-                        label = "R${rev.number}$desc$tag",
-                        file = f
-                    )
+    val toolLogsInput = remember(toolLogs?.reloads, toolLogs?.customised, toolLogs?.logs, toolLogs?.available) {
+        toolLogs?.let { tl ->
+            SimulatorToolLogsInput(
+                reloads = tl.reloads,
+                customised = tl.customised,
+                selectedLogs = tl.logs.map { SimulationLogRef(it.id, it.sha256, it.revision, it.file) },
+                sameEcuLogsByRevision = tl.sameEcuAvailable.mapValues { (_, list) ->
+                    list.map { SimulationLogRef(it.id, it.sha256, it.revision, it.file) }
                 }
-            }
-        }
-        if (activeBin.isFile && list.none { sameFile(it.file, activeBin) }) {
-            list.add(0, BinChoice("active", activeBin.name, activeBin))
-        }
-        list
-    }
-
-    // Smart defaults: Candidate = Draft/Active BIN, Base = Draft's parent or onTheCar or R0
-    val defaultCandidateId = remember(binChoices, openDraft, activeBin) {
-        when {
-            openDraft != null -> binChoices.firstOrNull { it.id == "draft-${openDraft.number}" }?.id
-            activeBin.isFile -> binChoices.firstOrNull { sameFile(it.file, activeBin) }?.id
-            else -> binChoices.firstOrNull()?.id
-        } ?: ""
-    }
-    val defaultBaseId = remember(binChoices, openDraft, car, defaultCandidateId) {
-        val openCar = car
-        when {
-            openDraft != null -> binChoices.firstOrNull { it.id == "rev-${openDraft.parent}" }?.id
-            openCar != null -> {
-                val onCar = openCar.revisions.firstOrNull { it.onTheCar }?.let { "rev-${it.number}" }
-                if (onCar != null && onCar != defaultCandidateId && binChoices.any { it.id == onCar }) onCar
-                else binChoices.lastOrNull()?.id // R0
-            }
-            else -> binChoices.lastOrNull()?.id
-        } ?: defaultCandidateId
-    }
-
-    var selectedBaseId by remember(car?.id, defaultBaseId) { mutableStateOf(defaultBaseId) }
-    var selectedCandidateId by remember(car?.id, defaultCandidateId) { mutableStateOf(defaultCandidateId) }
-
-    val baseChoice = binChoices.firstOrNull { it.id == selectedBaseId } ?: binChoices.lastOrNull()
-    val candChoice = binChoices.firstOrNull { it.id == selectedCandidateId } ?: binChoices.firstOrNull()
-
-    // Resolve the logs that physically calibrate the Base BIN's engine plant:
-    //  1) If the user explicitly customized logs via "Change logs", honor their selection.
-    //  2) Otherwise prefer logs attached to the selected Base revision (the BIN that produced the pulls).
-    //  3) Otherwise use ToolLogs' default revision logs if present.
-    //  4) Otherwise fall back to the most recent revision <= Base (or latest overall) that has same-ECU logs,
-    //     so comparing an unlogged candidate revision (e.g. R1 OTS Stage 2) against R0 calibrates automatically.
-    val baseRevNumber = remember(baseChoice?.id) {
-        baseChoice?.id?.removePrefix("rev-")?.toIntOrNull()
-    }
-    val effectiveLogs: List<StoredLog> = remember(toolLogs, baseRevNumber) {
-        if (toolLogs == null) return@remember emptyList()
-        if (toolLogs.customised) return@remember toolLogs.logs
-        fun sameEcu(list: List<StoredLog>?): List<StoredLog> =
-            list.orEmpty().filterNot { LogVerdicts.otherEcu(toolLogs.car, it.facts) }
-
-        val fromBase = baseRevNumber?.let { sameEcu(toolLogs.available[it]) }.orEmpty()
-        if (fromBase.isNotEmpty()) return@remember fromBase
-        if (toolLogs.logs.isNotEmpty()) return@remember toolLogs.logs
-
-        val candidates = toolLogs.available.entries
-            .mapNotNull { (rev, list) -> sameEcu(list).takeIf { it.isNotEmpty() }?.let { rev to it } }
-        val prior = baseRevNumber?.let { b ->
-            candidates.filter { it.first <= b }.maxByOrNull { it.first }
-        }
-        (prior ?: candidates.maxByOrNull { it.first })?.second.orEmpty()
-    }
-    val fallbackLogRevisions: List<Int> = remember(toolLogs, effectiveLogs) {
-        if (toolLogs == null || toolLogs.customised || toolLogs.logs.isNotEmpty() || effectiveLogs.isEmpty()) {
-            emptyList()
-        } else {
-            effectiveLogs.map { it.revision }.distinct().sorted()
+            )
         }
     }
-
-    // What-If controls
-    var baroText by remember(car?.id) { mutableStateOf("") }
-    var iatText by remember(car?.id) { mutableStateOf("") }
-    var injRatioText by remember(car?.id) { mutableStateOf("1.00") }
-    var targetLoadText by remember(car?.id) { mutableStateOf("") }
-    var selectedGear by remember(car?.id) { mutableStateOf(3) }
-    var ds1MapSwitchLabel by remember(car?.id) { mutableStateOf("Gasoline 0") }
-    var selectedTab by remember { mutableStateOf(0) }
-
-    // Async simulation state
-    var isRunning by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var comparison by remember { mutableStateOf<BinComparisonResult?>(null) }
-    val loadRun = remember { longArrayOf(0L) }
-
-    val logSignature = remember(toolLogs?.reloads, effectiveLogs) {
-        "${toolLogs?.reloads ?: 0}#" + effectiveLogs.joinToString("|") { "${it.id}:${it.sha256}" }
+    LaunchedEffect(toolLogsInput) {
+        vm.onToolLogsChanged(toolLogsInput)
     }
-    val baseFileMod = baseChoice?.file?.lastModified() ?: 0L
-    val candFileMod = candChoice?.file?.lastModified() ?: 0L
 
-    LaunchedEffect(
-        car?.id,
-        platform,
-        baseChoice?.id,
-        baseFileMod,
-        candChoice?.id,
-        candFileMod,
-        activeDefinitions.size,
-        mapList.size,
-        profileVersion,
-        logSignature,
-        baroText,
-        iatText,
-        injRatioText,
-        targetLoadText,
-        selectedGear,
-        ds1MapSwitchLabel
-    ) {
-        val runId = ++loadRun[0]
-        isRunning = true
-        errorMessage = null
-        try {
-            val result = withContext(Dispatchers.IO) {
-                val allProfiles = ProfileManager.defaultProfiles.value + ProfileManager.userProfiles.value
-                val activeProfile = car?.profileName?.takeIf { it.isNotBlank() }?.let { name ->
-                    allProfiles.firstOrNull { it.name == name }
-                } ?: EcuCalibrationSnapshot.defaultProfileFor(platform)
-                // Prefer the open car's profile displacement/cylinders so an ME7 global preference (2.7L/6-cyl)
-                // never leaks into a MED17 RS3 (2.48L/5-cyl) or vice versa.
-                val ecuModule = ecu.registry.EcuModules.forPlatform(platform)
-                val disp = activeProfile?.primaryFueling?.displacement?.takeIf { it in 0.5..10.0 }
-                    ?: PrimaryFuelingPreferences.displacement.takeIf { it in 0.5..10.0 && car == null }
-                    ?: ecuModule.physics.defaultDisplacementLiters
-                val cyl = activeProfile?.primaryFueling?.numCylinders?.takeIf { it in 2..16 }
-                    ?: PrimaryFuelingPreferences.numCylinders.takeIf { it in 2..16 && car == null }
-                    ?: ecuModule.physics.defaultCylinders
-
-                fun snapshotFor(choice: BinChoice?, fallbackLabel: String): EcuCalibrationSnapshot {
-                    if (choice != null && choice.file.isFile && activeDefinitions.isNotEmpty()) {
-                        if (activeBin.isFile && sameFile(choice.file, activeBin) && mapList.isNotEmpty()) {
-                            return EcuCalibrationSnapshot.fromMapList(
-                                mapList = mapList,
-                                platform = platform,
-                                label = choice.label,
-                                binFile = choice.file,
-                                profile = activeProfile ?: EcuCalibrationSnapshot.defaultProfileFor(platform),
-                                displacementLiters = disp,
-                                cylinders = cyl,
-                                ds1MapSwitchLabel = ds1MapSwitchLabel,
-                                hack5120 = hack5120
-                            )
-                        }
-                        return EcuCalibrationSnapshot.fromBin(
-                            binFile = choice.file,
-                            definitions = activeDefinitions,
-                            platform = platform,
-                            label = choice.label,
-                            profile = activeProfile ?: EcuCalibrationSnapshot.defaultProfileFor(platform),
-                            displacementLiters = disp,
-                            cylinders = cyl,
-                            ds1MapSwitchLabel = ds1MapSwitchLabel,
-                            hack5120 = hack5120
-                        )
-                    }
-                    return EcuCalibrationSnapshot.fromMapList(
-                        mapList = mapList,
-                        platform = platform,
-                        label = fallbackLabel,
-                        binFile = activeBin.takeIf { it.isFile },
-                        profile = activeProfile ?: EcuCalibrationSnapshot.defaultProfileFor(platform),
-                        displacementLiters = disp,
-                        cylinders = cyl,
-                        ds1MapSwitchLabel = ds1MapSwitchLabel,
-                        hack5120 = hack5120
-                    )
-                }
-
-                val baseSnap = snapshotFor(baseChoice, "Base BIN")
-                val candSnap = snapshotFor(candChoice, "Active BIN")
-
-                val logFiles = effectiveLogs.map { it.file }
-                val samples = if (logFiles.isNotEmpty()) {
-                    PlantLogLoader.loadFiles(logFiles, platform, hack5120Fallback = hack5120)
-                } else {
-                    emptyList()
-                }
-
-                // If the base revision's logs ran 0% WGDC (e.g. a wastegate-spring tune with KFLDRL zeroed),
-                // automatically scan prior same-ECU revisions of this car for active N75 WGDC logs so the
-                // turbo boost-vs-WGDC curve is still calibrated from the car's real history.
-                var supplementalTurboSamples: List<EngineLogSample> = emptyList()
-                var supplementalTurboNote: String? = null
-                if (toolLogs != null && !toolLogs.customised && samples.isNotEmpty()) {
-                    val baseWotWgdc = samples.filter { it.isWot && it.wgdcPct.isFinite() }.map { it.wgdcPct }
-                    val wgMin = baseWotWgdc.minOrNull() ?: 0.0
-                    val wgMax = baseWotWgdc.maxOrNull() ?: 0.0
-                    if (baseWotWgdc.isNotEmpty() && wgMax <= 15.0 && (wgMax - wgMin) < 5.0) {
-                        val priorRevs = toolLogs.available.entries
-                            .filter { (rev, list) -> rev != baseRevNumber && list.isNotEmpty() }
-                            .sortedWith(
-                                compareByDescending<Map.Entry<Int, List<StoredLog>>> { baseRevNumber != null && it.key < baseRevNumber }
-                                    .thenByDescending { it.key }
-                            )
-                        val collected = mutableListOf<EngineLogSample>()
-                        val usedRevs = mutableListOf<Int>()
-                        var activeWotCount = 0
-                        for ((rev, logs) in priorRevs) {
-                            val sameEcuLogs = logs.filterNot { LogVerdicts.otherEcu(toolLogs.car, it.facts) }
-                            val activeFiles = sameEcuLogs.map { it.file }.filter { PlantLogLoader.hasActiveWgdc(it) }
-                            if (activeFiles.isEmpty()) continue
-                            val loaded = PlantLogLoader.loadFiles(activeFiles.take(4), platform, hack5120Fallback = hack5120)
-                            val wotWithWgdc = loaded.count { it.isWot && it.wgdcPct.isFinite() && it.wgdcPct > 20.0 }
-                            if (wotWithWgdc >= 12) {
-                                collected += loaded
-                                usedRevs += rev
-                                activeWotCount += wotWithWgdc
-                            }
-                            if (activeWotCount >= 220 || usedRevs.size >= 4) break
-                        }
-                        if (collected.isNotEmpty()) {
-                            supplementalTurboSamples = collected
-                            val revText = usedRevs.joinToString(", ") { "R$it" }
-                            val baseLabel = baseRevNumber?.let { "R$it" } ?: "base"
-                            supplementalTurboNote = "Turbo WGDC response calibrated from $revText ($baseLabel logs ran 0% WGDC)."
-                        }
-                    }
-                }
-
-                val plant = EnginePlantCalibrator.calibrate(
-                    samples = samples,
-                    baseCalibration = baseSnap,
-                    supplementalTurboSamples = supplementalTurboSamples,
-                    supplementalTurboSourceNote = supplementalTurboNote
-                )
-                val defaultCond = ClosedLoopEngineSimulator.defaultConditionsFor(plant)
-                val baroVal = baroText.parseDecimalOrNull()?.takeIf { it in 650.0..1120.0 } ?: defaultCond.baroMbar
-                val iatVal = iatText.parseDecimalOrNull()?.takeIf { it in -20.0..110.0 } ?: defaultCond.iatC
-                val injRatio = injRatioText.parseDecimalOrNull()?.takeIf { it in 0.3..3.5 } ?: 1.0
-                val targetLoadOverride = targetLoadText.parseDecimalOrNull()?.takeIf { it in 50.0..480.0 }
-
-                val cond = defaultCond.copy(
-                    baroMbar = baroVal,
-                    iatC = iatVal,
-                    gear = selectedGear,
-                    hardwareInjectorFlowRatio = injRatio,
-                    targetLoadOverridePct = targetLoadOverride
-                )
-
-                ClosedLoopEngineSimulator.compareBins(plant, baseSnap, candSnap, cond)
-            }
-            if (runId == loadRun[0]) {
-                comparison = result
-                isRunning = false
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (runId == loadRun[0]) {
-                errorMessage = e.message ?: e::class.simpleName ?: "Simulation failed"
-                isRunning = false
-            }
-        }
-    }
+    val baseChoice = state.baseChoice
+    val candChoice = state.candidateChoice
+    val comparison = state.comparison
 
     val scrollState = rememberScrollState()
     Column(
@@ -424,8 +121,8 @@ fun SimulatorScreen() {
         if (toolLogs != null) {
             val logFacts = comparison?.plant?.summary?.let { s ->
                 if (s.totalSamples > 0) {
-                    val srcPrefix = if (fallbackLogRevisions.isNotEmpty()) {
-                        "Calibrated from ${fallbackLogRevisions.joinToString(", ") { "R$it" }} · "
+                    val srcPrefix = if (state.fallbackLogRevisions.isNotEmpty()) {
+                        "Calibrated from ${state.fallbackLogRevisions.joinToString(", ") { "R$it" }} · "
                     } else ""
                     "$srcPrefix${s.wotPullCount} WOT pulls · ${s.wotSamples} WOT pts · ${s.fuelSamples} fuel pts"
                 } else null
@@ -455,18 +152,18 @@ fun SimulatorScreen() {
                 ) {
                     RevisionDropdown(
                         label = "BASE BIN (PLANT REFERENCE)",
-                        choices = binChoices,
+                        choices = state.binChoices,
                         selected = baseChoice,
-                        onSelect = { selectedBaseId = it.id },
+                        onSelect = { vm.selectBaseBin(it.id) },
                         tag = "sim-base-picker",
                         modifier = Modifier.weight(1f)
                     )
                     Text("→", style = ProjectType.title(), color = c.text2)
                     RevisionDropdown(
                         label = "CANDIDATE / DRAFT BIN",
-                        choices = binChoices,
+                        choices = state.binChoices,
                         selected = candChoice,
-                        onSelect = { selectedCandidateId = it.id },
+                        onSelect = { vm.selectCandidateBin(it.id) },
                         tag = "sim-cand-picker",
                         modifier = Modifier.weight(1f)
                     )
@@ -485,33 +182,33 @@ fun SimulatorScreen() {
                     val refIat = comparison?.plant?.summary?.refIatC ?: 25.0
                     CompactParamField(
                         label = "Baro (mbar)",
-                        value = baroText,
+                        value = state.baroText,
                         placeholder = fmt0(refBaro),
-                        onValueChange = { baroText = it },
+                        onValueChange = vm::onBaroTextChanged,
                         tag = "sim-baro-input",
                         modifier = Modifier.width(120.dp)
                     )
                     CompactParamField(
                         label = "IAT (°C)",
-                        value = iatText,
+                        value = state.iatText,
                         placeholder = fmt0(refIat),
-                        onValueChange = { iatText = it },
+                        onValueChange = vm::onIatTextChanged,
                         tag = "sim-iat-input",
                         modifier = Modifier.width(100.dp)
                     )
                     CompactParamField(
                         label = "Inj Flow Ratio",
-                        value = injRatioText,
+                        value = state.injRatioText,
                         placeholder = "1.00",
-                        onValueChange = { injRatioText = it },
+                        onValueChange = vm::onInjRatioTextChanged,
                         tag = "sim-inj-ratio-input",
                         modifier = Modifier.width(120.dp)
                     )
                     CompactParamField(
                         label = "Target Load %",
-                        value = targetLoadText,
+                        value = state.targetLoadText,
                         placeholder = "From BIN",
-                        onValueChange = { targetLoadText = it },
+                        onValueChange = vm::onTargetLoadTextChanged,
                         tag = "sim-target-load-input",
                         modifier = Modifier.width(125.dp)
                     )
@@ -519,16 +216,14 @@ fun SimulatorScreen() {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Kicker("GEAR")
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val simModule = ecu.registry.EcuModules.forPlatform(platform)
-                            val gears = (2..simModule.simulator.defaultGearRatios().lastIndex).toList()
-                            for (g in gears) {
-                                val sel = selectedGear == g
+                            for (g in state.availableGears) {
+                                val sel = state.selectedGear == g
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (sel) tq.amber else tq.bg)
                                         .border(1.dp, if (sel) tq.amber else c.border, RoundedCornerShape(6.dp))
-                                        .clickable { selectedGear = g }
+                                        .clickable { vm.selectGear(g) }
                                         .padding(horizontal = 10.dp, vertical = 6.dp)
                                         .testTag("sim-gear-$g")
                                 ) {
@@ -544,7 +239,7 @@ fun SimulatorScreen() {
                         }
                     }
 
-                    if (ecu.registry.EcuModules.forPlatform(platform).writeTargetPolicy.supportsMapSwitching) {
+                    if (state.supportsMapSwitching) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Kicker("DS1 MAP SWITCH")
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -554,13 +249,13 @@ fun SimulatorScreen() {
                                     "Gas 2" to "Gasoline 2",
                                     "Eth 0" to "Ethanol 0"
                                 )) {
-                                    val sel = ds1MapSwitchLabel == value
+                                    val sel = state.ds1MapSwitchLabel == value
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(if (sel) tq.amber else tq.bg)
                                             .border(1.dp, if (sel) tq.amber else c.border, RoundedCornerShape(6.dp))
-                                            .clickable { ds1MapSwitchLabel = value }
+                                            .clickable { vm.selectDs1MapSwitch(value) }
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
                                             .testTag("sim-ds1-switch-${value.lowercase().replace(" ", "-")}")
                                     ) {
@@ -580,16 +275,16 @@ fun SimulatorScreen() {
             }
         }
 
-        if (errorMessage != null) {
+        state.errorMessage?.let { err ->
             Text(
-                "Simulation error: $errorMessage",
+                "Simulation error: $err",
                 color = c.bad,
                 style = ProjectType.body(),
                 modifier = Modifier.testTag("sim-error")
             )
         }
 
-        if (isRunning && comparison == null) {
+        if (state.isRunning && comparison == null) {
             Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = tq.amber)
@@ -711,29 +406,29 @@ fun SimulatorScreen() {
         // ── 4 Analysis Tabs ──────────────────────────────────────────────
         val tabs = listOf("Boost & Load", "Fueling & Trims", "Virtual Dyno", "Timing & Knock Risk")
         PrimaryTabRow(
-            selectedTabIndex = selectedTab.coerceIn(0, tabs.lastIndex),
+            selectedTabIndex = state.selectedTab.coerceIn(0, tabs.lastIndex),
             containerColor = c.plate,
             contentColor = tq.amber
         ) {
             tabs.forEachIndexed { idx, title ->
                 Tab(
-                    selected = selectedTab == idx,
-                    onClick = { selectedTab = idx },
+                    selected = state.selectedTab == idx,
+                    onClick = { vm.selectTab(idx) },
                     modifier = Modifier.testTag("sim-tab-$idx"),
                     text = {
                         Text(
                             title,
                             style = ProjectType.body().copy(
-                                fontWeight = if (selectedTab == idx) FontWeight.SemiBold else FontWeight.Normal
+                                fontWeight = if (state.selectedTab == idx) FontWeight.SemiBold else FontWeight.Normal
                             ),
-                            color = if (selectedTab == idx) tq.amber else c.text2
+                            color = if (state.selectedTab == idx) tq.amber else c.text2
                         )
                     }
                 )
             }
         }
 
-        when (selectedTab) {
+        when (state.selectedTab) {
             0 -> BoostAndLoadTab(cmp)
             1 -> FuelingAndTrimsTab(cmp)
             2 -> VirtualDynoTab(cmp)
@@ -834,7 +529,6 @@ private fun BoostAndLoadTab(cmp: BinComparisonResult) {
 
 @Composable
 private fun FuelingAndTrimsTab(cmp: BinComparisonResult) {
-    val c = projectColors()
     val tq = TqTheme.colors
     val base = cmp.baseResult.steps
     val cand = cmp.candidateResult.steps
@@ -1092,9 +786,9 @@ private fun KpiDeltaCard(
 @Composable
 private fun RevisionDropdown(
     label: String,
-    choices: List<BinChoice>,
-    selected: BinChoice?,
-    onSelect: (BinChoice) -> Unit,
+    choices: List<SimulationBinChoice>,
+    selected: SimulationBinChoice?,
+    onSelect: (SimulationBinChoice) -> Unit,
     tag: String,
     modifier: Modifier = Modifier
 ) {
@@ -1151,9 +845,6 @@ private fun CompactParamField(
         textStyle = ProjectType.mono()
     )
 }
-
-private fun sameFile(a: File, b: File): Boolean =
-    runCatching { a.canonicalFile == b.canonicalFile }.getOrDefault(a.absolutePath == b.absolutePath)
 
 private fun formatBottleneck(src: Me7Simulator.ErrorSource): String = when (src) {
     Me7Simulator.ErrorSource.TORQUE_CAPPED -> "Torque capped (KFMIOP/KFMIRL)"

@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.koin.core.parameter.parametersOf
 import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.configuration.ConfigurationViewModel
 import ui.screens.dualinjection.DualInjectionViewModel
 import ui.screens.fueling.FuelingViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
@@ -26,6 +27,7 @@ import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
+import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
 import java.io.File
 import kotlin.test.assertEquals
@@ -70,11 +72,15 @@ class KoinArchitectureAndCarScopeTest {
             val me7ProtVm = me7Scope.get<Me7ProtectionViewModel> { parametersOf(me7Ctx) }
             val wdkugdnVm = me7Scope.get<WdkugdnViewModel> { parametersOf(me7Ctx) }
             val ldrpidVm = me7Scope.get<LdrpidViewModel> { parametersOf(me7Ctx) }
+            val cfgVm = me7Scope.get<ConfigurationViewModel> { parametersOf(me7Ctx) }
+            val simVm = me7Scope.get<SimulatorViewModel> { parametersOf(me7Ctx) }
             val ftVm = med17Scope.get<FuelTrimViewModel> { parametersOf(med17Ctx) }
             val med17PlsolVm = med17Scope.get<PlsolViewModel> { parametersOf(med17Ctx) }
             val med17KfzwVm = med17Scope.get<KfzwViewModel> { parametersOf(med17Ctx) }
             val med17KrkteVm = med17Scope.get<KrkteViewModel> { parametersOf(med17Ctx) }
             val med17LdrpidVm = med17Scope.get<LdrpidViewModel> { parametersOf(med17Ctx) }
+            val med17CfgVm = med17Scope.get<ConfigurationViewModel> { parametersOf(med17Ctx) }
+            val med17SimVm = med17Scope.get<SimulatorViewModel> { parametersOf(med17Ctx) }
             val dualInjVm = med17Scope.get<DualInjectionViewModel> { parametersOf(med17Ctx) }
 
             assertTrue(clVm.uiState.value.hasMlhfmCapability)
@@ -95,6 +101,10 @@ class KoinArchitectureAndCarScopeTest {
             assertEquals("wnwsrm_w", wdkugdnVm.uiState.value.camColumn)
             assertEquals(null, ldrpidVm.uiState.value.writeBlockReason)
             assertEquals(null, med17LdrpidVm.uiState.value.writeBlockReason)
+            assertFalse(cfgVm.uiState.value.usesAutoDetectedLogs)
+            assertTrue(med17CfgVm.uiState.value.usesAutoDetectedLogs)
+            assertFalse(simVm.uiState.value.supportsMapSwitching)
+            assertTrue(med17SimVm.uiState.value.supportsMapSwitching)
             assertTrue(dualInjVm.uiState.value.split.pfiResult.rpmAxis.isNotEmpty())
             assertEquals(EcuPlatform.MED17, med17Session.context.family)
 
@@ -112,11 +122,15 @@ class KoinArchitectureAndCarScopeTest {
             me7ProtVm.close()
             wdkugdnVm.close()
             ldrpidVm.close()
+            cfgVm.close()
+            simVm.close()
             ftVm.close()
             med17PlsolVm.close()
             med17KfzwVm.close()
             med17KrkteVm.close()
             med17LdrpidVm.close()
+            med17CfgVm.close()
+            med17SimVm.close()
             dualInjVm.close()
             me7Scope.close()
             med17Scope.close()
@@ -214,10 +228,14 @@ class KoinArchitectureAndCarScopeTest {
             File("src/main/kotlin/ui/screens/wdkugdn/WdkugdnViewModel.kt"),
             File("src/main/kotlin/ui/screens/wdkugdn/WdkugdnScreen.kt"),
             File("src/main/kotlin/ui/screens/ldrpid/LdrpidViewModel.kt"),
-            File("src/main/kotlin/ui/screens/ldrpid/LdrpidScreen.kt")
+            File("src/main/kotlin/ui/screens/ldrpid/LdrpidScreen.kt"),
+            File("src/main/kotlin/ui/screens/configuration/ConfigurationViewModel.kt"),
+            File("src/main/kotlin/ui/screens/configuration/ConfigurationScreen.kt"),
+            File("src/main/kotlin/ui/screens/simulator/SimulatorViewModel.kt"),
+            File("src/main/kotlin/ui/screens/simulator/SimulatorScreen.kt")
         )
         val forbidden = Regex(
-            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|org\.koin\.)""",
+            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|org\.koin\.)""",
             RegexOption.MULTILINE
         )
         val violations = mutableListOf<String>()

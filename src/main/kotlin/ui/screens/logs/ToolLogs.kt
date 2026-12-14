@@ -99,6 +99,12 @@ class ToolLogs internal constructor(
 
     val files: List<File> get() = logs.map { it.file }
 
+    /** Every available log of this car grouped by revision, excluding logs from another ECU. */
+    val sameEcuAvailable: Map<Int, List<StoredLog>>
+        get() = available.mapValues { (_, list) ->
+            list.filterNot { LogVerdicts.otherEcu(car, it.facts) }
+        }
+
     /** Changes whenever the set of logs read (or any of their bytes) changes; screens reload on it. */
     val signature: String get() = reloads.toString() + "#" + logs.joinToString("|") { it.id + ":" + it.sha256 }
 
