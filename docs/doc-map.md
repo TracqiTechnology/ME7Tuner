@@ -19,7 +19,7 @@ this file before they plan, implement or review.
 | Fast loop (build or typecheck, targeted tests, lint) | `./gradlew test` | One test: `./gradlew test --tests <class>`. Excludes the `replay`, `internal-fixture` and `contributed-fixture` tags |
 | Full gate | `./gradlew test replayTest` | On Linux wrap in `xvfb-run -a`. CI also runs `contributedFixtureTest` (after `python3 tools/fixtures/fetch_contributed.py`) and `internalFixtureTest` (maintainers; needs `-PmxtInternalFixtures=<me7-internal>`) |
 | Architecture and fitness checks | `./gradlew binSweepTest` | Real-file write and readback sweep (`.github/workflows/real-files.yml`); needs `-PmxtInternalFixtures=<me7-internal>` |
-| Mutation tool | none | Use the `mutation-tester` subagent |
+| Mutation tool | `./gradlew pitest -Ppitest.classes='<glob>' -Ppitest.tests='<glob>'` | PIT 1.22.1; scope flags `-Ppitest.classes` (what to mutate) and `-Ppitest.tests` (the tests that cover it); report in `build/reports/pitest/index.html`; [TESTING.md](../TESTING.md#mutation-testing) |
 | Bug-fix revert check | `scripts/verify-test-catches-bug` | Outcomes, exit codes and the `Verify-Guard:` and `Verify-Inconclusive:` markers: [TESTING.md](../TESTING.md#red-before-green-bug-fix-tests-must-catch-the-bug) |
 | Device and simulator rules | none | Desktop app; no simulators or emulators |
 | Repo tools (Skyhook, Cairn, ...) | `./gradlew screenshots` | Regenerates `documentation/images/`; flags and audit checklist in [maintaining-docs.md](../documentation/maintaining-docs.md). Also the `bin/me7-*` CLI tools ([me7-tuning-harness.md](../documentation/me7-tuning-harness.md)) and `tools/bug-zoo/` |

@@ -11,6 +11,7 @@ especially a bug-fix test — must satisfy.
 | `./gradlew replayTest` | Real-wiring end-to-end tests (`src/test/kotlin/replay/`, tag `replay`) | Own JVM with the app's `--add-opens` flags. On Linux needs a display: `xvfb-run -a ./gradlew replayTest`. |
 | `./gradlew internalFixtureTest` | Private, hash-pinned MED17 tuned-BIN corpus | Maintainers only; needs `-PmxtInternalFixtures=/path/to/me7-internal`. |
 | `./gradlew contributedFixtureTest` | Hash-pinned public contributor fixtures | Fetch first: `python3 tools/fixtures/fetch_contributed.py`. |
+| `./gradlew pitest -Ppitest.classes=... -Ppitest.tests=...` | PIT mutation testing of the fast suite, scoped to named classes | On demand only; see [Mutation testing](#mutation-testing). |
 
 All test JVMs run single-forked with
 `java.util.prefs.PreferencesFactory=support.InMemoryPreferencesFactory`, so tests
@@ -173,6 +174,44 @@ is not expanded to its subclasses: the script reports it `BROKEN` without
 running it. Put the `@Test` in a concrete `@Tag("replay")` class. Known limit:
 a `sealed` class is not detected as abstract, so a `@Test` declared in one is
 not flagged.
+
+## Mutation testing
+
+PIT injects faults into the production bytecode (a flipped condition, a dropped call, a
+null return) and re-runs the tests that cover the changed line. A surviving mutant is
+behaviour no test pins down. Use it after writing a guard test, and to check that a bug
+fix's test is not decoration. It never runs as part of `test`, `check` or `build`, and
+there is no CI job for it.
+
+```bash
+./gradlew pitest -Ppitest.classes='domain.model.wdkugdn.*' -Ppitest.tests='domain.model.wdkugdn.*'
+```
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `-Ppitest.classes=<glob,glob>` | Classes to mutate. A glob matches the fully qualified class name; end a class name with `*` to include its inner classes and lambdas (`domain.model.rlsol.Rlsol*`). Logic in a `companion object` lives in `Outer$Companion`. | `domain.*,data.*,cli.*` (not `ui`) |
+| `-Ppitest.tests=<glob,glob>` | Test classes to run. PIT runs every test in this set once to learn which tests cover which lines, so name only the tests that cover the target. | `domain.*,data.*,cli.*,zoo.*` |
+| `-Ppitest.threads=<n>` | Mutation threads | `2` |
+| `-Ppitest.verbose=true` | PIT's own diagnostics | off |
+
+To mutate the lines a diff changed, pass the changed classes and their test classes. The
+default test set is the fast suite minus `ui.*`, so a one-class run with the default takes about
+a minute before it mutates anything. PIT needs every test it runs to pass unmutated, and
+runs them in one JVM rather than `test`'s parallel forks, so the default set leaves out
+`ui.*` (two `MapTableInteractionTest` cases did not pass under PIT and stopped the run). It
+excludes the same tags as `test` (`replay`, `bin-sweep`, `internal-fixture`,
+`contributed-fixture`). Tests that need the private MED17 data are skipped when it is not
+installed, the same as under `test`.
+
+Gradle skips the task when its inputs are unchanged since the last run; add `--rerun` to run
+it again.
+
+Reading the report, `build/reports/pitest/index.html` (also `mutations.xml`): `KILLED`
+means a test failed, which is what you want; `SURVIVED` means every covering test passed
+with the fault in place; `NO_COVERAGE` means no test runs that line; `TIMED_OUT` counts as
+killed. Work through survivors by line: either a test is missing an assertion or the
+mutation is equivalent. The console ends with a statistics block (mutations generated,
+killed, no coverage, test strength).
 
 ## Where expected values come from
 
