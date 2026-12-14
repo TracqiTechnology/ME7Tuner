@@ -40,6 +40,9 @@ import data.preferences.primaryfueling.PrimaryFuelingPreferences
 import data.preferences.rkw.RkwPreferences
 import data.preferences.tvub.TvubPfiPreferences
 import data.preferences.dualinjection.DualInjectionPreferences
+import data.preferences.fueltrim.FuelTrimPreferences
+import data.preferences.optimizer.OptimizerPreferences
+import domain.model.fueltrim.FuelTrimSettings
 import data.preferences.wdkugdn.WdkugdnPreferences
 import data.project.Car
 import data.project.CurrentProject
@@ -277,12 +280,17 @@ object ProfileManager {
                 numCylinders = PrimaryFuelingPreferences.numCylinders,
                 stoichiometricAfr = PrimaryFuelingPreferences.stoichiometricAfr,
                 gasolineGramsPerCcm = PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter,
-                fuelInjectorSize = PrimaryFuelingPreferences.fuelInjectorSize
+                fuelInjectorSize = PrimaryFuelingPreferences.fuelInjectorSize,
+                e0Density = PrimaryFuelingPreferences.e0Density,
+                e0Afr = PrimaryFuelingPreferences.e0Afr,
+                e100Density = PrimaryFuelingPreferences.e100Density,
+                e100Afr = PrimaryFuelingPreferences.e100Afr
             ),
             plsol = PlsolConfig(
                 barometricPressure = PlsolPreferences.barometricPressure,
                 intakeAirTemperature = PlsolPreferences.intakeAirTemperature,
                 kfurl = PlsolPreferences.kfurl,
+                pbrints = PlsolPreferences.pbrints,
                 displacement = PlsolPreferences.displacement,
                 rpm = PlsolPreferences.rpm
             ),
@@ -299,7 +307,9 @@ object ProfileManager {
             closedLoopFueling = ClosedLoopFuelingConfig(
                 minThrottleAngle = ClosedLoopFuelingLogPreferences.minThrottleAngle,
                 minRpm = ClosedLoopFuelingLogPreferences.minRpm,
-                maxDerivative = ClosedLoopFuelingLogPreferences.maxDerivative
+                maxDerivative = ClosedLoopFuelingLogPreferences.maxDerivative,
+                mlofsKgH = ClosedLoopFuelingLogPreferences.mlofsKgH,
+                useRobustEstimator = ClosedLoopFuelingLogPreferences.useRobustEstimator
             ),
             openLoopFueling = OpenLoopFuelingConfig(
                 minThrottleAngle = OpenLoopFuelingLogFilterPreferences.minThrottleAngle,
@@ -309,16 +319,46 @@ object ProfileManager {
                 maxAfr = OpenLoopFuelingLogFilterPreferences.maxAfr,
                 fuelInjectorSize = OpenLoopFuelingLogFilterPreferences.fuelInjectorSize,
                 gasolineGramsPerCcm = OpenLoopFuelingLogFilterPreferences.gasolineGramsPerCubicCentimeter,
-                numFuelInjectors = OpenLoopFuelingLogFilterPreferences.numFuelInjectors
+                numFuelInjectors = OpenLoopFuelingLogFilterPreferences.numFuelInjectors,
+                stoichAfr = OpenLoopFuelingLogFilterPreferences.stoichAfr,
+                transportLagMs = OpenLoopFuelingLogFilterPreferences.transportLagMs,
+                mlofsKgH = OpenLoopFuelingLogFilterPreferences.mlofsKgH,
+                widebandMe75Mode = OpenLoopFuelingLogFilterPreferences.widebandMe75Mode,
+                cleanBinning = OpenLoopFuelingLogFilterPreferences.cleanBinning,
+                tvubDeadTimeMs = OpenLoopFuelingLogFilterPreferences.tvubDeadTimeMs
             ),
             dualInjection = DualInjectionConfig(
                 portInjectorFlowRateCcMin = DualInjectionPreferences.portInjectorFlowRateCcMin,
                 portInjectorFuelPressureBar = DualInjectionPreferences.portInjectorFuelPressureBar,
+                portInjectorDeadTimeMs = DualInjectionPreferences.portInjectorDeadTimeMs,
                 directInjectorFlowRateCcMin = DualInjectionPreferences.directInjectorFlowRateCcMin,
                 directInjectorFuelPressureBar = DualInjectionPreferences.directInjectorFuelPressureBar,
+                directInjectorDeadTimeMs = DualInjectionPreferences.directInjectorDeadTimeMs,
                 portSharePercentDefault = DualInjectionPreferences.portSharePercentDefault,
+                krkateAlreadyPressureCompensated = DualInjectionPreferences.krkateAlreadyPressureCompensated,
+                referencePortDifferentialPressureBar = DualInjectionPreferences.referencePortDifferentialPressureBar,
+                operatingManifoldPressureBarGauge = DualInjectionPreferences.operatingManifoldPressureBarGauge,
+                referenceDirectPressureBarAbsolute = DualInjectionPreferences.referenceDirectPressureBarAbsolute,
                 numPortInjectors = DualInjectionPreferences.numPortInjectors,
                 numDirectInjectors = DualInjectionPreferences.numDirectInjectors
+            ),
+            fuelTrim = FuelTrimPreferences.load().let { ft ->
+                FuelTrimConfig(
+                    trimThresholdPercent = ft.trimThresholdPercent,
+                    minimumSamples = ft.minimumSamples,
+                    outlierTolerancePercent = ft.outlierTolerancePercent,
+                    maximumRpmChangePerSecond = ft.maximumRpmChangePerSecond,
+                    requireClosedLoopWhenAvailable = ft.requireClosedLoopWhenAvailable,
+                    maximumLambdaDeviation = ft.maximumLambdaDeviation,
+                    includeWotWideband = ft.includeWotWideband
+                )
+            },
+            optimizer = OptimizerConfig(
+                mapToleranceMbar = OptimizerPreferences.mapToleranceMbar,
+                ldrxnTarget = OptimizerPreferences.ldrxnTarget,
+                kfldimxOverheadPercent = OptimizerPreferences.kfldimxOverheadPercent,
+                minThrottleAngle = OptimizerPreferences.minThrottleAngle,
+                kfurl = OptimizerPreferences.kfurl
             ),
             logHeaders = logHeaders,
             med17LogHeaders = med17LogHeaders,
@@ -470,6 +510,10 @@ object ProfileManager {
             PrimaryFuelingPreferences.stoichiometricAfr = it.stoichiometricAfr
             PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter = it.gasolineGramsPerCcm
             PrimaryFuelingPreferences.fuelInjectorSize = it.fuelInjectorSize
+            PrimaryFuelingPreferences.e0Density = it.e0Density
+            PrimaryFuelingPreferences.e0Afr = it.e0Afr
+            PrimaryFuelingPreferences.e100Density = it.e100Density
+            PrimaryFuelingPreferences.e100Afr = it.e100Afr
         }
 
         // Apply PLSOL
@@ -477,6 +521,7 @@ object ProfileManager {
             PlsolPreferences.barometricPressure = it.barometricPressure
             PlsolPreferences.intakeAirTemperature = it.intakeAirTemperature
             PlsolPreferences.kfurl = it.kfurl
+            PlsolPreferences.pbrints = it.pbrints
             PlsolPreferences.displacement = it.displacement
             PlsolPreferences.rpm = it.rpm
         }
@@ -497,9 +542,15 @@ object ProfileManager {
         profile.dualInjection.let {
             DualInjectionPreferences.portInjectorFlowRateCcMin = it.portInjectorFlowRateCcMin
             DualInjectionPreferences.portInjectorFuelPressureBar = it.portInjectorFuelPressureBar
+            DualInjectionPreferences.portInjectorDeadTimeMs = it.portInjectorDeadTimeMs
             DualInjectionPreferences.directInjectorFlowRateCcMin = it.directInjectorFlowRateCcMin
             DualInjectionPreferences.directInjectorFuelPressureBar = it.directInjectorFuelPressureBar
+            DualInjectionPreferences.directInjectorDeadTimeMs = it.directInjectorDeadTimeMs
             DualInjectionPreferences.portSharePercentDefault = it.portSharePercentDefault
+            DualInjectionPreferences.krkateAlreadyPressureCompensated = it.krkateAlreadyPressureCompensated
+            DualInjectionPreferences.referencePortDifferentialPressureBar = it.referencePortDifferentialPressureBar
+            DualInjectionPreferences.operatingManifoldPressureBarGauge = it.operatingManifoldPressureBarGauge
+            DualInjectionPreferences.referenceDirectPressureBarAbsolute = it.referenceDirectPressureBarAbsolute
             DualInjectionPreferences.numPortInjectors = it.numPortInjectors
             DualInjectionPreferences.numDirectInjectors = it.numDirectInjectors
         }
@@ -509,6 +560,8 @@ object ProfileManager {
             ClosedLoopFuelingLogPreferences.minThrottleAngle = it.minThrottleAngle
             ClosedLoopFuelingLogPreferences.minRpm = it.minRpm
             ClosedLoopFuelingLogPreferences.maxDerivative = it.maxDerivative
+            ClosedLoopFuelingLogPreferences.mlofsKgH = it.mlofsKgH
+            ClosedLoopFuelingLogPreferences.useRobustEstimator = it.useRobustEstimator
         }
 
         // Apply open loop fueling
@@ -521,6 +574,36 @@ object ProfileManager {
             OpenLoopFuelingLogFilterPreferences.fuelInjectorSize = it.fuelInjectorSize
             OpenLoopFuelingLogFilterPreferences.gasolineGramsPerCubicCentimeter = it.gasolineGramsPerCcm
             OpenLoopFuelingLogFilterPreferences.numFuelInjectors = it.numFuelInjectors
+            OpenLoopFuelingLogFilterPreferences.stoichAfr = it.stoichAfr
+            OpenLoopFuelingLogFilterPreferences.transportLagMs = it.transportLagMs
+            OpenLoopFuelingLogFilterPreferences.mlofsKgH = it.mlofsKgH
+            OpenLoopFuelingLogFilterPreferences.widebandMe75Mode = it.widebandMe75Mode
+            OpenLoopFuelingLogFilterPreferences.cleanBinning = it.cleanBinning
+            OpenLoopFuelingLogFilterPreferences.tvubDeadTimeMs = it.tvubDeadTimeMs
+        }
+
+        // Apply fuel trim
+        profile.fuelTrim.let {
+            FuelTrimPreferences.save(
+                FuelTrimSettings(
+                    trimThresholdPercent = it.trimThresholdPercent,
+                    minimumSamples = it.minimumSamples,
+                    outlierTolerancePercent = it.outlierTolerancePercent,
+                    maximumRpmChangePerSecond = it.maximumRpmChangePerSecond,
+                    requireClosedLoopWhenAvailable = it.requireClosedLoopWhenAvailable,
+                    maximumLambdaDeviation = it.maximumLambdaDeviation,
+                    includeWotWideband = it.includeWotWideband
+                )
+            )
+        }
+
+        // Apply optimizer
+        profile.optimizer.let {
+            OptimizerPreferences.mapToleranceMbar = it.mapToleranceMbar
+            OptimizerPreferences.ldrxnTarget = it.ldrxnTarget
+            OptimizerPreferences.kfldimxOverheadPercent = it.kfldimxOverheadPercent
+            OptimizerPreferences.minThrottleAngle = it.minThrottleAngle
+            OptimizerPreferences.kfurl = it.kfurl
         }
 
         // Apply log headers

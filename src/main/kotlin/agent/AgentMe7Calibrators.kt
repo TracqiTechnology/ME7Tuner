@@ -1,0 +1,398 @@
+package agent
+
+import agent.AgentJson.bool
+import agent.AgentJson.dbl
+import agent.AgentJson.doubleArrayJson
+import agent.AgentJson.errorObj
+import agent.AgentJson.int
+import agent.AgentJson.num
+import agent.AgentJson.okObj
+import agent.AgentJson.reqStr
+import agent.AgentJson.str
+import agent.AgentJson.strList
+import data.contract.Me7LogFileContract
+import data.parser.afrlog.AfrLogParser
+import data.parser.me7log.Me7LogParser
+import data.parser.me7log.WdkugdnLogParser
+import data.parser.xdf.TableDefinition
+import domain.math.RescaleAxis
+import domain.math.map.Map3d
+import domain.model.closedloopfueling.ClosedLoopFuelingCorrectionManager
+import domain.model.fkkvs.FkkvsAnalyzer
+import domain.model.kfvpdksd.Kfvpdksd
+import domain.model.krkte.KrkteCalculator
+import domain.model.ldrpid.LdrpidCalculator
+import domain.model.me7.MapSensorWizard
+import domain.model.me7.Me7ProtectionMaps
+import domain.model.mlhfm.MlhfmFitter
+import domain.model.openloopfueling.correction.OpenLoopMlhfmCorrectionManager
+import domain.model.wdkugdn.Wdkugdn
+import domain.model.wdkugdn.WdkugdnCam
+import domain.model.wdkugdn.WdkugdnSetup
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.util.Locale
+
+/**
+ * Bosch ME7 calibration calculators for [MxTAgentEngine].
+ * Shared torque/ignition/pressure-load calculators delegate to [AgentSharedCalibrators].
+ */
+internal object AgentMe7Calibrators {
+
+    fun calibrateMe7(engine: MxTAgentEngine, args: JsonObject): JsonObject {
+        val calc = args.reqStr("calculator").lowercase(Locale.ROOT)
+        val apply = args.bool("apply_to_draft", default = false)
+        val dryRun = args.bool("dry_run", default = false)
+
+        return when (calc) {
+            "krkte" -> me7Krkte(engine, args, apply, dryRun)
+            "mlhfm" -> me7Mlhfm(engine, args, apply, dryRun)
+            "plsol" -> AgentSharedCalibrators.calcPlsol(engine, args)
+            "kfmiop" -> AgentSharedCalibrators.calcKfmiop(engine, args, apply, dryRun)
+            "kfmirl" -> AgentSharedCalibrators.calcKfmirl(engine, args, apply, dryRun)
+            "kfzw", "kfzwop" -> AgentSharedCalibrators.calcKfzw(engine, args, calc == "kfzwop", apply, dryRun)
+            "kfvpdksd" -> me7Kfvpdksd(engine, args, apply, dryRun)
+            "wdkugdn" -> me7Wdkugdn(engine, args, apply, dryRun)
+            "ldrpid" -> me7Ldrpid(engine, args, apply, dryRun)
+            "map_5120" -> me7Map5120(engine, args, apply, dryRun)
+            "fkkvs" -> me7Fkkvs(engine, args, apply, dryRun)
+            "protection" -> me7ProtectionAudit(engine)
+            else -> errorObj(
+                "Unknown ME7 calculator '$calc'. Use: krkte, mlhfm, plsol, kfmiop, kfmirl, kfzw, kfzwop, kfvpdksd, wdkugdn, ldrpid, map_5120, fkkvs, protection"
+            )
+        }
+    }
+
+    private fun me7Krkte(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
+        val airDensity = args.dbl("air_density_g_dm3") ?: 1.2929
+        val displacement = args.dbl("displacement_cc")
+            ?: args.dbl("displacement_l")?.let { it * 1000.0 }
+            ?: 2671.0
+        val cylinders = args.int("cylinders") ?: 6
+        val injectorCc = args.dbl("injector_cc") ?: 349.0
+        val fuelDensity = args.dbl("fuel_density_g_cc") ?: 0.755
+        val stoich = args.dbl("stoich_afr") ?: 14.7
+        val cylDm3 = (displacement / cylinders.toDouble()) / 1000.0
+        val krkte = KrkteCalculator.calculateKrkte(airDensity, cylDm3, injectorCc, fuelDensity, stoich)
+
+        val krktePair = engine.findMap(args.str("map_name") ?: "KRKTE")
+        val currentVal = krktePair?.second?.zAxis?.firstOrNull()?.firstOrNull()
+
+        var writeRes: JsonObject? = null
+        if ((apply || dryRun) && krktePair != null) {
+            val out = Map3d(krktePair.second).apply {
+                if (zAxis.isNotEmpty() && zAxis[0].isNotEmpty()) zAxis[0][0] = krkte
+            }
+            writeRes = engine.commitOrPreviewBatch(krktePair.first to out, krktePair.second, dryRun = dryRun)
+        }
+
+        return okObj {
+            put("calculator", "me7.krkte")
+            put("displacement_cc", num(displacement, 1))
+            put("cylinders", cylinders)
+            put("injector_cc_min", num(injectorCc, 1))
+            put("stoich_afr", num(stoich, 2))
+            put("calculated_krkte", num(krkte, 6))
+            put("current_bin_krkte", num(currentVal, 6))
+            writeRes?.let { put("write_result", it) }
+        }
+    }
+
+    private fun me7Mlhfm(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
+        val mode = args.str("mode")?.lowercase(Locale.ROOT) ?: "closed"
+        val mlhfmPair = engine.findMap(args.str("map_name") ?: "MLHFM")
+            ?: throw IllegalArgumentException("MLHFM map not found in loaded definitions")
+        val mlofsVal = engine.findMap("MLOFS")?.second?.zAxis?.firstOrNull()?.firstOrNull() ?: 200.0
+        val polyDegree = args.int("poly_degree")
+
+        val corrected: Map3d = if (mode == "open") {
+            val me7Map = engine.ensureMe7LogMap(Me7LogParser.LogType.OPEN_LOOP)
+            val afrMap = if (engine.loadedAfrFiles.isNotEmpty()) {
+                AfrLogParser.parseFile(engine.loadedAfrFiles.first())
+            } else {
+                AfrLogParser.parseMe7Log(me7Map, stoichAfr = args.dbl("stoich_afr") ?: 14.7)
+            }
+            require(afrMap.isNotEmpty()) {
+                "Open-loop MLHFM requires either a Zeitronix AFR CSV (load via mxt_logs with afr_path) or wideband O2 in the ME7 log."
+            }
+            val mgr = OpenLoopMlhfmCorrectionManager(
+                minThrottleAngle = args.dbl("min_throttle_pct") ?: 80.0,
+                minRpm = args.dbl("min_rpm") ?: 2000.0,
+                minPointsMe7 = args.int("min_points_me7") ?: 30,
+                minPointsAfr = args.int("min_points_afr") ?: 30,
+                maxAfr = args.dbl("max_afr") ?: 16.0,
+                mlofsKgH = mlofsVal,
+                stoichAfr = args.dbl("stoich_afr") ?: 14.7,
+            )
+            mgr.correct(me7Map, afrMap, mlhfmPair.second)
+            mgr.openLoopCorrection?.correctedMlhfm
+                ?: throw IllegalStateException("Open-loop MLHFM correction produced no usable WOT pulls.")
+        } else {
+            val me7Map = engine.ensureMe7LogMap(Me7LogParser.LogType.CLOSED_LOOP)
+            val mgr = ClosedLoopFuelingCorrectionManager(
+                minThrottleAngle = args.dbl("min_throttle_pct") ?: 0.0,
+                minRpm = args.dbl("min_rpm") ?: 0.0,
+                maxDerivative = args.dbl("max_derivative") ?: 50.0,
+                mlofsKgH = mlofsVal,
+                useRobustEstimator = args.bool("robust", default = true),
+            )
+            mgr.correct(me7Map, mlhfmPair.second)
+            mgr.closedLoopMlhfmCorrection?.correctedMlhfm
+                ?: throw IllegalStateException("Closed-loop MLHFM correction produced no usable data.")
+        }
+
+        val finalMap = if (polyDegree != null && polyDegree in 2..10) {
+            MlhfmFitter.fitMlhfm(corrected, degree = polyDegree, enforceMonotone = true, mlofsKgH = mlofsVal)
+        } else corrected
+
+        engine.pendingProposals["MLHFM"] = mlhfmPair.first to finalMap
+        val delta = engine.summarizeMapDelta(mlhfmPair.second, finalMap)
+        val writeRes = if (apply || dryRun) {
+            engine.commitOrPreviewBatch(mlhfmPair.first to finalMap, mlhfmPair.second, dryRun = dryRun)
+        } else null
+
+        return okObj {
+            put("calculator", "me7.mlhfm")
+            put("mode", mode)
+            put("mlofs_kgh", num(mlofsVal, 1))
+            put("poly_degree", polyDegree)
+            put("changed_rows", delta.changedCells)
+            put("total_rows", finalMap.zAxis.size)
+            put("min_delta_kgh", num(delta.minDelta, 2))
+            put("max_delta_kgh", num(delta.maxDelta, 2))
+            put("top_flow_before_kgh", num(mlhfmPair.second.zAxis.lastOrNull()?.firstOrNull(), 1))
+            put("top_flow_after_kgh", num(finalMap.zAxis.lastOrNull()?.firstOrNull(), 1))
+            writeRes?.let { put("write_result", it) }
+        }
+    }
+
+    private fun me7Kfvpdksd(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
+        val pair = engine.findMap(args.str("map_name") ?: "KFVPDKSD")
+            ?: throw IllegalArgumentException("KFVPDKSD map not found")
+        val (def, baseMap) = pair
+        Kfvpdksd.layoutProblem(def)?.let { return errorObj(it, code = "invalid_layout") }
+        val pspvdkug = Kfvpdksd.readPspvdkug(engine.mapList)
+        if (pspvdkug is Kfvpdksd.Companion.Pspvdkug.Unreadable) {
+            return errorObj(pspvdkug.reason, code = "unreadable_pspvdkug")
+        }
+
+        val log = engine.ensureMe7LogMap(Me7LogParser.LogType.KFVPDKSD)
+        val wgdcSafety = Kfvpdksd.analyzeWgdcSafety(log)
+        val maxWgdc = if (args.bool("filter_base_spring_wgdc", default = false)) 5.0 else null
+        val smoothCells = if (args.bool("smooth_ramp", default = false)) 2 else 0
+
+        val achievedRatio = Kfvpdksd.parseRatio(log, baseMap.yAxis, maxWgdc)
+        Kfvpdksd.ratioAxisProblem(achievedRatio, baseMap.xAxis)?.let { return errorObj(it, code = "no_wot_ratio") }
+        val rescaledX = RescaleAxis.rescaleAxis(baseMap.xAxis, achievedRatio.max())
+        val unsampled = Kfvpdksd.rowsWithoutWotSamples(log, baseMap.yAxis, maxWgdc)
+
+        val rawSuggestion = Kfvpdksd.generate(
+            achievedRatio = achievedRatio,
+            rpmAxis = baseMap.yAxis,
+            pressureRatioAxis = rescaledX,
+            throttled = engine.binWriteGateway.decodeRaw(def.zAxis, Kfvpdksd.throttledCounts(pspvdkug).toLong()),
+            open = engine.binWriteGateway.decodeRaw(def.zAxis, Kfvpdksd.OPEN_COUNTS.toLong()),
+            smoothTransitionCells = smoothCells,
+        )
+        val kept = Kfvpdksd.keepCurrentRows(def, baseMap, rescaledX, rawSuggestion, unsampled)
+        val outMap = Map3d(rescaledX, baseMap.yAxis, kept.kfvpdksd)
+
+        engine.pendingProposals["KFVPDKSD"] = def to outMap
+        val writeRes = if (apply || dryRun) {
+            engine.commitOrPreviewBatch(def to outMap, baseMap, dryRun = dryRun)
+        } else null
+
+        return okObj {
+            put("calculator", "me7.kfvpdksd")
+            put("map", def.tableName)
+            put("rescaled_ratio_axis", doubleArrayJson(rescaledX, 3))
+            put("unsampled_rpm_rows", JsonArray(unsampled.map { JsonPrimitive(baseMap.yAxis[it].toInt()) }))
+            put("active_boost_log_warning", wgdcSafety.warningMessage)
+            put("avg_wgdc_at_wot_pct", num(wgdcSafety.avgWgdcAtWot, 1))
+            writeRes?.let { put("write_result", it) }
+        }
+    }
+
+    private fun me7Wdkugdn(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
+        val wdkPair = engine.findMap(args.str("map_name") ?: "WDKUGDN")
+            ?: throw IllegalArgumentException("WDKUGDN map not found")
+        val kfwdkmsnPair = engine.findMap("KFWDKMSN")
+            ?: throw IllegalArgumentException("KFWDKMSN map not found")
+        val kfurlPair = engine.findMap("KFURL")
+        val kfprgPair = engine.findMap("KFPRG")
+        val setup = WdkugdnSetup.resolve(engine.mapList, kfurlPair, kfprgPair)
+        val baseInputs = setup.inputs(wdkPair.second, kfwdkmsnPair.second, hack5120 = engine.hack5120)
+            ?: throw IllegalArgumentException(
+                "Could not resolve WDKUGDN inputs (KFURL, KFPRG, KUMSRL, KLAF, or compatible KFURL/KFPRG scale) from loaded BIN/definition."
+            )
+        val refPvdk = args.dbl("reference_pvdk_hpa") ?: baseInputs.referencePvdkHpa
+        val inputs = Wdkugdn.Inputs(
+            wdkugdn = baseInputs.wdkugdn,
+            kfwdkmsn = baseInputs.kfwdkmsn,
+            kfurl = baseInputs.kfurl,
+            kfprg = baseInputs.kfprg,
+            kumsrl = args.dbl("kumsrl") ?: baseInputs.kumsrl,
+            klaf = args.dbl("klaf") ?: baseInputs.klaf,
+            referencePvdkHpa = refPvdk,
+        )
+
+        val camColumn = Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.header
+        val parsedLogs = if (engine.loadedLogFiles.isNotEmpty()) {
+            WdkugdnLogParser.parse(engine.loadedLogFiles)
+        } else null
+        val camAngles: List<Double?> = if (parsedLogs != null && parsedLogs.logs.isNotEmpty()) {
+            WdkugdnCam.bin(wdkPair.second.xAxis.toList(), parsedLogs.logs, camColumn).angles
+        } else {
+            List(wdkPair.second.xAxis.size) { null }
+        }
+
+        return when (val res = Wdkugdn.calculate(inputs, camAngles)) {
+            is Wdkugdn.Calculation.Refused -> errorObj(res.reason, code = "wdkugdn_refused")
+            is Wdkugdn.Calculation.Done -> {
+                engine.pendingProposals["WDKUGDN"] = wdkPair.first to res.map
+                val writeRes = if (apply || dryRun) {
+                    engine.commitOrPreviewBatch(wdkPair.first to res.map, wdkPair.second, dryRun = dryRun)
+                } else null
+                okObj {
+                    put("calculator", "me7.wdkugdn")
+                    put("map", wdkPair.first.tableName)
+                    put("reference_pvdk_hpa", num(refPvdk, 1))
+                    put("cam_logs_used", parsedLogs?.logs?.size ?: 0)
+                    parsedLogs?.excludedNote(camColumn)?.let { put("excluded_logs_note", it) }
+                    put("rpm_axis", doubleArrayJson(res.map.xAxis, 0))
+                    put("suggested_wdkugdn", doubleArrayJson(res.map.zAxis.firstOrNull() ?: emptyArray(), 2))
+                    writeRes?.let { put("write_result", it) }
+                }
+            }
+        }
+    }
+
+    private fun me7Ldrpid(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
+        val kfldrlPair = engine.findMap("KFLDRL") ?: throw IllegalArgumentException("KFLDRL map not found")
+        val kfldimxPair = engine.findMap("KFLDIMX") ?: throw IllegalArgumentException("KFLDIMX map not found")
+        val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+        ecuModule.workflow.ldrpidWriteBlockedReason(kfldrlPair.first, kfldimxPair.first)?.let {
+            throw IllegalStateException(it)
+        }
+        val log = engine.ensureMe7LogMap(Me7LogParser.LogType.LDRPID)
+        val res = LdrpidCalculator.calculateLdrpid(log, kfldrlPair.second, kfldimxPair.second)
+        val diag = LdrpidCalculator.analyzeLogDiagnostics(log, res.kfldrl.yAxis, res.nonLinearSampleCounts)
+
+        engine.pendingProposals["KFLDRL"] = kfldrlPair.first to res.kfldrl
+        engine.pendingProposals["KFLDIMX"] = kfldimxPair.first to res.kfldimx
+
+        val writes = mutableListOf<Pair<TableDefinition, Map3d>>()
+        val targets = args.strList("targets").map { it.uppercase(Locale.ROOT) }.ifEmpty { listOf("KFLDRL", "KFLDIMX") }
+        if ("KFLDRL" in targets) writes += kfldrlPair.first to res.kfldrl
+        if ("KFLDIMX" in targets) writes += kfldimxPair.first to res.kfldimx
+
+        val writeRes = if (apply || dryRun) {
+            engine.commitMultiTableBatch(writes, dryRun = dryRun)
+        } else null
+
+        return okObj {
+            put("calculator", "me7.ldrpid")
+            put("kfldrl_changed_cells", engine.summarizeMapDelta(kfldrlPair.second, res.kfldrl).changedCells)
+            put("kfldimx_changed_cells", engine.summarizeMapDelta(kfldimxPair.second, res.kfldimx).changedCells)
+            put("kfldimx_x_axis", doubleArrayJson(res.kfldimx.xAxis, 1))
+            putJsonArray("diagnostics") {
+                diag.take(12).forEach { row ->
+                    addJsonObject {
+                        put("rpm", num(row.rpm, 0))
+                        put("samples", row.sampleCount)
+                        put("measured_duty_cells", row.measuredDutyCells)
+                        put("mean_abs_boost_err_mbar", num(row.averageAbsolutePressureErrorMbar, 1))
+                        put("max_overshoot_mbar", num(row.maximumOvershootMbar, 1))
+                        put("within_tolerance_pct", num(row.percentWithinTolerance, 1))
+                    }
+                }
+            }
+            writeRes?.let { put("write_result", it) }
+        }
+    }
+
+    private fun me7Map5120(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
+        val v1 = args.dbl("v1") ?: 0.4
+        val p1 = args.dbl("p1_hpa") ?: 200.0
+        val v2 = args.dbl("v2") ?: 4.65
+        val p2 = args.dbl("p2_hpa") ?: 4000.0
+        val hack = args.bool("hack_5120", default = true)
+        val res = MapSensorWizard.calculate(v1, p1, v2, p2, hack5120 = hack)
+        val (gradPair, ofsPair) = MapSensorWizard.resolveDslDefinitions(engine.mapList)
+        val writeRes = if ((apply || dryRun) && gradPair != null && ofsPair != null) {
+            val (gradVal, ofsVal) = MapSensorWizard.writeValuesForDefinitions(res, gradPair.first, ofsPair.first)
+            val gradMap = Map3d(gradPair.second).apply { zAxis[0][0] = gradVal }
+            val ofsMap = Map3d(ofsPair.second).apply { zAxis[0][0] = ofsVal }
+            engine.commitMultiTableBatch(listOf(gradPair.first to gradMap, ofsPair.first to ofsMap), dryRun = dryRun)
+        } else null
+
+        return okObj {
+            put("calculator", "me7.map_5120")
+            put("hack_5120", hack)
+            put("physical_dslgrad_hpa_v", num(res.realSlopeHpaPerV, 3))
+            put("physical_dslofs_hpa", num(res.realOffsetHpa, 3))
+            put("ecu_dslgrad", num(res.ecuDslgradHpaPerV, 3))
+            put("ecu_dslofs", num(res.ecuDslofsHpa, 3))
+            put("dslgrad_map_found", gradPair?.first?.tableName)
+            put("dslofs_map_found", ofsPair?.first?.tableName)
+            put("warnings", JsonArray(res.warnings.map { JsonPrimitive(it) }))
+            writeRes?.let { put("write_result", it) }
+        }
+    }
+
+    private fun me7Fkkvs(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
+        val fkkvsPair = engine.findMap(args.str("map_name") ?: "FKKVS")
+            ?: throw IllegalArgumentException("FKKVS map not found")
+        require(engine.loadedLogFiles.isNotEmpty()) { "Load ME7 logs before running FKKVS analysis." }
+        val samples = FkkvsAnalyzer.loadMe7Files(engine.loadedLogFiles)
+        val res = FkkvsAnalyzer.analyze(
+            samples = samples,
+            baseFkkvs = fkkvsPair.second,
+            minSamplesPerCell = args.int("min_samples") ?: 5,
+            trimThresholdPercent = args.dbl("trim_threshold_pct") ?: 1.5,
+            dampingFactor = args.dbl("damping") ?: 1.0,
+        )
+        engine.pendingProposals["FKKVS"] = fkkvsPair.first to res.proposedFkkvs
+        val delta = engine.summarizeMapDelta(fkkvsPair.second, res.proposedFkkvs)
+        val writeRes = if (apply || dryRun) {
+            engine.commitOrPreviewBatch(fkkvsPair.first to res.proposedFkkvs, fkkvsPair.second, dryRun = dryRun)
+        } else null
+        return okObj {
+            put("calculator", "me7.fkkvs")
+            put("samples_used", res.usedSamples)
+            put("changed_cells", delta.changedCells)
+            put("min_delta", num(delta.minDelta, 4))
+            put("max_delta", num(delta.maxDelta, 4))
+            put("warnings", JsonArray(res.warnings.map { JsonPrimitive(it) }))
+            writeRes?.let { put("write_result", it) }
+        }
+    }
+
+    private fun me7ProtectionAudit(engine: MxTAgentEngine): JsonObject {
+        val iop = engine.pendingProposals["KFMIOP"]?.second ?: engine.findMap("KFMIOP")?.second
+        val kfmizufil = engine.findMap("KFMIZUFIL")?.second
+        val audit = if (iop != null && kfmizufil != null) Me7ProtectionMaps.checkKfmizufil(iop, kfmizufil) else null
+        return okObj {
+            put("calculator", "me7.protection")
+            putJsonArray("maps_present") {
+                listOf("LDRXN", "LDRXNZK", "LAMFA", "TVUB", "TEMIN", "FKKVS", "KFMIZUFIL", "KFLBTS").forEach { n ->
+                    if (engine.findMap(n) != null) add(n)
+                }
+            }
+            if (audit != null) {
+                putJsonObject("kfmizufil_audit") {
+                    put("exceeded_cells", audit.exceededCellCount)
+                    put("total_cells", audit.totalCells)
+                    put("max_excess_pct", num(audit.maxExceedancePct, 2))
+                    put("warning", audit.warning)
+                }
+            }
+        }
+    }
+}

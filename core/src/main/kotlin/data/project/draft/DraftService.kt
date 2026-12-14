@@ -1,0 +1,506 @@
+package data.project.draft
+
+import data.project.Car
+import data.project.ProjectStore
+import data.project.Revision
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.Closeable
+import java.io.File
+import java.nio.file.Files
+import java.time.Instant
+import java.time.LocalDate
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/**
+ * Instance-scoped [DraftProjects] implementation backed directly by a [ProjectStore] with zero
+ * references to global singletons (`CurrentProject` or `BinFilePreferences`).
+ */
+class StoreBackedDraftProjects(
+    private val store: ProjectStore,
+    private val activeCarIdFlow: StateFlow<String?> = MutableStateFlow(null),
+    private val onApplyDefinition: (String, String?) -> Unit = { _, _ -> },
+) : DraftProjects {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    override val currentCar: StateFlow<DraftCar?> =
+        combine(activeCarIdFlow, store.cars) { id, cars ->
+            val car = id?.let { target -> cars.firstOrNull { it.id == target } } ?: return@combine null
+            DraftCar(car.id, store.carDir(car.id))
+        }.stateIn(scope, SharingStarted.Eagerly, activeCarIdFlow.value?.let { car(it) })
+
+    override val changes: Flow<Unit> = store.cars.map { Unit }
+
+    private fun carOrNull(carId: String): Car? = store.cars.value.firstOrNull { it.id == carId }
+
+    private fun revision(carId: String, r: Revision): DraftRevision =
+        DraftRevision(r.number, r.name, r.parent, store.revisionBin(carId, r.number))
+
+    override fun car(carId: String): DraftCar? =
+        if (carOrNull(carId) != null) DraftCar(carId, store.carDir(carId)) else null
+
+    override fun revisions(carId: String): List<DraftRevision> =
+        carOrNull(carId)?.revisions?.map { revision(carId, it) } ?: emptyList()
+
+    override fun onTheCar(carId: String): Int? =
+        carOrNull(carId)?.revisions?.firstOrNull { it.onTheCar }?.number
+
+    override fun activeRevision(carId: String): Int? =
+        carOrNull(carId)?.activeRevision
+
+    override fun setActiveRevision(carId: String, number: Int?) {
+        store.setActiveRevision(carId, number)
+    }
+
+    override fun addRevision(carId: String, name: String, parent: Int, bin: File): DraftRevision {
+        val car = carOrNull(carId)
+        val activeNorm = car?.definitions?.normalized()
+        val activeDefId = if (car != null && activeNorm != null && activeNorm.hasDefinitionSource) {
+            car.definitionLibrary.firstOrNull { it.definitions.normalized() == activeNorm }?.id
+                ?: car.revisions.firstOrNull { it.number == parent }?.definitionId
+        } else {
+            car?.revisions?.firstOrNull { it.number == parent }?.definitionId
+        }
+        val added = store.importRevision(
+            carId = carId,
+            bin = bin,
+            name = name,
+            flashedOn = null,
+            onTheCar = false,
+            parent = parent,
+            definitionId = activeDefId,
+        )
+        return revision(carId, added)
+    }
+
+    override fun markFlashed(carId: String, number: Int, on: LocalDate) {
+        store.setFlashedOn(carId, number, on)
+        store.setOnTheCar(carId, number)
+    }
+
+    override fun setWorkingBin(carId: String, bin: File) {
+        store.updateCar(carId) { it.copy(workingBin = bin.absolutePath) }
+    }
+
+    override fun definitionIdForRevision(carId: String, revisionNumber: Int): String? =
+        carOrNull(carId)?.definitionFor(revisionNumber)?.id
+
+    override fun activeDefinitionId(carId: String): String? {
+        val car = carOrNull(carId) ?: return null
+        val norm = car.definitions.normalized()
+        if (!norm.hasDefinitionSource) return null
+        return car.effectiveLibrary().firstOrNull { it.definitions.normalized() == norm }?.id
+    }
+
+    override fun applyDefinition(carId: String, definitionId: String?) {
+        onApplyDefinition(carId, definitionId)
+    }
+
+    override fun revisionOwning(file: File): Pair<String, DraftRevision>? {
+        if (file.path.isEmpty()) return null
+        val target = runCatching { file.canonicalFile }.getOrDefault(file.absoluteFile)
+        for (car in store.cars.value) for (r in car.revisions) {
+            val bin = store.revisionBin(car.id, r.number)
+            val same = runCatching { bin.canonicalFile == target }.getOrDefault(false)
+            if (same) return car.id to revision(car.id, r)
+        }
+        return null
+    }
+
+    fun close() {
+        scope.cancel()
+    }
+}
+
+/**
+ * Instance-scoped draft lifecycle engine.
+ *
+ * Manages `<carDir>/draft/{draft.json, R<n>.bin, finished}` atomically under an instance-owned
+ * [folderLock] without coupling to global `CurrentProject`, `Drafts`, or `BinFilePreferences`.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DraftService(
+    initialProjects: DraftProjects,
+    private val openBinFlow: StateFlow<File> = MutableStateFlow(File("")),
+    private val onPointOpenBin: (DraftCar, File) -> Unit = { _, _ -> },
+) : Closeable {
+
+    companion object {
+        private const val DRAFT_DIR = "draft"
+        private const val DRAFT_JSON = "draft.json"
+        private const val DELETE_BUDGET_MS = 1_000L
+        private const val DELETE_RETRY_MS = 25L
+        private const val FINISHED_MARKER = "finished"
+        const val STILL_IN_USE = "The previous draft's files are still in use; try again in a moment"
+        const val NO_CAR = "Open a car to write"
+        private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
+    }
+
+    private val folderLock = ReentrantLock()
+
+    @Serializable
+    private data class DraftJson(
+        val number: Int,
+        val parent: Int,
+        val createdAt: String,
+        val definitionId: String? = null,
+    )
+
+    private val projects = MutableStateFlow(initialProjects)
+    private val tick = MutableStateFlow(0L)
+
+    @Volatile
+    var parentLogs: ParentLogs = ParentLogs.Unavailable
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    init {
+        scope.launch { projects.flatMapLatest { it.changes }.collect { refresh() } }
+    }
+
+    fun bind(store: DraftProjects) {
+        projects.value = store
+        refresh()
+    }
+
+    private fun refresh() {
+        tick.value = tick.value + 1
+    }
+
+    private val currentCarFlow = projects.flatMapLatest { it.currentCar }
+
+    val car: StateFlow<DraftCar?> =
+        currentCarFlow.stateIn(scope, SharingStarted.Eagerly, null)
+
+    val version: StateFlow<Long> = tick
+
+    fun onTheCar(car: DraftCar): Int? = projects.value.onTheCar(car.id)
+
+    fun markableRevision(car: DraftCar): DraftRevision? =
+        latest(car)?.takeIf { it.number != onTheCar(car) }
+
+    val state: StateFlow<DraftState> =
+        combine(currentCarFlow, tick) { car, _ -> car?.let { stateOf(it) } ?: DraftState.None }
+            .stateIn(scope, SharingStarted.Eagerly, DraftState.None)
+
+    val current: StateFlow<Draft?> =
+        combine(currentCarFlow, tick) { car, _ -> car?.let { draftOf(it) } }
+            .stateIn(scope, SharingStarted.Eagerly, null)
+
+    val writeTarget: StateFlow<WriteTarget> =
+        combine(currentCarFlow, openBinFlow, tick) { car, bin, _ -> resolveWriteTarget(car, bin) }
+            .stateIn(scope, SharingStarted.Eagerly, WriteTarget.Refused(NO_CAR))
+
+    fun resolveWriteTarget(): WriteTarget =
+        resolveWriteTarget(projects.value.currentCar.value, openBinFlow.value)
+
+    private fun resolveWriteTarget(car: DraftCar?, bin: File): WriteTarget {
+        if (car == null) return WriteTarget.Refused(NO_CAR)
+        return when (val s = stateOf(car)) {
+            is DraftState.Unreadable -> WriteTarget.Refused(s.reason)
+            is DraftState.Lost -> WriteTarget.Refused(s.reason)
+            DraftState.None -> WriteTarget.Refused(
+                "Create a draft from R${baseRevision(car)?.number ?: 0} to write"
+            )
+            is DraftState.Open ->
+                if (sameFile(bin, s.draft.binFile)) WriteTarget.ToDraft(s.draft)
+                else WriteTarget.Refused("Open the draft R${s.draft.number} to write")
+        }
+    }
+
+    fun latest(car: DraftCar): DraftRevision? = projects.value.revisions(car.id).maxByOrNull { it.number }
+
+    fun baseRevision(car: DraftCar): DraftRevision? {
+        val revisions = projects.value.revisions(car.id)
+        val active = projects.value.activeRevision(car.id)
+        return active?.let { n -> revisions.firstOrNull { it.number == n } } ?: revisions.maxByOrNull { it.number }
+    }
+
+    fun draftOf(car: DraftCar): Draft? = (stateOf(car) as? DraftState.Open)?.draft
+
+    fun stateOf(car: DraftCar): DraftState {
+        val jsonFile = File(File(car.dir, DRAFT_DIR), DRAFT_JSON)
+        if (!jsonFile.isFile) return DraftState.None
+        val text = try {
+            readText(jsonFile)
+        } catch (_: java.nio.file.NoSuchFileException) {
+            return DraftState.None
+        } catch (e: Exception) {
+            return DraftState.Unreadable("Draft can't be read: ${e.message ?: e.javaClass.simpleName}")
+        }
+        val parsed = try {
+            json.decodeFromString<DraftJson>(text)
+        } catch (e: Exception) {
+            return DraftState.Unreadable("Draft can't be read: ${e.message ?: e.javaClass.simpleName}")
+        }
+        val createdAt = try {
+            Instant.parse(parsed.createdAt)
+        } catch (_: Exception) {
+            return DraftState.Unreadable("Draft R${parsed.number} can't be read: bad createdAt '${parsed.createdAt}'")
+        }
+        return when (val c = classify(car, jsonFile, text, parsed)) {
+            Found.Finished, Found.Ended -> DraftState.None
+            is Found.Live -> DraftState.Open(Draft(car.id, c.number, parsed.parent, c.bin, createdAt, parsed.definitionId))
+            Found.Lost -> DraftState.Lost(
+                "Draft R${parsed.number} was lost: its BIN is missing. Creating a draft removes it."
+            )
+            Found.BinMissing -> DraftState.Unreadable("Draft R${parsed.number} can't be read: its BIN is missing")
+        }
+    }
+
+    private sealed interface Found {
+        data object Finished : Found
+        data object Ended : Found
+        data class Live(val number: Int, val bin: File) : Found
+        data object Lost : Found
+        data object BinMissing : Found
+    }
+
+    private fun classify(car: DraftCar, jsonFile: File, text: String, parsed: DraftJson): Found {
+        val dir = jsonFile.parentFile
+        if (File(dir, FINISHED_MARKER).isFile) return Found.Finished
+        val bin = File(dir, "R${parsed.number}.bin")
+        if (bin.isFile) {
+            val revisions = projects.value.revisions(car.id)
+            if (isRegisteredCopy(revisions, parsed.parent, parsed.number, bin)) return Found.Finished
+            if (bin.isFile) {
+                return Found.Live((revisions.maxOfOrNull { it.number } ?: -1) + 1, bin)
+            }
+        }
+        val again = try {
+            if (jsonFile.isFile) readText(jsonFile) else null
+        } catch (_: java.io.IOException) {
+            null
+        }
+        if (again != text) return Found.Ended
+        if (File(dir, FINISHED_MARKER).isFile) return Found.Finished
+        return if (projects.value.revisions(car.id).any { it.parent == parsed.parent && it.number >= parsed.number }) {
+            Found.Lost
+        } else {
+            Found.BinMissing
+        }
+    }
+
+    private fun readText(file: File): String = String(Files.readAllBytes(file.toPath()), Charsets.UTF_8)
+
+    private fun isRegisteredCopy(revisions: List<DraftRevision>, parent: Int, minNumber: Int, bin: File): Boolean =
+        try {
+            revisions.any { r ->
+                r.number >= minNumber && r.parent == parent && r.binFile.isFile && r.binFile.length() == bin.length() &&
+                    Files.readAllBytes(r.binFile.toPath()).contentEquals(Files.readAllBytes(bin.toPath()))
+            }
+        } catch (_: java.io.IOException) {
+            false
+        }
+
+    fun recover(car: DraftCar) {
+        val dir = File(car.dir, DRAFT_DIR)
+        val jsonFile = File(dir, DRAFT_JSON)
+        if (!jsonFile.isFile) return
+        val text = try {
+            readText(jsonFile)
+        } catch (_: java.io.IOException) {
+            return
+        }
+        val parsed = runCatching { json.decodeFromString<DraftJson>(text) }.getOrNull() ?: return
+        when (classify(car, jsonFile, text, parsed)) {
+            Found.Finished, Found.Lost -> {
+                removeDraftDir(dir)
+                refresh()
+            }
+            is Found.Live, Found.Ended, Found.BinMissing -> Unit
+        }
+    }
+
+    fun create(car: DraftCar, fromParent: Int? = null): Draft {
+        recover(car)
+        when (val s = stateOf(car)) {
+            is DraftState.Open -> throw DraftRefused("R${s.draft.number} is already the draft of this car; continue it or finish it first")
+            is DraftState.Unreadable -> throw DraftRefused(s.reason)
+            is DraftState.Lost, DraftState.None -> Unit
+        }
+        val revisions = projects.value.revisions(car.id)
+        val parent = (if (fromParent != null) revisions.firstOrNull { it.number == fromParent } else baseRevision(car))
+            ?: throw DraftRefused("This car has no revision to start a draft from")
+        if (!parent.binFile.isFile) throw DraftRefused("R${parent.number}'s BIN is missing: ${parent.binFile.name}")
+        val number = (revisions.maxOfOrNull { it.number } ?: -1) + 1
+        val definitionId = projects.value.definitionIdForRevision(car.id, parent.number)
+            ?: projects.value.activeDefinitionId(car.id)
+        val dir = File(car.dir, DRAFT_DIR)
+        val bin = File(dir, "R$number.bin")
+        val createdAt = Instant.now()
+        folderLock.withLock {
+            if (File(dir, DRAFT_JSON).exists()) throw DraftRefused(STILL_IN_USE)
+            if (dir.exists()) dir.deleteRecursively()
+            if (File(dir, FINISHED_MARKER).exists()) throw DraftRefused(STILL_IN_USE)
+            dir.mkdirs()
+            try {
+                Files.copy(parent.binFile.toPath(), bin.toPath())
+                bin.setWritable(true)
+                writeJson(dir, DraftJson(number, parent.number, createdAt.toString(), definitionId))
+            } catch (e: Exception) {
+                dir.deleteRecursively()
+                throw DraftRefused("Could not create the draft: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        projects.value.applyDefinition(car.id, definitionId)
+        projects.value.setWorkingBin(car.id, bin)
+        pointOpenBinAt(car, bin)
+        refresh()
+        return Draft(car.id, number, parent.number, bin, createdAt, definitionId)
+    }
+
+    fun open(car: DraftCar): Draft? {
+        recover(car)
+        val draft = draftOf(car) ?: return null
+        val targetDefId = draft.definitionId ?: projects.value.definitionIdForRevision(car.id, draft.parent)
+        projects.value.applyDefinition(car.id, targetDefId)
+        projects.value.setWorkingBin(car.id, draft.binFile)
+        pointOpenBinAt(car, draft.binFile)
+        refresh()
+        return draft
+    }
+
+    fun finish(car: DraftCar, name: String): DraftRevision {
+        if (name.isBlank()) throw DraftRefused("Name the revision to finish it")
+        val draft = when (val s = stateOf(car)) {
+            is DraftState.Open -> s.draft
+            is DraftState.Unreadable -> throw DraftRefused(s.reason)
+            is DraftState.Lost -> throw DraftRefused(s.reason)
+            DraftState.None -> throw DraftRefused("This car has no draft to finish")
+        }
+        val registered = projects.value.addRevision(car.id, name.trim(), draft.parent, draft.binFile)
+        folderLock.withLock {
+            runCatching { File(File(car.dir, DRAFT_DIR), FINISHED_MARKER).writeText(registered.number.toString()) }
+        }
+        if (registered.number != draft.number) {
+            throw DraftRefused("R${registered.number} was registered but the draft was R${draft.number}; reopen the car")
+        }
+        projects.value.setWorkingBin(car.id, registered.binFile)
+        projects.value.setActiveRevision(car.id, registered.number)
+        pointOpenBinAt(car, registered.binFile)
+        removeDraftDir(File(car.dir, DRAFT_DIR))
+        projects.value.changed()
+        refresh()
+        return registered
+    }
+
+    /**
+     * Atomically discards the active draft under [folderLock], deleting `draft.json` first and
+     * pointing the working BIN back at the parent (or latest) revision.
+     */
+    fun discard(car: DraftCar): Draft? {
+        val draft = draftOf(car) ?: return null
+        val fallbackBin = projects.value.revisions(car.id)
+            .firstOrNull { it.number == draft.parent }?.binFile
+            ?: latest(car)?.binFile
+        if (fallbackBin != null) {
+            projects.value.setWorkingBin(car.id, fallbackBin)
+            pointOpenBinAt(car, fallbackBin)
+        }
+        removeDraftDir(File(car.dir, DRAFT_DIR))
+        projects.value.changed()
+        refresh()
+        return draft
+    }
+
+    private fun removeDraftDir(dir: File) {
+        val expected = folderLock.withLock { jsonTextOf(dir) }
+        if (removeAttempt(dir, expected)) return
+        scope.launch(Dispatchers.IO) {
+            val deadline = System.nanoTime() + DELETE_BUDGET_MS * 1_000_000
+            while (System.nanoTime() < deadline) {
+                delay(DELETE_RETRY_MS)
+                if (removeAttempt(dir, expected)) {
+                    refresh()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun jsonTextOf(dir: File): String? =
+        File(dir, DRAFT_JSON).takeIf { it.isFile }?.let { runCatching { readText(it) }.getOrNull() }
+
+    private fun removeAttempt(dir: File, expected: String?): Boolean = folderLock.withLock {
+        if (!dir.exists()) return@withLock true
+        val jsonFile = File(dir, DRAFT_JSON)
+        if (jsonFile.exists()) {
+            if (expected == null || jsonTextOf(dir) != expected) return@withLock true
+            if (!jsonFile.delete()) return@withLock false
+        }
+        dir.listFiles()?.filter { it.name != FINISHED_MARKER }?.forEach { it.deleteRecursively() }
+        File(dir, FINISHED_MARKER).delete()
+        dir.delete()
+        !dir.exists()
+    }
+
+    fun markFlashed(car: DraftCar, number: Int, on: LocalDate = LocalDate.now()) {
+        val draft = (stateOf(car) as? DraftState.Open)?.draft
+        if (draft != null && draft.number == number) {
+            throw DraftRefused("R$number is still a draft; finish it before marking it flashed")
+        }
+        if (projects.value.revisions(car.id).none { it.number == number }) {
+            throw DraftRefused("R$number is not a finished revision of this car")
+        }
+        projects.value.markFlashed(car.id, number, on)
+        projects.value.changed()
+        refresh()
+    }
+
+    fun markFlashed(carId: String, number: Int, on: LocalDate = LocalDate.now()) {
+        val car = projects.value.car(carId) ?: throw DraftRefused(NO_CAR)
+        markFlashed(car, number, on)
+    }
+
+    fun lockedReason(file: File): String? {
+        val (_, revision) = projects.value.revisionOwning(file) ?: return null
+        return if (revision.number == 0) {
+            "R0 is the stock BIN and is locked; MxT writes only into the draft."
+        } else {
+            "R${revision.number} is finished; MxT writes only into the draft."
+        }
+    }
+
+    private fun pointOpenBinAt(car: DraftCar, bin: File) {
+        if (projects.value.currentCar.value?.id == car.id && !sameFile(openBinFlow.value, bin)) {
+            onPointOpenBin(car, bin)
+        }
+    }
+
+    private fun writeJson(dir: File, value: DraftJson) {
+        val tmp = File(dir, "$DRAFT_JSON.tmp")
+        try {
+            tmp.writeText(json.encodeToString(value), Charsets.UTF_8)
+            ProjectStore.moveOver(tmp, File(dir, DRAFT_JSON))
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun sameFile(a: File, b: File): Boolean =
+        a.path.isNotEmpty() && b.path.isNotEmpty() && runCatching { a.canonicalFile == b.canonicalFile }.getOrDefault(a == b)
+
+    override fun close() {
+        scope.cancel()
+    }
+}

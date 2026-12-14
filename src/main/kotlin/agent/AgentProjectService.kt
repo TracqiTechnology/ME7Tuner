@@ -1,0 +1,404 @@
+package agent
+
+import agent.AgentJson.bool
+import agent.AgentJson.errorObj
+import agent.AgentJson.int
+import agent.AgentJson.num
+import agent.AgentJson.okObj
+import agent.AgentJson.reqStr
+import agent.AgentJson.str
+import data.model.EcuPlatform
+import data.parser.a2l.A2lParser
+import data.parser.bin.BinParser
+import data.parser.csv.WinOlsCsvDefinitionAdapter
+import data.parser.csv.WinOlsCsvParser
+import data.parser.kp.KpDefinitionAdapter
+import data.parser.kp.KpHintParser
+import data.parser.xdf.TableDefinition
+import data.parser.xdf.XdfParser
+import data.project.Car
+import data.project.draft.DraftCar
+import domain.model.logplotter.VehicleDynoProfile
+import domain.model.me7.Hack5120Mode
+import domain.model.simulator.plant.EcuCalibrationSnapshot
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import java.io.File
+import java.io.FileInputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * Project store, car/revision/draft lifecycle, and multi-format ECU loading for [MxTAgentEngine].
+ *
+ * Uses strictly instance-scoped [MxTAgentEngine.store] and [MxTAgentEngine.draftService] —
+ * never mutates process-wide singletons (`CurrentProject` or `Drafts`).
+ */
+internal object AgentProjectService {
+
+    fun listCarsResource(engine: MxTAgentEngine): JsonObject = okObj {
+        engine.store.reload()
+        val customers = engine.store.customers.value.associateBy { it.id }
+        putJsonArray("cars") {
+            for (car in engine.store.cars.value) {
+                val dc = DraftCar(car.id, engine.store.carDir(car.id))
+                val draft = engine.draftService.draftOf(dc)
+                addJsonObject {
+                    put("id", car.id)
+                    put("name", car.name)
+                    put("customer", customers[car.customerId]?.name ?: car.customerId)
+                    put("family", car.family.name)
+                    put("part_number", car.partNumber)
+                    put("hack_5120", car.hack5120)
+                    put("active_revision", car.activeRevision)
+                    put("open_draft", draft?.let { "R${it.number} (from R${it.parent})" })
+                    putJsonArray("revisions") {
+                        for (rev in car.revisions.sortedBy { it.number }) {
+                            addJsonObject {
+                                put("number", rev.number)
+                                put("name", rev.name)
+                                put("parent", rev.parent)
+                                put("on_the_car", rev.onTheCar)
+                                put("flashed_on", rev.flashedOn?.toString())
+                                put("log_count", engine.logStore.count(car.id, rev.number))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun project(engine: MxTAgentEngine, args: JsonObject): JsonObject {
+        val action = args.reqStr("action").lowercase(Locale.ROOT)
+        return when (action) {
+            "list_cars" -> listCarsResource(engine)
+
+            "open_car" -> {
+                engine.store.reload()
+                val carId = args.str("car_id")
+                val carName = args.str("car_name")
+                val car = when {
+                    carId != null -> engine.store.cars.value.firstOrNull { it.id == carId }
+                    carName != null -> engine.store.cars.value.firstOrNull { it.name.equals(carName, ignoreCase = true) }
+                        ?: engine.store.cars.value.firstOrNull { it.name.contains(carName, ignoreCase = true) }
+                    else -> engine.store.cars.value.firstOrNull()
+                } ?: throw IllegalArgumentException("Car not found (car_id=$carId, car_name=$carName)")
+
+                val revNum = args.int("revision")
+                    ?: car.activeRevision
+                    ?: car.revisions.firstOrNull { it.onTheCar }?.number
+                    ?: car.revisions.maxOfOrNull { it.number }
+                val dc = DraftCar(car.id, engine.store.carDir(car.id))
+                val existingDraft = engine.draftService.draftOf(dc)
+
+                val defFile = resolveCarDefinitionFile(car, revNum)
+                val binToLoad = when {
+                    args.bool("open_draft", default = true) && existingDraft != null -> existingDraft.binFile
+                    revNum != null -> engine.store.revisionBin(car.id, revNum)
+                    car.workingBin != null -> File(car.workingBin)
+                    else -> null
+                }
+                val baseBin = revNum?.let { engine.store.revisionBin(car.id, it) }?.takeIf { it.isFile }
+                    ?: existingDraft?.let { engine.store.revisionBin(car.id, it.parent) }?.takeIf { it.isFile }
+                    ?: binToLoad
+
+                engine.activeCarId = car.id
+                engine.activeRevisionNumber = revNum
+                engine.activeDraft = if (binToLoad == existingDraft?.binFile) existingDraft else null
+                engine.standaloneDraftBin = null
+                engine.platform = car.family
+                engine.hack5120 = car.hack5120
+                engine.dynoProfile = VehicleDynoProfile.defaultFor(car.family)
+
+                if (defFile != null && binToLoad != null && binToLoad.isFile) {
+                    loadDefinitionsAndBin(engine, defFile, binToLoad, baseBin, car.family, car.hack5120)
+                }
+
+                // Auto-attach logs from the target revision (or all revisions if none on target)
+                val revLogs = if (revNum != null) engine.logStore.list(car.id, revNum).map { it.file } else emptyList()
+                val initialLogs = revLogs.ifEmpty { engine.logStore.listCar(car).values.flatten().map { it.file } }
+                if (initialLogs.isNotEmpty() && args.bool("load_logs", default = true)) {
+                    AgentLogAndDynoService.setLogFiles(engine, initialLogs, replace = true)
+                }
+
+                okObj {
+                    put("action", "open_car")
+                    put("car_id", car.id)
+                    put("car_name", car.name)
+                    put("family", car.family.name)
+                    put("revision", revNum)
+                    put("open_draft", engine.activeDraft?.let { "R${it.number}" })
+                    put("definition", defFile?.name)
+                    put("maps_loaded", engine.mapList.size)
+                    put("logs_loaded", engine.loadedLogFiles.size)
+                }
+            }
+
+            "create_draft" -> {
+                val carId = args.str("car_id") ?: engine.activeCarId
+                if (carId != null) {
+                    val car = engine.store.cars.value.firstOrNull { it.id == carId }
+                        ?: throw IllegalArgumentException("Car not found: $carId")
+                    val fromParent = args.int("from_revision") ?: engine.activeRevisionNumber
+                    val dc = DraftCar(car.id, engine.store.carDir(car.id))
+                    val draft = engine.draftService.draftOf(dc) ?: engine.draftService.create(dc, fromParent = fromParent)
+                    engine.activeCarId = car.id
+                    engine.activeDraft = draft
+                    engine.standaloneDraftBin = null
+                    engine.baseBinFile = engine.store.revisionBin(car.id, draft.parent)
+                    engine.activeBinFile = draft.binFile
+                    reparseActiveBin(engine)
+                    okObj {
+                        put("action", "create_draft")
+                        put("mode", "project")
+                        put("draft_number", draft.number)
+                        put("parent_revision", draft.parent)
+                        put("draft_bin", draft.binFile.absolutePath)
+                        put("maps_loaded", engine.mapList.size)
+                    }
+                } else {
+                    // Standalone draft copy so standalone BINs are never mutated in place.
+                    val base = engine.baseBinFile ?: engine.activeBinFile
+                        ?: throw IllegalArgumentException("Load an ECU BIN first via mxt_load_ecu or open a project car.")
+                    val outFile = args.str("draft_path")?.let { File(it) }
+                        ?: File(base.parentFile, "${base.nameWithoutExtension}.draft.bin")
+                    outFile.parentFile?.mkdirs()
+                    Files.copy(base.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    outFile.setWritable(true)
+                    engine.standaloneDraftBin = outFile
+                    engine.activeBinFile = outFile
+                    reparseActiveBin(engine)
+                    okObj {
+                        put("action", "create_draft")
+                        put("mode", "standalone")
+                        put("base_bin", base.absolutePath)
+                        put("draft_bin", outFile.absolutePath)
+                        put("maps_loaded", engine.mapList.size)
+                    }
+                }
+            }
+
+            "diff_draft" -> diffDraft(engine)
+
+            "finish_draft" -> {
+                val name = args.reqStr("name")
+                val carId = engine.activeCarId
+                    ?: throw IllegalArgumentException(
+                        "finish_draft requires an open project car; standalone drafts are already saved at ${engine.standaloneDraftBin?.absolutePath}"
+                    )
+                val car = engine.store.cars.value.firstOrNull { it.id == carId }
+                    ?: throw IllegalArgumentException("Active car not found: $carId")
+                val dc = DraftCar(car.id, engine.store.carDir(car.id))
+                val finished = engine.draftService.finish(dc, name)
+                engine.activeDraft = null
+                engine.activeRevisionNumber = finished.number
+                engine.baseBinFile = finished.binFile
+                engine.activeBinFile = finished.binFile
+                reparseActiveBin(engine)
+                okObj {
+                    put("action", "finish_draft")
+                    put("revision_number", finished.number)
+                    put("name", finished.name)
+                    put("bin_path", finished.binFile.absolutePath)
+                }
+            }
+
+            "discard_draft" -> {
+                val carId = engine.activeCarId
+                if (carId != null && engine.activeDraft != null) {
+                    val car = engine.store.cars.value.first { it.id == carId }
+                    val dc = DraftCar(car.id, engine.store.carDir(car.id))
+                    val discarded = engine.draftService.discard(dc)
+                    val parentNum = discarded?.parent ?: engine.activeDraft!!.parent
+                    val parentBin = engine.store.revisionBin(car.id, parentNum)
+                    engine.activeDraft = null
+                    engine.activeBinFile = parentBin
+                    engine.baseBinFile = parentBin
+                    reparseActiveBin(engine)
+                    okObj {
+                        put("action", "discard_draft")
+                        put("reverted_to_bin", parentBin.absolutePath)
+                    }
+                } else if (engine.standaloneDraftBin != null) {
+                    val old = engine.standaloneDraftBin!!
+                    old.delete()
+                    engine.standaloneDraftBin = null
+                    engine.activeBinFile = engine.baseBinFile
+                    reparseActiveBin(engine)
+                    okObj {
+                        put("action", "discard_draft")
+                        put("deleted_draft", old.absolutePath)
+                    }
+                } else {
+                    errorObj("No open draft to discard", code = "no_draft")
+                }
+            }
+
+            else -> errorObj(
+                "Unknown project action '$action'. Use: list_cars, open_car, create_draft, diff_draft, finish_draft, discard_draft"
+            )
+        }
+    }
+
+    fun diffDraft(engine: MxTAgentEngine): JsonObject {
+        val base = engine.baseBinFile ?: return errorObj("No base BIN loaded", code = "no_base_bin")
+        val cand = engine.writableDraftBin() ?: engine.activeBinFile ?: return errorObj("No draft BIN open", code = "no_draft")
+        if (base.canonicalFile == cand.canonicalFile) {
+            return okObj {
+                put("changed_bytes", 0)
+                put("map_changes", JsonArray(emptyList()))
+                put("note", "Active BIN is identical to base BIN (no draft modifications yet).")
+            }
+        }
+        val bBytes = base.readBytes()
+        val cBytes = cand.readBytes()
+        var diffCount = 0
+        val minLen = minOf(bBytes.size, cBytes.size)
+        for (i in 0 until minLen) if (bBytes[i] != cBytes[i]) diffCount++
+        diffCount += abs(bBytes.size - cBytes.size)
+
+        val baseSnap = EcuCalibrationSnapshot.fromBin(base, engine.tableDefs, engine.platform, label = base.name, hack5120 = engine.hack5120)
+        val candSnap = EcuCalibrationSnapshot.fromBin(cand, engine.tableDefs, engine.platform, label = cand.name, hack5120 = engine.hack5120)
+        val changes = baseSnap.diffAgainst(candSnap)
+
+        return okObj {
+            put("base_bin", base.absolutePath)
+            put("draft_bin", cand.absolutePath)
+            put("changed_bytes", diffCount)
+            put("changed_maps_count", changes.size)
+            putJsonArray("map_changes") {
+                for (ch in changes) {
+                    addJsonObject {
+                        put("map", ch.mapName)
+                        put("unit", ch.unit)
+                        put("changed_cells", ch.cellsChanged)
+                        put("total_cells", ch.totalCells)
+                        put("axis_changed", ch.axesChanged)
+                        put("max_signed_delta", num(ch.maxSignedDelta, 4))
+                        put("mean_signed_delta", num(ch.meanSignedDelta, 4))
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadEcu(engine: MxTAgentEngine, args: JsonObject): JsonObject {
+        val defPath = args.reqStr("definition_path")
+        val binPath = args.reqStr("bin_path")
+        val defFile = File(defPath)
+        val binFile = File(binPath)
+        require(defFile.isFile) { "Definition file not found: $defPath" }
+        require(binFile.isFile) { "BIN file not found: $binPath" }
+
+        val plat = args.str("platform")?.let { parsePlatform(it) } ?: inferPlatform(defFile, binFile)
+        val is5120 = args.bool("hack_5120", default = false)
+
+        engine.activeCarId = null
+        engine.activeRevisionNumber = null
+        engine.activeDraft = null
+        engine.standaloneDraftBin = null
+        engine.dynoProfile = VehicleDynoProfile.defaultFor(plat)
+
+        loadDefinitionsAndBin(engine, defFile, binFile, binFile, plat, is5120)
+
+        if (args.bool("create_draft", default = false)) {
+            val draftPath = args.str("draft_path")?.let { File(it) }
+                ?: File(binFile.parentFile, "${binFile.nameWithoutExtension}.draft.bin")
+            Files.copy(binFile.toPath(), draftPath.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            draftPath.setWritable(true)
+            engine.standaloneDraftBin = draftPath
+            engine.activeBinFile = draftPath
+            reparseActiveBin(engine)
+        }
+
+        val hint5120 = if (ecu.registry.EcuModules.forPlatform(engine.platform).workflow.capabilities.has5120Hack) {
+            Hack5120Mode.detectHintFromBin(engine.mapList)
+        } else null
+
+        return okObj {
+            put("bin", binFile.absolutePath)
+            put("draft_bin", engine.standaloneDraftBin?.absolutePath)
+            put("definition", defFile.absolutePath)
+            put("definition_format", engine.definitionFormat)
+            put("platform", engine.platform.name)
+            put("hack_5120", engine.hack5120)
+            put("hack_5120_detected_hint", hint5120)
+            put("definitions_count", engine.tableDefs.size)
+            put("maps_parsed", engine.mapList.size)
+            putJsonArray("key_maps_found") {
+                val keys = ecu.registry.EcuModules.forPlatform(engine.platform).mapCatalog.agentKeyMapNames
+                for (k in keys) {
+                    if (engine.findMap(k) != null) add(k)
+                }
+            }
+        }
+    }
+
+    fun loadDefinitionsAndBin(
+        engine: MxTAgentEngine,
+        defFile: File,
+        binFile: File,
+        baseBin: File?,
+        plat: EcuPlatform,
+        is5120: Boolean,
+    ) {
+        val ext = defFile.extension.lowercase(Locale.ROOT)
+        val defs: List<TableDefinition> = when (ext) {
+            "xdf" -> FileInputStream(defFile).use { XdfParser.parseToList(it).second }
+            "kp" -> KpDefinitionAdapter.toTableDefinitions(KpHintParser.parseFileDefinitions(defFile))
+            "a2l" -> A2lParser.parse(defFile).toTableDefinitions()
+            "csv" -> WinOlsCsvDefinitionAdapter.toTableDefinitions(WinOlsCsvParser.parseFile(defFile))
+            else -> throw IllegalArgumentException("Unsupported definition extension '.$ext' (supported: .xdf, .kp, .a2l, .csv)")
+        }
+        val parsed = FileInputStream(binFile).use { BinParser.parseToList(it, defs) }
+        engine.definitionFile = defFile
+        engine.definitionFormat = ext
+        engine.baseBinFile = baseBin ?: binFile
+        engine.activeBinFile = binFile
+        engine.platform = plat
+        engine.hack5120 = is5120 ||
+            (ecu.registry.EcuModules.forPlatform(plat).workflow.capabilities.has5120Hack && Hack5120Mode.detectHintFromBin(parsed) != null)
+        engine.tableDefs = defs
+        engine.mapList = parsed
+        engine.cachedPlant = null
+        engine.pendingProposals.clear()
+    }
+
+    fun reparseActiveBin(engine: MxTAgentEngine) {
+        val bin = engine.activeBinFile ?: return
+        if (engine.tableDefs.isEmpty() || !bin.isFile) return
+        engine.mapList = FileInputStream(bin).use { BinParser.parseToList(it, engine.tableDefs) }
+    }
+
+    private fun resolveCarDefinitionFile(car: Car, revNum: Int?): File? {
+        val defs = car.definitionFor(revNum)?.definitions ?: car.definitions
+        return listOfNotNull(defs.xdf, defs.kp, defs.a2l, defs.winOlsCsv)
+            .map { File(it) }
+            .firstOrNull { it.isFile }
+    }
+
+    private fun parsePlatform(raw: String): EcuPlatform = when (raw.trim().uppercase(Locale.ROOT)) {
+        "ME7", "ME7.1", "ME7.5" -> EcuPlatform.ME7
+        "MED17", "MED17.1", "MED17.1.62", "DS1" -> EcuPlatform.MED17
+        "MED9", "MED9.1" -> EcuPlatform.MED9
+        "MOTRONIC", "M3.5", "M3.8" -> EcuPlatform.MOTRONIC
+        else -> throw IllegalArgumentException("Unknown platform '$raw' (use ME7, MED17, MED9, MOTRONIC)")
+    }
+
+    private fun inferPlatform(defFile: File, binFile: File): EcuPlatform {
+        val hint = "${defFile.name} ${binFile.name}".uppercase(Locale.ROOT)
+        return when {
+            hint.contains("MED17") || hint.contains("404E") || hint.contains("DAZA") || hint.contains("RS3") -> EcuPlatform.MED17
+            hint.contains("MED9") -> EcuPlatform.MED9
+            hint.contains("M3") || hint.contains("06A906018") -> EcuPlatform.MOTRONIC
+            else -> EcuPlatform.ME7
+        }
+    }
+}

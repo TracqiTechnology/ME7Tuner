@@ -490,7 +490,7 @@ class MxTAgentMcpAndCliTest {
     }
 
     @Test
-    fun `Upgraded MxTCli preserves legacy commands and exposes new engine parity commands`(@TempDir tempDir: Path) {
+    fun `Unified MxTCli exposes all MxTAgentEngine commands with isolated CliContext`(@TempDir tempDir: Path) {
         val workDir = File(tempDir.toFile(), "cli").apply { mkdirs() }
         val xdfCopy = fixtureFile("example/me7/xdf/8D0907551M-20190711.xdf").copyTo(File(workDir, "8D0907551M-20190711.xdf"))
         val binCopy = fixtureFile("example/me7/bin/8D0907551M-0002.bin").copyTo(File(workDir, "8D0907551M-0002.bin"))
@@ -510,20 +510,24 @@ class MxTAgentMcpAndCliTest {
             return buf.toString(StandardCharsets.UTF_8).trim()
         }
 
-        // Legacy load-ecu + maps --json + krkte --json + simulate --json
         val loadOut = captureCli("load-ecu", xdfCopy.absolutePath, binCopy.absolutePath)
         assertTrue(loadOut.contains("maps loaded"), "Unexpected load-ecu output: $loadOut")
 
-        val mapsJson = json.parseToJsonElement(captureCli("maps", "KFMIOP", "--json")).jsonArray
-        assertTrue(mapsJson.any { it.jsonObject["name"]!!.jsonPrimitive.content.contains("KFMIOP", ignoreCase = true) })
+        val mapsRes = json.parseToJsonElement(captureCli("maps", "KFMIOP", "--json")).jsonObject
+        assertTrue(mapsRes["ok"]!!.jsonPrimitive.boolean)
+        val mapsArr = mapsRes["maps"]!!.jsonArray
+        assertTrue(mapsArr.any { it.jsonObject["name"]!!.jsonPrimitive.content.contains("KFMIOP", ignoreCase = true) })
 
-        val krkteJson = json.parseToJsonElement(captureCli("krkte", "--displacement", "2703", "--injector", "615", "--json")).jsonObject
+        val krkteJson = json.parseToJsonElement(
+            captureCli("calibrate-me7", "krkte", "--displacement", "2703", "--injector", "615", "--json")
+        ).jsonObject
+        assertTrue(krkteJson["ok"]!!.jsonPrimitive.boolean)
         assertTrue(krkteJson["calculated_krkte"]!!.jsonPrimitive.double > 0.03)
 
-        val simJson = json.parseToJsonElement(captureCli("simulate", "--rpm", "5500", "--load", "180", "--json")).jsonObject
+        val simJson = json.parseToJsonElement(captureCli("simulate", "static", "--rpm", "5500", "--load", "180", "--json")).jsonObject
+        assertTrue(simJson["ok"]!!.jsonPrimitive.boolean)
         assertEquals(5500.0, simJson["rpm"]!!.jsonPrimitive.double)
 
-        // New parity commands: status, dyno, draft create, calibrate-me7, tool
         val statusJson = json.parseToJsonElement(captureCli("status", "--json")).jsonObject
         assertTrue(statusJson["ok"]!!.jsonPrimitive.boolean)
         assertTrue(statusJson["maps_loaded"]!!.jsonPrimitive.int > 50)

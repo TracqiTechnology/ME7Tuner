@@ -199,11 +199,21 @@ class FakeCalibrationRepository(
 
 /** Pure in-memory [BinWriteGateway] fake recording every write & supporting failure injection. */
 class FakeBinWriteGateway(
-    var writeTarget: WriteTarget = WriteTarget.Refused("No draft open")
+    initialWriteTarget: WriteTarget = WriteTarget.Refused("No draft open")
 ) : BinWriteGateway {
+
+    private val _writeTargetFlow = MutableStateFlow(initialWriteTarget)
+    override val writeTargetFlow: StateFlow<WriteTarget> = _writeTargetFlow.asStateFlow()
+
+    var writeTarget: WriteTarget
+        get() = _writeTargetFlow.value
+        set(value) { _writeTargetFlow.value = value }
 
     private val _commitCount = MutableStateFlow(0L)
     override val commitCount: StateFlow<Long> = _commitCount.asStateFlow()
+
+    private val _lastChecksumStatus = MutableStateFlow<BinWriter.ChecksumWriteStatus?>(null)
+    override val lastChecksumStatus: StateFlow<BinWriter.ChecksumWriteStatus?> = _lastChecksumStatus.asStateFlow()
 
     val writtenSingles = mutableListOf<Pair<TableDefinition, Map3d>>()
     val writtenBatches = mutableListOf<Pair<File?, List<Pair<TableDefinition, Map3d>>>>()

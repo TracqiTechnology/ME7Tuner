@@ -113,6 +113,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         ClosedLoopFuelingLogPreferences.mlofsKgH = settings.mlofsKgH
         ClosedLoopFuelingLogPreferences.useRobustEstimator = settings.useRobustEstimator
         _closedLoopSettings.value = settings
+        CurrentProject.captureNow()
     }
 
     override fun loadOpenLoopSettings(): OpenLoopFilterSettings =
@@ -134,6 +135,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         OpenLoopFuelingLogFilterPreferences.cleanBinning = settings.cleanBinning
         OpenLoopFuelingLogFilterPreferences.tvubDeadTimeMs = settings.tvubDeadTimeMs
         _openLoopSettings.value = settings
+        CurrentProject.captureNow()
     }
 
     override fun loadFuelTrimSettings(): FuelTrimSettings =
@@ -142,6 +144,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
     override fun saveFuelTrimSettings(settings: FuelTrimSettings) {
         FuelTrimPreferences.save(settings)
         _fuelTrimSettings.value = settings
+        CurrentProject.captureNow()
     }
 
     override fun loadKfmiopSettings(): KfmiopSettings =
@@ -151,6 +154,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         KfmiopPreferences.maxMapPressure = settings.maxMapPressure
         KfmiopPreferences.maxBoostPressure = settings.maxBoostPressure
         _kfmiopSettings.value = settings
+        CurrentProject.captureNow()
     }
 
     override fun loadPlsolModelSettings(): PlsolModelSettings =
@@ -164,6 +168,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
             kfurl = settings.kfurl,
             pbrints = settings.pbrints
         )
+        CurrentProject.captureNow()
     }
 
     override fun loadPlsolSettings(): PlsolSettings =
@@ -181,6 +186,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
             kfurl = settings.kfurl,
             pbrints = settings.pbrints
         )
+        CurrentProject.captureNow()
     }
 
     override fun loadPrimaryFuelingSettings(): PrimaryFuelingSettings =
@@ -198,6 +204,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         PrimaryFuelingPreferences.e100Density = settings.e100Density
         PrimaryFuelingPreferences.e100Afr = settings.e100Afr
         _primaryFuelingSettings.value = settings
+        CurrentProject.captureNow()
     }
 
     override fun loadDualInjectionSettings(): DualInjectionSettings =
@@ -218,6 +225,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         DualInjectionPreferences.numPortInjectors = settings.numPortInjectors
         DualInjectionPreferences.numDirectInjectors = settings.numDirectInjectors
         _dualInjectionSettings.value = settings
+        CurrentProject.captureNow()
     }
 
     override fun loadOptimizerSettings(): OptimizerSettings =
@@ -230,6 +238,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         OptimizerPreferences.minThrottleAngle = settings.minThrottleAngle
         OptimizerPreferences.kfurl = settings.kfurl
         _optimizerSettings.value = settings
+        CurrentProject.captureNow()
     }
 
     override fun setHack5120(enabled: Boolean) {

@@ -1,0 +1,149 @@
+package agent
+
+import agent.AgentJson.bool
+import agent.AgentJson.dbl
+import agent.AgentJson.num
+import agent.AgentJson.okObj
+import agent.AgentJson.str
+import agent.AgentJson.strList
+import data.contract.Me7LogFileContract
+import data.parser.me7log.Me7LogParser
+import data.parser.med17log.Med17LogAdapter
+import data.parser.med17log.Med17LogParser
+import data.parser.xdf.TableDefinition
+import domain.math.map.Map3d
+import domain.model.optimizer.MapDelta
+import domain.model.optimizer.OptimizerCalculator
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * 6-phase boost/load optimizer runner (`mxt_optimize`) for [MxTAgentEngine].
+ * Delegates platform behavior to [ecu.registry.EcuModules] and binary encoding limits to
+ * [MxTAgentEngine.binWriteGateway].
+ */
+internal object AgentOptimizerRunner {
+
+    fun optimize(engine: MxTAgentEngine, args: JsonObject): JsonObject {
+        val apply = args.bool("apply_to_draft", default = false)
+        val dryRun = args.bool("dry_run", default = false)
+
+        val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+        val rawMed17: Map<data.contract.Med17LogFileContract.Header, List<Double>>? =
+            if (ecuModule.physics.usesAdaptiveVeModel) engine.ensureMed17LogMap(Med17LogParser.LogType.OPTIMIZER) else null
+        val logMap: Map<Me7LogFileContract.Header, List<Double>> = if (rawMed17 != null) {
+            Med17LogAdapter.toMe7OptimizerFormat(rawMed17)
+        } else {
+            engine.ensureMe7LogMap(Me7LogParser.LogType.OPTIMIZER)
+        }
+
+        val kfldrlPair = engine.findMap("KFLDRL")
+        val kfldimxPair = engine.findMap("KFLDIMX")
+        val kfpbrkPair = engine.findMap("KFPBRK")
+        val kfmiopPair = engine.findMap("KFMIOP")
+        val kfmirlPair = engine.findMap("KFMIRL")
+        val kfurlPair = engine.findMap("KFURL")
+        val kfldrq0Pair = engine.findMap("KFLDRQ0")
+        val kfldrq1Pair = engine.findMap("KFLDRQ1")
+        val kfldrq2Pair = engine.findMap("KFLDRQ2")
+        val kfmiopMaxEncodable = kfmiopPair?.first?.let { engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive }
+
+        val modeStr = args.str("boost_control_mode")?.uppercase(Locale.ROOT)
+        val boostMode = when (modeStr) {
+            "FEED_FORWARD", "FEED_FORWARD_PRECONTROL", "KFLDRL" -> OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL
+            "BOSCH", "BOSCH_LINEARIZED_PID", "KFLDIMX" -> OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID
+            else -> OptimizerCalculator.BoostControlMode.AUTO
+        }
+        val result = requireNotNull(
+            ecuModule.optimizer.analyze(
+                ecu.api.EcuOptimizerAdapter.AnalysisRequest(
+                    values = logMap,
+                    rawMed17Values = rawMed17,
+                    kfldrlMap = kfldrlPair?.second,
+                    kfldimxMap = kfldimxPair?.second,
+                    kfpbrkMap = kfpbrkPair?.second,
+                    kfmiopMap = kfmiopPair?.second,
+                    kfmiopDefinition = kfmiopPair?.first,
+                    kfmirlMap = kfmirlPair?.second,
+                    ldrxnTarget = args.dbl("ldrxn_target") ?: 191.0,
+                    toleranceMbar = args.dbl("tolerance_mbar") ?: 30.0,
+                    minThrottleAngle = args.dbl("min_throttle_pct") ?: 80.0,
+                    kfldimxOverheadPercent = args.dbl("kfldimx_overhead_pct") ?: 8.0,
+                    kfurlMap = kfurlPair?.second,
+                    kfldrq0Map = kfldrq0Pair?.second,
+                    kfldrq1Map = kfldrq1Pair?.second,
+                    kfldrq2Map = kfldrq2Pair?.second,
+                    kfmiopMaxEncodable = kfmiopMaxEncodable,
+                    boostControlMode = boostMode,
+                )
+            )
+        ) { "Optimizer is not supported for ECU platform ${engine.platform.name}" }
+
+        engine.latestDeltas.clear()
+        val proposedWrites = mutableListOf<Pair<TableDefinition, Map3d>>()
+        val wantedTargets = args.strList("targets").map { it.uppercase(Locale.ROOT) }.toSet()
+
+        fun registerDelta(name: String, pair: Pair<TableDefinition, Map3d>?, delta: MapDelta?) {
+            if (pair == null || delta == null || delta.cellsWithData <= 0) return
+            engine.latestDeltas[name] = pair.first to delta
+            engine.pendingProposals[name] = pair.first to delta.suggested
+            if (wantedTargets.isEmpty() || name in wantedTargets) {
+                val writeMap = if (name == "KFMIOP") {
+                    ecuModule.physics.denormalizeKfmiopForWrite(delta.suggested, pair.first)
+                } else {
+                    delta.suggested
+                }
+                proposedWrites += pair.first to writeMap
+            }
+        }
+        registerDelta("KFLDRL", kfldrlPair, result.suggestedMaps.kfldrl)
+        registerDelta("KFLDIMX", kfldimxPair, result.suggestedMaps.kfldimx)
+        registerDelta("KFPBRK", kfpbrkPair, result.suggestedMaps.kfpbrk)
+        registerDelta("KFMIOP", kfmiopPair, result.suggestedMaps.kfmiop)
+        registerDelta("KFMIRL", kfmirlPair, result.suggestedMaps.kfmirl)
+
+        val writeRes = if ((apply || dryRun) && proposedWrites.isNotEmpty()) {
+            engine.commitMultiTableBatch(proposedWrites, dryRun = dryRun)
+        } else null
+
+        val meanAbsBoostErr = result.pressureErrors.map { abs(it.second) }.takeIf { it.isNotEmpty() }?.average()
+        val maxAbsBoostErr = result.pressureErrors.maxOfOrNull { abs(it.second) }
+        val meanAbsLoadErr = result.loadErrors.map { abs(it.second) }.takeIf { it.isNotEmpty() }?.average()
+        val chain = result.chainDiagnosis
+        return okObj {
+            put("platform", engine.platform.name)
+            put("boost_control_mode", result.boostControlMode.name)
+            put("detected_boost_control_mode", result.detectedBoostControlMode.name)
+            result.kfldimxNote?.let { put("kfldimx_note", it) }
+            put("wot_samples", result.wotEntries.size)
+            put("pulls_detected", result.pulls.size)
+            put("mean_abs_boost_error_mbar", num(meanAbsBoostErr, 1))
+            put("max_boost_error_mbar", num(maxAbsBoostErr, 1))
+            put("mean_abs_load_error_pct", num(meanAbsLoadErr, 1))
+            put("dominant_error", chain.dominantError.name)
+            put("on_target_pct", num(chain.onTargetPercent, 1))
+            put("boost_shortfall_pct", num(chain.boostShortfallPercent, 1))
+            put("torque_capped_pct", num(chain.torqueCappedPercent, 1))
+            putJsonArray("suggested_maps") {
+                engine.latestDeltas.forEach { (name, pair) ->
+                    val (_, delta) = pair
+                    addJsonObject {
+                        put("map", name)
+                        put("cells_with_data", delta.cellsWithData)
+                        put("total_cells", delta.totalCells)
+                        put("avg_samples_per_cell", num(delta.avgSamplesPerModifiedCell, 1))
+                    }
+                }
+            }
+            put("recommendations", JsonArray(chain.recommendations.map { JsonPrimitive(it) }))
+            put("warnings", JsonArray(result.warnings.map { JsonPrimitive(it) }))
+            writeRes?.let { put("write_result", it) }
+        }
+    }
+}

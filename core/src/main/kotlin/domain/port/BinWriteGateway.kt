@@ -3,6 +3,7 @@ package domain.port
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.project.draft.WriteTarget
+import data.writer.BinWriter
 import domain.math.map.Map3d
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -21,6 +22,12 @@ sealed interface BinWriteOutcome {
  */
 interface BinWriteGateway {
     val commitCount: StateFlow<Long>
+
+    /** Reactive write target (draft vs refusal reason) observed by write UI controls. */
+    val writeTargetFlow: StateFlow<WriteTarget>
+
+    /** Checksum update status from the most recent write. */
+    val lastChecksumStatus: StateFlow<BinWriter.ChecksumWriteStatus?>
 
     /** Resolve whether writes are currently permitted and which draft BIN they target. */
     fun resolveWriteTarget(): WriteTarget

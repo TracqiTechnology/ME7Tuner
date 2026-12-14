@@ -138,7 +138,7 @@ Copy [`documentation/skills/mxt-ecu-tuner/SKILL.md`](skills/mxt-ecu-tuner/SKILL.
 
 ## Headless CLI Usage
 
-All legacy `MxTCli` commands remain 100% backwards-compatible, and new commands expose the full `MxTAgentEngine` directly:
+`MxTCli` is a thin, instance-scoped CLI & REPL frontend backed directly by `MxTAgentEngine` and its 14 MCP tools:
 
 ```bash
 # Start MCP server directly
@@ -155,21 +155,28 @@ bin/mxtcli
 
 # One-shot CLI examples
 bin/mxtcli load-ecu example/me7/xdf/8D0907551M.xdf example/me7/bin/8D0907551M.bin
-bin/mxtcli dyno example/me7/logs/me7/log_typical_20190105_094614.csv --preset B5_S4 --et 60-90mph --json
+bin/mxtcli dyno example/me7/logs/me7/log_typical_20190105_094614.csv --preset "B5 S4" --et 60-90mph --json
 bin/mxtcli aggregate --set "2.7T=/path/to/27t_logs" --set "2.8T=/path/to/28t_logs" --sae SAE_J1349 --et 60-90mph --json
 bin/mxtcli tool mxt_status '{}'
 ```
 
-### New CLI Commands
+### Unified CLI Commands
 
-- `project <action> [--key value ...]` — Calls `mxt_project` (e.g. `project list_cars --json`).
-- `draft create|diff|finish|discard [...]` — Shorthand for draft lifecycle management.
-- `dyno [path] [--preset B5_S4|RS3_8V|...] [--gear 3] [--sae UNCORRECTED|SAE_J1349|STD_J607] [--power WHEEL|CRANK] [--et 60-90mph] [--json]`
-- `aggregate --set "Name=/path" --set "Name2=/path2" [--sae ...] [--et ...] [--json]`
-- `calibrate-me7 <step> [--key value ...] [--dry-run] [--apply]`
-- `calibrate-med17 <step> [--key value ...] [--dry-run] [--apply]`
-- `plant-sim [--gear 3] [--ambient-mbar 1013] [--ambient-c 20] [--json]`
-- `write-map <name> [--dry-run] [--json]`
-- `checksum <verify|fix> [bin] [--out <out.bin>] [--json]` — Native Bosch ME7.1/ME7.5 checksum verifier & fixer (also callable directly via `bin/mxt-me7sum`).
+- `status [--json]` — Calls `mxt_status`.
+- `project <action> [--key value ...]` — Calls `mxt_project` (`list_cars`, `open_car`, `create_draft`, `diff_draft`, `finish_draft`, `discard_draft`).
+- `draft create|diff|finish|discard [name] [--from <rev>] [--path <bin>]` — Shorthand for draft lifecycle management.
+- `load-ecu <def_path> <bin_path> [--platform ME7|MED17|MED9|MOTRONIC] [--5120] [--draft]` — Calls `mxt_load_ecu`.
+- `inspect <list|get|cell|lookup|axis> [map_name] [--filter <q>] [--x <v>] [--y <v>]` (plus shorthands `maps [filter]`, `map <name>`) — Calls `mxt_inspect_map`.
+- `logs <load|list|channels|limits> [paths...] [--afr <file>] [--rev <n>]` — Calls `mxt_logs`.
+- `dyno [paths...] [--preset "B5 S4"] [--gear 3] [--sae UNCORRECTED|SAE_J1349|STD_J607] [--loss 20] [--et 60-90mph] [--json]` — Calls `mxt_dyno`.
+- `aggregate --set "Name=/path" --set "Name2=/path2" [--sae ...] [--et ...] [--json]` — Calls `mxt_aggregate_sets`.
+- `calibrate-me7 <calculator> [--key value ...] [--dry-run] [--apply]` — Calls `mxt_calibrate_me7`.
+- `calibrate-med17 <calculator> [--key value ...] [--dry-run] [--apply]` — Calls `mxt_calibrate_med17`.
+- `optimize [--ldrxn 191] [--targets KFLDRL,KFLDIMX] [--dry-run] [--apply]` — Calls `mxt_optimize`.
+- `simulate [plant|static|pid] [--rpm 5500] [--load 180] [--target 2300] [--gear 3] [--json]` (or `plant-sim`) — Calls `mxt_simulate`.
+- `write-map <name> [--scalar <v>] [--scale <f>] [--offset <d>] [--dry-run] [--json]` — Calls `mxt_write_map`.
+- `checksum <verify|fix> [in.bin] [out.bin] [--out <out.bin>] [--json]` — Native Bosch ME7.1/ME7.5 checksum verifier & fixer (also callable directly via `bin/mxt-me7sum`).
+- `export <map_csv|dyno_csv|xdf_patch> <output_path> [--map <name>] [--units imperial|metric]` — Calls `mxt_export`.
 - `tool <mcp_tool_name> '<json_args>'` — Invoke any of the 14 MCP tools directly from the shell or REPL.
+- `batch <script_file>` — Execute a file of CLI commands sequentially on one `CliContext`.
 - `mcp` — Switch into stdio JSON-RPC 2.0 MCP server mode.

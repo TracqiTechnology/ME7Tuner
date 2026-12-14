@@ -19,6 +19,10 @@ class LegacyBinWriteGateway : BinWriteGateway {
 
     override val commitCount: StateFlow<Long> = BinWriter.commitCount
 
+    override val writeTargetFlow: StateFlow<WriteTarget> = Drafts.writeTarget
+
+    override val lastChecksumStatus: StateFlow<BinWriter.ChecksumWriteStatus?> = BinWriter.lastChecksumStatus
+
     override fun resolveWriteTarget(): WriteTarget = Drafts.resolveWriteTarget()
 
     override fun writeToDraft(definition: TableDefinition, values: Map3d): BinWriteOutcome =
