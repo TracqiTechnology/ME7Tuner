@@ -70,8 +70,8 @@ The Calibration tools (fueling, MAF scaling, torque/load tables, ignition timing
 For detailed hardware reference charts, turbo compressor maps, and "how much calibration do I need?" guidance, see your platform's guide:
 - **ME7:** [ME7 Hardware Reference](documentation/me7-calibration-guide.md#do-i-need-calibration-me7-hardware-reference) — includes turbo airflow charts, MAF limits, load/HP tables, and KKK compressor maps for K03 through RS2
 - **MED17:** [MED17 Hardware Reference](documentation/med17-calibration-guide.md#do-i-need-calibration-med17-hardware-reference) — 2.5T-specific thresholds and aftermarket turbo context
-- **Motronic:** [Motronic Tuning Workflow](technical/motronic/motronic-tuning-workflow.md) — Alpha. 1.8T AGU/AEB injector scaling, FGAT0/KHFM, boost control
-- **MED9:** [MED9 Tuning Workflow](technical/med9/med9-tuning-workflow.md) — Alpha. 2.0 TFSI KRKATE, HPFP considerations, K03/K04 calibration
+- **Motronic:** [Motronic Tuning Workflow](technical/motronic/motronic-tuning-workflow.md) — Alpha. What each tab does on Motronic, MLHFM correction, and which tools are not validated for ms/rev load
+- **MED9:** [MED9 Tuning Workflow](technical/med9/med9-tuning-workflow.md) — Alpha. What each tab does on MED9, KRKATE and injector scaling, and which tabs refuse
 
 ### Platform Differences
 
@@ -81,7 +81,7 @@ The physics doesn't change between platforms. The ECU's opinion about how to man
 |---------|-----|-------|--------------|------|
 | **Injection** | Port only | Dual (port + direct). Two KRKTEs, two TVUBs. Split ratio varies across the map. | Port only | Direct only (Bosch HDEV, 50–110 bar HPFP) |
 | **Air Metering** | MAF voltage (MLHFM, 512 pts, V → kg/h) | Pressure-based. Adaptive VE model (`fupsrl_w`) — no MAF to calibrate. | MAF voltage (MLHFM, 256 pts, V → kg/h) | MAF period (MSHFMTPH, µs → kg/h) |
-| **Fuel Constant** | KRKTE (ms/%) | Dual KRKTE (port + direct, ms/%) | FGAT0 (dimensionless × 128) + KHFM (MAF-to-load constant) | KRKATE (ms/%, with fuel pressure correction) |
+| **Fuel Constant** | KRKTE (ms/%) | Dual KRKTE (port + direct, ms/%) | FGAT0 (dimensionless × 128) + KHFM (MAF-to-load constant) | KRKATE (ms/%); the Injector Scaling sub-tab applies the rail-pressure correction |
 | **MAF Scaling** | MLHFM linearization via Closed Loop + Open Loop | N/A — adaptive VE handles air metering | MLHFM linearization (same tools, 256-pt curve) | Period-based (MSHFMTPH) — no Closed/Open Loop correction in MxT yet |
 | **VE Model** | KFURL / KFPBRK (static). Recalibrate by hand or Optimizer. | Adaptive (`fupsrls_w` / `pbrint_w`). ECU adjusts continuously. | Static, no MAP sensor — load inferred entirely from MAF | Static (KFURL / KFPBRK), same as ME7 |
 | **Torque Tables** | KFMIOP / KFMIRL (load ↔ torque, %) | KFLMIOP / KFLMIRL (same math). DS1 auto-detects scalar mode. | KFMDOPT (torque at optimum timing, Nm). One-directional — no inverse map. | KFMIOP / KFMIRL (same as ME7) |
@@ -89,8 +89,8 @@ The physics doesn't change between platforms. The ECU's opinion about how to man
 | **Throttle Model** | KFVPDKSD + WDKUGDN (throttle body choke) | Internal — not calibratable here | N/A — no throttle transition map | KFVPDKLD (same concept as KFVPDKSD) |
 | **Boost Control** | KFLDRL / KFLDIMX (pressure-based, mbar) | Same maps, same PID algorithm | KFLDP / KFLDS / KFLDTV (load-based, ms/rev) | KFLDRL / KFLDIMX (same as ME7) |
 | **Fuel Trim** | Closed Loop (narrowband O2 + trims) / Open Loop (wideband) → correct MLHFM | `rk_w` STFT/LTFT → correct base fuel mass map | Closed Loop / Open Loop → correct MLHFM (same tools, 256-pt curve) | Not available in MxT for MED9 (no MLHFM) |
-| **Log Format** | ME7Logger CSV (K-line serial) | Dyno Spectrum (DS1) CSV. MxT adapter translates automatically. | ME7Logger CSV (K-line serial) | VCDS / NefMoto (CAN CCP/KWP2000) |
-| **Optimizer** | 3-phase: boost → VE (KFPBRK) → intervention. MAF saturation detection + MAP auto-classification. | 3-phase: boost → VE (adaptive validation) → intervention. Persistent errors → mechanical issue. | 3-phase: boost → VE → intervention. Load in ms/rev, no MAP sensor. | 3-phase: boost → VE (KFPBRK) → intervention. Same as ME7. |
+| **Log Format** | ME7Logger CSV (K-line serial) | Dyno Spectrum (DS1) CSV. MxT adapter translates automatically. | ME7Logger CSV (K-line serial) | ME7Logger CSV or MxT Logger CSV (K-line KWP2000) |
+| **Optimizer** | 3-phase: boost → VE (KFPBRK) → intervention. MAF saturation detection + MAP auto-classification. | 3-phase: boost → VE (adaptive validation) → intervention. Persistent errors → mechanical issue. | Not supported yet: no Motronic optimizer chain (no MAP sensor, load in ms/rev). | 3-phase: boost → VE (KFPBRK) → intervention. Same as ME7. |
 | **Architecture** | C166 16-bit, 512 KB–1 MB BIN | TriCore 32-bit, large BIN | C166 16-bit | MPC562 (PowerPC 32-bit BE), 2 MB BIN |
 
 MxT automatically shows only the tabs relevant to your platform. Switch platforms in the Configuration tab — ME7, MED17, Motronic, or MED9.
@@ -550,10 +550,10 @@ In addition to wrapping ME7Logger.exe, the Data Logger includes built-in diagnos
 
 | Protocol | Standard | ECU Targets | Adapter |
 |----------|----------|-------------|---------|
-| **KWP2000 (K-Line)** | ISO 14230 | ME7 and older ECUs (Motronic) | K-Line serial adapter (e.g., Ross-Tech HEX-COM) |
-| **UDS (CAN)** | ISO 14229 | MED9, MED17 | SLCAN (USB-to-CAN) or PCAN adapter |
+| **KWP2000 (K-Line)** | ISO 14230 | ME7, Motronic, MED9 | K-Line serial adapter (e.g., Ross-Tech HEX-COM) |
+| **UDS (CAN)** | ISO 14229 | MED17 | SLCAN (USB-to-CAN) or PCAN adapter |
 
-These protocols allow native logging without ME7Logger.exe — useful on macOS/Linux where ME7Logger is unavailable, or for MED9/MED17 ECUs that ME7Logger doesn't support.
+These protocols allow native logging without ME7Logger.exe — useful on macOS/Linux where ME7Logger is unavailable, or for MED17 ECUs that ME7Logger doesn't support.
 
 > **Note:** Native protocol support is **ALPHA**. The ME7Logger.exe wrapper remains the recommended path for ME7 users on Windows.
 

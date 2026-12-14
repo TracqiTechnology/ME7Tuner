@@ -84,12 +84,13 @@ When auditing the documentation against the current app:
 4. **Cross-reference `documentation/med17-calibration-guide.md`.** Every MED17 tab needs a Table of Contents
    entry, an algorithm description and usage instructions with MED17 screenshots.
 5. **Check MED9 and Motronic.** They have no guide under `documentation/`. Their documentation is the
-   README (Platform Differences, "How MED9 Works", "How Motronic 3/5 Works", the Tool Catalog) and the
-   screenshots in `documentation/images/med9/` and `documentation/images/motronic/`. Every tab that
-   `CalibrationTab` assigns to them should have an image there. `documentation/calibration-guide.md` and the
-   README link to `technical/med9/med9-tuning-workflow.md` and `technical/motronic/motronic-tuning-workflow.md`;
-   these files are not in the repository (`technical/` is git-ignored except `technical/me7/`), so those links
-   do not resolve in a fresh checkout.
+   README (Platform Differences, "How MED9 Works", "How Motronic 3/5 Works", the Tool Catalog), the
+   workflow guides `technical/med9/med9-tuning-workflow.md` and
+   `technical/motronic/motronic-tuning-workflow.md`, and the screenshots in `documentation/images/med9/` and
+   `documentation/images/motronic/`. Every tab that `CalibrationTab` assigns to them should have an image there
+   and a section in the workflow guide, and each guide's status table must match what the code does (tabs that
+   refuse a platform are listed as refusing). `technical/` is git-ignored except for the allow-list in
+   `.gitignore`: add a `!` rule there for any new file you put under it.
 6. **Verify the image references.** Every `<img src="...">` in the README and the guides must name a file
    that exists (the paths start with `/documentation/images/`):
 
@@ -100,6 +101,14 @@ When auditing the documentation against the current app:
    ```
 
    No output means every reference resolves.
+
+   Then check every Markdown link and anchor in the README, `documentation/`, `docs/` and `technical/`:
+
+   ```bash
+   python3 scripts/check_doc_links.py
+   ```
+
+   It prints each broken link with its file and line, and exits non-zero if there are any.
 7. **Verify the screenshot content.** Run `./gradlew screenshots` and spot-check that each screen shows real
    data, not a blank or error state.
 
