@@ -22,6 +22,7 @@ import domain.session.CarSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -192,7 +193,7 @@ class OpenLoopViewModel(
 
     init {
         applyObservedInputs(currentInputs())
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             combine(
                 session.calibration.state,
                 session.logs.openLoopLogs,
@@ -262,6 +263,16 @@ class OpenLoopViewModel(
             prev.fuelingPlot
         }
 
+        val isPostWriteBinReread = mlhfmPair != null &&
+            prev.mlhfmPair?.first == mlhfmPair.first &&
+            prev.me7LogMap === inputs.me7Logs &&
+            inputs.me7Logs.isNotEmpty() &&
+            prev.afrLogMap == effectiveAfrLogs &&
+            effectiveAfrLogs.isNotEmpty() &&
+            prev.filterSettings == inputs.filterSettings &&
+            prev.correction != null
+        val dropDerivedNow = shouldRecompute && !isPostWriteBinReread
+
         _uiState.update { state ->
             state.copy(
                 hasMlhfmCapability = hasCapability,
@@ -272,9 +283,9 @@ class OpenLoopViewModel(
                 afrLogMap = effectiveAfrLogs,
                 filterSettings = inputs.filterSettings,
                 fuelingPlot = fuelingPlot,
-                correction = if (shouldRecompute) null else state.correction,
-                airflowEstimation = if (shouldRecompute) null else state.airflowEstimation,
-                airflowPlot = if (shouldRecompute) OpenLoopAirflowPlot() else state.airflowPlot
+                correction = if (dropDerivedNow) null else state.correction,
+                airflowEstimation = if (dropDerivedNow) null else state.airflowEstimation,
+                airflowPlot = if (dropDerivedNow) OpenLoopAirflowPlot() else state.airflowPlot
             )
         }
 

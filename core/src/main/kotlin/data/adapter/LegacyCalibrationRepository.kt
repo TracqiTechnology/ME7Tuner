@@ -15,8 +15,12 @@ import data.preferences.kfvpdksd.KfvpdksdPreferences
 import data.preferences.kfzw.KfzwPreferences
 import data.preferences.kfzw.KfzwSwitchMapPreferences
 import data.preferences.kfzwop.KfzwopPreferences
+import data.preferences.krkte.KrkteGdiPreferences
+import data.preferences.krkte.KrktePfiPreferences
+import data.preferences.krkte.KrktePreferences
 import data.preferences.mlhfm.MlhfmPreferences
 import data.preferences.rkw.RkwPreferences
+import data.preferences.tvub.TvubPfiPreferences
 import data.project.CurrentProject
 import data.writer.BinWriter
 import domain.math.map.Map3d
@@ -84,7 +88,11 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
                 KfmirlPreferences.mapChanged,
                 KfzwopPreferences.mapChanged,
                 KfzwPreferences.mapChanged,
-                KfvpdksdPreferences.mapChanged
+                KfvpdksdPreferences.mapChanged,
+                KrktePreferences.mapChanged,
+                KrktePfiPreferences.mapChanged,
+                KrkteGdiPreferences.mapChanged,
+                TvubPfiPreferences.mapChanged
             ).collect {
                 _selectionVersion.value = selectionTick.incrementAndGet()
             }
@@ -175,6 +183,10 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
         CalibrationMapSlot.KFZWOP -> KfzwopPreferences
         CalibrationMapSlot.KFZW -> KfzwPreferences
         CalibrationMapSlot.KFVPDKSD -> KfvpdksdPreferences
+        CalibrationMapSlot.KRKTE -> KrktePreferences
+        CalibrationMapSlot.KRKTE_PFI -> KrktePfiPreferences
+        CalibrationMapSlot.KRKTE_GDI -> KrkteGdiPreferences
+        CalibrationMapSlot.TVUB_PFI -> TvubPfiPreferences
     }
 
     private fun mergedDefinitionsNow(): List<TableDefinition> = BinParser.mergeDefinitions(

@@ -11,6 +11,8 @@ import data.project.CarContext
 import data.project.draft.WriteTarget
 import data.writer.BinWriter
 import domain.math.map.Map3d
+import domain.model.fkkvs.FkkvsAnalysisResult
+import domain.model.fkkvs.FkkvsAnalyzer
 import domain.model.fueltrim.FuelTrimSettings
 import domain.model.kfmiop.Kfmiop
 import domain.model.kfzw.KfzwKnockOverlayResult
@@ -24,6 +26,7 @@ import domain.port.CarSettingsRepository
 import domain.port.ClosedLoopFilterSettings
 import domain.port.ClosedLoopLogOutcome
 import domain.port.DispatcherProvider
+import domain.port.DualInjectionSettings
 import domain.port.FuelTrimLogOutcome
 import domain.port.KfmiopSettings
 import domain.port.KfvpdksdLogOutcome
@@ -32,6 +35,7 @@ import domain.port.OpenLoopFilterSettings
 import domain.port.OpenLoopLogOutcome
 import domain.port.PlsolModelSettings
 import domain.port.PlsolSettings
+import domain.port.PrimaryFuelingSettings
 import domain.port.SharedAxisWorkspace
 import domain.port.SharedWorkspaceValue
 import domain.session.CarSession
@@ -48,12 +52,15 @@ import org.koin.core.module.Module
 import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.dualinjection.DualInjectionViewModel
+import ui.screens.fueling.FuelingViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
 import ui.screens.kfmiop.KfmiopViewModel
 import ui.screens.kfmirl.KfmirlViewModel
 import ui.screens.kfvpdksd.KfvpdksdViewModel
 import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.krkte.KrkteViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
@@ -224,7 +231,9 @@ class FakeCarSettingsRepository(
     initialFuelTrim: FuelTrimSettings = FuelTrimSettings(),
     initialKfmiop: KfmiopSettings = KfmiopSettings(),
     initialPlsol: PlsolModelSettings = PlsolModelSettings(),
-    initialPlsolFull: PlsolSettings = PlsolSettings(kfurl = initialPlsol.kfurl, pbrints = initialPlsol.pbrints)
+    initialPlsolFull: PlsolSettings = PlsolSettings(kfurl = initialPlsol.kfurl, pbrints = initialPlsol.pbrints),
+    initialPrimaryFueling: PrimaryFuelingSettings = PrimaryFuelingSettings(),
+    initialDualInjection: DualInjectionSettings = DualInjectionSettings()
 ) : CarSettingsRepository {
 
     private val _profileVersion = MutableStateFlow(0)
@@ -247,6 +256,12 @@ class FakeCarSettingsRepository(
 
     private val _plsolSettings = MutableStateFlow(initialPlsolFull)
     override val plsolSettings: StateFlow<PlsolSettings> = _plsolSettings.asStateFlow()
+
+    private val _primaryFuelingSettings = MutableStateFlow(initialPrimaryFueling)
+    override val primaryFuelingSettings: StateFlow<PrimaryFuelingSettings> = _primaryFuelingSettings.asStateFlow()
+
+    private val _dualInjectionSettings = MutableStateFlow(initialDualInjection)
+    override val dualInjectionSettings: StateFlow<DualInjectionSettings> = _dualInjectionSettings.asStateFlow()
 
     override fun loadClosedLoopSettings(): ClosedLoopFilterSettings = _closedLoopSettings.value
     override fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings) {
@@ -278,6 +293,16 @@ class FakeCarSettingsRepository(
     override fun savePlsolSettings(settings: PlsolSettings) {
         _plsolSettings.value = settings
         _plsolModelSettings.value = PlsolModelSettings(kfurl = settings.kfurl, pbrints = settings.pbrints)
+    }
+
+    override fun loadPrimaryFuelingSettings(): PrimaryFuelingSettings = _primaryFuelingSettings.value
+    override fun savePrimaryFuelingSettings(settings: PrimaryFuelingSettings) {
+        _primaryFuelingSettings.value = settings
+    }
+
+    override fun loadDualInjectionSettings(): DualInjectionSettings = _dualInjectionSettings.value
+    override fun saveDualInjectionSettings(settings: DualInjectionSettings) {
+        _dualInjectionSettings.value = settings
     }
 
     fun bumpProfileVersion() {
@@ -356,6 +381,8 @@ class FakeLogSessionRepository : LogSessionRepository {
     )
     var nextKfvpdksdOutcome: KfvpdksdLogOutcome = KfvpdksdLogOutcome.Empty("No KFVPDKSD logs")
     var nextKfzwKnockOverlay: KfzwKnockOverlayResult? = null
+    var nextFkkvsResult: FkkvsAnalysisResult? = null
+    var nextPfiSplitLogData: Map<Med17LogFileContract.Header, List<Double>> = emptyMap()
 
     var suspendGate: CompletableDeferred<Unit>? = null
     var closedLoopLoadCalls = 0
@@ -370,6 +397,8 @@ class FakeLogSessionRepository : LogSessionRepository {
     var kfvpdksdLoadCalls = 0
     var kfvpdksdClearCalls = 0
     var kfzwKnockCalls = 0
+    var fkkvsAnalyzeCalls = 0
+    var pfiSplitParseCalls = 0
 
     override suspend fun loadClosedLoopFiles(
         files: List<File>,
@@ -485,6 +514,30 @@ class FakeLogSessionRepository : LogSessionRepository {
         suspendGate?.await()
         return nextKfzwKnockOverlay
     }
+
+    override suspend fun analyzeFkkvsFiles(
+        files: List<File>,
+        baseFkkvs: Map3d,
+        minSamplesPerCell: Int,
+        trimThresholdPercent: Double,
+        dampingFactor: Double
+    ): FkkvsAnalysisResult {
+        fkkvsAnalyzeCalls++
+        suspendGate?.await()
+        return nextFkkvsResult ?: FkkvsAnalyzer.analyze(
+            samples = emptyList(),
+            baseFkkvs = baseFkkvs,
+            minSamplesPerCell = minSamplesPerCell,
+            trimThresholdPercent = trimThresholdPercent,
+            dampingFactor = dampingFactor
+        )
+    }
+
+    override suspend fun parsePfiSplitFile(file: File): Map<Med17LogFileContract.Header, List<Double>> {
+        pfiSplitParseCalls++
+        suspendGate?.await()
+        return nextPfiSplitLogData
+    }
 }
 
 /** Builds an isolated Koin module wiring pure in-memory fakes for fast, zero-IO ViewModel tests. */
@@ -544,6 +597,15 @@ fun fakeMxTModule(
         }
         factory { (carContext: CarContext) ->
             KfzwViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KrkteViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            FuelingViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            DualInjectionViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

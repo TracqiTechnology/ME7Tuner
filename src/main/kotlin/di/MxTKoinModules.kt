@@ -17,12 +17,15 @@ import org.koin.core.module.Module
 import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.dualinjection.DualInjectionViewModel
+import ui.screens.fueling.FuelingViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
 import ui.screens.kfmiop.KfmiopViewModel
 import ui.screens.kfmirl.KfmirlViewModel
 import ui.screens.kfvpdksd.KfvpdksdViewModel
 import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.krkte.KrkteViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
@@ -87,6 +90,15 @@ val mxTAppModule: Module = module {
         }
         factory { (carContext: CarContext) ->
             KfzwViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KrkteViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            FuelingViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            DualInjectionViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

@@ -18,6 +18,7 @@ import domain.port.CalibrationState
 import domain.session.CarSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -164,18 +165,18 @@ class KfzwopViewModel(
 
     init {
         rebuildState()
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.calibration.state.collect {
                 rebuildState()
             }
         }
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.sharedAxes.kfmiopEditedYAxis.collect { axis ->
                 kfmiopSyncYAxis = axis
                 rebuildState()
             }
         }
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.sharedAxes.kfmiopEditedXAxis.collect { axis ->
                 kfmiopSyncXAxis = axis
                 rebuildState()
@@ -311,6 +312,7 @@ class KfzwopViewModel(
         return outcome
     }
 
+    @Synchronized
     private fun rebuildState(mutate: (KfzwopUiState) -> KfzwopUiState = { it }) {
         val cal: CalibrationState = session.calibration.state.value
         val kfzwopPair = session.calibration.findMap(CalibrationMapSlot.KFZWOP)

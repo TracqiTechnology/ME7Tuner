@@ -16,6 +16,7 @@ import domain.port.SharedWorkspaceValue
 import domain.session.CarSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -208,20 +209,22 @@ class KfmirlViewModel(
     private var kfmiopSyncYAxis: Array<Double>? = null
     private var calculatedKfmiopResult: SharedWorkspaceValue<Map3d> = SharedWorkspaceValue.Empty
 
+    private val stateLock = Any()
+
     init {
         rebuildState()
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.calibration.state.collect {
                 rebuildState()
             }
         }
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.sharedAxes.kfmiopEditedYAxis.collect { axis ->
                 kfmiopSyncYAxis = axis
                 rebuildState()
             }
         }
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.sharedAxes.kfmiopCalculatedMap.collect { result ->
                 calculatedKfmiopResult = result
                 rebuildState()
@@ -348,6 +351,13 @@ class KfmirlViewModel(
     }
 
     private fun rebuildState(mutate: (KfmirlUiState) -> KfmirlUiState = { it }) {
+        val yAxisEmit: Array<Double>? = synchronized(stateLock) {
+            rebuildStateLocked(mutate)
+        }
+        yAxisEmit?.let { session.sharedAxes.setKfmirlEditedYAxis(it) }
+    }
+
+    private fun rebuildStateLocked(mutate: (KfmirlUiState) -> KfmirlUiState): Array<Double>? {
         val cal: CalibrationState = session.calibration.state.value
         val kfmiopPair = session.calibration.findMap(CalibrationMapSlot.KFMIOP)
         val kfmirlPair = session.calibration.findMap(CalibrationMapSlot.KFMIRL)
@@ -455,10 +465,10 @@ class KfmirlViewModel(
         }
 
         val yAxis = yAxisToPublish
-        if (yAxis != null && !yAxis.contentEquals(lastPublishedYAxis)) {
+        return if (yAxis != null && !yAxis.contentEquals(lastPublishedYAxis)) {
             lastPublishedYAxis = yAxis.copyOf()
-            session.sharedAxes.setKfmirlEditedYAxis(yAxis)
-        }
+            yAxis.copyOf()
+        } else null
     }
 
     override fun close() {

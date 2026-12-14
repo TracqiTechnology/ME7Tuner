@@ -68,6 +68,41 @@ data class PlsolSettings(
 }
 
 /**
+ * Immutable domain value object for Primary Fueling (KRKTE/KRKATE) calculator preferences.
+ */
+data class PrimaryFuelingSettings(
+    val airDensity: Double = 1.2929,
+    val displacement: Double = 2.6976,
+    val numCylinders: Int = 6,
+    val stoichiometricAfr: Double = 14.7,
+    val gasolineGramsPerCubicCentimeter: Double = 0.7,
+    val fuelInjectorSize: Double = 349.0,
+    val e0Density: Double = 0.755,
+    val e0Afr: Double = 14.7,
+    val e100Density: Double = 0.789,
+    val e100Afr: Double = 9.0
+)
+
+/**
+ * Immutable domain value object for MED17 Dual Injection (PFI + GDI) preferences.
+ */
+data class DualInjectionSettings(
+    val portInjectorFlowRateCcMin: Double = 145.0,
+    val portInjectorFuelPressureBar: Double = 4.0,
+    val portInjectorDeadTimeMs: Double = 0.0,
+    val directInjectorFlowRateCcMin: Double = 1077.0,
+    val directInjectorFuelPressureBar: Double = 240.0,
+    val directInjectorDeadTimeMs: Double = 0.0,
+    val portSharePercentDefault: Double = 30.0,
+    val krkateAlreadyPressureCompensated: Boolean = false,
+    val referencePortDifferentialPressureBar: Double = 4.0,
+    val operatingManifoldPressureBarGauge: Double = 0.0,
+    val referenceDirectPressureBarAbsolute: Double = 240.0,
+    val numPortInjectors: Int = 5,
+    val numDirectInjectors: Int = 5
+)
+
+/**
  * Domain port for per-car calibration settings and active profile updates.
  */
 interface CarSettingsRepository {
@@ -78,6 +113,8 @@ interface CarSettingsRepository {
     val kfmiopSettings: StateFlow<KfmiopSettings>
     val plsolModelSettings: StateFlow<PlsolModelSettings>
     val plsolSettings: StateFlow<PlsolSettings>
+    val primaryFuelingSettings: StateFlow<PrimaryFuelingSettings>
+    val dualInjectionSettings: StateFlow<DualInjectionSettings>
 
     fun loadClosedLoopSettings(): ClosedLoopFilterSettings
     fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings)
@@ -96,4 +133,10 @@ interface CarSettingsRepository {
 
     fun loadPlsolSettings(): PlsolSettings
     fun savePlsolSettings(settings: PlsolSettings)
+
+    fun loadPrimaryFuelingSettings(): PrimaryFuelingSettings
+    fun savePrimaryFuelingSettings(settings: PrimaryFuelingSettings)
+
+    fun loadDualInjectionSettings(): DualInjectionSettings
+    fun saveDualInjectionSettings(settings: DualInjectionSettings)
 }

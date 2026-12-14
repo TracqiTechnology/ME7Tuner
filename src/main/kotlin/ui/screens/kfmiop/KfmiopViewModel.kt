@@ -20,6 +20,7 @@ import ecu.api.EcuPhysicsModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -246,14 +247,16 @@ class KfmiopViewModel(
 
     private var envelopeJob: Job? = null
 
+    private val stateLock = Any()
+
     init {
         rebuildState()
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.calibration.state.collect {
                 rebuildState()
             }
         }
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.settings.profileVersion.collect { version ->
                 if (version != lastProfileVersion) {
                     lastProfileVersion = version
@@ -272,7 +275,7 @@ class KfmiopViewModel(
                 }
             }
         }
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.sharedAxes.kfmirlEditedYAxis.collect { axis ->
                 kfmirlSyncYAxis = axis
                 rebuildState()
@@ -505,6 +508,36 @@ class KfmiopViewModel(
     }
 
     private fun rebuildState(mutate: (KfmiopUiState) -> KfmiopUiState = { it }) {
+        var publishCalcMap = false
+        var calcMapToPublish: Map3d? = null
+        var xAxisToPublish: Array<Double>? = null
+        var yAxisToPublish: Array<Double>? = null
+
+        synchronized(stateLock) {
+            rebuildStateLocked(mutate).let { pending ->
+                publishCalcMap = pending.publishCalcMap
+                calcMapToPublish = pending.calcMapToPublish
+                xAxisToPublish = pending.xAxisToPublish
+                yAxisToPublish = pending.yAxisToPublish
+            }
+        }
+
+        // Emit cross-screen shared workspace updates OUTSIDE stateLock so ViewModels cannot deadlock.
+        if (publishCalcMap) session.sharedAxes.setKfmiopCalculatedMap(calcMapToPublish)
+        xAxisToPublish?.let { session.sharedAxes.setKfmiopEditedXAxis(it) }
+        yAxisToPublish?.let { session.sharedAxes.setKfmiopEditedYAxis(it) }
+
+        refreshLoggedEnvelopeIfNeeded()
+    }
+
+    private class PendingWorkspaceEmit(
+        val publishCalcMap: Boolean,
+        val calcMapToPublish: Map3d?,
+        val xAxisToPublish: Array<Double>?,
+        val yAxisToPublish: Array<Double>?
+    )
+
+    private fun rebuildStateLocked(mutate: (KfmiopUiState) -> KfmiopUiState): PendingWorkspaceEmit {
         val cal: CalibrationState = session.calibration.state.value
         val kfmiopPair = session.calibration.findMap(CalibrationMapSlot.KFMIOP)
         val inputKfmiop = kfmiopPair?.second
@@ -739,15 +772,20 @@ class KfmiopViewModel(
             )
         }
 
-        // Publish cross-screen shared workspace values whenever they change
+        // Prepare cross-screen shared workspace updates (emitted outside stateLock)
+        var publishCalcMap = false
+        var calcMapToPublish: Map3d? = null
+        var xAxisToPublish: Array<Double>? = null
+        var yAxisToPublish: Array<Double>? = null
         if (!hasPublishedCalcMap || publishedForWorkspace != lastPublishedCalcMap) {
             hasPublishedCalcMap = true
             lastPublishedCalcMap = publishedForWorkspace
-            session.sharedAxes.setKfmiopCalculatedMap(publishedForWorkspace)
+            publishCalcMap = true
+            calcMapToPublish = publishedForWorkspace
             val xAxis = if (!isScalar) publishedForWorkspace?.xAxis else null
             if (xAxis != null && xAxis.isNotEmpty() && !xAxis.contentEquals(lastPublishedXAxis)) {
                 lastPublishedXAxis = xAxis.copyOf()
-                session.sharedAxes.setKfmiopEditedXAxis(xAxis)
+                xAxisToPublish = xAxis.copyOf()
             }
         }
         if (editedYForWorkspace != null &&
@@ -755,10 +793,10 @@ class KfmiopViewModel(
             !editedYForWorkspace.contentEquals(lastPublishedYAxis)
         ) {
             lastPublishedYAxis = editedYForWorkspace.copyOf()
-            session.sharedAxes.setKfmiopEditedYAxis(editedYForWorkspace)
+            yAxisToPublish = editedYForWorkspace.copyOf()
         }
 
-        refreshLoggedEnvelopeIfNeeded()
+        return PendingWorkspaceEmit(publishCalcMap, calcMapToPublish, xAxisToPublish, yAxisToPublish)
     }
 
     override fun close() {

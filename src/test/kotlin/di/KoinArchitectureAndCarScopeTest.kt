@@ -12,12 +12,15 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.koin.core.parameter.parametersOf
 import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.dualinjection.DualInjectionViewModel
+import ui.screens.fueling.FuelingViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
 import ui.screens.kfmiop.KfmiopViewModel
 import ui.screens.kfmirl.KfmirlViewModel
 import ui.screens.kfvpdksd.KfvpdksdViewModel
 import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.krkte.KrkteViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
@@ -59,9 +62,13 @@ class KoinArchitectureAndCarScopeTest {
             val plsolVm = me7Scope.get<PlsolViewModel> { parametersOf(me7Ctx) }
             val kfvpdksdVm = me7Scope.get<KfvpdksdViewModel> { parametersOf(me7Ctx) }
             val kfzwVm = me7Scope.get<KfzwViewModel> { parametersOf(me7Ctx) }
+            val krkteVm = me7Scope.get<KrkteViewModel> { parametersOf(me7Ctx) }
+            val fuelingVm = me7Scope.get<FuelingViewModel> { parametersOf(me7Ctx) }
             val ftVm = med17Scope.get<FuelTrimViewModel> { parametersOf(med17Ctx) }
             val med17PlsolVm = med17Scope.get<PlsolViewModel> { parametersOf(med17Ctx) }
             val med17KfzwVm = med17Scope.get<KfzwViewModel> { parametersOf(med17Ctx) }
+            val med17KrkteVm = med17Scope.get<KrkteViewModel> { parametersOf(med17Ctx) }
+            val dualInjVm = med17Scope.get<DualInjectionViewModel> { parametersOf(med17Ctx) }
 
             assertTrue(clVm.uiState.value.hasMlhfmCapability)
             assertTrue(olVm.uiState.value.hasMlhfmCapability)
@@ -74,6 +81,10 @@ class KoinArchitectureAndCarScopeTest {
             assertEquals("KFVPDKSD", kfvpdksdVm.uiState.value.mapLabel)
             assertFalse(kfzwVm.uiState.value.isDs1MapSwitch)
             assertTrue(med17KfzwVm.uiState.value.isDs1MapSwitch)
+            assertEquals("KRKTE", krkteVm.uiState.value.label)
+            assertTrue(med17KrkteVm.uiState.value.supportsDualFuelFlex)
+            assertTrue(fuelingVm.uiState.value.hasFkkvsTab)
+            assertTrue(dualInjVm.uiState.value.split.pfiResult.rpmAxis.isNotEmpty())
             assertEquals(EcuPlatform.MED17, med17Session.context.family)
 
             clVm.close()
@@ -85,9 +96,13 @@ class KoinArchitectureAndCarScopeTest {
             plsolVm.close()
             kfvpdksdVm.close()
             kfzwVm.close()
+            krkteVm.close()
+            fuelingVm.close()
             ftVm.close()
             med17PlsolVm.close()
             med17KfzwVm.close()
+            med17KrkteVm.close()
+            dualInjVm.close()
             me7Scope.close()
             med17Scope.close()
         } finally {
@@ -172,7 +187,13 @@ class KoinArchitectureAndCarScopeTest {
             File("src/main/kotlin/ui/screens/kfvpdksd/KfvpdksdViewModel.kt"),
             File("src/main/kotlin/ui/screens/kfvpdksd/KfvpdksdScreen.kt"),
             File("src/main/kotlin/ui/screens/kfzw/KfzwViewModel.kt"),
-            File("src/main/kotlin/ui/screens/kfzw/KfzwScreen.kt")
+            File("src/main/kotlin/ui/screens/kfzw/KfzwScreen.kt"),
+            File("src/main/kotlin/ui/screens/krkte/KrkteViewModel.kt"),
+            File("src/main/kotlin/ui/screens/krkte/KrkteScreen.kt"),
+            File("src/main/kotlin/ui/screens/fueling/FuelingViewModel.kt"),
+            File("src/main/kotlin/ui/screens/fueling/FuelingScreen.kt"),
+            File("src/main/kotlin/ui/screens/dualinjection/DualInjectionViewModel.kt"),
+            File("src/main/kotlin/ui/screens/dualinjection/DualInjectionScreen.kt")
         )
         val forbidden = Regex(
             """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|org\.koin\.)""",

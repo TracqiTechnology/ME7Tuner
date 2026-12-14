@@ -399,4 +399,53 @@ class KfmiopKfmirlKfzwopViewModelTest {
             koinApp.close()
         }
     }
+
+    @Test
+    fun `KFMIOP projects post-write BIN re-read synchronously without waiting for default dispatcher`() = runTest {
+        val kfmiopInitial = syntheticKfmiop()
+        val cal = FakeCalibrationRepository(
+            CalibrationState(
+                tables = listOf(kfmiopInitial),
+                tableDefinitions = listOf(kfmiopInitial.first)
+            )
+        )
+        cal.assignSlot(CalibrationMapSlot.KFMIOP, kfmiopInitial)
+
+        // Paused StandardTestDispatcher guarantees that any StateFlow collector resuming on
+        // session.dispatchers.default will NOT run until advanceUntilIdle().
+        val pausedDispatcher = StandardTestDispatcher(testScheduler)
+        val koinApp = MxTKoin.createApplication(
+            listOf(fakeMxTModule(TestDispatcherProvider(pausedDispatcher), cal))
+        )
+        try {
+            val ctx = CarContext.forPlatform(EcuPlatform.ME7)
+            val (scope, _) = MxTKoin.openCarScope(koinApp.koin, ctx, "sync-reread")
+            val vm = scope.get<KfmiopViewModel> { parametersOf(ctx) }
+            assertEquals(10.0, vm.uiState.value.normalizedKfmiop?.zAxis?.get(0)?.get(0))
+
+            // Simulate BinParser re-reading updated bytes after a BIN write
+            val updatedZ = kfmiopInitial.second.zAxis.map { it.copyOf() }.toTypedArray()
+            updatedZ[0][0] = 2.96
+            val kfmiopAfterWrite = kfmiopInitial.first to Map3d(
+                kfmiopInitial.second.xAxis,
+                kfmiopInitial.second.yAxis,
+                updatedZ
+            )
+            cal.updateState { it.copy(tables = listOf(kfmiopAfterWrite)) }
+            cal.assignSlot(CalibrationMapSlot.KFMIOP, kfmiopAfterWrite)
+
+            // Intentionally do NOT call advanceUntilIdle() — UI state must already match the
+            // newly parsed BIN bytes synchronously on the emitter stack.
+            assertEquals(
+                2.96,
+                vm.uiState.value.normalizedKfmiop?.zAxis?.get(0)?.get(0),
+                "Post-write BIN re-read must project synchronously without a dispatcher-hop stale window"
+            )
+
+            vm.close()
+            scope.close()
+        } finally {
+            koinApp.close()
+        }
+    }
 }

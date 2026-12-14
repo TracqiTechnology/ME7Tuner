@@ -5,6 +5,7 @@ import data.contract.Med17LogFileContract
 import data.model.EcuPlatform
 import data.parser.me7log.LogLoadProgress
 import domain.math.map.Map3d
+import domain.model.fkkvs.FkkvsAnalysisResult
 import domain.model.kfmiop.Kfmiop
 import domain.model.kfzw.KfzwKnockOverlayResult
 import ecu.api.EcuLogAdapter
@@ -120,4 +121,14 @@ interface LogSessionRepository {
         target: Map3d,
         safetyMarginFactor: Double
     ): KfzwKnockOverlayResult?
+
+    suspend fun analyzeFkkvsFiles(
+        files: List<File>,
+        baseFkkvs: Map3d,
+        minSamplesPerCell: Int,
+        trimThresholdPercent: Double,
+        dampingFactor: Double
+    ): FkkvsAnalysisResult
+
+    suspend fun parsePfiSplitFile(file: File): Map<Med17LogFileContract.Header, List<Double>>
 }

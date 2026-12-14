@@ -12,6 +12,8 @@ import data.parser.me7log.Me7LogParser
 import data.parser.me7log.OpenLoopLogParser
 import data.parser.med17log.Med17LogParser
 import domain.math.map.Map3d
+import domain.model.fkkvs.FkkvsAnalysisResult
+import domain.model.fkkvs.FkkvsAnalyzer
 import domain.model.fueltrim.FuelTrimAnalyzer
 import domain.model.kfmiop.Kfmiop
 import domain.model.kfzw.KfzwKnockOverlay
@@ -328,6 +330,28 @@ class ParserLogSessionRepository(
             safetyMarginFactor = safetyMarginFactor
         )
     }
+
+    override suspend fun analyzeFkkvsFiles(
+        files: List<File>,
+        baseFkkvs: Map3d,
+        minSamplesPerCell: Int,
+        trimThresholdPercent: Double,
+        dampingFactor: Double
+    ): FkkvsAnalysisResult = withContext(dispatchers.io) {
+        val samples = FkkvsAnalyzer.loadMe7Files(files)
+        FkkvsAnalyzer.analyze(
+            samples = samples,
+            baseFkkvs = baseFkkvs,
+            minSamplesPerCell = minSamplesPerCell,
+            trimThresholdPercent = trimThresholdPercent,
+            dampingFactor = dampingFactor
+        )
+    }
+
+    override suspend fun parsePfiSplitFile(file: File): Map<Med17LogFileContract.Header, List<Double>> =
+        withContext(dispatchers.io) {
+            Med17LogParser().parseLogFile(Med17LogParser.LogType.PFI_SPLIT, file)
+        }
 
     override fun close() {
         closedLoopGeneration.incrementAndGet()

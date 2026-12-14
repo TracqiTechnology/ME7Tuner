@@ -16,7 +16,11 @@ enum class CalibrationMapSlot {
     KFMIRL,
     KFZWOP,
     KFZW,
-    KFVPDKSD
+    KFVPDKSD,
+    KRKTE,
+    KRKTE_PFI,
+    KRKTE_GDI,
+    TVUB_PFI
 }
 
 /**

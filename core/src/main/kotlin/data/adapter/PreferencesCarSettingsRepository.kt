@@ -1,18 +1,22 @@
 package data.adapter
 
 import data.preferences.closedloopfueling.ClosedLoopFuelingLogPreferences
+import data.preferences.dualinjection.DualInjectionPreferences
 import data.preferences.fueltrim.FuelTrimPreferences
 import data.preferences.kfmiop.KfmiopPreferences
 import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
 import data.preferences.plsol.PlsolPreferences
+import data.preferences.primaryfueling.PrimaryFuelingPreferences
 import data.profile.ProfileManager
 import domain.model.fueltrim.FuelTrimSettings
 import domain.port.CarSettingsRepository
 import domain.port.ClosedLoopFilterSettings
+import domain.port.DualInjectionSettings
 import domain.port.KfmiopSettings
 import domain.port.OpenLoopFilterSettings
 import domain.port.PlsolModelSettings
 import domain.port.PlsolSettings
+import domain.port.PrimaryFuelingSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +58,12 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
     private val _plsolSettings = MutableStateFlow(readPlsolPrefs())
     override val plsolSettings: StateFlow<PlsolSettings> = _plsolSettings.asStateFlow()
 
+    private val _primaryFuelingSettings = MutableStateFlow(readPrimaryFuelingPrefs())
+    override val primaryFuelingSettings: StateFlow<PrimaryFuelingSettings> = _primaryFuelingSettings.asStateFlow()
+
+    private val _dualInjectionSettings = MutableStateFlow(readDualInjectionPrefs())
+    override val dualInjectionSettings: StateFlow<DualInjectionSettings> = _dualInjectionSettings.asStateFlow()
+
     init {
         // Refresh cached settings whenever a configuration profile is applied
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -64,6 +74,8 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
                 _kfmiopSettings.value = readKfmiopPrefs()
                 _plsolModelSettings.value = readPlsolModelPrefs()
                 _plsolSettings.value = readPlsolPrefs()
+                _primaryFuelingSettings.value = readPrimaryFuelingPrefs()
+                _dualInjectionSettings.value = readDualInjectionPrefs()
             }
         }
     }
@@ -148,6 +160,43 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         )
     }
 
+    override fun loadPrimaryFuelingSettings(): PrimaryFuelingSettings =
+        readPrimaryFuelingPrefs().also { _primaryFuelingSettings.value = it }
+
+    override fun savePrimaryFuelingSettings(settings: PrimaryFuelingSettings) {
+        PrimaryFuelingPreferences.airDensity = settings.airDensity
+        PrimaryFuelingPreferences.displacement = settings.displacement
+        PrimaryFuelingPreferences.numCylinders = settings.numCylinders
+        PrimaryFuelingPreferences.stoichiometricAfr = settings.stoichiometricAfr
+        PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter = settings.gasolineGramsPerCubicCentimeter
+        PrimaryFuelingPreferences.fuelInjectorSize = settings.fuelInjectorSize
+        PrimaryFuelingPreferences.e0Density = settings.e0Density
+        PrimaryFuelingPreferences.e0Afr = settings.e0Afr
+        PrimaryFuelingPreferences.e100Density = settings.e100Density
+        PrimaryFuelingPreferences.e100Afr = settings.e100Afr
+        _primaryFuelingSettings.value = settings
+    }
+
+    override fun loadDualInjectionSettings(): DualInjectionSettings =
+        readDualInjectionPrefs().also { _dualInjectionSettings.value = it }
+
+    override fun saveDualInjectionSettings(settings: DualInjectionSettings) {
+        DualInjectionPreferences.portInjectorFlowRateCcMin = settings.portInjectorFlowRateCcMin
+        DualInjectionPreferences.portInjectorFuelPressureBar = settings.portInjectorFuelPressureBar
+        DualInjectionPreferences.portInjectorDeadTimeMs = settings.portInjectorDeadTimeMs
+        DualInjectionPreferences.directInjectorFlowRateCcMin = settings.directInjectorFlowRateCcMin
+        DualInjectionPreferences.directInjectorFuelPressureBar = settings.directInjectorFuelPressureBar
+        DualInjectionPreferences.directInjectorDeadTimeMs = settings.directInjectorDeadTimeMs
+        DualInjectionPreferences.portSharePercentDefault = settings.portSharePercentDefault
+        DualInjectionPreferences.krkateAlreadyPressureCompensated = settings.krkateAlreadyPressureCompensated
+        DualInjectionPreferences.referencePortDifferentialPressureBar = settings.referencePortDifferentialPressureBar
+        DualInjectionPreferences.operatingManifoldPressureBarGauge = settings.operatingManifoldPressureBarGauge
+        DualInjectionPreferences.referenceDirectPressureBarAbsolute = settings.referenceDirectPressureBarAbsolute
+        DualInjectionPreferences.numPortInjectors = settings.numPortInjectors
+        DualInjectionPreferences.numDirectInjectors = settings.numDirectInjectors
+        _dualInjectionSettings.value = settings
+    }
+
     override fun close() {
         scope.cancel()
     }
@@ -194,5 +243,34 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         pbrints = PlsolPreferences.pbrints.takeIf { it.isFinite() && it >= 0.0 } ?: PlsolSettings.DEFAULT_PBRINTS_HPA,
         displacement = PlsolPreferences.displacement.takeIf { it.isFinite() && it > 0.0 } ?: 2.7,
         rpm = PlsolPreferences.rpm.takeIf { it > 0 } ?: 6000
+    )
+
+    private fun readPrimaryFuelingPrefs(): PrimaryFuelingSettings = PrimaryFuelingSettings(
+        airDensity = PrimaryFuelingPreferences.airDensity,
+        displacement = PrimaryFuelingPreferences.displacement,
+        numCylinders = PrimaryFuelingPreferences.numCylinders,
+        stoichiometricAfr = PrimaryFuelingPreferences.stoichiometricAfr,
+        gasolineGramsPerCubicCentimeter = PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter,
+        fuelInjectorSize = PrimaryFuelingPreferences.fuelInjectorSize,
+        e0Density = PrimaryFuelingPreferences.e0Density,
+        e0Afr = PrimaryFuelingPreferences.e0Afr,
+        e100Density = PrimaryFuelingPreferences.e100Density,
+        e100Afr = PrimaryFuelingPreferences.e100Afr
+    )
+
+    private fun readDualInjectionPrefs(): DualInjectionSettings = DualInjectionSettings(
+        portInjectorFlowRateCcMin = DualInjectionPreferences.portInjectorFlowRateCcMin,
+        portInjectorFuelPressureBar = DualInjectionPreferences.portInjectorFuelPressureBar,
+        portInjectorDeadTimeMs = DualInjectionPreferences.portInjectorDeadTimeMs,
+        directInjectorFlowRateCcMin = DualInjectionPreferences.directInjectorFlowRateCcMin,
+        directInjectorFuelPressureBar = DualInjectionPreferences.directInjectorFuelPressureBar,
+        directInjectorDeadTimeMs = DualInjectionPreferences.directInjectorDeadTimeMs,
+        portSharePercentDefault = DualInjectionPreferences.portSharePercentDefault,
+        krkateAlreadyPressureCompensated = DualInjectionPreferences.krkateAlreadyPressureCompensated,
+        referencePortDifferentialPressureBar = DualInjectionPreferences.referencePortDifferentialPressureBar,
+        operatingManifoldPressureBarGauge = DualInjectionPreferences.operatingManifoldPressureBarGauge,
+        referenceDirectPressureBarAbsolute = DualInjectionPreferences.referenceDirectPressureBarAbsolute,
+        numPortInjectors = DualInjectionPreferences.numPortInjectors,
+        numDirectInjectors = DualInjectionPreferences.numDirectInjectors
     )
 }

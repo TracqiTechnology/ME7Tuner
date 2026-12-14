@@ -10,6 +10,7 @@ import ecu.api.EcuWorkflowDescriptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -185,7 +186,7 @@ class PlsolViewModel(
         _uiState = MutableStateFlow(initialState)
         uiState = _uiState.asStateFlow()
 
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.settings.profileVersion.collect { ver ->
                 if (ver != lastProfileVersion) {
                     lastProfileVersion = ver

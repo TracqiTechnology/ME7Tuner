@@ -15,6 +15,7 @@ import domain.session.CarSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -110,12 +111,12 @@ class KfvpdksdViewModel(
 
     init {
         rebuildState()
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.calibration.state.collect {
                 rebuildState()
             }
         }
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.logs.kfvpdksdLogs.collect { emitted ->
                 if (emitted != null) {
                     lastLog = emitted
@@ -254,6 +255,7 @@ class KfvpdksdViewModel(
         return outcome
     }
 
+    @Synchronized
     private fun rebuildState() {
         val cal = session.calibration.state.value
         val kfvpdksdPair = session.calibration.findMap(CalibrationMapSlot.KFVPDKSD)

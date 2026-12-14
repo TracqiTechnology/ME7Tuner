@@ -18,6 +18,7 @@ import domain.session.CarSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -132,7 +133,7 @@ class ClosedLoopViewModel(
 
     init {
         applyObservedInputs(currentInputs())
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             combine(
                 session.calibration.state,
                 session.logs.closedLoopLogs,
@@ -198,6 +199,13 @@ class ClosedLoopViewModel(
             prev.derivativePlot
         }
 
+        val isPostWriteBinReread = mlhfmPair != null &&
+            prev.mlhfmPair?.first == mlhfmPair.first &&
+            prev.logs === inputs.logs &&
+            inputs.logs.isNotEmpty() &&
+            prev.filterSettings == inputs.filterSettings &&
+            prev.correction != null
+
         _uiState.update { state ->
             state.copy(
                 hasMlhfmCapability = hasCapability,
@@ -209,7 +217,7 @@ class ClosedLoopViewModel(
                 loadProgress = inputs.progress,
                 filterSettings = inputs.filterSettings,
                 derivativePlot = derivativePlot,
-                correction = if (shouldRecompute) null else state.correction
+                correction = if (shouldRecompute && !isPostWriteBinReread) null else state.correction
             )
         }
 

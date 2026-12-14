@@ -17,12 +17,15 @@ import org.koin.dsl.koinApplication
 import ui.navigation.LocalCarContext
 import ui.navigation.currentCarContext
 import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.dualinjection.DualInjectionViewModel
+import ui.screens.fueling.FuelingViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
 import ui.screens.kfmiop.KfmiopViewModel
 import ui.screens.kfmirl.KfmirlViewModel
 import ui.screens.kfvpdksd.KfvpdksdViewModel
 import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.krkte.KrkteViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.plsol.PlsolViewModel
@@ -170,3 +173,15 @@ fun rememberKfvpdksdViewModel(): KfvpdksdViewModel =
 @Composable
 fun rememberKfzwViewModel(): KfzwViewModel =
     rememberCarScopedViewModel("standalone-kfzw")
+
+@Composable
+fun rememberKrkteViewModel(): KrkteViewModel =
+    rememberCarScopedViewModel("standalone-krkte")
+
+@Composable
+fun rememberFuelingViewModel(): FuelingViewModel =
+    rememberCarScopedViewModel("standalone-fueling")
+
+@Composable
+fun rememberDualInjectionViewModel(): DualInjectionViewModel =
+    rememberCarScopedViewModel("standalone-dualinj")

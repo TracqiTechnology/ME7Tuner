@@ -7,6 +7,7 @@ import domain.port.CalibrationMapSlot
 import domain.session.CarSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -78,7 +79,7 @@ class MlhfmViewModel(
     val uiState: StateFlow<MlhfmUiState> = _uiState.asStateFlow()
 
     init {
-        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.calibration.state.collect {
                 _uiState.value = MlhfmUiMapper.map(session.calibration.findMap(CalibrationMapSlot.MLHFM))
             }

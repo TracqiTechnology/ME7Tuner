@@ -12,7 +12,9 @@ import domain.port.CalibrationState
 import domain.port.ClosedLoopFilterSettings
 import domain.port.ClosedLoopLogOutcome
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -177,6 +179,61 @@ class ClosedLoopViewModelTest {
             advanceUntilIdle()
 
             assertNull(vm.uiState.value.correction, "Cancelled load must never populate correction after CarScope close")
+        } finally {
+            koinApp.close()
+        }
+    }
+
+    @Test
+    fun `post-write BIN re-read of MLHFM keeps Correction tab mounted without transient null flicker`(@TempDir tmp: File) = runTest {
+        val bin = File(tmp, "r1.bin").apply { writeBytes(ByteArray(16)) }
+        val (def, map1) = syntheticMlhfm()
+        val cal = FakeCalibrationRepository(CalibrationState(tables = listOf(def to map1), binFile = bin, mapSource = bin))
+        cal.assignSlot(CalibrationMapSlot.MLHFM, def to map1)
+        val settings = FakeCarSettingsRepository(ClosedLoopFilterSettings(minThrottleAngle = 5.0, minRpm = 1000.0, maxDerivative = 50.0))
+        val logsRepo = FakeLogSessionRepository().apply {
+            nextClosedLoopOutcome = ClosedLoopLogOutcome.Loaded(syntheticClosedLoopLogs())
+        }
+
+        val koinApp = MxTKoin.createApplication(
+            listOf(fakeMxTModule(TestDispatcherProvider(StandardTestDispatcher(testScheduler)), cal, settings = settings) { logsRepo })
+        )
+        try {
+            val ctx = CarContext.forPlatform(EcuPlatform.ME7)
+            val (scope, _) = MxTKoin.openCarScope(koinApp.koin, ctx, "cl-reread")
+            val vm = scope.get<ClosedLoopViewModel> { parametersOf(ctx) }
+
+            vm.onToolLogsChanged(signature = "rev0:log1", files = listOf(File(tmp, "log.csv")), label = "R0", hasLogs = true)
+            advanceUntilIdle()
+            val beforeReread = assertNotNull(vm.uiState.value.correction)
+
+            // Record every emitted correction value across the post-write BIN re-read
+            val observedCorrections = mutableListOf<Any?>()
+            val observerJob = backgroundScope.launch(Dispatchers.Unconfined) {
+                vm.uiState.collect { observedCorrections += it.correction }
+            }
+
+            // Simulate BinParser publishing the freshly-written MLHFM after a write
+            val updatedZ = Array(map1.zAxis.size) { i -> arrayOf(map1.zAxis[i][0] * 1.04) }
+            val map2 = Map3d(map1.xAxis, map1.yAxis, updatedZ)
+            cal.assignSlot(CalibrationMapSlot.MLHFM, def to map2)
+            cal.updateState { it.copy(tables = listOf(def to map2), readCommit = it.readCommit + 1) }
+
+            advanceUntilIdle()
+            observerJob.cancel()
+
+            assertTrue(
+                observedCorrections.none { it == null },
+                "Post-write MLHFM re-read must never transiently emit correction=null (saw ${observedCorrections.size} emissions)"
+            )
+            val afterReread = assertNotNull(vm.uiState.value.correction)
+            assertTrue(
+                afterReread.correctedMlhfm.zAxis[4][0] != beforeReread.correctedMlhfm.zAxis[4][0],
+                "Recomputed correction should reflect the updated BIN MLHFM values"
+            )
+
+            vm.close()
+            scope.close()
         } finally {
             koinApp.close()
         }
