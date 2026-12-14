@@ -1,0 +1,41 @@
+package domain.port
+
+import data.parser.xdf.TableDefinition
+import data.project.draft.WriteTarget
+import domain.math.map.Map3d
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
+
+/**
+ * Domain-level outcome of writing calibration tables into the active draft BIN.
+ */
+sealed interface BinWriteOutcome {
+    data object Success : BinWriteOutcome
+    data class Error(val message: String) : BinWriteOutcome
+}
+
+/**
+ * Domain port abstracting BIN writes, dry-run batch validation, and changed-cell diffing so
+ * presentation ViewModels never invoke `BinWriter` or `Drafts` statics directly.
+ */
+interface BinWriteGateway {
+    val commitCount: StateFlow<Long>
+
+    /** Resolve whether writes are currently permitted and which draft BIN they target. */
+    fun resolveWriteTarget(): WriteTarget
+
+    /** Atomically write a single [definition]/[values] pair into the active draft BIN. */
+    fun writeToDraft(definition: TableDefinition, values: Map3d): BinWriteOutcome
+
+    /** Atomically write a batch of [writes] into the active draft BIN. */
+    fun writeBatchToDraft(writes: List<Pair<TableDefinition, Map3d>>): BinWriteOutcome
+
+    /** Atomically write [writes] directly to [file] (throws on validation/IO failure). */
+    fun writeBatchToFile(file: File, writes: List<Pair<TableDefinition, Map3d>>)
+
+    /** Validate [writes] against [file] in memory without modifying disk (throws on failure). */
+    fun checkBatch(file: File, writes: List<Pair<TableDefinition, Map3d>>)
+
+    /** Count how many cells in [values] differ from what is currently encoded in [file]. */
+    fun changedCellCount(file: File, definition: TableDefinition, values: Map3d): Result<Int>
+}

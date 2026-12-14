@@ -1,0 +1,361 @@
+package ui.screens.closedloop
+
+import data.contract.Me7LogFileContract
+import data.parser.me7log.LogLoadProgress
+import data.parser.xdf.TableDefinition
+import domain.derivative.Derivative
+import domain.math.CurveFitter
+import domain.math.map.Map3d
+import domain.model.closedloopfueling.ClosedLoopFuelingCorrection
+import domain.model.closedloopfueling.ClosedLoopFuelingCorrectionManager
+import domain.model.mlhfm.MlhfmCurve
+import domain.model.mlhfm.MlhfmFitter
+import domain.port.BinWriteOutcome
+import domain.port.CalibrationMapSlot
+import domain.port.ClosedLoopFilterSettings
+import domain.port.ClosedLoopLogOutcome
+import domain.session.CarSession
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+import java.io.File
+
+/**
+ * Pure presentation model for the Closed Loop derivative scatter plot (domain log samples
+ * mapped into included/excluded series without any Compose/color coupling).
+ */
+data class ClosedLoopDerivativePlot(
+    val excludedPoints: List<Pair<Double, Double>> = emptyList(),
+    val includedPoints: List<Pair<Double, Double>> = emptyList()
+)
+
+/**
+ * Immutable UI state rendered by [ClosedLoopScreen].
+ *
+ * Mapped cleanly from [CarSession] domain ports via [ClosedLoopUiMapper] so the Composable
+ * never touches `BinParser`, `BinWriter`, `ClosedLoopLogParser`, or `ClosedLoopFuelingLogPreferences`.
+ */
+data class ClosedLoopUiState(
+    val hasMlhfmCapability: Boolean = true,
+    val binLoaded: Boolean = false,
+    val binFileName: String? = null,
+    val mlhfmPair: Pair<TableDefinition, Map3d>? = null,
+    val mapError: String? = null,
+    val logs: Map<Me7LogFileContract.Header, List<Double>> = emptyMap(),
+    val loadProgress: LogLoadProgress? = null,
+    val logProblem: String? = null,
+    val filterSettings: ClosedLoopFilterSettings = ClosedLoopFilterSettings(),
+    val correction: ClosedLoopFuelingCorrection? = null,
+    val derivativePlot: ClosedLoopDerivativePlot = ClosedLoopDerivativePlot(),
+    val selectedTab: Int = 0,
+    val fitError: String? = null,
+    val writeOutcome: BinWriteOutcome? = null
+) {
+    val hasMap: Boolean get() = mlhfmPair != null
+    val mlhfmMapName: String? get() = mlhfmPair?.first?.tableName
+    val hasLogs: Boolean get() = logs.isNotEmpty()
+    val hasCorrection: Boolean get() = correction != null
+    val canWrite: Boolean get() = binLoaded && hasMap
+    val detectedMlofsKgH: Double get() = mlhfmPair?.second?.let { MlhfmCurve.detectMlofsKgH(it) } ?: 0.0
+
+    fun isTabEnabled(index: Int): Boolean = when (index) {
+        0 -> true
+        1 -> hasMap && hasCorrection
+        2 -> hasMap && hasLogs && hasCorrection
+        else -> true
+    }
+}
+
+/**
+ * Pure domain-to-UI mapper for Closed Loop calibration state.
+ */
+object ClosedLoopUiMapper {
+
+    fun mapDerivativePlot(
+        logs: Map<Me7LogFileContract.Header, List<Double>>,
+        mlhfm: Map3d?,
+        maxDerivative: Double
+    ): ClosedLoopDerivativePlot {
+        if (logs.isEmpty() || mlhfm == null) return ClosedLoopDerivativePlot()
+        val dtMap = Derivative.getMlfhm(logs, mlhfm)
+        val excluded = mutableListOf<Pair<Double, Double>>()
+        val included = mutableListOf<Pair<Double, Double>>()
+        for (voltage in mlhfm.yAxis) {
+            val values = dtMap[voltage] ?: continue
+            for (value in values) {
+                if (value > maxDerivative) excluded.add(voltage to value)
+                else included.add(voltage to value)
+            }
+        }
+        return ClosedLoopDerivativePlot(excludedPoints = excluded, includedPoints = included)
+    }
+}
+
+/**
+ * Presentation ViewModel for Closed-Loop MLHFM calibration, scoped to a single [CarSession].
+ *
+ * All async log loading and correction runs execute inside [CarSession.scope] and are
+ * automatically cancelled when the car closes or switches — eliminating stale-emit races.
+ */
+class ClosedLoopViewModel(
+    private val session: CarSession
+) : Closeable {
+    private val viewModelScope = CoroutineScope(
+        SupervisorJob(session.scope.coroutineContext[Job]) + session.dispatchers.default
+    )
+
+    private val _uiState = MutableStateFlow(
+        ClosedLoopUiState(
+            hasMlhfmCapability = session.ecuModule.workflow.capabilities.hasMlhfmTable,
+            filterSettings = session.settings.loadClosedLoopSettings()
+        )
+    )
+    val uiState: StateFlow<ClosedLoopUiState> = _uiState.asStateFlow()
+
+    private val filterTick = MutableStateFlow(0)
+    private var correctionJob: Job? = null
+    private var logLoadJob: Job? = null
+    private var writeResetJob: Job? = null
+    private var lastToolSignature: String? = null
+
+    init {
+        applyObservedInputs(currentInputs())
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            combine(
+                session.calibration.state,
+                session.logs.closedLoopLogs,
+                session.logs.closedLoopProgress,
+                session.settings.profileVersion,
+                filterTick
+            ) { cal, logs, progress, _, _ ->
+                ObservedInputs(
+                    binLoaded = cal.binLoaded,
+                    binFileName = if (cal.binLoaded) cal.binFile?.name else null,
+                    nativeMlhfm = session.calibration.findMap(CalibrationMapSlot.MLHFM),
+                    logs = logs,
+                    progress = progress,
+                    filterSettings = session.settings.loadClosedLoopSettings()
+                )
+            }.collect { inputs ->
+                applyObservedInputs(inputs)
+            }
+        }
+    }
+
+    private fun currentInputs(): ObservedInputs {
+        val cal = session.calibration.state.value
+        return ObservedInputs(
+            binLoaded = cal.binLoaded,
+            binFileName = if (cal.binLoaded) cal.binFile?.name else null,
+            nativeMlhfm = session.calibration.findMap(CalibrationMapSlot.MLHFM),
+            logs = session.logs.closedLoopLogs.value,
+            progress = session.logs.closedLoopProgress.value,
+            filterSettings = session.settings.loadClosedLoopSettings()
+        )
+    }
+
+    private data class ObservedInputs(
+        val binLoaded: Boolean,
+        val binFileName: String?,
+        val nativeMlhfm: Pair<TableDefinition, Map3d>?,
+        val logs: Map<Me7LogFileContract.Header, List<Double>>,
+        val progress: LogLoadProgress?,
+        val filterSettings: ClosedLoopFilterSettings
+    )
+
+    private fun applyObservedInputs(inputs: ObservedInputs) {
+        val hasCapability = session.ecuModule.workflow.capabilities.hasMlhfmTable
+        val curveResult = runCatching {
+            inputs.nativeMlhfm?.let { it.first to MlhfmCurve.toColumn(it.second) }
+        }
+        val mlhfmPair = curveResult.getOrNull().takeIf { hasCapability }
+        val mapError = curveResult.exceptionOrNull()?.message
+        val prev = _uiState.value
+        val shouldRecompute = prev.mlhfmPair != mlhfmPair ||
+            prev.logs !== inputs.logs ||
+            prev.filterSettings != inputs.filterSettings ||
+            (mlhfmPair != null && inputs.logs.isNotEmpty() && prev.correction == null && correctionJob?.isActive != true)
+
+        val derivativePlot = if (shouldRecompute || prev.derivativePlot.includedPoints.isEmpty() && inputs.logs.isNotEmpty()) {
+            ClosedLoopUiMapper.mapDerivativePlot(
+                logs = inputs.logs,
+                mlhfm = mlhfmPair?.second,
+                maxDerivative = inputs.filterSettings.maxDerivative
+            )
+        } else {
+            prev.derivativePlot
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                hasMlhfmCapability = hasCapability,
+                binLoaded = inputs.binLoaded,
+                binFileName = inputs.binFileName,
+                mlhfmPair = mlhfmPair,
+                mapError = mapError,
+                logs = inputs.logs,
+                loadProgress = inputs.progress,
+                filterSettings = inputs.filterSettings,
+                derivativePlot = derivativePlot,
+                correction = if (shouldRecompute) null else state.correction
+            )
+        }
+
+        if (shouldRecompute) {
+            recomputeCorrection(mlhfmPair, inputs.logs, inputs.filterSettings)
+        }
+    }
+
+    private fun recomputeCorrection(
+        pair: Pair<TableDefinition, Map3d>?,
+        logsSnapshot: Map<Me7LogFileContract.Header, List<Double>>,
+        settings: ClosedLoopFilterSettings
+    ) {
+        correctionJob?.cancel()
+        if (pair == null || logsSnapshot.isEmpty()) {
+            _uiState.update { it.copy(correction = null) }
+            return
+        }
+        correctionJob = viewModelScope.launch(session.dispatchers.default) {
+            val manager = ClosedLoopFuelingCorrectionManager(
+                settings.minThrottleAngle,
+                settings.minRpm,
+                settings.maxDerivative,
+                mlofsKgH = settings.mlofsKgH,
+                useRobustEstimator = settings.useRobustEstimator
+            )
+            manager.correct(logsSnapshot, pair.second)
+            ensureActive()
+            val computed = manager.closedLoopMlhfmCorrection
+            _uiState.update { it.copy(correction = computed, fitError = null) }
+        }
+    }
+
+    fun selectTab(index: Int) {
+        _uiState.update { state ->
+            if (state.isTabEnabled(index)) state.copy(selectedTab = index) else state
+        }
+    }
+
+    fun setInitialTab(index: Int) {
+        _uiState.update { it.copy(selectedTab = index) }
+    }
+
+    /**
+     * Synchronize the open car's revision logs with this ViewModel. Cancels any superseded
+     * in-flight log parse before starting the new one.
+     */
+    fun onToolLogsChanged(signature: String, files: List<File>, label: String, hasLogs: Boolean) {
+        val state = _uiState.value
+        val key = "$signature|${state.hasMap}|${state.hasMlhfmCapability}"
+        if (key == lastToolSignature) return
+        lastToolSignature = key
+
+        logLoadJob?.cancel()
+        if (!state.hasMlhfmCapability || !hasLogs || !state.hasMap) {
+            _uiState.update { it.copy(logProblem = null, selectedTab = 0) }
+            session.logs.clearClosedLoopLogs()
+            return
+        }
+
+        _uiState.update { it.copy(logProblem = null) }
+        logLoadJob = viewModelScope.launch {
+            try {
+                when (val outcome = session.logs.loadClosedLoopFiles(files, label)) {
+                    is ClosedLoopLogOutcome.Loaded -> {
+                        _uiState.update { it.copy(logProblem = null) }
+                    }
+                    is ClosedLoopLogOutcome.Empty -> {
+                        _uiState.update { it.copy(logProblem = outcome.reason, selectedTab = 0) }
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Superseded by newer revision or car close — ignore cleanly.
+            }
+        }
+    }
+
+    fun updateFilterSettings(settings: ClosedLoopFilterSettings) {
+        session.settings.saveClosedLoopSettings(settings)
+        filterTick.update { it + 1 }
+    }
+
+    fun fitPolynomial(degreeText: String, enforceMonotone: Boolean) {
+        val current = _uiState.value.correction ?: return
+        val parsedDegree = degreeText.toIntOrNull()
+        if (parsedDegree == null) {
+            _uiState.update {
+                it.copy(
+                    fitError = "Polynomial degree must be an integer between 1 and ${CurveFitter.MAX_POLYNOMIAL_DEGREE}."
+                )
+            }
+            return
+        }
+        try {
+            val mlofs = session.settings.loadClosedLoopSettings().mlofsKgH
+            val fitMlhfm = MlhfmFitter.fitMlhfm(
+                current.correctedMlhfm,
+                parsedDegree,
+                enforceMonotone = enforceMonotone,
+                mlofsKgH = mlofs
+            )
+            _uiState.update {
+                it.copy(
+                    correction = current.copy(fitMlhfm = fitMlhfm),
+                    fitError = null
+                )
+            }
+        } catch (e: IllegalArgumentException) {
+            _uiState.update { it.copy(fitError = e.message ?: "Invalid polynomial degree.") }
+        }
+    }
+
+    fun applyAutoFit(degree: Int) {
+        val current = _uiState.value.correction ?: return
+        if (current.correctedMlhfm.yAxis.isEmpty()) return
+        val fitMlhfm = MlhfmFitter.fitMlhfm(current.correctedMlhfm, degree)
+        _uiState.update { it.copy(correction = current.copy(fitMlhfm = fitMlhfm), fitError = null) }
+    }
+
+    fun clearFitError() {
+        _uiState.update { it.copy(fitError = null) }
+    }
+
+    fun writeMlhfmToDraft(): BinWriteOutcome? {
+        val current = _uiState.value.correction ?: return null
+        val nativePair = session.calibration.findMap(CalibrationMapSlot.MLHFM) ?: return null
+        val mlhfmToWrite = current.fitMlhfm.let {
+            if (it.yAxis.isNotEmpty()) it else current.correctedMlhfm
+        }
+        val outcome = session.binWriter.writeToDraft(
+            nativePair.first,
+            MlhfmCurve.forWrite(mlhfmToWrite, nativePair.second)
+        )
+        _uiState.update { it.copy(writeOutcome = outcome) }
+        writeResetJob?.cancel()
+        if (outcome is BinWriteOutcome.Success) {
+            writeResetJob = viewModelScope.launch {
+                withContext(session.dispatchers.default) { delay(3000) }
+                _uiState.update { if (it.writeOutcome is BinWriteOutcome.Success) it.copy(writeOutcome = null) else it }
+            }
+        }
+        return outcome
+    }
+
+    override fun close() {
+        viewModelScope.cancel()
+    }
+}

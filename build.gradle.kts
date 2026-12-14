@@ -78,10 +78,15 @@ dependencies {
     // Coroutines Swing dispatcher for Compose Desktop UI
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.1")
 
+    // Dependency Injection (composition roots only — :core and :ecu-* remain pure constructor-injected)
+    implementation("io.insert-koin:koin-core:4.1.1")
+
     // Testing
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit5"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testImplementation("io.insert-koin:koin-test:4.1.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
     @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
     testImplementation(compose.uiTest)
 }

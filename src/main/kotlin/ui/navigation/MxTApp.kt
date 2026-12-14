@@ -13,6 +13,7 @@ import data.preferences.platform.EcuPlatformPreference
 import data.preferences.xdf.XdfFilePreferences
 import data.project.CarContext
 import data.project.CurrentProject
+import di.ProvideCarScope
 import ui.components.tq.ScreenGround
 import ui.theme.TqTheme
 import ui.screens.projects.ChooseCustomerScreen
@@ -70,7 +71,10 @@ fun MxTApp(navState: NavigationState = remember { NavigationState() }) {
                     is AppScreen.Car -> car?.let { activeCar ->
                         key(activeCar.id) {
                             val scopedCarContext = remember(activeCar) { CarContext.forCar(activeCar) }
-                            CompositionLocalProvider(LocalCarContext provides scopedCarContext) {
+                            ProvideCarScope(
+                                carContext = scopedCarContext,
+                                scopeKey = "car-${activeCar.id}"
+                            ) {
                                 CarSectionContent(screen.section, activeCar, navState)
                             }
                         }

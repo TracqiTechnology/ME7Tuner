@@ -1,0 +1,147 @@
+package di
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
+import data.project.CarContext
+import domain.session.CarSession
+import org.koin.core.Koin
+import org.koin.core.KoinApplication
+import org.koin.core.module.Module
+import org.koin.core.parameter.parametersOf
+import org.koin.core.scope.Scope
+import org.koin.core.scope.ScopeCallback
+import org.koin.dsl.koinApplication
+import ui.navigation.LocalCarContext
+import ui.navigation.currentCarContext
+import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.fueltrim.FuelTrimViewModel
+import java.io.Closeable
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Isolated Koin container factory + Compose scope bridge.
+ *
+ * Avoids Koin's global static `GlobalContext` so parallel tests can construct completely
+ * isolated DI graphs with in-memory fake modules without cross-test contamination.
+ */
+object MxTKoin {
+
+    private val scopeCounter = AtomicLong(0L)
+
+    /** Create an isolated [KoinApplication] (production module + any test/override modules). */
+    fun createApplication(
+        modules: List<Module> = listOf(mxTAppModule),
+        allowOverride: Boolean = true
+    ): KoinApplication = koinApplication {
+        allowOverride(allowOverride)
+        modules(modules)
+    }
+
+    /** Create and wire a Koin [CarScopeOwner] scope whose [CarSession] closes with the scope. */
+    fun openCarScope(koin: Koin, carContext: CarContext, keyPrefix: String = "car"): Pair<Scope, CarSession> {
+        val scopeId = "$keyPrefix-${scopeCounter.incrementAndGet()}"
+        val scope = koin.createScope<CarScopeOwner>(scopeId)
+        val session = scope.get<CarSession> { parametersOf(carContext) }
+        scope.registerCallback(object : ScopeCallback {
+            override fun onScopeClose(scope: Scope) {
+                session.close()
+                (session.logs as? Closeable)?.close()
+            }
+        })
+        return scope to session
+    }
+
+    /** Process-default Koin container shared by `Main.kt` and standalone screen tests. */
+    val defaultApplication: KoinApplication by lazy { createApplication() }
+    val defaultKoin: Koin get() = defaultApplication.koin
+}
+
+/** Provides the active [Koin] container down the Compose tree. */
+val LocalMxTKoin = compositionLocalOf<Koin> { MxTKoin.defaultKoin }
+
+/** Provides the active car's Koin [Scope] when inside an open car, or `null` outside. */
+val LocalCarScope = compositionLocalOf<Scope?> { null }
+
+/** Provides the active car's [CarSession] when inside an open car, or `null` outside. */
+val LocalCarSession = compositionLocalOf<CarSession?> { null }
+
+/**
+ * Opens a Koin [CarScopeOwner] scope bound to [scopeKey], provides [LocalCarScope],
+ * [LocalCarSession], and [LocalCarContext], and tears down the scope (cancelling all child
+ * coroutines and log parsers) when [scopeKey] changes or leaves composition.
+ */
+@Composable
+fun ProvideCarScope(
+    carContext: CarContext,
+    scopeKey: String,
+    content: @Composable () -> Unit
+) {
+    val koin = LocalMxTKoin.current
+    val (carScope, carSession) = remember(koin, scopeKey) {
+        MxTKoin.openCarScope(koin, carContext, keyPrefix = scopeKey)
+    }
+    DisposableEffect(carScope) {
+        onDispose {
+            if (!carScope.closed) carScope.close()
+        }
+    }
+    CompositionLocalProvider(
+        LocalCarScope provides carScope,
+        LocalCarSession provides carSession,
+        LocalCarContext provides carContext,
+        content = content
+    )
+}
+
+/**
+ * Resolves a [ClosedLoopViewModel] from the active Koin [CarScopeOwner] scope (when inside
+ * `MxTApp`) or creates a self-disposing standalone Koin car scope for isolated screen tests.
+ */
+@Composable
+fun rememberClosedLoopViewModel(): ClosedLoopViewModel {
+    val koin = LocalMxTKoin.current
+    val activeScope = LocalCarScope.current
+    val carContext = currentCarContext()
+    val ownedScope = remember(koin, activeScope, carContext.family) {
+        if (activeScope != null) null else MxTKoin.openCarScope(koin, carContext, keyPrefix = "standalone-cl").first
+    }
+    val effectiveScope = activeScope ?: ownedScope!!
+    val viewModel = remember(effectiveScope) {
+        effectiveScope.get<ClosedLoopViewModel> { parametersOf(carContext) }
+    }
+    DisposableEffect(viewModel, ownedScope) {
+        onDispose {
+            viewModel.close()
+            if (ownedScope != null && !ownedScope.closed) ownedScope.close()
+        }
+    }
+    return viewModel
+}
+
+/**
+ * Resolves a [FuelTrimViewModel] from the active Koin [CarScopeOwner] scope (when inside
+ * `MxTApp`) or creates a self-disposing standalone Koin car scope for isolated screen tests.
+ */
+@Composable
+fun rememberFuelTrimViewModel(): FuelTrimViewModel {
+    val koin = LocalMxTKoin.current
+    val activeScope = LocalCarScope.current
+    val carContext = currentCarContext()
+    val ownedScope = remember(koin, activeScope, carContext.family) {
+        if (activeScope != null) null else MxTKoin.openCarScope(koin, carContext, keyPrefix = "standalone-ft").first
+    }
+    val effectiveScope = activeScope ?: ownedScope!!
+    val viewModel = remember(effectiveScope) {
+        effectiveScope.get<FuelTrimViewModel> { parametersOf(carContext) }
+    }
+    DisposableEffect(viewModel, ownedScope) {
+        onDispose {
+            viewModel.close()
+            if (ownedScope != null && !ownedScope.closed) ownedScope.close()
+        }
+    }
+    return viewModel
+}

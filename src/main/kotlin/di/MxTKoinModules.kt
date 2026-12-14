@@ -1,0 +1,56 @@
+package di
+
+import data.adapter.LegacyBinWriteGateway
+import data.adapter.LegacyCalibrationRepository
+import data.adapter.ParserLogSessionRepository
+import data.adapter.PreferencesCarSettingsRepository
+import data.project.CarContext
+import domain.port.BinWriteGateway
+import domain.port.CalibrationRepository
+import domain.port.CarSettingsRepository
+import domain.port.DispatcherProvider
+import domain.port.LogSessionRepository
+import domain.session.CarSession
+import org.koin.core.module.Module
+import org.koin.core.parameter.parametersOf
+import org.koin.dsl.module
+import ui.screens.closedloop.ClosedLoopViewModel
+import ui.screens.fueltrim.FuelTrimViewModel
+
+/** Marker type for Koin's per-open-car scope (`AppScope -> CarScope`). */
+class CarScopeOwner
+
+/**
+ * Production Koin DI wiring for MxT's layered architecture.
+ *
+ * Notice that `:core` and all `:ecu-*` subprojects stay 100% free of Koin imports and rely
+ * strictly on constructor injection against `domain.port.*` interfaces; this module is the
+ * composition root binding production data adapters, per-car [CarSession] scopes, and
+ * presentation ViewModels.
+ */
+val mxTAppModule: Module = module {
+    single<DispatcherProvider> { SwingDispatcherProvider }
+    single<CalibrationRepository> { LegacyCalibrationRepository() }
+    single<BinWriteGateway> { LegacyBinWriteGateway() }
+    single<CarSettingsRepository> { PreferencesCarSettingsRepository() }
+
+    scope<CarScopeOwner> {
+        scoped<LogSessionRepository> { ParserLogSessionRepository(dispatchers = get()) }
+        scoped { (carContext: CarContext) ->
+            CarSession(
+                context = carContext,
+                calibration = get(),
+                binWriter = get(),
+                settings = get(),
+                logs = get(),
+                dispatchers = get()
+            )
+        }
+        factory { (carContext: CarContext) ->
+            ClosedLoopViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            FuelTrimViewModel(session = get { parametersOf(carContext) })
+        }
+    }
+}
