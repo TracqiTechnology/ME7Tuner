@@ -19,10 +19,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out MxT
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Check out immutable private fixture corpus
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: TracqiTechnology/me7-internal
           # Must match the pin in .github/actions/private-test-data/action.yml
@@ -32,19 +32,19 @@ jobs:
           lfs: true
           path: me7-internal
 
-      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
       - name: Run private MED17 fixture regression
         run: ./gradlew internalFixtureTest -PmxtInternalFixtures="$GITHUB_WORKSPACE/me7-internal" -PrequirePrivateTestData=true
 
       - name: Upload private fixture test report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: private-med17-fixture-test-${{ github.run_attempt }}
           path: |

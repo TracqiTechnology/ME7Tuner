@@ -26,7 +26,7 @@ jobs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
       - id: pick
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           LOCAL_LABELS: ${{ inputs.labels }}
           HOSTED_RUNNER: ${{ inputs.hosted }}
