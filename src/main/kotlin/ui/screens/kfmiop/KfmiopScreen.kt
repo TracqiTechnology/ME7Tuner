@@ -180,6 +180,20 @@ fun KfmiopScreen(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        state.platformWriteBlockedReason?.let { blockedReason ->
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth().testTag("kfmiop-platform-unsupported")
+            ) {
+                Text(
+                    blockedReason,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
         if (state.isScalar) {
             state.platformNoteScalar?.let { scalarNote ->
                 Surface(

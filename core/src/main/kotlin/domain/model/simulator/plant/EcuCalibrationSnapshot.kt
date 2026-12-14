@@ -3,6 +3,7 @@ package domain.model.simulator.plant
 import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
+import data.preferences.kfldhbn.KfldhbnPreferences
 import data.preferences.kfldimx.KfldimxPreferences
 import data.preferences.kfldrl.KfldrlPreferences
 import data.preferences.kfldrq0.Kfldrq0Preferences
@@ -687,7 +688,7 @@ data class EcuCalibrationSnapshot(
             }
             val kfmirl = KfmirlPreferences.resolveIn(mapList)?.second ?: byProfile("KFMIRL") ?: byName2d("KFMIRL", "Tgt filling")
             val ldrxn = byProfile("LDRXN") ?: findLdrxn()
-            val kfldhbn = byBoschSymbol("KFLDHBN", require2d = true)
+            val kfldhbn = KfldhbnPreferences.resolveIn(mapList)?.second ?: byProfile("KFLDHBN") ?: byBoschSymbol("KFLDHBN", require2d = true)
             val rawKfurlPair = KfurlPreferences.resolveIn(mapList)
                 ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFURL", ignoreCase = true) && m.zAxis.isNotEmpty() }
             val rawKfurl = rawKfurlPair?.second ?: byProfile("KFURL") ?: byNameAny("KFURL")

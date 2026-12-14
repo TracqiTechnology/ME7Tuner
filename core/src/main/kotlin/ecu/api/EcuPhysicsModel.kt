@@ -105,6 +105,14 @@ interface EcuPhysicsModel {
      */
     fun isKfmiopStoredRpmOnX(tableDefinition: TableDefinition?): Boolean =
         KfmiopAxisOrientation.resolveStoredRpmOnX(tableDefinition, defaultKfmiopRpmOnX)
+
+    /** Normalize raw BIN-layout `KFMIOP` to canonical algorithm layout (`x = Load %`, `y = RPM`). */
+    fun normalizeKfmiop(map: Map3d, tableDefinition: TableDefinition?): Map3d =
+        KfmiopAxisOrientation.normalize(map, isKfmiopStoredRpmOnX(tableDefinition))
+
+    /** Restore canonical `KFMIOP` back to its binary layout (`x = RPM`, `y = Load %` on MED9) before BIN write. */
+    fun denormalizeKfmiopForWrite(map: Map3d, tableDefinition: TableDefinition?): Map3d =
+        KfmiopAxisOrientation.denormalize(map, isKfmiopStoredRpmOnX(tableDefinition))
 }
 
 /**

@@ -584,10 +584,8 @@ private fun writeChanges(selected: List<SignalChain.Change>, kfldimxAxis: Kfldim
             map?.let { (def, _) ->
                 val activePlatform = CurrentProject.ecuFamily.value
                     ?: data.preferences.platform.EcuPlatformPreference.platform
-                val toWrite = if (change.key == SignalChain.MapKey.KFMIOP &&
-                    ui.screens.kfmiop.KfmiopAxisConvention.storedRpmOnX(def, activePlatform)
-                ) {
-                    ui.screens.kfmiop.KfmiopAxisConvention.denormalize(change.delta.suggested, swap = true)
+                val toWrite = if (change.key == SignalChain.MapKey.KFMIOP) {
+                    ecu.registry.EcuModules.forPlatform(activePlatform).physics.denormalizeKfmiopForWrite(change.delta.suggested, def)
                 } else {
                     change.delta.suggested
                 }

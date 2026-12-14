@@ -230,6 +230,8 @@ internal object MxTAgentCalibrators {
         val pair = engine.findMap(args.str("map_name") ?: "KFMIOP")
             ?: throw IllegalArgumentException("KFMIOP map not found")
         val (def, baseMap) = pair
+        val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+        ecuModule.workflow.kfmiopWriteBlockedReason(def)?.let { throw IllegalStateException(it) }
         val targetMapMbar = args.dbl("target_map_mbar")
             ?: args.dbl("max_map_mbar")
             ?: throw IllegalArgumentException("Missing required number parameter: target_map_mbar")
@@ -241,7 +243,7 @@ internal object MxTAgentCalibrators {
         val maxMapLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, targetMapMbar, 0.0, 96.0, 0.106, targetMapMbar)
         val maxBoostLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, targetBoostMbar, 0.0, 96.0, 0.106, targetBoostMbar)
 
-        val baseWorking = Map3d(baseMap)
+        val baseWorking = Map3d(ecuModule.physics.normalizeKfmiop(baseMap, def))
         if (targetMaxRpm != null && baseWorking.yAxis.size >= 2 && targetMaxRpm > baseWorking.yAxis.first()) {
             baseWorking.yAxis = RescaleAxis.rescaleAxis(baseWorking.yAxis, targetMaxRpm)
         }
@@ -250,8 +252,9 @@ internal object MxTAgentCalibrators {
             ?: throw IllegalStateException("KFMIOP calculation failed for target_map_mbar=$targetMapMbar, target_boost_mbar=$targetBoostMbar")
 
         engine.pendingProposals["KFMIOP"] = def to calc.outputKfmiop
+        val writeMap = ecuModule.physics.denormalizeKfmiopForWrite(calc.outputKfmiop, def)
         val writeRes = if (apply || dryRun) {
-            engine.commitOrPreviewBatch(def to calc.outputKfmiop, baseMap, dryRun = dryRun)
+            engine.commitOrPreviewBatch(def to writeMap, baseMap, dryRun = dryRun)
         } else null
 
         return okObj {
@@ -478,6 +481,10 @@ internal object MxTAgentCalibrators {
     private fun me7Ldrpid(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
         val kfldrlPair = engine.findMap("KFLDRL") ?: throw IllegalArgumentException("KFLDRL map not found")
         val kfldimxPair = engine.findMap("KFLDIMX") ?: throw IllegalArgumentException("KFLDIMX map not found")
+        val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+        ecuModule.workflow.ldrpidWriteBlockedReason(kfldrlPair.first, kfldimxPair.first)?.let {
+            throw IllegalStateException(it)
+        }
         val log = engine.ensureMe7LogMap(Me7LogParser.LogType.LDRPID)
         val res = LdrpidCalculator.calculateLdrpid(log, kfldrlPair.second, kfldimxPair.second)
         val diag = LdrpidCalculator.analyzeLogDiagnostics(log, res.kfldrl.yAxis, res.nonLinearSampleCounts)
@@ -807,6 +814,7 @@ internal object MxTAgentCalibrators {
                     kfldimxMap = kfldimxPair?.second,
                     kfpbrkMap = kfpbrkPair?.second,
                     kfmiopMap = kfmiopPair?.second,
+                    kfmiopDefinition = kfmiopPair?.first,
                     kfmirlMap = kfmirlPair?.second,
                     ldrxnTarget = args.dbl("ldrxn_target") ?: 191.0,
                     toleranceMbar = args.dbl("tolerance_mbar") ?: 30.0,
@@ -831,7 +839,12 @@ internal object MxTAgentCalibrators {
             engine.latestDeltas[name] = pair.first to delta
             engine.pendingProposals[name] = pair.first to delta.suggested
             if (wantedTargets.isEmpty() || name in wantedTargets) {
-                proposedWrites += pair.first to delta.suggested
+                val writeMap = if (name == "KFMIOP") {
+                    ecuModule.physics.denormalizeKfmiopForWrite(delta.suggested, pair.first)
+                } else {
+                    delta.suggested
+                }
+                proposedWrites += pair.first to writeMap
             }
         }
         registerDelta("KFLDRL", kfldrlPair, result.suggestedMaps.kfldrl)

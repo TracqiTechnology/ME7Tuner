@@ -1,6 +1,6 @@
 {
     "name": "VW/Audi 1.8T AGU — Motronic 3.8.3",
-    "description": "EA827 1.8T (AGU/AEB/APU/AJL). Motronic 3.8.3, K03 turbo. Stock 210cc port injectors. 512KB/1MB BIN.",
+    "description": "EA827 1.8T (AGU/AEB/APU/AJL). Motronic 3.8.3, K03 turbo. Stock 210cc port injectors. 256KB BIN.",
     "ecuPlatform": "MOTRONIC",
     "ecuPartNumbers": ["8D0907558C", "8D0907558E", "06A906018BS"],
     "mapDefinitions": {

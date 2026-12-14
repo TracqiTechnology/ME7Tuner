@@ -2,6 +2,7 @@ package ecu.api
 
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
+import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
 import domain.model.optimizer.LogSummary
 import domain.model.optimizer.OptimizerCalculator
@@ -21,6 +22,7 @@ interface EcuOptimizerAdapter {
         val kfldimxMap: Map3d? = null,
         val kfpbrkMap: Map3d? = null,
         val kfmiopMap: Map3d? = null,
+        val kfmiopDefinition: TableDefinition? = null,
         val kfmirlMap: Map3d? = null,
         val kfldrq0Map: Map3d? = null,
         val kfldrq1Map: Map3d? = null,

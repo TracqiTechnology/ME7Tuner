@@ -44,6 +44,8 @@ object MotronicWorkflowDescriptor : EcuWorkflowDescriptor {
         hasFkkvsTab = false,
         hasKfmizufilAudit = false,
         usesFgat0InsteadOfKrkte = true,
+        supportsPressureBasedKfmiop = false,
+        supportsPressureBasedLdrpid = false,
         supportsOptimizer = false,
         supportsSimulator = false,
         supportsNativeChecksums = false

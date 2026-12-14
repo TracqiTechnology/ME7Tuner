@@ -1,6 +1,7 @@
 package ecu.med9
 
 import data.preferences.kffwtbr.KffwtbrPreferences
+import data.preferences.kfldhbn.KfldhbnPreferences
 import data.preferences.kfldimx.KfldimxPreferences
 import data.preferences.kfldiopu.KfldioPuPreferences
 import data.preferences.kfldrl.KfldrlPreferences
@@ -36,6 +37,7 @@ object Med9MapCatalog : EcuMapCatalog {
         MapSlot("KFWDKMSN", KfwdkmsnPreferences),
         MapSlot("KFLDRL", KfldrlPreferences),
         MapSlot("KFLDIMX", KfldimxPreferences),
+        MapSlot("KFLDHBN", KfldhbnPreferences),
         MapSlot("KFLDIOPU", KfldioPuPreferences),
         MapSlot("KFWTBR", KffwtbrPreferences),
         MapSlot("KFLDRQ0", Kfldrq0Preferences),

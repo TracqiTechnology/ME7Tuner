@@ -19,6 +19,7 @@ import domain.model.simulator.SafetyModeDetector
 import domain.model.simulator.ThrottleBodyChecker
 import domain.model.simulator.TransientDetector
 import ecu.api.EcuOptimizerAdapter
+import ecu.registry.EcuModules
 import java.util.Locale
 
 /**
@@ -44,7 +45,8 @@ open class StaticVeOptimizerPipeline(
         val kfldrlMap = request.kfldrlMap
         val kfldimxMap = request.kfldimxMap
         val kfpbrkMap = request.kfpbrkMap
-        val kfmiopMap = request.kfmiopMap
+        val physics = EcuModules.forPlatform(pidPlatform).physics
+        val kfmiopMap = request.kfmiopMap?.let { physics.normalizeKfmiop(it, request.kfmiopDefinition) }
         val kfmirlMap = request.kfmirlMap
         val ldrxnTarget = request.ldrxnTarget
         val toleranceMbar = request.toleranceMbar

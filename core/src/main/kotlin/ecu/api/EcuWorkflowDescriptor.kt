@@ -2,6 +2,7 @@ package ecu.api
 
 import data.model.EcuPlatform
 import data.model.StabilityLevel
+import data.parser.xdf.TableDefinition
 
 /**
  * UI-framework-agnostic description of an ECU family's calibration workflow, tools,
@@ -91,6 +92,8 @@ interface EcuWorkflowDescriptor {
         val hasFkkvsTab: Boolean = false,
         val hasKfmizufilAudit: Boolean = false,
         val usesFgat0InsteadOfKrkte: Boolean = false,
+        val supportsPressureBasedKfmiop: Boolean = true,
+        val supportsPressureBasedLdrpid: Boolean = true,
         val supportsOptimizer: Boolean = true,
         val supportsSimulator: Boolean = false,
         val supportsNativeChecksums: Boolean = false
@@ -130,4 +133,49 @@ interface EcuWorkflowDescriptor {
 
     /** Optional platform banner on KFLMIRL / KFMIRL screen. */
     fun kfmirlPlatformNote(isScalar: Boolean): String? = null
+
+    /**
+     * Non-null refusal message when mbar pressure-to-load KFMIOP rescaling must not write to
+     * [tableDefinition] on this ECU family (e.g., Motronic ms/rev load without a MAP sensor).
+     */
+    fun kfmiopWriteBlockedReason(tableDefinition: TableDefinition? = null): String? {
+        if (!capabilities.supportsPressureBasedKfmiop) {
+            return "${platform.name} uses ms/rev load without a MAP sensor. MxT's mbar pressure-to-load " +
+                "rescaler is not valid for ${nomenclature.kfmiopLabel}; writing is blocked to protect your BIN."
+        }
+        if (tableDefinition != null &&
+            (isMsPerRevUnit(tableDefinition.xAxis?.unit) || isMsPerRevUnit(tableDefinition.yAxis?.unit))
+        ) {
+            return "${tableDefinition.tableName} uses ms/rev load units, not % relative charge. " +
+                "Writing mbar-rescaled values is blocked to protect your BIN."
+        }
+        return null
+    }
+
+    /**
+     * Non-null refusal message when mbar-based LDRPID boost-control linearization must not write
+     * to [kfldrlDef] / [kfldimxDef] on this ECU family (e.g., Motronic ms/rev KFLDS/LDSMXN).
+     */
+    fun ldrpidWriteBlockedReason(
+        kfldrlDef: TableDefinition? = null,
+        kfldimxDef: TableDefinition? = null
+    ): String? {
+        if (!capabilities.supportsPressureBasedLdrpid) {
+            return "${platform.name} boost tables (KFLDS / LDSMXN) use ms/rev load targets without a MAP sensor. " +
+                "MxT's mbar LDRPID calculator is not valid for ${platform.name}; writing is blocked to protect your BIN."
+        }
+        val badTable = listOfNotNull(kfldrlDef, kfldimxDef).firstOrNull { def ->
+            isMsPerRevUnit(def.zAxis.unit) || isMsPerRevUnit(def.xAxis?.unit) || isMsPerRevUnit(def.yAxis?.unit)
+        }
+        if (badTable != null) {
+            return "${badTable.tableName} uses ms/rev units instead of % / mbar. " +
+                "Writing mbar-derived LDRPID values is blocked to protect your BIN."
+        }
+        return null
+    }
 }
+
+private val MS_PER_REV_UNIT = Regex("""ms\s*/\s*rev|ms/u""", RegexOption.IGNORE_CASE)
+
+private fun isMsPerRevUnit(unit: String?): Boolean =
+    unit != null && MS_PER_REV_UNIT.containsMatchIn(unit)

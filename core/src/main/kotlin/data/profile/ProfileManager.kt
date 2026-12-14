@@ -15,6 +15,7 @@ import data.preferences.kfldiopu.KfldioPuPreferences
 import data.preferences.kfldrq0.Kfldrq0Preferences
 import data.preferences.kfldrq1.Kfldrq1Preferences
 import data.preferences.kfldrq2.Kfldrq2Preferences
+import data.preferences.kfldhbn.KfldhbnPreferences
 import data.preferences.kfldimx.KfldimxPreferences
 import data.preferences.kfldrl.KfldrlPreferences
 import data.preferences.kfmiop.KfmiopPreferences
@@ -163,6 +164,7 @@ object ProfileManager {
         "KFWDKMSN" to KfwdkmsnPreferences,
         "KFLDRL" to KfldrlPreferences,
         "KFLDIMX" to KfldimxPreferences,
+        "KFLDHBN" to KfldhbnPreferences,
         "KFPBRK" to KfpbrkPreferences,
         "KFPBRKNW" to KfpbrknwPreferences,
         "KFPRG" to KfprgPreferences,
@@ -180,6 +182,34 @@ object ProfileManager {
         // MED17 fuel trim correction map
         "RKW" to RkwPreferences,
     )
+
+    /** Keys in [ConfigurationProfile.mapDefinitions] backed by a Setup [MapPreference] slot. */
+    val recognizedMapPreferenceKeys: Set<String> get() = mapPreferencesByKey.keys
+
+    /**
+     * Keys in [ConfigurationProfile.mapDefinitions] that are intentionally resolved via
+     * profile lookup / ECU auto-detection rather than a dedicated Setup [MapPreference] slot
+     * (e.g., MED17 PFI split tables, secondary KFZWOP variants, and altitude/LC PID maps).
+     */
+    val auxiliaryMapDefinitionKeys: Set<String> = setOf(
+        "PFI_SPLIT_WARM",
+        "PFI_SPLIT_MID",
+        "PFI_SPLIT_COLD",
+        "KFZWOP_GDI",
+        "KFZWOP_PFI",
+        "KFZWOP_GDIPFI",
+        "KFLDRPRECTL",
+        "KFLDRQ0H",
+        "KFLDRQ1H",
+        "KFLDRQ2H",
+        "KFLDRQ0LC",
+        "KFLDRQ1LC",
+        "KFLDRQ2LC"
+    )
+
+    /** Returns any mapDefinition keys in [profile] that are neither bound to a preference nor declared auxiliary. */
+    fun unrecognizedMapKeys(profile: ConfigurationProfile): Set<String> =
+        profile.mapDefinitions.keys - recognizedMapPreferenceKeys - auxiliaryMapDefinitionKeys
 
     init {
         _defaultProfiles.value = loadBundledProfiles()

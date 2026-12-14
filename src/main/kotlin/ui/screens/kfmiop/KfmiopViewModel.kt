@@ -74,6 +74,7 @@ data class KfmiopUiState(
     val hasKfmizufilAudit: Boolean = false,
     val platformNoteScalar: String? = null,
     val platformNoteGrid: String? = null,
+    val platformWriteBlockedReason: String? = null,
     val binLoaded: Boolean = false,
     val binFileName: String? = null,
     val tableDefinitions: List<TableDefinition> = emptyList(),
@@ -412,6 +413,7 @@ class KfmiopViewModel(
     /** Prepare shared-axis confirmation dialog payload for writing KFMIOP (+ optional MDNORM). */
     fun requestWrite(writeTarget: WriteTarget = session.binWriter.resolveWriteTarget()) {
         val state = _uiState.value
+        if (state.writeRefusal != null) return
         val tableDef = state.kfmiopPair?.first ?: return
         val outputMap = if (state.isScalar) state.scalarOutputMap else state.writableKfmiop
         if (outputMap == null) return
@@ -482,7 +484,7 @@ class KfmiopViewModel(
         val state = _uiState.value
         val pending = state.pendingWrite ?: return null
         _uiState.update { it.copy(pendingWrite = null) }
-        if (state.torqueRefusal != null) return null
+        if (state.writeRefusal != null) return null
 
         val outcome = try {
             val batch = pending.plan.buildBatch()
@@ -726,7 +728,8 @@ class KfmiopViewModel(
 
             val (currentPeakBoost, targetPeakBoost) = KfmiopUiMapper.extractPeakBoostSeries(kfmiopResult, finalOutputBoost)
 
-            val writeRefusal = scalarTargetRefusal ?: targetPressuresRefusal ?: mdnormTargetRefusal ?: torqueRefusal
+            val platformWriteBlockedReason = workflow.kfmiopWriteBlockedReason(kfmiopPair?.first)
+            val writeRefusal = platformWriteBlockedReason ?: scalarTargetRefusal ?: targetPressuresRefusal ?: mdnormTargetRefusal ?: torqueRefusal
             val canWrite = cal.binLoaded && kfmiopPair != null && writeRefusal == null &&
                 (if (isScalar) scalarOutputMap != null else finalOutputKfmiop != null)
 
@@ -734,6 +737,7 @@ class KfmiopViewModel(
             editedYForWorkspace = if (!isScalar && editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()) editedYAxis[0] else null
 
             state.copy(
+                platformWriteBlockedReason = platformWriteBlockedReason,
                 binLoaded = cal.binLoaded,
                 binFileName = if (cal.binLoaded) cal.binFile?.name else null,
                 tableDefinitions = cal.tableDefinitions,

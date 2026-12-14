@@ -352,10 +352,6 @@ fun OptimizerScreen() {
                         Map3d(Array(m.xAxis.size) { i -> m.xAxis[i] * 2.0 }, m.yAxis.copyOf(), Array(m.zAxis.size) { r -> m.zAxis[r].copyOf() })
                     } else m
                 }
-                val normKfmiopMap = kfmiopPair?.let { (def, m) ->
-                    val swap = ui.screens.kfmiop.KfmiopAxisConvention.storedRpmOnX(def, activeFamily)
-                    ui.screens.kfmiop.KfmiopAxisConvention.normalize(m, swap)
-                }
                 val analysisResult = if (fatalProblem || !ecuModule.optimizer.supported) {
                     null
                 } else try {
@@ -366,7 +362,8 @@ fun OptimizerScreen() {
                             kfldrlMap = kfldrlPair?.second,
                             kfldimxMap = kfldimxScaled?.second,
                             kfpbrkMap = kfpbrkPair?.second,
-                            kfmiopMap = normKfmiopMap,
+                            kfmiopMap = kfmiopPair?.second,
+                            kfmiopDefinition = kfmiopPair?.first,
                             kfmirlMap = kfmirlPair?.second,
                             kfldrq0Map = kfldrq0Pair?.second,
                             kfldrq1Map = kfldrq1Pair?.second,

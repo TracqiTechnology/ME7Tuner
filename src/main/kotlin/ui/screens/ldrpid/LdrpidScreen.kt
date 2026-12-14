@@ -106,6 +106,9 @@ private fun matchesBinaryShape(tableDefinition: TableDefinition, map: Map3d?): B
 fun LdrpidScreen() {
     val mapList by BinParser.mapList.collectAsState()
     val mapPrefVersion by MapPreferenceManager.changeVersion.collectAsState()
+    val projectFamily by data.project.CurrentProject.ecuFamily.collectAsState()
+    val prefFamily by EcuPlatformPreference.platformFlow.collectAsState()
+    val activePlatform = projectFamily ?: prefFamily
     val scope = rememberCoroutineScope()
 
     val kfldrlPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldrlPreferences) }
@@ -197,6 +200,13 @@ fun LdrpidScreen() {
         nonLinearSampleCounts?.any { row -> row.any { it > 0 } } == true
     val kfldrlShapeMatches = kfldrlPair?.first?.let { matchesBinaryShape(it, kfldrlMap) } == true
     val kfldimxShapeMatches = kfldimxPair?.first?.let { matchesBinaryShape(it, kfldimxMap) } == true
+    val writeBlockReason = remember(activePlatform, kfldrlPair?.first, kfldimxPair?.first) {
+        EcuModules.forPlatform(activePlatform).workflow.ldrpidWriteBlockedReason(
+            kfldrlDef = kfldrlPair?.first,
+            kfldimxDef = kfldimxPair?.first
+        )
+    }
+    val effectiveWriteTarget = if (writeBlockReason != null) WriteTarget.Refused(writeBlockReason) else writeTarget
 
     var writeKfldrlStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
     var writeKfldimxStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
@@ -231,6 +241,7 @@ fun LdrpidScreen() {
             confirmButton = {
                 TextButton(onClick = {
                     showWriteKfldrlConfirm = false
+                    if (writeBlockReason != null) return@TextButton
                     val tableDef = kfldrlPair?.first
                     if (tableDef != null && kfldrlMap != null) {
                         writeKfldrlStatus = binWriteStatusToDraft { draftBin ->
@@ -262,6 +273,7 @@ fun LdrpidScreen() {
             confirmButton = {
                 TextButton(onClick = {
                     showWriteKfldimxConfirm = false
+                    if (writeBlockReason != null) return@TextButton
                     val tableDef = kfldimxScaled?.first
                     if (tableDef != null && kfldimxMap != null) {
                         writeKfldimxStatus = binWriteStatusToDraft { draftBin ->
@@ -453,7 +465,25 @@ fun LdrpidScreen() {
     // Keyed on whether the maps are known, not on their values: after its own write the screen drops the
     // tables it built from the old BIN and waits (Reload) rather than reading the logs against the new one.
     val mapsKnown = kfldrlPair != null && kfldimxPair != null
-    LaunchedEffect(logSignature, mapsKnown, allowExpandKfldimxAxis, filterSpoolTransients, parsedSpringPsi) {
+    LaunchedEffect(logSignature, mapsKnown, writeBlockReason, allowExpandKfldimxAxis, filterSpoolTransients, parsedSpringPsi) {
+        if (writeBlockReason != null) {
+            loadRun[0]++
+            nonLinearMap = null
+            linearMap = null
+            kfldrlMap = null
+            kfldimxMap = null
+            kfldimxXAxis = null
+            nonLinearSampleCounts = null
+            kfldrlSampleCounts = null
+            kfldimxSampleCounts = null
+            logDiagnostics = emptyList()
+            pidOptimization = null
+            rowOutcomes = emptyList()
+            consistencyWarning = null
+            setpointLine = null
+            showProgress = false
+            return@LaunchedEffect
+        }
         val logs = toolLogs ?: return@LaunchedEffect
         if (logs.logs.isEmpty()) {
             loadRun[0]++
@@ -489,6 +519,20 @@ fun LdrpidScreen() {
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        writeBlockReason?.let { reason ->
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth().testTag("ldrpid-platform-unsupported")
+            ) {
+                Text(
+                    reason,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
         SettingsAndComparison(
             modifier = Modifier.weight(1f),
             minComparisonHeight = 500.dp,
@@ -561,7 +605,7 @@ fun LdrpidScreen() {
                     kfldrq0Pair = kfldrq0Pair,
                     kfldrq1Pair = kfldrq1Pair,
                     kfldrq2Pair = kfldrq2Pair,
-                    writeTarget = writeTarget,
+                    writeTarget = effectiveWriteTarget,
                     onExportToOptimizer = {
                         if (kfldrlMap != null) LdrpidOptimizerBridge.exportKfldrl(kfldrlMap!!)
                         if (kfldimxMap != null) LdrpidOptimizerBridge.exportKfldimx(kfldimxMap!!)
@@ -578,17 +622,19 @@ fun LdrpidScreen() {
             kfldrlName = kfldrlPair?.first?.tableName,
             kfldimxConfigured = kfldimxConfigured,
             kfldimxName = kfldimxPair?.first?.tableName,
-            canWriteKfldrl = binLoaded && kfldrlConfigured && hasMeasuredCoverage && kfldrlShapeMatches && writeTarget.isWritable,
-            canWriteKfldimx = binLoaded && kfldimxConfigured && hasMeasuredCoverage && kfldimxShapeMatches && writeTarget.isWritable,
+            canWriteKfldrl = writeBlockReason == null && binLoaded && kfldrlConfigured && hasMeasuredCoverage && kfldrlShapeMatches && writeTarget.isWritable,
+            canWriteKfldimx = writeBlockReason == null && binLoaded && kfldimxConfigured && hasMeasuredCoverage && kfldimxShapeMatches && writeTarget.isWritable,
             writeTarget = writeTarget,
             writeKfldrlStatus = writeKfldrlStatus,
             writeKfldimxStatus = writeKfldimxStatus,
             onWriteKfldrl = {
-                if (nothingToWrite) writeKfldrlStatus = BinWriteStatus.Error(NOTHING_TO_WRITE)
+                if (writeBlockReason != null) writeKfldrlStatus = BinWriteStatus.Error(writeBlockReason)
+                else if (nothingToWrite) writeKfldrlStatus = BinWriteStatus.Error(NOTHING_TO_WRITE)
                 else showWriteKfldrlConfirm = true
             },
             onWriteKfldimx = {
-                if (nothingToWrite) writeKfldimxStatus = BinWriteStatus.Error(NOTHING_TO_WRITE)
+                if (writeBlockReason != null) writeKfldimxStatus = BinWriteStatus.Error(writeBlockReason)
+                else if (nothingToWrite) writeKfldimxStatus = BinWriteStatus.Error(NOTHING_TO_WRITE)
                 else showWriteKfldimxConfirm = true
             },
             keptRows = keptRowNotes(nonLinearMap, rowOutcomes)

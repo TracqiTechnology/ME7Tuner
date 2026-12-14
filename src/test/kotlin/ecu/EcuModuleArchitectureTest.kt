@@ -240,7 +240,7 @@ class EcuModuleArchitectureTest {
         // Map catalog & logger adapter parity across all 4 platforms
         assertEquals(19, EcuModules.forPlatform(EcuPlatform.ME7).mapCatalog.setupSlots.size)
         assertEquals(14, EcuModules.forPlatform(EcuPlatform.MED17).mapCatalog.setupSlots.size)
-        assertEquals(15, EcuModules.forPlatform(EcuPlatform.MED9).mapCatalog.setupSlots.size)
+        assertEquals(16, EcuModules.forPlatform(EcuPlatform.MED9).mapCatalog.setupSlots.size)
         assertEquals(11, EcuModules.forPlatform(EcuPlatform.MOTRONIC).mapCatalog.setupSlots.size)
         for (platform in EcuPlatform.entries) {
             val module = EcuModules.forPlatform(platform)
