@@ -808,12 +808,12 @@ fun KfmiopScreen() {
                                                 } else MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.weight(1f).testTag("kfmiop-log-envelope-summary")
                                             )
-                                            if (env.meanFupsrls != null) {
+                                            env.meanFupsrls?.let { logFupsrls ->
                                                 OutlinedButton(
                                                     onClick = {
                                                         writtenCalculatedMap = null
-                                                        med17Fupsrls = env.meanFupsrls
-                                                        PlsolPreferences.kfurl = env.meanFupsrls
+                                                        med17Fupsrls = logFupsrls
+                                                        PlsolPreferences.kfurl = logFupsrls
                                                         env.meanPbrintsMbar?.let {
                                                             med17Pbrints = it
                                                             PlsolPreferences.pbrints = it
@@ -822,7 +822,7 @@ fun KfmiopScreen() {
                                                     },
                                                     modifier = Modifier.testTag("kfmiop-apply-log-plsol")
                                                 ) {
-                                                    Text("Use Log fupsrls (%.4f)".format(java.util.Locale.ROOT, env.meanFupsrls))
+                                                    Text("Use Log fupsrls (%.4f)".format(java.util.Locale.ROOT, logFupsrls))
                                                 }
                                             }
                                             if (env.exceedsCurrentLoadCeiling && env.peakBoostMbarAbs > 1500.0) {

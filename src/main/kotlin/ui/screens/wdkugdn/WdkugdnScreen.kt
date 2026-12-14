@@ -745,11 +745,11 @@ private fun AlphaNDiagnosticTab() {
                         StatItem("Max Error", String.format(Locale.ROOT, "%.1f%%", result.maxErrorPercent))
                     }
 
-                    if (result.estimatedMultiplicativeCorrection != null) {
+                    result.estimatedMultiplicativeCorrection?.let { mult ->
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Estimated multiplicative correction: ${String.format(Locale.ROOT, "%.3f", result.estimatedMultiplicativeCorrection)} " +
-                                "(${String.format(Locale.ROOT, "%+.1f%%", (result.estimatedMultiplicativeCorrection - 1.0) * 100)})",
+                            text = "Estimated multiplicative correction: ${String.format(Locale.ROOT, "%.3f", mult)} " +
+                                "(${String.format(Locale.ROOT, "%+.1f%%", (mult - 1.0) * 100)})",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -812,7 +812,7 @@ private fun AlphaNDiagnosticTab() {
             }
 
             // ── KFURL Map Table Card ──────────────────────────────────
-            if (result.suggestedKfurlMap != null) {
+            result.suggestedKfurlMap?.let { suggestedKfurlMap ->
                 result.kfurlSuggestion?.let { suggestion ->
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -861,7 +861,7 @@ private fun AlphaNDiagnosticTab() {
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Box(modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
-                                MapTable(map = result.suggestedKfurlMap, editable = false)
+                                MapTable(map = suggestedKfurlMap, editable = false)
                             }
 
                             // Write action
@@ -901,7 +901,7 @@ private fun AlphaNDiagnosticTab() {
             }
 
             // ── KFPBRK Map Table Card ─────────────────────────────────
-            if (result.suggestedKfpbrkMap != null) {
+            result.suggestedKfpbrkMap?.let { suggestedKfpbrkMap ->
                 result.kfpbrkCorrections?.let { corrections ->
                     if (corrections.any { kotlin.math.abs(it.correctionFactor - 1.0) > 0.02 }) {
                         Surface(
@@ -974,7 +974,7 @@ private fun AlphaNDiagnosticTab() {
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Box(modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
-                                    MapTable(map = result.suggestedKfpbrkMap, editable = false)
+                                    MapTable(map = suggestedKfpbrkMap, editable = false)
                                 }
 
                                 Spacer(modifier = Modifier.height(4.dp))

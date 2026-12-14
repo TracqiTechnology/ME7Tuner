@@ -18,7 +18,7 @@ class ProfileDisplacementTest {
 
     @Test
     fun `every bundled profile gives the KRKATE screen the engine's total displacement`() {
-        val files = File("src/main/resources/profiles").listFiles { f -> f.name.endsWith(".mxtprofile.json") }!!
+        val files = File("core/src/main/resources/profiles").listFiles { f -> f.name.endsWith(".mxtprofile.json") }!!
         assertTrue(files.size >= 10, "bundled profiles found: ${files.map { it.name }}")
         val wrong = files.sortedBy { it.name }.mapNotNull { file ->
             val profile = json.decodeFromString(ConfigurationProfile.serializer(), file.readText())

@@ -395,11 +395,13 @@ fun PlsolScreen(initialTab: Int = 0) {
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 12.dp)
                     ) {
-                        if (plsolCopy.guideToggleLabel != null && plsolCopy.guideText != null) {
+                        val guideToggleLabel = plsolCopy.guideToggleLabel
+                        val guideText = plsolCopy.guideText
+                        if (guideToggleLabel != null && guideText != null) {
                             FilterChip(
                                 selected = showMed17Guide,
                                 onClick = { showMed17Guide = !showMed17Guide },
-                                label = { Text(if (showMed17Guide) "Hide Guide" else plsolCopy.guideToggleLabel) },
+                                label = { Text(if (showMed17Guide) "Hide Guide" else guideToggleLabel) },
                                 modifier = Modifier.padding(end = 8.dp).testTag("plsol-med17-guide-toggle")
                             )
                         }
@@ -416,7 +418,8 @@ fun PlsolScreen(initialTab: Int = 0) {
                     }
                 }
             }
-            if (plsolCopy.guideText != null && showMed17Guide) {
+            val bodyGuideText = plsolCopy.guideText
+            if (bodyGuideText != null && showMed17Guide) {
                 Surface(
                     tonalElevation = 1.dp,
                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -424,7 +427,7 @@ fun PlsolScreen(initialTab: Int = 0) {
                         .testTag("plsol-med17-guide-body")
                 ) {
                     Text(
-                        plsolCopy.guideText,
+                        bodyGuideText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(10.dp)

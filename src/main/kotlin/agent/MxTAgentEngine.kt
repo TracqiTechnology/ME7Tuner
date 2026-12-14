@@ -1294,8 +1294,9 @@ class MxTAgentEngine(
                         put("peak_crank_hp_delta", num(d.peakCrankHpMeanDelta, 2))
                         put("peak_wtq_lbft_delta", num(d.peakWtqLbFtMeanDelta, 2))
                         put("avg_overlap_whp_delta", num(d.avgWhpDeltaInOverlap, 2))
-                        put("whp_welch_p_value", num(d.whpWelchPValue, 6))
-                        put("whp_statistically_significant", d.whpWelchPValue != null && d.whpWelchPValue < 0.05)
+                        val whpP = d.whpWelchPValue
+                        put("whp_welch_p_value", num(whpP, 6))
+                        put("whp_statistically_significant", whpP != null && whpP < 0.05)
                         putJsonObject("et_deltas") {
                             d.etDeltas.values.forEach { ed ->
                                 putJsonObject(ed.label) {

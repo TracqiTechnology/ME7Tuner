@@ -92,10 +92,12 @@ private fun matchesBinaryShape(tableDefinition: TableDefinition, map: Map3d?): B
     if (map == null) return false
     val rows = maxOf(tableDefinition.zAxis.rowCount, 1)
     val columns = maxOf(tableDefinition.zAxis.columnCount, 1)
-    return (tableDefinition.xAxis == null || map.xAxis.isEmpty() ||
-        map.xAxis.size == tableDefinition.xAxis.indexCount) &&
-        (tableDefinition.yAxis == null || map.yAxis.isEmpty() ||
-            map.yAxis.size == tableDefinition.yAxis.indexCount) &&
+    val xAxis = tableDefinition.xAxis
+    val yAxis = tableDefinition.yAxis
+    return (xAxis == null || map.xAxis.isEmpty() ||
+        map.xAxis.size == xAxis.indexCount) &&
+        (yAxis == null || map.yAxis.isEmpty() ||
+            map.yAxis.size == yAxis.indexCount) &&
         map.zAxis.size == rows &&
         map.zAxis.all { it.size == columns }
 }

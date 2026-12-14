@@ -285,9 +285,10 @@ class SimulatorScreenReplayTest : ProjectReplayTest() {
 
         // 3) Re-parse draftBin from disk and re-simulate on the exact same physical plant -> ~0% STFT!
         val draftSnap = EcuCalibrationSnapshot.fromBin(draftBin, defs, EcuPlatform.ME7, label = "R1 Draft")
+        val draftKrkte = draftSnap.krkte
         assertTrue(
-            draftSnap.krkte != null && abs(draftSnap.krkte - correctedKrkte) < 0.001,
-            "Written KRKTE should round-trip from disk (~$correctedKrkte), got ${draftSnap.krkte}"
+            draftKrkte != null && abs(draftKrkte - correctedKrkte) < 0.001,
+            "Written KRKTE should round-trip from disk (~$correctedKrkte), got $draftKrkte"
         )
         val cmp = ClosedLoopEngineSimulator.compareBins(plant, baseSnap, draftSnap)
         assertTrue(cmp.mapChanges.any { it.mapName == "KRKTE" }, "KRKTE change must be detected on disk")

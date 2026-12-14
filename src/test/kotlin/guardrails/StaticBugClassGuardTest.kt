@@ -13,12 +13,21 @@ import kotlin.test.assertTrue
 class StaticBugClassGuardTest {
 
     private val mainKotlinRoot = File("src/main/kotlin")
+    private val coreKotlinRoot = File("core/src/main/kotlin")
+    private val allMainKotlinRoots = listOf(
+        mainKotlinRoot,
+        coreKotlinRoot,
+        File("ecu-me7/src/main/kotlin"),
+        File("ecu-med17/src/main/kotlin"),
+        File("ecu-med9/src/main/kotlin"),
+        File("ecu-motronic/src/main/kotlin")
+    )
 
     private fun mainKotlinFiles(): List<File> =
-        mainKotlinRoot.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
+        allMainKotlinRoots
+            .filter { it.isDirectory }
+            .flatMap { root -> root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
             .sortedBy { it.path }
-            .toList()
 
     /** Strips line comments (`// ...`) and block comments (`/* ... */`) while preserving line numbers. */
     private fun stripCommentsPreservingLines(source: String): String {
@@ -213,7 +222,8 @@ class StaticBugClassGuardTest {
 
     @Test
     fun `native loggers guard samplesPerSecond against divide-by-zero`() {
-        val loggerRoot = File(mainKotlinRoot, "data/logger")
+        val loggerRoot = File(coreKotlinRoot, "data/logger")
+        assertTrue(loggerRoot.isDirectory, "Expected ${loggerRoot.path} directory")
         val violations = mutableListOf<String>()
 
         for (file in loggerRoot.walkTopDown().filter { it.isFile && it.extension == "kt" }.sortedBy { it.path }) {

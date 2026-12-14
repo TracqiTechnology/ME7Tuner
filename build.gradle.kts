@@ -50,6 +50,15 @@ kotlin {
 
 @Suppress("DEPRECATION")
 dependencies {
+    // Core domain/data/SPI + isolated ECU plug-ins loaded via ServiceLoader.
+    // Root app (Compose UI, Agent, CLI, Tests) compiles strictly against :core (ecu.api.* & EcuModules)
+    // and cannot import concrete :ecu-* classes at compile time.
+    implementation(project(":core"))
+    runtimeOnly(project(":ecu-me7"))
+    runtimeOnly(project(":ecu-med17"))
+    runtimeOnly(project(":ecu-med9"))
+    runtimeOnly(project(":ecu-motronic"))
+
     // Compose Desktop — use explicit platform dep on CI so uber JARs bundle skiko natives correctly
     if (System.getenv("CI") != null) {
         val osName = System.getProperty("os.name").lowercase()
@@ -66,27 +75,8 @@ dependencies {
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
 
-    // Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.1")
+    // Coroutines Swing dispatcher for Compose Desktop UI
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.1")
-
-    // Serialization
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
-
-    // Kept from original project
-    implementation("org.apache.commons:commons-math3:3.6.1")
-    implementation("org.apache.commons:commons-csv:1.8")
-    implementation("org.graalvm.js:js:22.3.4")
-    implementation("org.graalvm.js:js-scriptengine:22.3.4")
-    implementation("org.jdom:jdom2:2.0.6.1")
-
-    // Serial port communication (native KWP2000/UDS logger)
-    implementation("com.fazecast:jSerialComm:2.10.4")
-
-    // Native C library access (direct PCANBasic.dll on Windows / libPCBUSB.dylib on macOS — no JNI bridge DLL needed)
-    implementation("net.java.dev.jna:jna:5.15.0")
-
-    // Removed: jfreechart, rxjava, flatlaf, flatlaf-intellij-themes
 
     // Testing
     testImplementation(kotlin("test"))
@@ -448,6 +438,50 @@ tasks.register("generateVersionFile") {
 }
 
 tasks.named("processResources") { dependsOn("generateVersionFile") }
+
+// Compose Desktop's packageUberJar* tasks unpack dependency JARs with DuplicatesStrategy.EXCLUDE,
+// which would drop all but the first :ecu-* subproject's META-INF/services/ecu.api.EcuModule.
+// Merge every :ecu-* provider descriptor into one file for uber-JAR packaging.
+val ecuModuleProjects = listOf(":ecu-me7", ":ecu-med17", ":ecu-med9", ":ecu-motronic")
+val mergedEcuServicesDir = layout.buildDirectory.dir("generated/uberJarServices")
+val mergeEcuServiceFiles = tasks.register("mergeEcuServiceFiles") {
+    val serviceFiles = ecuModuleProjects.map { path ->
+        project(path).file("src/main/resources/META-INF/services/ecu.api.EcuModule")
+    }
+    inputs.files(serviceFiles)
+    val outFile = mergedEcuServicesDir.map { it.file("META-INF/services/ecu.api.EcuModule") }
+    outputs.file(outFile)
+    doLast {
+        val lines = serviceFiles
+            .filter { it.isFile }
+            .flatMap { it.readLines() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .distinct()
+        check(lines.size == ecuModuleProjects.size) {
+            "Expected ${ecuModuleProjects.size} EcuModule ServiceLoader entries, found ${lines.size}: $lines"
+        }
+        outFile.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(lines.joinToString("\n", postfix = "\n"))
+        }
+    }
+}
+
+tasks.matching { it.name.startsWith("packageUberJar") }.configureEach {
+    dependsOn(mergeEcuServiceFiles)
+    if (this is org.gradle.jvm.tasks.Jar) {
+        val mergedRoot = mergedEcuServicesDir.get().asFile.absolutePath
+        eachFile {
+            if (path == "META-INF/services/ecu.api.EcuModule" &&
+                !file.absolutePath.startsWith(mergedRoot)
+            ) {
+                exclude()
+            }
+        }
+        from(mergedEcuServicesDir)
+    }
+}
 
 compose.desktop {
     application {

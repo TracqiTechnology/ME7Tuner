@@ -1109,9 +1109,11 @@ private fun SinglePullSummaryPlate(
         pull.dyno.correctionApplied -> "${profile.correctionStandard.label} ${fmt2(pull.dyno.correctionFactor)}×"
         else -> "${profile.correctionStandard.label} skipped"
     }
+    val peakPsi = pull.metrics.peakBoostPsi
+    val peakMbar = pull.metrics.peakBoostMbar
     val boostVal = when {
-        isImp && pull.metrics.peakBoostPsi != null -> fmt1(pull.metrics.peakBoostPsi) to "psi"
-        !isImp && pull.metrics.peakBoostMbar != null -> fmt0(pull.metrics.peakBoostMbar) to "mbar"
+        isImp && peakPsi != null -> fmt1(peakPsi) to "psi"
+        !isImp && peakMbar != null -> fmt0(peakMbar) to "mbar"
         else -> "—" to ""
     }
     val knockVal = pull.metrics.maxKnockRetardDeg
@@ -1398,9 +1400,11 @@ private fun MultiPullComparisonPlate(
             } else {
                 if (showCrank) p.dyno.peakCrankTqNm else p.dyno.peakWtqNm
             }
+            val rowPeakPsi = p.metrics.peakBoostPsi
+            val rowPeakMbar = p.metrics.peakBoostMbar
             val boostStr = when {
-                isImp && p.metrics.peakBoostPsi != null -> fmt1(p.metrics.peakBoostPsi)
-                !isImp && p.metrics.peakBoostMbar != null -> fmt0(p.metrics.peakBoostMbar)
+                isImp && rowPeakPsi != null -> fmt1(rowPeakPsi)
+                !isImp && rowPeakMbar != null -> fmt0(rowPeakMbar)
                 else -> "—"
             }
             val knockStr = p.metrics.maxKnockRetardDeg?.let { if (it < 0.05) "0.0°" else "${fmt1(it)}°" } ?: "—"

@@ -100,11 +100,12 @@ internal fun linkedRows(car: Car, customerName: String?, log: StoredLog): List<L
     val flash = if (recorded) null else LogVerdicts.lastFlash(car, f)
     val revLabel = data.logs.RevisionLogStore.revisionLabel(log.revision)
     val isUnassigned = log.revision == data.logs.RevisionLogStore.UNASSIGNED_REVISION
+    val lastFlash = f.lastFlash
     val filed = when {
         recorded && isUnassigned -> "Recorded by the Logger (no BIN revision yet)"
         recorded -> "Recorded into $revLabel by the Logger"
-        f.kind == LogKind.DS1_CSV && f.lastFlash != null ->
-            "Filed into $revLabel by you. Last flash in this log: ${LogPrivacy.show(f.lastFlash)}"
+        f.kind == LogKind.DS1_CSV && lastFlash != null ->
+            "Filed into $revLabel by you. Last flash in this log: ${LogPrivacy.show(lastFlash)}"
         else -> "Filed into $revLabel by you. ${f.kind.source} logs don't say which file was flashed"
     }
     val revisionRow = when (flash) {

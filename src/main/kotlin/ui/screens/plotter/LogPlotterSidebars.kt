@@ -1479,10 +1479,10 @@ internal fun BoxScope.DynoSetupDrawer(
                                 tq = tq,
                                 onCommit = { v -> if (v in 1.5..8.0) onProfileChange(profile.copy(finalDriveRatio = v)) },
                             )
-                            if (profile.secondaryFinalDriveRatio != null) {
+                            profile.secondaryFinalDriveRatio?.let { fd2 ->
                                 CompactLabeledPillNumber(
                                     label = "FD2",
-                                    value = fmt3(profile.secondaryFinalDriveRatio),
+                                    value = fmt3(fd2),
                                     testTag = "plotter-final-drive-2",
                                     modifier = Modifier.weight(1f),
                                     tq = tq,

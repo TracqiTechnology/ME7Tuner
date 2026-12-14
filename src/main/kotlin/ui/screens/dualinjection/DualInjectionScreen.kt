@@ -1211,9 +1211,10 @@ private fun SplitCalculatorTab(
             PfiShareCalculator.DEFAULT_PFI_SHARE
         )
         PfiShareSource.LOGGED_CURVE -> {
-            val result = pfiResult
-            if (result?.loggedRpmAxis != null && result.loggedPfiPercent != null) {
-                PfiShareCalculator.interpolateClamped(rpm, result.loggedRpmAxis, result.loggedPfiPercent)
+            val rpmAxis = pfiResult?.loggedRpmAxis
+            val pfiPct = pfiResult?.loggedPfiPercent
+            if (rpmAxis != null && pfiPct != null) {
+                PfiShareCalculator.interpolateClamped(rpm, rpmAxis, pfiPct)
             } else {
                 throw IllegalArgumentException("Load a log containing a PFI split signal first")
             }

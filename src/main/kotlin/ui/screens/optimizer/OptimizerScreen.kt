@@ -885,14 +885,15 @@ private fun BoostControlTab(
                 if (refusal == null) {
                     Text("Suggested KFLDRL", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
                 }
+                val suggestedKfldrl = result.suggestedKfldrl
                 if (refusal != null) {
                     Text(refusal, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("opt-kfldrl-refusal"))
                     Spacer(Modifier.height(8.dp))
                     TqOutlineButton(text = "Import from LDRPID", onClick = { importedKfldrl = LdrpidOptimizerBridge.importKfldrl() })
-                } else if (result.suggestedKfldrl != null) {
+                } else if (suggestedKfldrl != null) {
                     Box(modifier = Modifier.heightIn(max = 400.dp)) {
                         MapTable(
-                            map = result.suggestedKfldrl,
+                            map = suggestedKfldrl,
                             editable = false,
                             cellColorProvider = confidenceColorProvider(kfldrlDelta, tq),
                             testTagPrefix = "opt-kfldrl-suggested"
@@ -913,7 +914,7 @@ private fun BoostControlTab(
                             enabled = writeTarget.isWritable,
                             onClick = {
                                 kfldrlWriteStatus =
-                                    writeSuggestedMap("KFLDRL", KfldrlPreferences.getSelectedMap()?.first, result.suggestedKfldrl)
+                                    writeSuggestedMap("KFLDRL", KfldrlPreferences.getSelectedMap()?.first, suggestedKfldrl)
                             }
                         )
                         TqOutlineButton(text = "Import from LDRPID", onClick = {
@@ -983,10 +984,12 @@ private fun BoostControlTab(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text("Suggested KFLDIMX", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
-                if (result.suggestedKfldimx != null) {
+                val suggestedKfldimx = result.suggestedKfldimx
+                val kfldimxNote = result.kfldimxNote
+                if (suggestedKfldimx != null) {
                     Box(modifier = Modifier.heightIn(max = 400.dp)) {
                         MapTable(
-                            map = result.suggestedKfldimx,
+                            map = suggestedKfldimx,
                             editable = false,
                             cellColorProvider = confidenceColorProvider(kfldimxDelta, tq),
                             testTagPrefix = "opt-kfldimx-suggested"
@@ -1006,7 +1009,7 @@ private fun BoostControlTab(
                         enabled = writeTarget.isWritable,
                         onClick = {
                             kfldimxWriteStatus =
-                                writeSuggestedMap("KFLDIMX", kfldimxScaled?.first, result.suggestedKfldimx)
+                                writeSuggestedMap("KFLDIMX", kfldimxScaled?.first, suggestedKfldimx)
                         }
                     )
                     kfldimxConflicts.forEach { conflict ->
@@ -1018,9 +1021,9 @@ private fun BoostControlTab(
                     }
                     WriteStatusLine(kfldimxWriteStatus, Modifier.testTag("opt-kfldimx-write-status"))
                     WriteTargetNote(writeTarget)
-                } else if (result.kfldimxNote != null) {
+                } else if (kfldimxNote != null) {
                     Text(
-                        result.kfldimxNote,
+                        kfldimxNote,
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.testTag("opt-kfldimx-note")
                     )
@@ -1209,9 +1212,10 @@ private fun VeModelTab(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text("Suggested KFPBRK", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp))
-                if (result.kfpbrkMultipliers != null) {
+                val suggestedKfpbrk = result.kfpbrkMultipliers
+                if (suggestedKfpbrk != null) {
                     Box(modifier = Modifier.heightIn(max = 400.dp)) {
-                        MapTable(map = result.kfpbrkMultipliers, editable = false, testTagPrefix = "opt-kfpbrk-suggested")
+                        MapTable(map = suggestedKfpbrk, editable = false, testTagPrefix = "opt-kfpbrk-suggested")
                     }
                     Spacer(Modifier.height(8.dp))
                     TqPrimaryButton(
@@ -1220,7 +1224,7 @@ private fun VeModelTab(
                         enabled = writeTarget.isWritable,
                         onClick = {
                             kfpbrkWriteStatus =
-                                writeSuggestedMap("KFPBRK", KfpbrkPreferences.getSelectedMap()?.first, result.kfpbrkMultipliers)
+                                writeSuggestedMap("KFPBRK", KfpbrkPreferences.getSelectedMap()?.first, suggestedKfpbrk)
                         }
                     )
                     WriteStatusLine(kfpbrkWriteStatus, Modifier.testTag("opt-kfpbrk-write-status"))

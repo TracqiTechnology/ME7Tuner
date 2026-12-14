@@ -455,9 +455,11 @@ class LogPlotterAndVirtualDynoTest {
         assertEquals(6, agg27tUnc.pullCount)
         assertEquals(0, agg27tUnc.saeAppliedCount)
         assertTrue(agg27tUnc.rpmBins.size > 30, "Expected dense 50-RPM binned mean curve")
-        assertTrue(agg27tUnc.peakWhp!!.mean in 412.0..428.0, "Unexpected 2.7T mean WHP: ${agg27tUnc.peakWhp.mean}")
-        assertTrue(agg28tUnc.peakWhp!!.mean in 482.0..504.0, "Unexpected 2.8T mean WHP: ${agg28tUnc.peakWhp.mean}")
-        assertTrue(agg27tUnc.peakWhp.stdDev > 2.0, "Expected non-zero pull-to-pull stdDev across 6 logs")
+        val unc27PeakWhp = assertNotNull(agg27tUnc.peakWhp)
+        val unc28PeakWhp = assertNotNull(agg28tUnc.peakWhp)
+        assertTrue(unc27PeakWhp.mean in 412.0..428.0, "Unexpected 2.7T mean WHP: ${unc27PeakWhp.mean}")
+        assertTrue(unc28PeakWhp.mean in 482.0..504.0, "Unexpected 2.8T mean WHP: ${unc28PeakWhp.mean}")
+        assertTrue(unc27PeakWhp.stdDev > 2.0, "Expected non-zero pull-to-pull stdDev across 6 logs")
 
         val deltaUnc = AggregateSetAnalyzer.compareCohorts(agg27tUnc, agg28tUnc, etRanges)
         assertTrue(deltaUnc.peakWhpMeanDelta!! > 60.0, "Expected >60 WHP mean gain, got ${deltaUnc.peakWhpMeanDelta}")
@@ -474,8 +476,8 @@ class LogPlotterAndVirtualDynoTest {
 
         assertEquals(6, agg27tSae.saeAppliedCount)
         assertEquals(6, agg28tSae.saeAppliedCount)
-        assertTrue(agg28tSae.peakWhp!!.mean > agg28tUnc.peakWhp.mean + 70.0, "SAE J1349 at 845 mbar / 30°C must lift 2.8T mean WHP substantially")
-        assertTrue(abs(agg27tSae.peakWhp!!.mean - agg27tUnc.peakWhp.mean) < 20.0, "Sea-level 2.7T SAE correction should stay close to uncorrected")
+        assertTrue(agg28tSae.peakWhp!!.mean > unc28PeakWhp.mean + 70.0, "SAE J1349 at 845 mbar / 30°C must lift 2.8T mean WHP substantially")
+        assertTrue(abs(agg27tSae.peakWhp!!.mean - unc27PeakWhp.mean) < 20.0, "Sea-level 2.7T SAE correction should stay close to uncorrected")
 
         // 3. Aggregate CSV export
         val aggCsv = AggregateSetAnalyzer.formatAggregateCsv(listOf(agg27tSae, agg28tSae), etRanges, PlotterUnits.IMPERIAL)

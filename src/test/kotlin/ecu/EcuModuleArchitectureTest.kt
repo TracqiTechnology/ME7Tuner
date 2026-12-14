@@ -56,18 +56,47 @@ class EcuModuleArchitectureTest {
     }
 
     @Test
-    fun `ecu module package remains strictly UI-free for CLI, Agent, and Gradle subproject readiness`() {
-        val ecuRoot = File("src/main/kotlin/ecu")
-        assertTrue(ecuRoot.isDirectory, "Expected src/main/kotlin/ecu directory")
-        val ktFiles = ecuRoot.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-        assertTrue(ktFiles.size >= 15, "Expected >= 15 files under ecu/, found ${ktFiles.size}")
-
-        val forbidden = Regex("""^\s*import\s+(androidx\.compose|ui\.)""", RegexOption.MULTILINE)
-        val violations = ktFiles.mapNotNull { file ->
-            val match = forbidden.find(file.readText())
-            if (match != null) "${file.path}: ${match.value.trim()}" else null
+    fun `core and ecu subprojects remain strictly UI-free and isolated from each other`() {
+        val subprojectRoots = mapOf(
+            "core" to File("core/src/main/kotlin"),
+            "ecu-me7" to File("ecu-me7/src/main/kotlin"),
+            "ecu-med17" to File("ecu-med17/src/main/kotlin"),
+            "ecu-med9" to File("ecu-med9/src/main/kotlin"),
+            "ecu-motronic" to File("ecu-motronic/src/main/kotlin")
+        )
+        for ((name, dir) in subprojectRoots) {
+            assertTrue(dir.isDirectory, "Expected Gradle subproject source dir: ${dir.path}")
+            if (name.startsWith("ecu-")) {
+                val serviceFile = File("$name/src/main/resources/META-INF/services/ecu.api.EcuModule")
+                assertTrue(serviceFile.isFile && serviceFile.readText().isNotBlank(), "Missing ServiceLoader descriptor: ${serviceFile.path}")
+            }
         }
-        assertTrue(violations.isEmpty(), "UI imports found inside ecu/:\n${violations.joinToString("\n")}")
+
+        val ecuFiles = subprojectRoots.filterKeys { it.startsWith("ecu-") }
+            .values
+            .flatMap { it.walkTopDown().filter { f -> f.isFile && f.extension == "kt" }.toList() }
+        assertTrue(ecuFiles.size >= 20, "Expected >= 20 files across :ecu-* subprojects, found ${ecuFiles.size}")
+
+        val forbiddenUi = Regex("""^\s*import\s+(androidx\.compose|ui\.)""", RegexOption.MULTILINE)
+        val uiViolations = subprojectRoots.values
+            .flatMap { it.walkTopDown().filter { f -> f.isFile && f.extension == "kt" }.toList() }
+            .mapNotNull { file ->
+                val match = forbiddenUi.find(file.readText())
+                if (match != null) "${file.path}: ${match.value.trim()}" else null
+            }
+        assertTrue(uiViolations.isEmpty(), "UI imports found inside :core or :ecu-*:\n${uiViolations.joinToString("\n")}")
+
+        val forbiddenConcreteEcu = Regex("""^\s*import\s+ecu\.(me7|med17|med9|motronic)\.""", RegexOption.MULTILINE)
+        val crossEcuViolations = (subprojectRoots.values + File("src/main/kotlin"))
+            .flatMap { it.walkTopDown().filter { f -> f.isFile && f.extension == "kt" }.toList() }
+            .mapNotNull { file ->
+                val match = forbiddenConcreteEcu.find(file.readText())
+                if (match != null) "${file.path}: ${match.value.trim()}" else null
+            }
+        assertTrue(
+            crossEcuViolations.isEmpty(),
+            "Concrete ecu.<family> imports must stay encapsulated inside each :ecu-* subproject:\n${crossEcuViolations.joinToString("\n")}"
+        )
     }
 
     @Test
@@ -325,11 +354,11 @@ class EcuModuleArchitectureTest {
         val branchPattern = Regex(
             """(==|!=|in\s+setOf\([^)]*)\s*EcuPlatform\.(ME7|MED17|MED9|MOTRONIC)|EcuPlatform\.(ME7|MED17|MED9|MOTRONIC)\s*->"""
         )
-        val root = File("src/main/kotlin")
+        val roots = listOf(File("src/main/kotlin"), File("core/src/main/kotlin"))
         val violations = mutableListOf<String>()
         for (rel in guardedFiles) {
-            val file = File(root, rel)
-            assertTrue(file.isFile, "Guarded file missing: $rel")
+            val file = roots.map { File(it, rel) }.firstOrNull { it.isFile }
+            assertNotNull(file, "Guarded file missing across root/:core: $rel")
             val match = branchPattern.find(file.readText())
             if (match != null) {
                 violations += "$rel matched '${match.value}'"

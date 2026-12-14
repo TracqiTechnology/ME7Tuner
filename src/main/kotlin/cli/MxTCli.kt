@@ -1742,7 +1742,7 @@ private fun jsonOptimize(result: OptimizerCalculator.OptimizerResult): String {
     sb.append(",\"environmental\":{")
     if (env != null) {
         sb.append("\"avg_baro_mbar\":${fmtJsonNum(env.avgBaroPressure)}")
-        sb.append(",\"avg_iat_c\":${if (env.avgIntakeTemp != null) fmtJsonNum(env.avgIntakeTemp) else "null"}")
+        sb.append(",\"avg_iat_c\":${env.avgIntakeTemp?.let { fmtJsonNum(it) } ?: "null"}")
         sb.append(",\"estimated_altitude_m\":${fmtJsonNum(env.estimatedAltitudeM)}")
     } else {
         sb.append("\"avg_baro_mbar\":null,\"avg_iat_c\":null,\"estimated_altitude_m\":null")

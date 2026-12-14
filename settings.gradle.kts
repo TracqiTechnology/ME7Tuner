@@ -14,3 +14,5 @@ pluginManagement {
 }
 
 rootProject.name = "MxT"
+
+include(":core", ":ecu-me7", ":ecu-med17", ":ecu-med9", ":ecu-motronic")

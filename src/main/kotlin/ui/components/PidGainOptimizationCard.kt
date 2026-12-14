@@ -106,14 +106,20 @@ fun PidGainOptimizationCard(
                     )
                 }
                 val allWrites = buildList<Pair<TableDefinition, Map3d>> {
-                    if (kfldrq0Pair != null && pidOpt.suggestedKfldrq0 != null) {
-                        add(kfldrq0Pair.first to Map3d(emptyArray(), emptyArray(), pidOpt.suggestedKfldrq0.zAxis))
+                    pidOpt.suggestedKfldrq0?.let { sug ->
+                        if (kfldrq0Pair != null) {
+                            add(kfldrq0Pair.first to Map3d(emptyArray(), emptyArray(), sug.zAxis))
+                        }
                     }
-                    if (kfldrq1Pair != null && pidOpt.suggestedKfldrq1 != null) {
-                        add(kfldrq1Pair.first to Map3d(emptyArray(), emptyArray(), pidOpt.suggestedKfldrq1.zAxis))
+                    pidOpt.suggestedKfldrq1?.let { sug ->
+                        if (kfldrq1Pair != null) {
+                            add(kfldrq1Pair.first to Map3d(emptyArray(), emptyArray(), sug.zAxis))
+                        }
                     }
-                    if (kfldrq2Pair != null && pidOpt.suggestedKfldrq2 != null) {
-                        add(kfldrq2Pair.first to Map3d(emptyArray(), emptyArray(), pidOpt.suggestedKfldrq2.zAxis))
+                    pidOpt.suggestedKfldrq2?.let { sug ->
+                        if (kfldrq2Pair != null) {
+                            add(kfldrq2Pair.first to Map3d(emptyArray(), emptyArray(), sug.zAxis))
+                        }
                     }
                 }
                 if (allWrites.isNotEmpty()) {
