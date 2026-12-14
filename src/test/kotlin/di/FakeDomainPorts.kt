@@ -2,15 +2,18 @@ package di
 
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
+import data.model.EcuPlatform
 import data.parser.afrlog.AfrLogParser
 import data.parser.me7log.LogLoadProgress
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.project.CarContext
 import data.project.draft.WriteTarget
+import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimSettings
 import domain.model.kfmiop.Kfmiop
+import domain.model.kfzw.KfzwKnockOverlayResult
 import domain.port.AfrLogOutcome
 import domain.port.BinWriteGateway
 import domain.port.BinWriteOutcome
@@ -23,13 +26,16 @@ import domain.port.ClosedLoopLogOutcome
 import domain.port.DispatcherProvider
 import domain.port.FuelTrimLogOutcome
 import domain.port.KfmiopSettings
+import domain.port.KfvpdksdLogOutcome
 import domain.port.LogSessionRepository
 import domain.port.OpenLoopFilterSettings
 import domain.port.OpenLoopLogOutcome
 import domain.port.PlsolModelSettings
+import domain.port.PlsolSettings
 import domain.port.SharedAxisWorkspace
 import domain.port.SharedWorkspaceValue
 import domain.session.CarSession
+import ecu.api.EcuLogAdapter
 import ecu.api.EcuModule
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -45,8 +51,12 @@ import ui.screens.closedloop.ClosedLoopViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
 import ui.screens.kfmiop.KfmiopViewModel
 import ui.screens.kfmirl.KfmirlViewModel
+import ui.screens.kfvpdksd.KfvpdksdViewModel
+import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
+import ui.screens.plsol.PlsolViewModel
 import java.io.File
 
 /** Deterministic [DispatcherProvider] backed by a single test dispatcher. */
@@ -65,6 +75,7 @@ class FakeCalibrationRepository(
     override val state: StateFlow<CalibrationState> = _state.asStateFlow()
 
     val slotMaps = mutableMapOf<CalibrationMapSlot, Pair<TableDefinition, Map3d>>()
+    val switchMapSlots = mutableListOf<TableDefinition>()
     val binTables = mutableMapOf<File, List<Pair<TableDefinition, Map3d>>>()
     val revisionBins = mutableMapOf<Pair<String, Int>, File>()
 
@@ -88,6 +99,38 @@ class FakeCalibrationRepository(
             slotMaps[slot] = found
         }
         _state.update { it.copy(mapSelectionVersion = it.mapSelectionVersion + 1) }
+    }
+
+    override fun kfzwSwitchMapCount(): Int = switchMapSlots.size
+
+    override fun kfzwSwitchMaps(): List<Pair<Int, Pair<TableDefinition, Map3d>?>> {
+        val tables = _state.value.tables
+        return switchMapSlots.mapIndexed { idx, def ->
+            val resolved = tables.firstOrNull {
+                it.first.tableName == def.tableName &&
+                    it.first.tableDescription == def.tableDescription &&
+                    it.first.zAxis.unit == def.zAxis.unit
+            }
+            idx to resolved
+        }
+    }
+
+    override fun addKfzwSwitchMap(definition: TableDefinition) {
+        switchMapSlots += definition
+        _state.update { it.copy(switchMapsVersion = it.switchMapsVersion + 1) }
+    }
+
+    override fun removeKfzwSwitchMap(index: Int) {
+        if (index in switchMapSlots.indices) {
+            switchMapSlots.removeAt(index)
+            _state.update { it.copy(switchMapsVersion = it.switchMapsVersion + 1) }
+        }
+    }
+
+    override fun replaceAllKfzwSwitchMaps(definitions: List<TableDefinition>) {
+        switchMapSlots.clear()
+        switchMapSlots.addAll(definitions)
+        _state.update { it.copy(switchMapsVersion = it.switchMapsVersion + 1) }
     }
 
     override fun readTablesFromBin(
@@ -126,6 +169,9 @@ class FakeBinWriteGateway(
             "Nm" -> 0.0..2550.0
             else -> 0.0..65535.0
         }
+    }
+    var decodeRawResolver: (AxisDefinition, Long) -> Double = { axis, raw ->
+        BinWriter.decodeRaw(axis, raw)
     }
 
     override fun resolveWriteTarget(): WriteTarget = writeTarget
@@ -166,6 +212,9 @@ class FakeBinWriteGateway(
 
     override fun encodableRange(axis: AxisDefinition): ClosedFloatingPointRange<Double>? =
         encodableRangeResolver(axis)
+
+    override fun decodeRaw(axis: AxisDefinition, raw: Long): Double =
+        decodeRawResolver(axis, raw)
 }
 
 /** Pure in-memory [CarSettingsRepository] fake (zero `java.util.prefs`). */
@@ -174,7 +223,8 @@ class FakeCarSettingsRepository(
     initialOpenLoop: OpenLoopFilterSettings = OpenLoopFilterSettings(),
     initialFuelTrim: FuelTrimSettings = FuelTrimSettings(),
     initialKfmiop: KfmiopSettings = KfmiopSettings(),
-    initialPlsol: PlsolModelSettings = PlsolModelSettings()
+    initialPlsol: PlsolModelSettings = PlsolModelSettings(),
+    initialPlsolFull: PlsolSettings = PlsolSettings(kfurl = initialPlsol.kfurl, pbrints = initialPlsol.pbrints)
 ) : CarSettingsRepository {
 
     private val _profileVersion = MutableStateFlow(0)
@@ -194,6 +244,9 @@ class FakeCarSettingsRepository(
 
     private val _plsolModelSettings = MutableStateFlow(initialPlsol)
     override val plsolModelSettings: StateFlow<PlsolModelSettings> = _plsolModelSettings.asStateFlow()
+
+    private val _plsolSettings = MutableStateFlow(initialPlsolFull)
+    override val plsolSettings: StateFlow<PlsolSettings> = _plsolSettings.asStateFlow()
 
     override fun loadClosedLoopSettings(): ClosedLoopFilterSettings = _closedLoopSettings.value
     override fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings) {
@@ -218,6 +271,13 @@ class FakeCarSettingsRepository(
     override fun loadPlsolModelSettings(): PlsolModelSettings = _plsolModelSettings.value
     override fun savePlsolModelSettings(settings: PlsolModelSettings) {
         _plsolModelSettings.value = settings
+        _plsolSettings.value = _plsolSettings.value.copy(kfurl = settings.kfurl, pbrints = settings.pbrints)
+    }
+
+    override fun loadPlsolSettings(): PlsolSettings = _plsolSettings.value
+    override fun savePlsolSettings(settings: PlsolSettings) {
+        _plsolSettings.value = settings
+        _plsolModelSettings.value = PlsolModelSettings(kfurl = settings.kfurl, pbrints = settings.pbrints)
     }
 
     fun bumpProfileVersion() {
@@ -280,11 +340,22 @@ class FakeLogSessionRepository : LogSessionRepository {
     private val _externalAfrLogs = MutableStateFlow<Map<String, List<Double>>>(emptyMap())
     override val externalAfrLogs: StateFlow<Map<String, List<Double>>> = _externalAfrLogs.asStateFlow()
 
+    private val _kfvpdksdLogs = MutableStateFlow<Map<Me7LogFileContract.Header, List<Double>>?>(null)
+    override val kfvpdksdLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>?> = _kfvpdksdLogs.asStateFlow()
+
     var nextClosedLoopOutcome: ClosedLoopLogOutcome = ClosedLoopLogOutcome.Empty("No logs")
     var nextOpenLoopOutcome: OpenLoopLogOutcome = OpenLoopLogOutcome.Empty("No ME7 logs")
     var nextAfrOutcome: AfrLogOutcome = AfrLogOutcome.Empty("No AFR logs")
     var nextFuelTrimOutcome: FuelTrimLogOutcome = FuelTrimLogOutcome.Failed("No logs")
     var nextKfmiopEnvelope: Kfmiop.LoggedEnvelopeSummary? = null
+    var nextPlsolLogs: EcuLogAdapter.ParsedPlsolLogs = EcuLogAdapter.ParsedPlsolLogs(
+        loadValues = emptyList(),
+        pressureValues = emptyList(),
+        baroValues = emptyList(),
+        throttleValues = emptyList()
+    )
+    var nextKfvpdksdOutcome: KfvpdksdLogOutcome = KfvpdksdLogOutcome.Empty("No KFVPDKSD logs")
+    var nextKfzwKnockOverlay: KfzwKnockOverlayResult? = null
 
     var suspendGate: CompletableDeferred<Unit>? = null
     var closedLoopLoadCalls = 0
@@ -295,6 +366,10 @@ class FakeLogSessionRepository : LogSessionRepository {
     var afrClearCalls = 0
     var fuelTrimLoadCalls = 0
     var envelopeCalls = 0
+    var plsolLoadCalls = 0
+    var kfvpdksdLoadCalls = 0
+    var kfvpdksdClearCalls = 0
+    var kfzwKnockCalls = 0
 
     override suspend fun loadClosedLoopFiles(
         files: List<File>,
@@ -365,6 +440,51 @@ class FakeLogSessionRepository : LogSessionRepository {
         suspendGate?.await()
         return nextKfmiopEnvelope
     }
+
+    override suspend fun parsePlsolLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        carIs5120: Boolean,
+        onProgress: (Int, Int) -> Unit
+    ): EcuLogAdapter.ParsedPlsolLogs {
+        plsolLoadCalls++
+        onProgress(0, files.size.coerceAtLeast(1))
+        suspendGate?.await()
+        onProgress(files.size.coerceAtLeast(1), files.size.coerceAtLeast(1))
+        return nextPlsolLogs
+    }
+
+    override suspend fun loadKfvpdksdFiles(
+        files: List<File>,
+        label: String,
+        holder: String,
+        onProgress: (Int, Int) -> Unit
+    ): KfvpdksdLogOutcome {
+        kfvpdksdLoadCalls++
+        onProgress(0, files.size.coerceAtLeast(1))
+        suspendGate?.await()
+        onProgress(files.size.coerceAtLeast(1), files.size.coerceAtLeast(1))
+        val out = nextKfvpdksdOutcome
+        _kfvpdksdLogs.value = (out as? KfvpdksdLogOutcome.Loaded)?.data
+        return out
+    }
+
+    override fun clearKfvpdksdLogs() {
+        kfvpdksdClearCalls++
+        _kfvpdksdLogs.value = null
+    }
+
+    override suspend fun analyzeKfzwKnockFiles(
+        files: List<File>,
+        platform: EcuPlatform,
+        target: Map3d,
+        safetyMarginFactor: Double
+    ): KfzwKnockOverlayResult? {
+        kfzwKnockCalls++
+        suspendGate?.await()
+        return nextKfzwKnockOverlay
+    }
 }
 
 /** Builds an isolated Koin module wiring pure in-memory fakes for fast, zero-IO ViewModel tests. */
@@ -412,6 +532,18 @@ fun fakeMxTModule(
         }
         factory { (carContext: CarContext) ->
             KfzwopViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            MlhfmViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            PlsolViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfvpdksdViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfzwViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

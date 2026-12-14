@@ -103,6 +103,64 @@ object SharedAxisWritePlanner {
         )
     }
 
+    /**
+     * Build a [SharedAxisWritePlan] for a multi-table write batch (e.g. KFZW DS1 switch maps),
+     * collecting shared-axis sharers outside [writes] and appending resampled siblings through
+     * [SharedAxisBatch.build].
+     */
+    fun planBatchWithSiblings(
+        tableDefinitions: List<TableDefinition>,
+        tables: List<Pair<TableDefinition, Map3d>>,
+        binFile: File?,
+        writes: List<Pair<TableDefinition, Map3d>>,
+        checkBatch: (File, List<Pair<TableDefinition, Map3d>>) -> Unit
+    ): SharedAxisWritePlan {
+        val inBatch = writes.map { it.first.tableName }.toSet()
+        val merged = LinkedHashMap<Int, Pair<String, LinkedHashSet<String>>>()
+        for ((def, map) in writes) {
+            val current = tables.find { it.first == def }?.second
+            for (impact in SharedAxisQuery.affectedTables(tableDefinitions, def, map, current)) {
+                val outside = impact.affectedTables.filterNot { it in inBatch }
+                if (outside.isEmpty()) continue
+                merged.getOrPut(impact.address) { impact.axisLabel to LinkedHashSet() }.second += outside
+            }
+        }
+        val impacts = merged.map { (address, entry) ->
+            SharedAxisQuery.SharedAxisImpact(entry.first, address, entry.second.toList())
+        }
+        val entries = listEntries(impacts, tables)
+        val buildBatch: () -> List<Pair<TableDefinition, Map3d>> = {
+            val result = writes.toMutableList()
+            if (impacts.isNotEmpty()) {
+                val seen = writes.mapTo(HashSet()) { it.first.tableName to it.first.zAxis.address }
+                for (impact in impacts) {
+                    val owner = writes.firstOrNull { (def, _) ->
+                        def.xAxis?.address == impact.address || def.yAxis?.address == impact.address
+                    } ?: continue
+                    val siblings = siblingPairs(listOf(impact), tables)
+                        .filter { (it.first.tableName to it.first.zAxis.address) !in seen }
+                    SharedAxisBatch.build(owner, siblings).drop(1).forEach { entry ->
+                        if (seen.add(entry.first.tableName to entry.first.zAxis.address)) result += entry
+                    }
+                }
+            }
+            refuseUnreliableKpResample(result, writes.map { it.first })
+        }
+        val resampled = confirmResamplesListedMaps(
+            impacts = impacts,
+            tables = tables,
+            binFile = binFile,
+            confirmBatch = buildBatch,
+            checkBatch = checkBatch
+        )
+        return SharedAxisWritePlan(
+            impacts = impacts,
+            listEntries = entries,
+            listedMapsResampled = resampled,
+            buildBatch = buildBatch
+        )
+    }
+
     fun confirmResamplesListedMaps(
         impacts: List<SharedAxisQuery.SharedAxisImpact>,
         tables: List<Pair<TableDefinition, Map3d>>,

@@ -20,8 +20,12 @@ import ui.screens.closedloop.ClosedLoopViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
 import ui.screens.kfmiop.KfmiopViewModel
 import ui.screens.kfmirl.KfmirlViewModel
+import ui.screens.kfvpdksd.KfvpdksdViewModel
+import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
+import ui.screens.plsol.PlsolViewModel
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
 
@@ -150,3 +154,19 @@ fun rememberKfmirlViewModel(): KfmirlViewModel =
 @Composable
 fun rememberKfzwopViewModel(): KfzwopViewModel =
     rememberCarScopedViewModel("standalone-kfzwop")
+
+@Composable
+fun rememberMlhfmViewModel(): MlhfmViewModel =
+    rememberCarScopedViewModel("standalone-mlhfm")
+
+@Composable
+fun rememberPlsolViewModel(): PlsolViewModel =
+    rememberCarScopedViewModel("standalone-plsol")
+
+@Composable
+fun rememberKfvpdksdViewModel(): KfvpdksdViewModel =
+    rememberCarScopedViewModel("standalone-kfvpdksd")
+
+@Composable
+fun rememberKfzwViewModel(): KfzwViewModel =
+    rememberCarScopedViewModel("standalone-kfzw")

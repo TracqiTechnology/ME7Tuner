@@ -11,6 +11,9 @@ import data.preferences.MapPreferenceManager
 import data.preferences.bin.BinFilePreferences
 import data.preferences.kfmiop.KfmiopPreferences
 import data.preferences.kfmirl.KfmirlPreferences
+import data.preferences.kfvpdksd.KfvpdksdPreferences
+import data.preferences.kfzw.KfzwPreferences
+import data.preferences.kfzw.KfzwSwitchMapPreferences
 import data.preferences.kfzwop.KfzwopPreferences
 import data.preferences.mlhfm.MlhfmPreferences
 import data.preferences.rkw.RkwPreferences
@@ -50,6 +53,8 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val selectionTick = AtomicInteger(0)
     private val _selectionVersion = MutableStateFlow(0)
+    private val switchMapsTick = AtomicInteger(0)
+    private val _switchMapsVersion = MutableStateFlow(0)
     private val _definitions = MutableStateFlow(mergedDefinitionsNow())
     private val _state = MutableStateFlow(snapshotNow())
 
@@ -77,9 +82,17 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
                 RkwPreferences.mapChanged,
                 KfmiopPreferences.mapChanged,
                 KfmirlPreferences.mapChanged,
-                KfzwopPreferences.mapChanged
+                KfzwopPreferences.mapChanged,
+                KfzwPreferences.mapChanged,
+                KfvpdksdPreferences.mapChanged
             ).collect {
                 _selectionVersion.value = selectionTick.incrementAndGet()
+            }
+        }
+        // Observe KFZW map-switch slot mutations
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            KfzwSwitchMapPreferences.switchMapsChanged.collect {
+                _switchMapsVersion.value = switchMapsTick.incrementAndGet()
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -97,12 +110,15 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
                     mapSource = mapSource,
                     readCommit = readCommit,
                     writeCommit = writeCommit,
-                    mapSelectionVersion = _selectionVersion.value
+                    mapSelectionVersion = _selectionVersion.value,
+                    switchMapsVersion = _switchMapsVersion.value
                 )
             }.combine(_definitions) { base, defs ->
                 base.copy(tableDefinitions = defs)
             }.combine(_selectionVersion) { base, selVer ->
                 base.copy(mapSelectionVersion = selVer)
+            }.combine(_switchMapsVersion) { base, swVer ->
+                base.copy(switchMapsVersion = swVer)
             }.collect { next ->
                 _state.value = next
             }
@@ -114,6 +130,26 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
 
     override fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition) {
         preferenceFor(slot).setSelectedMap(definition)
+    }
+
+    override fun kfzwSwitchMapCount(): Int = KfzwSwitchMapPreferences.count
+
+    override fun kfzwSwitchMaps(): List<Pair<Int, Pair<TableDefinition, Map3d>?>> {
+        val tables = _state.value.tables
+        val n = KfzwSwitchMapPreferences.count
+        return (0 until n).map { i -> i to KfzwSwitchMapPreferences.getSlot(i).resolveIn(tables) }
+    }
+
+    override fun addKfzwSwitchMap(definition: TableDefinition) {
+        KfzwSwitchMapPreferences.addMap(definition)
+    }
+
+    override fun removeKfzwSwitchMap(index: Int) {
+        KfzwSwitchMapPreferences.removeMap(index)
+    }
+
+    override fun replaceAllKfzwSwitchMaps(definitions: List<TableDefinition>) {
+        KfzwSwitchMapPreferences.replaceAll(definitions)
     }
 
     override fun readTablesFromBin(
@@ -137,6 +173,8 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
         CalibrationMapSlot.KFMIOP -> KfmiopPreferences
         CalibrationMapSlot.KFMIRL -> KfmirlPreferences
         CalibrationMapSlot.KFZWOP -> KfzwopPreferences
+        CalibrationMapSlot.KFZW -> KfzwPreferences
+        CalibrationMapSlot.KFVPDKSD -> KfvpdksdPreferences
     }
 
     private fun mergedDefinitionsNow(): List<TableDefinition> = BinParser.mergeDefinitions(
@@ -153,6 +191,7 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
         mapSource = BinParser.mapSource.value,
         readCommit = BinParser.readCommit.value,
         writeCommit = BinWriter.commitCount.value,
-        mapSelectionVersion = _selectionVersion.value
+        mapSelectionVersion = _selectionVersion.value,
+        switchMapsVersion = _switchMapsVersion.value
     )
 }

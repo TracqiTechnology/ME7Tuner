@@ -1,6 +1,5 @@
 package ui.screens.kfvpdksd
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,286 +10,100 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import data.contract.Me7LogFileContract
-import data.parser.bin.BinParser
-import data.parser.me7log.KfvpdksdLogParser
-import data.parser.xdf.SharedAxisQuery
-import data.parser.xdf.TableDefinition
-import data.preferences.MapPreference
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.writer.BinWriter
-import data.writer.SharedAxisBatch
-import domain.math.RescaleAxis
-import domain.math.map.Map3d
-import domain.model.kfvpdksd.Kfvpdksd
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
-import ui.components.rememberTableDefinitions
+import androidx.compose.ui.unit.dp
+import data.project.draft.WriteTarget
+import di.rememberKfvpdksdViewModel
+import domain.math.map.Map3d
+import domain.port.BinWriteOutcome
+import kotlinx.coroutines.delay
 import ui.components.BinWriteStatus
 import ui.components.ChartSeries
 import ui.components.LineChart
-import ui.components.LocalFileChooser
 import ui.components.MapPickerDialog
 import ui.components.MapTable
 import ui.components.SharedAxisConfirmationText
 import ui.components.WriteStatusLine
-import ui.components.binWriteStatusOf
-import ui.components.confirmResamplesListedMaps
-import ui.components.refuseUnreliableKpResample
-import ui.components.sharedAxisSiblingPairs
-import ui.theme.TqTheme
-import ui.theme.Primary
-import java.io.File
+import ui.components.WriteTargetNote
+import ui.components.isWritable
+import ui.components.rememberWriteTarget
+import ui.components.writeLabel
 import ui.screens.logs.LogTool
 import ui.screens.logs.ToolLogs
 import ui.screens.logs.ToolLogsBar
 import ui.screens.logs.rememberToolLogs
-import ui.components.WriteTargetNote
-import ui.components.binWriteStatusToDraft
-import ui.components.isWritable
-import ui.components.rememberWriteTarget
-import ui.components.writeLabel
-import ui.components.writeQuestion
-import data.project.draft.WriteTarget
-
-private fun findMap(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    pref: MapPreference
-): Pair<TableDefinition, Map3d>? {
-    val selected = pref.getSelectedMap()
-    return if (selected != null) {
-        mapList.find {
-            it.first.tableName == selected.first.tableName &&
-                it.first.tableDescription == selected.first.tableDescription &&
-                it.first.zAxis.unit == selected.first.zAxis.unit
-        }
-    } else null
-}
-
-/** Why nothing can be calculated from [map], or null: logs are binned onto its rpm axis, its ratio axis is rescaled. */
-private fun missingAxisProblem(map: Map3d): String? =
-    if (map.xAxis.isNotEmpty() && map.yAxis.isNotEmpty()) null
-    else "Nothing can be calculated: this KFVPDKSD map's rpm or pressure ratio axis has no values."
-
-/** What the last log says about the map picked now: the boost for the chart, the achieved ratios, the rows with no WOT sample. */
-private class FromLog(val maxPressure: Array<Double>, val achievedRatio: Array<Double>, val unsampledRows: List<Int>)
+import ui.theme.TqTheme
 
 @Composable
-fun KfvpdksdScreen() {
+fun KfvpdksdScreen(viewModel: KfvpdksdViewModel? = null) {
+    val vm = viewModel ?: rememberKfvpdksdViewModel()
+    val state by vm.uiState.collectAsState()
     val tq = TqTheme.colors
-    val mapList by BinParser.mapList.collectAsState()
-    val tableDefinitions = rememberTableDefinitions()
-    val scope = rememberCoroutineScope()
 
     var showMapPicker by remember { mutableStateOf(false) }
-
-    // The pick is a preference, not part of the map list: follow it as the other calibration screens do (#211).
-    var mapVersion by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
-        KfvpdksdPreferences.mapChanged.collect { mapVersion++ }
-    }
-
-    val workflow = ui.navigation.currentEcuModule().workflow
-    val mapLabel = workflow.nomenclature.kfvpdksdLabel.substringBefore("/")
-    val isDiagnosticRatioTable = mapLabel == "KFVPDKLD"
-
-    // Find the KFVPDKSD/KFVPDKLD map based on preference
-    val kfvpdksdPair = remember(mapList, mapVersion) { findMap(mapList, KfvpdksdPreferences) }
-    val inputKfvpdksd = kfvpdksdPair?.second
-
-    // PSPVDKUG as the BIN holds it; read again whenever the map list is parsed again (after a write)
-    val pspvdkug = remember(mapList) { Kfvpdksd.readPspvdkug(mapList) }
-
-    // Why the selected map cannot hold a KFVPDKSD (or its fill values cannot be known); nothing is suggested then
-    val layoutProblem = remember(kfvpdksdPair, pspvdkug, isDiagnosticRatioTable) {
-        val baseProblem = kfvpdksdPair?.first?.let {
-            Kfvpdksd.layoutProblem(it) ?: (pspvdkug as? Kfvpdksd.Companion.Pspvdkug.Unreadable)?.reason
-        }
-        baseProblem ?: if (isDiagnosticRatioTable) {
-            "MED9 KFVPDKLD is a boost-pressure diagnostic ratio table, not ME7's PSPVDKUG throttle-body delta switch. " +
-                "ME7 0.95/1.00 fill calibration is disabled on MED9 to protect boost diagnostics."
-        } else null
-    }
-
-    // A definition can give the map without an axis (a misread one); nothing is calculated from such a map
-    val missingAxis = remember(kfvpdksdPair) { inputKfvpdksd?.let(::missingAxisProblem) }
-
-    // The last log read. What is derived from it follows the map picked now, not the one picked when it arrived.
-    var lastLog by remember { mutableStateOf<Map<Me7LogFileContract.Header, List<Double>>?>(null) }
-    var logProblem by remember { mutableStateOf<String?>(null) }
-    var logFilePath by remember { mutableStateOf("No Directory Selected") }
-    var isLoading by remember { mutableStateOf(false) }
-    var loadProgress by remember { mutableStateOf(0f) }
-
-    // The open car's logs: its revision's logs are read as soon as the KFVPDKSD map is known.
-    val toolLogs = rememberToolLogs(LogTool.KFVPDKSD)
-
-    // Collect log parser results
-    LaunchedEffect(Unit) {
-        KfvpdksdLogParser.logs.collect { log ->
-            lastLog = log
-            isLoading = false
-        }
-    }
-
-    var filterBaseSpringWgdc by remember { mutableStateOf(false) }
-    var smoothRamp by remember { mutableStateOf(false) }
-    val wgdcSafety = remember(lastLog) { lastLog?.let { Kfvpdksd.analyzeWgdcSafety(it) } }
-    val activeMaxWgdc = if (filterBaseSpringWgdc) 5.0 else null
-
-    val fromLog = remember(lastLog, kfvpdksdPair, missingAxis, activeMaxWgdc) {
-        val log = lastLog
-        val rpmAxis = inputKfvpdksd?.yAxis
-        if (log != null && rpmAxis != null && missingAxis == null) {
-            FromLog(
-                Kfvpdksd.parsePressure(log, rpmAxis, activeMaxWgdc),
-                Kfvpdksd.parseRatio(log, rpmAxis, activeMaxWgdc),
-                Kfvpdksd.rowsWithoutWotSamples(log, rpmAxis, activeMaxWgdc)
-            )
-        } else null
-    }
-    val maxPressure = fromLog?.maxPressure
-    val unsampledRows = fromLog?.unsampledRows ?: emptyList()
-
-    // Why the loaded logs give no ratio axis to rescale to
-    val axisProblem = remember(fromLog, kfvpdksdPair, layoutProblem, missingAxis) {
-        val kfvpdksdMap = inputKfvpdksd
-        if (fromLog != null && kfvpdksdMap != null && layoutProblem == null && missingAxis == null) {
-            Kfvpdksd.ratioAxisProblem(fromLog.achievedRatio, kfvpdksdMap.xAxis)
-        } else null
-    }
-
-    // The ratio axis rescaled to end at the highest ratio the logs reached
-    val rescaledPressureRatio = remember(fromLog, kfvpdksdPair, layoutProblem, missingAxis, axisProblem) {
-        val kfvpdksdMap = inputKfvpdksd
-        if (fromLog != null && kfvpdksdMap != null && layoutProblem == null && missingAxis == null && axisProblem == null) {
-            RescaleAxis.rescaleAxis(kfvpdksdMap.xAxis, fromLog.achievedRatio.max())
-        } else null
-    }
-
-    // Compute the KFVPDKSD output from the achieved ratios
-    val kfvpdksdResult = remember(fromLog, rescaledPressureRatio, kfvpdksdPair, pspvdkug, smoothRamp) {
-        val pair = kfvpdksdPair
-        if (fromLog != null && rescaledPressureRatio != null && pair != null) {
-            val (definition, kfvpdksdMap) = pair
-            val suggestion = Kfvpdksd.generate(
-                fromLog.achievedRatio, kfvpdksdMap.yAxis, rescaledPressureRatio,
-                throttled = BinWriter.decodeRaw(definition.zAxis, Kfvpdksd.throttledCounts(pspvdkug).toLong()),
-                open = BinWriter.decodeRaw(definition.zAxis, Kfvpdksd.OPEN_COUNTS.toLong()),
-                smoothTransitionCells = if (smoothRamp) 2 else 0
-            )
-            // Nothing is invented for an rpm the logs never reached at full throttle
-            Kfvpdksd.keepCurrentRows(definition, kfvpdksdMap, rescaledPressureRatio, suggestion, fromLog.unsampledRows)
-        } else null
-    }
-
-    // Build the output Map3d for display
-    val outputMap = remember(kfvpdksdResult, rescaledPressureRatio, inputKfvpdksd) {
-        val result = kfvpdksdResult
-        val kfvpdksdMap = inputKfvpdksd
-        if (result != null && rescaledPressureRatio != null && kfvpdksdMap != null) {
-            Map3d(rescaledPressureRatio, kfvpdksdMap.yAxis, result.kfvpdksd)
-        } else inputKfvpdksd
-    }
-
-    // Build chart series for boost pressure
-    val chartSeries = remember(maxPressure, inputKfvpdksd) {
-        val pressure = maxPressure
-        val kfvpdksdMap = inputKfvpdksd
-        if (pressure != null && kfvpdksdMap != null) {
-            val rpmAxis = kfvpdksdMap.yAxis
-            val points = rpmAxis.indices.map { i ->
-                Pair(rpmAxis[i], pressure[i] * 0.0145038)
-            }
-            listOf(
-                ChartSeries(
-                    name = "Boost (PSI)",
-                    points = points,
-                    color = tq.violet,
-                    showLine = true,
-                    showPoints = true
-                )
-            )
-        } else emptyList()
-    }
-
-    // Write state
-    val binFile by BinFilePreferences.file.collectAsState()
-    val writeTarget = rememberWriteTarget()
-    val binLoaded = binFile.exists() && binFile.isFile
-    val kfvpdksdConfigured = kfvpdksdPair != null
-    val kfvpdksdMapName = kfvpdksdPair?.first?.tableName
-
-    var showWriteConfirmation by remember { mutableStateOf(false) }
-    var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
     var selectedTab by remember { mutableStateOf(0) }
 
-    LaunchedEffect(writeStatus) {
-        if (writeStatus == BinWriteStatus.Success) {
+    val toolLogs = rememberToolLogs(LogTool.KFVPDKSD)
+    val writeTarget = rememberWriteTarget()
+
+    // Drive write-success toast auto-dismiss on Compose's frame clock for deterministic UI tests.
+    LaunchedEffect(state.writeOutcome) {
+        if (state.writeOutcome is BinWriteOutcome.Success) {
             delay(3000)
-            writeStatus = BinWriteStatus.Idle
+            vm.clearSuccessWriteOutcome()
         }
+    }
+
+    val writeStatus = when (val outcome = state.writeOutcome) {
+        null -> BinWriteStatus.Idle
+        is BinWriteOutcome.Success -> BinWriteStatus.Success
+        is BinWriteOutcome.Error -> BinWriteStatus.Error(outcome.message)
+    }
+
+    val chartSeries = remember(state.boostChartPoints, tq.violet) {
+        if (state.boostChartPoints.isEmpty()) emptyList()
+        else listOf(
+            ChartSeries(
+                name = "Boost (PSI)",
+                points = state.boostChartPoints,
+                color = tq.violet,
+                showLine = true,
+                showPoints = true
+            )
+        )
     }
 
     // Map picker dialog
     if (showMapPicker) {
         MapPickerDialog(
-            title = "Select $mapLabel Map",
-            tableDefinitions = tableDefinitions,
-            initialValue = kfvpdksdPair?.first,
-            onSelected = { KfvpdksdPreferences.setSelectedMap(it) },
+            title = "Select ${state.mapLabel} Map",
+            tableDefinitions = state.tableDefinitions,
+            initialValue = state.kfvpdksdPair?.first,
+            onSelected = { vm.selectKfvpdksdMap(it) },
             onDismiss = { showMapPicker = false }
         )
     }
 
     // Write confirmation dialog. The rescaled ratio axis is shared with KFVPDKSE, which is rewritten with it.
-    if (showWriteConfirmation) {
-        val tableDef = kfvpdksdPair?.first
-        val sharedAxisImpacts = remember(outputMap, tableDef, tableDefinitions) {
-            if (outputMap != null && tableDef != null) {
-                SharedAxisQuery.affectedTables(tableDefinitions, tableDef, outputMap, kfvpdksdPair.second)
-            } else emptyList()
-        }
-        // The batch Yes submits; the dialog's wording is derived from it.
-        val confirmBatch: (() -> List<Pair<TableDefinition, Map3d>>)? =
-            if (outputMap != null && tableDef != null) {
-                {
-                    val batch = SharedAxisBatch.build(tableDef to outputMap, sharedAxisSiblingPairs(sharedAxisImpacts))
-                    refuseUnreliableKpResample(batch, listOf(tableDef))
-                }
-            } else null
-        val listedMapsResampled = remember(sharedAxisImpacts, outputMap, tableDef) {
-            confirmResamplesListedMaps(sharedAxisImpacts, confirmBatch)
-        }
+    state.pendingWrite?.let { pending ->
         AlertDialog(
-            onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion(mapLabel)) },
+            onDismissRequest = { vm.dismissWrite() },
+            title = { Text(pending.title) },
             text = {
                 SharedAxisConfirmationText(
-                    baseText = "Are you sure you want to write $mapLabel to the binary?",
-                    impacts = sharedAxisImpacts,
-                    listedMapsResampled = listedMapsResampled
+                    baseText = pending.baseText,
+                    impacts = pending.plan.impacts,
+                    listedMapsResampled = pending.plan.listedMapsResampled
                 )
             },
             confirmButton = {
                 TextButton(
                     modifier = Modifier.testTag("write-confirm-yes"),
-                    onClick = {
-                        showWriteConfirmation = false
-                        if (confirmBatch != null) {
-                            writeStatus = binWriteStatusToDraft { draftBin ->
-                                BinWriter.writeBatch(draftBin, confirmBatch())
-                            }
-                        }
-                    }
-                ) { Text(if (sharedAxisImpacts.isEmpty()) "Yes" else "Write anyway") }
+                    onClick = { vm.confirmWrite() }
+                ) { Text(if (pending.plan.impacts.isEmpty()) "Yes" else "Write anyway") }
             },
             dismissButton = {
-                TextButton(onClick = { showWriteConfirmation = false }) { Text("No") }
+                TextButton(onClick = { vm.dismissWrite() }) { Text("No") }
             }
         )
     }
@@ -298,11 +111,11 @@ fun KfvpdksdScreen() {
     // ── Main layout ───────────────────────────────────────────────────
     Column(modifier = Modifier.fillMaxSize()) {
         // ── Tab row ───────────────────────────────────────────────────
-        val tabTitles = listOf("Boost Chart", "$mapLabel Table")
+        val tabTitles = listOf("Boost Chart", "${state.mapLabel} Table")
         PrimaryTabRow(selectedTabIndex = selectedTab) {
             tabTitles.forEachIndexed { index, title ->
                 val enabled = when (index) {
-                    1 -> outputMap != null
+                    1 -> state.outputMap != null
                     else -> true
                 }
                 Tab(
@@ -326,74 +139,55 @@ fun KfvpdksdScreen() {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 when (selectedTab) {
                     0 -> BoostChartTab(
-                        maxPressure = maxPressure,
-                        inputKfvpdksd = inputKfvpdksd,
+                        maxPressure = state.maxPressure,
+                        inputKfvpdksd = state.inputKfvpdksd,
                         chartSeries = chartSeries,
                         modifier = Modifier.fillMaxWidth().height(contentHeight)
                     )
                     1 -> KfvpdksdTableTab(
-                        mapLabel = mapLabel,
-                        inputKfvpdksd = inputKfvpdksd,
-                        outputMap = outputMap,
-                        hasResult = kfvpdksdResult != null,
+                        mapLabel = state.mapLabel,
+                        inputKfvpdksd = state.inputKfvpdksd,
+                        outputMap = state.outputMap,
+                        hasResult = state.hasResult,
                         modifier = Modifier.fillMaxWidth().height(maxOf(380.dp, contentHeight))
                     )
                 }
 
-                KfvpdksdLogsEffect(toolLogs, kfvpdksdConfigured, onNoLogs = {
-                    // The suggestion of logs no longer read is not this selection's.
-                    KfvpdksdLogParser.clear()
-                    lastLog = null
-                    logProblem = null
-                    logFilePath = "No Directory Selected"
-                    isLoading = false
-                }, onStart = { label ->
-                    // Clear stale suggestion while the new log selection parses so the table and Write
-                    // button never reflect an earlier selection during background loading.
-                    lastLog = null
-                    logFilePath = label
-                    isLoading = true
-                    logProblem = null
-                }, onFailure = { reason ->
-                    lastLog = null
-                    logProblem = reason
-                    isLoading = false
-                }, onProgress = { value, max ->
-                    loadProgress = if (max > 0) value.toFloat() / max.toFloat() else 0f
-                    if (value >= max) isLoading = false
-                })
+                // Reads the open car's chosen logs whenever the choice changes and the map they are matched to is known.
+                LaunchedEffect(vm, toolLogs?.signature, state.kfvpdksdConfigured) {
+                    val logs = toolLogs ?: return@LaunchedEffect
+                    if (!state.kfvpdksdConfigured || logs.logs.isEmpty()) {
+                        vm.clearLogs()
+                    } else {
+                        vm.loadLogFiles(logs.files, logs.label)
+                    }
+                }
+
                 // ── Action bar ────────────────────────────────────────────────
                 KfvpdksdActionBar(
-                    mapLabel = mapLabel,
-                    kfvpdksdConfigured = kfvpdksdConfigured,
-                    kfvpdksdMapName = kfvpdksdMapName,
-                    binLoaded = binLoaded,
-                    binFileName = if (binLoaded) binFile.name else null,
+                    mapLabel = state.mapLabel,
+                    kfvpdksdConfigured = state.kfvpdksdConfigured,
+                    kfvpdksdMapName = state.kfvpdksdMapName,
+                    binLoaded = state.binLoaded,
+                    binFileName = state.binFileName,
                     toolLogs = toolLogs,
-                    isLoading = isLoading,
-                    loadProgress = loadProgress,
-                    logFilePath = logFilePath,
-                    problem = layoutProblem ?: missingAxis ?: logProblem ?: axisProblem,
-                    note = unsampledRows.takeIf { kfvpdksdResult != null && it.isNotEmpty() }?.let { rows ->
-                        val rpm = inputKfvpdksd?.yAxis ?: return@let null
-                        // Their values are kept, but resampled onto the new ratio axis, so their stored words can change (#165).
-                        "rpm rows ${rows.joinToString { rpm[it].toInt().toString() }}: no WOT samples, " +
-                            "current values kept and resampled onto the new ratio axis"
-                    },
-                    fillNote = if (kfvpdksdResult != null && pspvdkug is Kfvpdksd.Companion.Pspvdkug.Missing) {
-                        "PSPVDKUG is not in these definitions: the FR's 0.95 is assumed (stored ${Kfvpdksd.FR_THROTTLED_COUNTS})."
-                    } else null,
-                    wgdcWarning = if (!filterBaseSpringWgdc) wgdcSafety?.warningMessage else null,
-                    hasWgdcChannel = wgdcSafety?.hasWgdcChannel == true,
-                    filterBaseSpringWgdc = filterBaseSpringWgdc,
-                    onFilterBaseSpringWgdc = { filterBaseSpringWgdc = it },
-                    smoothRamp = smoothRamp,
-                    onSmoothRamp = { smoothRamp = it },
-                    canWrite = !isLoading && binLoaded && kfvpdksdConfigured && outputMap != null && kfvpdksdResult != null,
+                    isLoading = state.isLoading,
+                    loadProgress = state.loadProgress,
+                    logFilePath = state.logFilePath,
+                    problem = state.problem,
+                    note = state.note,
+                    fillNote = state.fillNote,
+                    wgdcWarning = state.wgdcWarning,
+                    hasWgdcChannel = state.hasWgdcChannel,
+                    filterBaseSpringWgdc = state.filterBaseSpringWgdc,
+                    onFilterBaseSpringWgdc = { vm.setFilterBaseSpringWgdc(it) },
+                    smoothRamp = state.smoothRamp,
+                    onSmoothRamp = { vm.setSmoothRamp(it) },
+                    canWrite = state.canWrite,
                     writeTarget = writeTarget,
                     writeStatus = writeStatus,
                     onSelectMap = { showMapPicker = true },
-                    onWrite = { showWriteConfirmation = true }
+                    onWrite = { vm.requestWrite(writeTarget) }
                 )
             }
         }
@@ -432,7 +226,7 @@ private fun BoostChartTab(
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.padding(top = 4.dp)
             )
-            val boostData = remember(maxPressure) {
+            val boostData = remember(maxPressure, inputKfvpdksd) {
                 val psi = maxPressure.map { it * 0.0145038 }.toTypedArray()
                 Map3d(
                     inputKfvpdksd.yAxis,
@@ -512,28 +306,6 @@ private fun KfvpdksdTableTab(
                     )
                 }
             }
-        }
-    }
-}
-
-/** Reads the open car's chosen logs whenever the choice changes and the map they are matched to is known. */
-@Composable
-private fun KfvpdksdLogsEffect(
-    toolLogs: ToolLogs?,
-    configured: Boolean,
-    onStart: (String) -> Unit,
-    onFailure: (String) -> Unit,
-    onProgress: (Int, Int) -> Unit,
-    onNoLogs: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(toolLogs?.signature, configured) {
-        val logs = toolLogs ?: return@LaunchedEffect
-        if (!configured) return@LaunchedEffect onNoLogs()
-        if (logs.logs.isEmpty()) return@LaunchedEffect onNoLogs()
-        onStart(logs.label)
-        KfvpdksdLogParser.loadFiles(logs.files, logs.label, onFailure) { value, max ->
-            scope.launch(kotlinx.coroutines.Dispatchers.Main) { onProgress(value, max) }
         }
     }
 }

@@ -58,4 +58,7 @@ class LegacyBinWriteGateway : BinWriteGateway {
 
     override fun encodableRange(axis: AxisDefinition): ClosedFloatingPointRange<Double>? =
         runCatching { BinWriter.encodableRange(axis) }.getOrNull()
+
+    override fun decodeRaw(axis: AxisDefinition, raw: Long): Double =
+        BinWriter.decodeRaw(axis, raw)
 }

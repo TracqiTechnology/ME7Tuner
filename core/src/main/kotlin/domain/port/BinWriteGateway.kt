@@ -42,4 +42,7 @@ interface BinWriteGateway {
 
     /** Physical range that [axis] can encode in the binary, or `null` if unconstrained/unparsable. */
     fun encodableRange(axis: AxisDefinition): ClosedFloatingPointRange<Double>?
+
+    /** Decode a raw integer count [raw] through [axis]'s equation into engineering units. */
+    fun decodeRaw(axis: AxisDefinition, raw: Long): Double
 }

@@ -52,6 +52,22 @@ data class PlsolModelSettings(
 )
 
 /**
+ * Full persisted PLSOL calculator settings (`PlsolPreferences`).
+ */
+data class PlsolSettings(
+    val barometricPressure: Double = 1013.0,
+    val intakeAirTemperature: Double = 20.0,
+    val kfurl: Double = 0.1037,
+    val pbrints: Double = DEFAULT_PBRINTS_HPA,
+    val displacement: Double = 2.7,
+    val rpm: Int = 6000
+) {
+    companion object {
+        const val DEFAULT_PBRINTS_HPA: Double = 0.0
+    }
+}
+
+/**
  * Domain port for per-car calibration settings and active profile updates.
  */
 interface CarSettingsRepository {
@@ -61,6 +77,7 @@ interface CarSettingsRepository {
     val fuelTrimSettings: StateFlow<FuelTrimSettings>
     val kfmiopSettings: StateFlow<KfmiopSettings>
     val plsolModelSettings: StateFlow<PlsolModelSettings>
+    val plsolSettings: StateFlow<PlsolSettings>
 
     fun loadClosedLoopSettings(): ClosedLoopFilterSettings
     fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings)
@@ -76,4 +93,7 @@ interface CarSettingsRepository {
 
     fun loadPlsolModelSettings(): PlsolModelSettings
     fun savePlsolModelSettings(settings: PlsolModelSettings)
+
+    fun loadPlsolSettings(): PlsolSettings
+    fun savePlsolSettings(settings: PlsolSettings)
 }

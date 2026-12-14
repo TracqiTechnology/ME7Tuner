@@ -20,8 +20,12 @@ import ui.screens.closedloop.ClosedLoopViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
 import ui.screens.kfmiop.KfmiopViewModel
 import ui.screens.kfmirl.KfmirlViewModel
+import ui.screens.kfvpdksd.KfvpdksdViewModel
+import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
+import ui.screens.plsol.PlsolViewModel
 
 /** Marker type for Koin's per-open-car scope (`AppScope -> CarScope`). */
 class CarScopeOwner
@@ -71,6 +75,18 @@ val mxTAppModule: Module = module {
         }
         factory { (carContext: CarContext) ->
             KfzwopViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            MlhfmViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            PlsolViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfvpdksdViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfzwViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

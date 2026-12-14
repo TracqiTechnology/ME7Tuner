@@ -14,7 +14,9 @@ enum class CalibrationMapSlot {
     RKW,
     KFMIOP,
     KFMIRL,
-    KFZWOP
+    KFZWOP,
+    KFZW,
+    KFVPDKSD
 }
 
 /**
@@ -28,7 +30,8 @@ data class CalibrationState(
     val mapSource: File? = null,
     val readCommit: Long = 0L,
     val writeCommit: Long = 0L,
-    val mapSelectionVersion: Int = 0
+    val mapSelectionVersion: Int = 0,
+    val switchMapsVersion: Int = 0
 ) {
     val binLoaded: Boolean get() = binFile != null && binFile.exists() && binFile.isFile
     val isReading: Boolean get() = binLoaded && mapSource != binFile
@@ -47,6 +50,21 @@ interface CalibrationRepository {
 
     /** Persist a new map [definition] assignment for [slot]. */
     fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition)
+
+    /** Number of configured KFZW map-switch slots (DS1 / multi-switch ECUs). */
+    fun kfzwSwitchMapCount(): Int
+
+    /** All configured KFZW switch map slots resolved against the currently loaded BIN tables. */
+    fun kfzwSwitchMaps(): List<Pair<Int, Pair<TableDefinition, Map3d>?>>
+
+    /** Append a KFZW switch map slot. */
+    fun addKfzwSwitchMap(definition: TableDefinition)
+
+    /** Remove the KFZW switch map slot at [index] (shifting subsequent indices down by 1). */
+    fun removeKfzwSwitchMap(index: Int)
+
+    /** Replace all configured KFZW switch map slots in one atomic update. */
+    fun replaceAllKfzwSwitchMaps(definitions: List<TableDefinition>)
 
     /** Read one or more [definitions] directly from [binFile] without mutating active session state. */
     fun readTablesFromBin(

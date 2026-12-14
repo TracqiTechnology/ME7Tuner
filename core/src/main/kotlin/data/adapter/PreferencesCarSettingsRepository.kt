@@ -12,6 +12,7 @@ import domain.port.ClosedLoopFilterSettings
 import domain.port.KfmiopSettings
 import domain.port.OpenLoopFilterSettings
 import domain.port.PlsolModelSettings
+import domain.port.PlsolSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +51,9 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
     private val _plsolModelSettings = MutableStateFlow(readPlsolModelPrefs())
     override val plsolModelSettings: StateFlow<PlsolModelSettings> = _plsolModelSettings.asStateFlow()
 
+    private val _plsolSettings = MutableStateFlow(readPlsolPrefs())
+    override val plsolSettings: StateFlow<PlsolSettings> = _plsolSettings.asStateFlow()
+
     init {
         // Refresh cached settings whenever a configuration profile is applied
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -59,6 +63,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
                 _fuelTrimSettings.value = FuelTrimPreferences.load()
                 _kfmiopSettings.value = readKfmiopPrefs()
                 _plsolModelSettings.value = readPlsolModelPrefs()
+                _plsolSettings.value = readPlsolPrefs()
             }
         }
     }
@@ -120,6 +125,27 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         PlsolPreferences.kfurl = settings.kfurl
         PlsolPreferences.pbrints = settings.pbrints
         _plsolModelSettings.value = settings
+        _plsolSettings.value = _plsolSettings.value.copy(
+            kfurl = settings.kfurl,
+            pbrints = settings.pbrints
+        )
+    }
+
+    override fun loadPlsolSettings(): PlsolSettings =
+        readPlsolPrefs().also { _plsolSettings.value = it }
+
+    override fun savePlsolSettings(settings: PlsolSettings) {
+        PlsolPreferences.barometricPressure = settings.barometricPressure
+        PlsolPreferences.intakeAirTemperature = settings.intakeAirTemperature
+        PlsolPreferences.kfurl = settings.kfurl
+        PlsolPreferences.pbrints = settings.pbrints
+        PlsolPreferences.displacement = settings.displacement
+        PlsolPreferences.rpm = settings.rpm
+        _plsolSettings.value = settings
+        _plsolModelSettings.value = PlsolModelSettings(
+            kfurl = settings.kfurl,
+            pbrints = settings.pbrints
+        )
     }
 
     override fun close() {
@@ -158,6 +184,15 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
 
     private fun readPlsolModelPrefs(): PlsolModelSettings = PlsolModelSettings(
         kfurl = PlsolPreferences.kfurl.takeIf { it.isFinite() && it > 0.0 } ?: 0.1037,
-        pbrints = PlsolPreferences.pbrints.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        pbrints = PlsolPreferences.pbrints.takeIf { it.isFinite() && it >= 0.0 } ?: PlsolSettings.DEFAULT_PBRINTS_HPA
+    )
+
+    private fun readPlsolPrefs(): PlsolSettings = PlsolSettings(
+        barometricPressure = PlsolPreferences.barometricPressure.takeIf { it.isFinite() && it > 0.0 } ?: 1013.0,
+        intakeAirTemperature = PlsolPreferences.intakeAirTemperature.takeIf { it.isFinite() } ?: 20.0,
+        kfurl = PlsolPreferences.kfurl.takeIf { it.isFinite() && it > 0.0 } ?: 0.1037,
+        pbrints = PlsolPreferences.pbrints.takeIf { it.isFinite() && it >= 0.0 } ?: PlsolSettings.DEFAULT_PBRINTS_HPA,
+        displacement = PlsolPreferences.displacement.takeIf { it.isFinite() && it > 0.0 } ?: 2.7,
+        rpm = PlsolPreferences.rpm.takeIf { it > 0 } ?: 6000
     )
 }

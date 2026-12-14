@@ -1,6 +1,5 @@
 package ui.screens.kfzw
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -13,367 +12,140 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import data.parser.xdf.SharedAxisQuery
-import data.parser.bin.BinParser
+import data.model.StabilityLevel
 import data.parser.xdf.TableDefinition
-import data.preferences.MapPreference
-import data.preferences.SharedAxisPreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzw.KfzwSwitchMapPreferences
-import data.writer.BinWriter
-import java.io.File
-import domain.math.AxisRescaler
-import domain.math.RescaleAxis
+import data.project.draft.WriteTarget
+import di.rememberKfzwViewModel
 import domain.math.map.Map3d
-import domain.math.map.snappedTo
-import domain.model.kfzw.Kfzw
 import domain.model.kfzw.KfzwKnockOverlay
 import domain.model.kfzw.KfzwKnockOverlayResult
-import data.model.StabilityLevel
-import data.preferences.platform.EcuPlatformPreference
-import ecu.api.MapWriteTargetPolicy
-import ecu.registry.EcuModules
-import kotlinx.coroutines.Dispatchers
+import domain.port.BinWriteOutcome
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import ui.components.BinWriteStatus
+import ui.components.MapAxis
+import ui.components.MapPickerDialog
+import ui.components.MapTable
+import ui.components.ParameterField
+import ui.components.SettingsAndComparison
+import ui.components.SharedAxisConfirmationText
+import ui.components.StabilityBadge
+import ui.components.TimingCharts
+import ui.components.WriteStatusLine
+import ui.components.WriteTargetNote
+import ui.components.isWritable
+import ui.components.rememberWriteTarget
+import ui.components.writeLabel
 import ui.screens.logs.LogTool
 import ui.screens.logs.ToolLogs
 import ui.screens.logs.ToolLogsBar
 import ui.screens.logs.rememberToolLogs
 import ui.theme.TqTheme
-import ui.components.rememberTableDefinitions
-import ui.components.MapAxis
-import ui.components.MapPickerDialog
-import ui.components.MapTable
-import ui.components.BinWriteStatus
-import ui.components.ParameterField
-import ui.components.SettingsAndComparison
-import ui.components.StabilityBadge
-import data.writer.SharedAxisBatch
-import ui.components.SharedAxisConfirmationText
-import ui.components.confirmResamplesListedMaps
-import ui.components.batchSharedAxisImpacts
-import ui.components.batchWithSharedAxisSiblings
-import ui.components.refuseUnreliableKpResample
-import ui.components.sharedAxisSiblingPairs
-import ui.components.TimingCharts
-import ui.components.WriteStatusLine
-import ui.components.binWriteStatusOf
-import ui.components.WriteTargetNote
-import ui.components.parseDecimalOrNull
-import ui.components.binWriteStatusToDraft
-import ui.components.isWritable
-import ui.components.rememberWriteTarget
-import ui.components.writeLabel
-import ui.components.writeQuestion
-import data.project.draft.WriteTarget
-
-private fun findMap(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    pref: MapPreference
-): Pair<TableDefinition, Map3d>? {
-    val selected = pref.getSelectedMap()
-    return if (selected != null) {
-        mapList.find {
-            it.first.tableName == selected.first.tableName &&
-                it.first.tableDescription == selected.first.tableDescription &&
-                it.first.zAxis.unit == selected.first.zAxis.unit
-        }
-    } else null
-}
-
-private fun computeRescaledOutput(input: Map3d, targetMax: Double): Map3d? {
-    if (input.xAxis.size < 2 || !targetMax.isFinite() || input.xAxis.any { !it.isFinite() } ||
-        input.xAxis.last() <= input.xAxis.first() || targetMax <= input.xAxis.first()
-    ) return null
-    val rescaledXAxis = RescaleAxis.rescaleAxis(input.xAxis, targetMax)
-    val newZAxis = Kfzw.generateKfzw(input.xAxis, input.zAxis, rescaledXAxis)
-    return Map3d(rescaledXAxis, input.yAxis, newZAxis)
-}
+import java.util.Locale
 
 @Composable
-fun KfzwScreen() {
-    val ecuModule = ui.navigation.currentEcuModule()
-    val caps = ecuModule.workflow.capabilities
-    val isDs1MapSwitch = caps.hasDs1FlexMapSwitch
-    val mapList by BinParser.mapList.collectAsState()
-    val tableDefinitions = rememberTableDefinitions()
+fun KfzwScreen(viewModel: KfzwViewModel? = null) {
+    val vm = viewModel ?: rememberKfzwViewModel()
+    val state by vm.uiState.collectAsState()
+
+    val writeTarget = rememberWriteTarget()
+    val toolLogs = rememberToolLogs(LogTool.KFZW)
 
     var showKfzwPicker by remember { mutableStateOf(false) }
     var showKfmiopPicker by remember { mutableStateOf(false) }
-
-    // Reactive map selection — recompose when user picks a new map
-    var mapVersion by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { KfzwPreferences.mapChanged.collect { mapVersion++ } }
-    LaunchedEffect(Unit) { KfmiopPreferences.mapChanged.collect { mapVersion++ } }
-    LaunchedEffect(Unit) { KfzwSwitchMapPreferences.switchMapsChanged.collect { mapVersion++ } }
-
-    val kfzwPair = remember(mapList, mapVersion) { findMap(mapList, KfzwPreferences) }
-    val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
-
-    val inputKfmiop = kfmiopPair?.second
-
-    // Detect scalar KFMIOP (DS1: 1x1 map with empty axes)
-    val kfmiopIsScalar = inputKfmiop != null && inputKfmiop.xAxis.isEmpty() && inputKfmiop.yAxis.isEmpty()
-
-    // Use multi-switch-map mode when DS1 + scalar KFMIOP, or when multi-switch platforms toggle it explicitly.
-    val hasSwitchMaps = KfzwSwitchMapPreferences.count > 0
-    val canToggleMultiSwitch = caps.hasMultiSwitchKfzw && !kfmiopIsScalar && hasSwitchMaps
-    var forceMultiSwitch by remember(caps.defaultForceMultiSwitchKfzw, hasSwitchMaps) {
-        mutableStateOf(caps.defaultForceMultiSwitchKfzw && hasSwitchMaps)
-    }
-    val useMultiSwitchMode = (isDs1MapSwitch && kfmiopIsScalar) || (canToggleMultiSwitch && forceMultiSwitch)
-
-    if (useMultiSwitchMode) {
-        KfzwMultiSwitchScreen(
-            mapList = mapList,
-            tableDefinitions = tableDefinitions,
-            kfmiopPair = kfmiopPair,
-            onSwitchToSingleMap = if (canToggleMultiSwitch) ({ forceMultiSwitch = false }) else null
-        )
-    } else {
-        KfzwSingleMapScreen(
-            mapList = mapList,
-            tableDefinitions = tableDefinitions,
-            kfzwPair = kfzwPair,
-            kfmiopPair = kfmiopPair,
-            kfmiopIsScalar = kfmiopIsScalar,
-            isDs1MapSwitch = isDs1MapSwitch,
-            showKfzwPicker = showKfzwPicker,
-            onShowKfzwPicker = { showKfzwPicker = it },
-            showKfmiopPicker = showKfmiopPicker,
-            onShowKfmiopPicker = { showKfmiopPicker = it },
-            switchMapCount = if (canToggleMultiSwitch) KfzwSwitchMapPreferences.count else 0,
-            onSwitchToMultiSwitch = if (canToggleMultiSwitch) ({ forceMultiSwitch = true }) else null
-        )
-    }
-}
-
-// ============================================================================
-// MED17 Multi-Switch-Map Mode
-// ============================================================================
-
-@Composable
-private fun KfzwMultiSwitchScreen(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    tableDefinitions: List<TableDefinition>,
-    kfmiopPair: Pair<TableDefinition, Map3d>?,
-    onSwitchToSingleMap: (() -> Unit)? = null
-) {
-    // Switch map preferences tracking
-    var switchVersion by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { KfzwSwitchMapPreferences.switchMapsChanged.collect { switchVersion++ } }
-
-    val switchMaps = remember(mapList, switchVersion) {
-        KfzwSwitchMapPreferences.getAllSelectedMaps()
-    }
-    val activeModule = ui.navigation.currentEcuModule()
-    val discoveredDs1Maps = remember(mapList, activeModule) {
-        val policy = activeModule.writeTargetPolicy
-        if (policy.supportsMapSwitching) {
-            val catalog = policy.discoverTargets(MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN, mapList)
-            (catalog.gasolineSlots.map { Triple(it.mapSwitchIndex, 0, it.definition) } +
-                catalog.ethanolSlots.map { Triple(it.mapSwitchIndex, 1, it.definition) })
-                .sortedWith(compareBy<Triple<Int, Int, TableDefinition>> { it.first }.thenBy { it.second })
-                .map { it.third }
-        } else emptyList()
-    }
-    val kfmiopSyncXAxis by SharedAxisPreferences.kfmiopEditedXAxis.collectAsState(initial = null)
-    val kfmiopSyncYAxis by SharedAxisPreferences.kfmiopEditedYAxis.collectAsState(initial = null)
-
-    var activeSwitchIndex by remember { mutableStateOf(0) }
     var showSwitchMapPicker by remember { mutableStateOf(false) }
     var dropdownExpanded by remember { mutableStateOf(false) }
+    var selectedTab by remember(state.useMultiSwitchMode) { mutableStateOf(0) }
 
-    // Clamp active index
-    val validIndex = if (switchMaps.isNotEmpty()) activeSwitchIndex.coerceIn(0, switchMaps.lastIndex) else 0
-    if (validIndex != activeSwitchIndex) activeSwitchIndex = validIndex
-
-    // Target max load default: DS1 scalar KFMIOP value when scalar; otherwise the active switch
-    // map's own max load (so MED9 multi-switch maps aren't stretched to 400% load by default).
-    val inputKfmiop = kfmiopPair?.second
-    val kfmiopScalarValue = if (inputKfmiop != null && inputKfmiop.xAxis.isEmpty() && inputKfmiop.yAxis.isEmpty()) {
-        inputKfmiop.zAxis.firstOrNull()?.firstOrNull() ?: 400.0
-    } else {
-        switchMaps.firstOrNull { it.second != null }?.second?.second?.xAxis?.lastOrNull() ?: 400.0
-    }
-
-    var targetMaxLoad by remember(kfmiopScalarValue) {
-        mutableStateOf(kfmiopScalarValue.toString())
-    }
-    val firstSwitchMap = switchMaps.firstOrNull { it.second != null }?.second?.second
-    var editedSwitchXAxis by remember(firstSwitchMap) {
-        mutableStateOf(
-            if (firstSwitchMap != null && firstSwitchMap.xAxis.isNotEmpty()) arrayOf(firstSwitchMap.xAxis.copyOf())
-            else arrayOf(emptyArray<Double>())
-        )
-    }
-    var editedSwitchYAxis by remember(firstSwitchMap) {
-        mutableStateOf(
-            if (firstSwitchMap != null && firstSwitchMap.yAxis.isNotEmpty()) arrayOf(firstSwitchMap.yAxis.copyOf())
-            else arrayOf(emptyArray<Double>())
-        )
-    }
-    var useCustomSwitchAxes by remember(firstSwitchMap) { mutableStateOf(false) }
-
-    // Per-map edited inputs keyed by switch index, with the BIN they were copied from (#199): the copies belong to
-    // that file, so they are dropped when the maps shown come from another one, whether or not a frame saw the list
-    // emptied in between (StateFlow conflates the empty list away when the new one follows at once).
-    var editedInputMaps by remember { mutableStateOf(mapOf<Int, Map3d>()) }
-    var editedInputDefs by remember { mutableStateOf(mapOf<Int, TableDefinition>()) }
-    var editedInputSource by remember { mutableStateOf<File?>(null) }
-    val mapSource by BinParser.mapSource.collectAsState()
-
-    // Initialize/update edited maps when switch maps change
-    LaunchedEffect(switchMaps, mapSource) {
-        val sourceChanged = mapSource != editedInputSource
-        val updated = if (sourceChanged) mutableMapOf() else editedInputMaps.toMutableMap()
-        val updatedDefs = if (sourceChanged) mutableMapOf() else editedInputDefs.toMutableMap()
-        editedInputSource = mapSource
-        for ((idx, pair) in switchMaps) {
-            if (pair != null && (idx !in updated || updatedDefs[idx] != pair.first)) {
-                updated[idx] = Map3d(pair.second)
-                updatedDefs[idx] = pair.first
-            }
-        }
-        // Remove stale entries: a slot that is gone, or whose map is no longer shown. Without the
-        // latter, another BIN opened under this screen kept showing (and would write) the
-        // previous file's values.
-        val shownIndices = switchMaps.filter { it.second != null }.map { it.first }.toSet()
-        updated.keys.retainAll(shownIndices)
-        updatedDefs.keys.retainAll(shownIndices)
-        editedInputMaps = updated
-        editedInputDefs = updatedDefs
-    }
-
-    // Compute outputs for all switch maps (supports both Target Max Load and custom edited X/Y axes)
-    val computedOutputs = remember(editedInputMaps, targetMaxLoad, editedSwitchXAxis, editedSwitchYAxis, useCustomSwitchAxes) {
-        val newMax = targetMaxLoad.parseDecimalOrNull()
-        editedInputMaps.mapValues { (_, input) ->
-            if (useCustomSwitchAxes && editedSwitchXAxis.isNotEmpty() && editedSwitchXAxis[0].size == input.xAxis.size) {
-                val xRescaled = Kfzw.generateKfzw(input.xAxis, input.zAxis, editedSwitchXAxis[0])
-                val withX = Map3d(editedSwitchXAxis[0].copyOf(), input.yAxis.copyOf(), xRescaled)
-                if (editedSwitchYAxis.isNotEmpty() && editedSwitchYAxis[0].size == input.yAxis.size &&
-                    !editedSwitchYAxis[0].contentEquals(input.yAxis)
-                ) {
-                    runCatching { AxisRescaler.rescaleMap(withX, newYAxis = editedSwitchYAxis[0]).rescaledMap }.getOrElse { withX }
-                } else withX
-            } else if (newMax != null) {
-                val base = computeRescaledOutput(input, newMax)
-                if (base != null && editedSwitchYAxis.isNotEmpty() && editedSwitchYAxis[0].size == base.yAxis.size &&
-                    !editedSwitchYAxis[0].contentEquals(base.yAxis)
-                ) {
-                    runCatching { AxisRescaler.rescaleMap(base, newYAxis = editedSwitchYAxis[0]).rescaledMap }.getOrElse { base }
-                } else base
-            } else null
-        }
-    }
-
-    // Active map data
-    val activeOriginal = switchMaps.getOrNull(activeSwitchIndex)?.second?.second
-    val activeEdited = editedInputMaps[activeSwitchIndex]
-    val activeOutput = computedOutputs[activeSwitchIndex]
-    val activeUpwardExtrapolationWarning = remember(activeEdited, activeOutput) {
-        if (activeEdited != null && activeOutput != null) kfzwUpwardExtrapolationWarning(activeEdited, activeOutput)
-        else null
-    }
-
-    // Write prerequisites
-    val binFile by BinFilePreferences.file.collectAsState()
-    val writeTarget = rememberWriteTarget()
-    val binLoaded = binFile.exists() && binFile.isFile
-    val hasAnyMaps = switchMaps.any { it.second != null }
-    val hasAnyOutputs = computedOutputs.values.any { it != null }
-    val canWrite = binLoaded && hasAnyMaps && hasAnyOutputs
-
-    var showWriteConfirmation by remember { mutableStateOf(false) }
-    var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
-    var selectedTab by remember { mutableStateOf(0) }
-
-    // Knock-retard overlay loaded from the car's revision logs
-    val toolLogs = rememberToolLogs(LogTool.KFZW)
-    var knockMarginFactor by remember { mutableStateOf(1.0) }
-    var knockOverlay by remember { mutableStateOf<KfzwKnockOverlayResult?>(null) }
-    var knockAppliedNote by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(toolLogs?.signature, activeEdited?.xAxis?.size, activeEdited?.yAxis?.size, knockMarginFactor) {
-        val target = activeEdited
-        val files = toolLogs?.files.orEmpty()
-        if (target == null || files.isEmpty()) {
-            knockOverlay = null
-            return@LaunchedEffect
-        }
-        val platform = EcuPlatformPreference.platform
-        knockOverlay = withContext(Dispatchers.IO) {
-            runCatching {
-                KfzwKnockOverlay.analyzeFiles(files, platform, target, safetyMarginFactor = knockMarginFactor)
-            }.getOrNull()
-        }
-    }
-
-    LaunchedEffect(writeStatus) {
-        if (writeStatus == BinWriteStatus.Success) {
+    // Drive write-success toast auto-dismiss on Compose's frame clock for deterministic UI tests.
+    LaunchedEffect(state.writeOutcome) {
+        if (state.writeOutcome is BinWriteOutcome.Success) {
             delay(3000)
-            writeStatus = BinWriteStatus.Idle
+            vm.clearSuccessWriteOutcome()
         }
     }
 
-    // Dialogs
+    // Refresh knock-retard overlay whenever revision logs or target dimensions change.
+    val activeKnockTarget = state.activeKnockTarget
+    LaunchedEffect(
+        vm,
+        toolLogs?.signature,
+        activeKnockTarget?.xAxis?.size,
+        activeKnockTarget?.yAxis?.size,
+        state.knockMarginFactor,
+        state.useMultiSwitchMode
+    ) {
+        vm.refreshKnockOverlay(toolLogs?.files.orEmpty())
+    }
+
+    val writeStatus = when (val outcome = state.writeOutcome) {
+        null -> BinWriteStatus.Idle
+        is BinWriteOutcome.Success -> BinWriteStatus.Success
+        is BinWriteOutcome.Error -> BinWriteStatus.Error(outcome.message)
+    }
+
+    // ── Map Pickers ───────────────────────────────────────────────────
+    if (showKfzwPicker) {
+        MapPickerDialog(
+            title = "Select KFZW Map",
+            tableDefinitions = state.tableDefinitions,
+            initialValue = state.kfzwPair?.first,
+            onSelected = { vm.selectKfzwMap(it) },
+            onDismiss = { showKfzwPicker = false }
+        )
+    }
+    if (showKfmiopPicker) {
+        MapPickerDialog(
+            title = "Select KFMIOP Map",
+            tableDefinitions = state.tableDefinitions,
+            initialValue = state.kfmiopPair?.first,
+            onSelected = { vm.selectKfmiopMap(it) },
+            onDismiss = { showKfmiopPicker = false }
+        )
+    }
     if (showSwitchMapPicker) {
         MapPickerDialog(
             title = "Add Switch Map",
-            tableDefinitions = tableDefinitions,
+            tableDefinitions = state.tableDefinitions,
             initialValue = null,
-            onSelected = { it?.let { def -> KfzwSwitchMapPreferences.addMap(def) } },
+            onSelected = { vm.addSwitchMap(it) },
             onDismiss = { showSwitchMapPicker = false }
         )
     }
 
-    if (showWriteConfirmation) {
-        val switchWrites = remember(switchMaps, computedOutputs) {
-            buildList {
-                for ((idx, pair) in switchMaps) {
-                    val (tableDef, _) = pair ?: continue
-                    val output = computedOutputs[idx] ?: continue
-                    add(tableDef to output)
-                }
-            }
-        }
-        // Bug #15: the switch maps' rescaled load axis is shared storage on
-        // MED17 (0x9D98D6 on 404E) that dozens of other maps read; list them
-        // and require confirmation, like the single-map write.
-        val sharedAxisImpacts = remember(switchWrites, tableDefinitions, mapList) {
-            batchSharedAxisImpacts(tableDefinitions, switchWrites, mapList)
-        }
-        // The batch Yes submits; the dialog's wording is derived from it.
-        val confirmBatch: () -> List<Pair<TableDefinition, Map3d>> = {
-            val batch = batchWithSharedAxisSiblings(switchWrites, sharedAxisImpacts, mapList)
-            refuseUnreliableKpResample(batch, switchWrites.map { it.first })
-        }
-        val listedMapsResampled = remember(switchWrites, sharedAxisImpacts, mapList) {
-            confirmResamplesListedMaps(sharedAxisImpacts, confirmBatch)
-        }
-        val switchUpwardWarning = remember(switchMaps, computedOutputs) {
-            switchMaps.firstNotNullOfOrNull { (idx, pair) ->
-                val src = pair?.second ?: return@firstNotNullOfOrNull null
-                val out = computedOutputs[idx] ?: return@firstNotNullOfOrNull null
-                kfzwUpwardExtrapolationWarning(src, out)
-            }
-        }
+    // ── Write Confirmation Dialog ─────────────────────────────────────
+    state.pendingWrite?.let { pending ->
         AlertDialog(
-            onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion("KFZW Switch Maps")) },
+            onDismissRequest = { vm.dismissWrite() },
+            title = { Text(pending.title) },
             text = {
                 Column {
                     SharedAxisConfirmationText(
-                        baseText = "Write ${switchWrites.size} switch map(s) to the binary?",
-                        impacts = sharedAxisImpacts,
-                        listedMapsResampled = listedMapsResampled
+                        baseText = pending.baseText,
+                        impacts = pending.plan.impacts,
+                        listedMapsResampled = pending.plan.listedMapsResampled
                     )
-                    if (switchUpwardWarning != null) {
+                    if (pending is KfzwPendingWrite.SingleMap) {
+                        if (pending.otherDs1SwitchMapsCount > 0) {
+                            Text(
+                                text = "DS1 Note: Z-only timing changes apply only to this map; " +
+                                    "${pending.otherDs1SwitchMapsCount} other DS1 map-switch ignition tables will remain unchanged. " +
+                                    "Use Multi-Switch mode to edit multiple slots together.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp).testTag("kfzw-zonly-switch-warning")
+                            )
+                        }
+                        if (pending.otherAxisWarningText != null) {
+                            Text(
+                                text = pending.otherAxisWarningText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 8.dp).testTag("kfzw-other-axis-warning")
+                            )
+                        }
+                    }
+                    if (pending.upwardExtrapolationWarning != null) {
                         Text(
-                            text = switchUpwardWarning,
+                            text = pending.upwardExtrapolationWarning!!,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(top = 8.dp).testTag("kfzw-upward-extrap-dialog-warning")
@@ -382,23 +154,67 @@ private fun KfzwMultiSwitchScreen(
                 }
             },
             confirmButton = {
+                val requiresWriteAnyway = pending.plan.impacts.isNotEmpty() ||
+                    (pending is KfzwPendingWrite.SingleMap && pending.otherAxisWarningText != null)
                 TextButton(
                     modifier = Modifier.testTag("write-confirm-yes"),
-                    onClick = {
-                        showWriteConfirmation = false
-                        writeStatus = binWriteStatusToDraft { draftBin ->
-                            BinWriter.writeBatch(draftBin, confirmBatch())
-                        }
-                    }
-                ) { Text(if (sharedAxisImpacts.isEmpty()) "Yes" else "Write anyway") }
+                    onClick = { vm.confirmWrite() }
+                ) { Text(if (!requiresWriteAnyway) "Yes" else "Write anyway") }
             },
             dismissButton = {
-                TextButton(onClick = { showWriteConfirmation = false }) { Text("No") }
+                TextButton(onClick = { vm.dismissWrite() }) { Text("No") }
             }
         )
     }
 
-    // Main layout
+    if (state.useMultiSwitchMode) {
+        KfzwMultiSwitchContent(
+            state = state,
+            toolLogs = toolLogs,
+            writeTarget = writeTarget,
+            writeStatus = writeStatus,
+            selectedTab = selectedTab,
+            onTabSelected = { selectedTab = it },
+            dropdownExpanded = dropdownExpanded,
+            onDropdownExpandedChange = { dropdownExpanded = it },
+            onAddMap = { showSwitchMapPicker = true },
+            onSwitchToSingleMap = if (state.canToggleMultiSwitch) ({ vm.setForceMultiSwitch(false) }) else null,
+            vm = vm
+        )
+    } else {
+        KfzwSingleMapContent(
+            state = state,
+            toolLogs = toolLogs,
+            writeTarget = writeTarget,
+            writeStatus = writeStatus,
+            selectedTab = selectedTab,
+            onTabSelected = { selectedTab = it },
+            onSelectKfzw = { showKfzwPicker = true },
+            onSelectKfmiop = { showKfmiopPicker = true },
+            onSwitchToMultiSwitch = if (state.canToggleMultiSwitch) ({ vm.setForceMultiSwitch(true) }) else null,
+            vm = vm
+        )
+    }
+}
+
+// ============================================================================
+// Multi-Switch-Map Mode
+// ============================================================================
+
+@Composable
+private fun KfzwMultiSwitchContent(
+    state: KfzwUiState,
+    toolLogs: ToolLogs?,
+    writeTarget: WriteTarget,
+    writeStatus: BinWriteStatus,
+    selectedTab: Int,
+    onTabSelected: (Int) -> Unit,
+    dropdownExpanded: Boolean,
+    onDropdownExpandedChange: (Boolean) -> Unit,
+    onAddMap: () -> Unit,
+    onSwitchToSingleMap: (() -> Unit)?,
+    vm: KfzwViewModel
+) {
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -436,149 +252,199 @@ private fun KfzwMultiSwitchScreen(
         SettingsAndComparison(
             modifier = Modifier.weight(1f),
             settings = {
-                // Configuration card with switch map management
                 SwitchMapConfigCard(
-                    switchMaps = switchMaps,
-                    discoveredDs1Maps = discoveredDs1Maps,
-                    onDiscoverAllDs1 = {
-                        KfzwSwitchMapPreferences.replaceAll(discoveredDs1Maps)
-                    },
-                    activeSwitchIndex = activeSwitchIndex,
+                    switchMaps = state.switchMaps,
+                    discoveredDs1Maps = state.discoveredDs1Maps,
+                    isDs1MapSwitch = state.isDs1MapSwitch,
+                    onDiscoverAllDs1 = { vm.discoverAllDs1SwitchMaps() },
+                    activeSwitchIndex = state.activeSwitchIndex,
                     dropdownExpanded = dropdownExpanded,
-                    onDropdownExpandedChange = { dropdownExpanded = it },
-                    onActiveSwitchIndexChange = { activeSwitchIndex = it },
-                    onAddMap = { showSwitchMapPicker = true },
-                    onRemoveMap = { idx ->
-                        KfzwSwitchMapPreferences.removeMap(idx)
-                        // Shift keys above idx down by 1 to match KfzwSwitchMapPreferences.removeMap(idx)
-                        val shiftedMaps = mutableMapOf<Int, Map3d>()
-                        val shiftedDefs = mutableMapOf<Int, TableDefinition>()
-                        for ((k, v) in editedInputMaps) {
-                            when {
-                                k < idx -> {
-                                    shiftedMaps[k] = v
-                                    editedInputDefs[k]?.let { shiftedDefs[k] = it }
-                                }
-                                k > idx -> {
-                                    shiftedMaps[k - 1] = v
-                                    editedInputDefs[k]?.let { shiftedDefs[k - 1] = it }
-                                }
-                            }
-                        }
-                        editedInputMaps = shiftedMaps
-                        editedInputDefs = shiftedDefs
-                    },
-                    kfmiopScalarValue = kfmiopScalarValue,
-                    targetMaxLoad = targetMaxLoad,
-                    onTargetMaxLoadChange = {
-                        useCustomSwitchAxes = false
-                        targetMaxLoad = it
-                        val newMax = it.parseDecimalOrNull()
-                        if (newMax != null && firstSwitchMap != null && firstSwitchMap.xAxis.size >= 2 && newMax > firstSwitchMap.xAxis.first()) {
-                            editedSwitchXAxis = arrayOf(RescaleAxis.rescaleAxis(firstSwitchMap.xAxis, newMax))
-                        }
-                    },
-                    editedXAxis = editedSwitchXAxis,
-                    onXAxisChanged = { newX ->
-                        editedSwitchXAxis = newX
-                        useCustomSwitchAxes = true
-                        newX.firstOrNull()?.lastOrNull()?.let { targetMaxLoad = it.toString() }
-                    },
-                    editedYAxis = editedSwitchYAxis,
-                    onYAxisChanged = { newY ->
-                        editedSwitchYAxis = newY
-                    },
-                    syncXAxis = kfmiopSyncXAxis,
-                    syncYAxis = kfmiopSyncYAxis,
-                    onApplySyncXAxis = { syncAxis ->
-                        val native = firstSwitchMap?.xAxis
-                        if (native != null && syncAxis.size == native.size) {
-                            editedSwitchXAxis = arrayOf(syncAxis.copyOf())
-                            useCustomSwitchAxes = true
-                            targetMaxLoad = syncAxis.last().toString()
-                        }
-                    },
-                    onApplySyncYAxis = { syncAxis ->
-                        editedSwitchYAxis = arrayOf(syncAxis.copyOf())
-                    },
-                    upwardExtrapolationWarning = activeUpwardExtrapolationWarning,
-                    onApplyToAll = {
-                        // Re-initialize all edited maps from originals to force recompute
-                        val fresh = mutableMapOf<Int, Map3d>()
-                        for ((idx, pair) in switchMaps) {
-                            if (pair != null) {
-                                fresh[idx] = Map3d(pair.second)
-                            }
-                        }
-                        editedInputMaps = fresh
-                    }
+                    onDropdownExpandedChange = onDropdownExpandedChange,
+                    onActiveSwitchIndexChange = { vm.setActiveSwitchIndex(it) },
+                    onAddMap = onAddMap,
+                    onRemoveMap = { vm.removeSwitchMap(it) },
+                    kfmiopScalarValue = state.switchKfmiopScalarValue,
+                    targetMaxLoad = state.switchTargetMaxLoad,
+                    onTargetMaxLoadChange = { vm.updateSwitchTargetMaxLoad(it) },
+                    editedXAxis = state.editedSwitchXAxis,
+                    onXAxisChanged = { vm.updateSwitchXAxis(it) },
+                    editedYAxis = state.editedSwitchYAxis,
+                    onYAxisChanged = { vm.updateSwitchYAxis(it) },
+                    syncXAxis = state.kfmiopSyncXAxis,
+                    syncYAxis = state.kfmiopSyncYAxis,
+                    onApplySyncXAxis = { vm.applySyncXAxisToSwitch(it) },
+                    onApplySyncYAxis = { vm.applySyncYAxisToSwitch(it) },
+                    upwardExtrapolationWarning = state.switchUpwardExtrapolationWarning,
+                    onApplyToAll = { vm.applyToAllSwitchMaps() }
                 )
             },
             comparison = {
-                // Comparison area — shows active switch map
                 ComparisonArea(
                     modifier = Modifier.fillMaxSize(),
                     selectedTab = selectedTab,
-                    onTabSelected = { selectedTab = it },
-                    editedInputMap = activeEdited,
-                    onInputMapChanged = { newMap ->
-                        editedInputMaps = editedInputMaps.toMutableMap().also { it[activeSwitchIndex] = newMap }
-                    },
-                    onMapPasted = { pasted ->
-                        val base = activeOriginal
-                        when {
-                            base == null -> "No active KFZW switch map is loaded"
-                            pasted.yAxis.size != base.yAxis.size || pasted.xAxis.size != base.xAxis.size ->
-                                "Pasted map is ${pasted.yAxis.size}×${pasted.xAxis.size} (rows × columns) but the active KFZW map is " +
-                                    "${base.yAxis.size}×${base.xAxis.size}; rescale it to the same number of breakpoints first"
-                            else -> {
-                                val snapped = pasted.snappedTo(base)
-                                editedInputMaps = editedInputMaps.toMutableMap().also { it[activeSwitchIndex] = snapped }
-                                editedSwitchXAxis = arrayOf(snapped.xAxis.copyOf())
-                                editedSwitchYAxis = arrayOf(snapped.yAxis.copyOf())
-                                useCustomSwitchAxes = true
-                                targetMaxLoad = snapped.xAxis.last().toString()
-                                null
-                            }
-                        }
-                    },
-                    originalKfzw = activeOriginal,
-                    outputKfzw = activeOutput,
+                    onTabSelected = onTabSelected,
+                    editedInputMap = state.activeSwitchEdited,
+                    onInputMapChanged = { vm.updateSwitchInputMap(it) },
+                    onMapPasted = { vm.pasteSwitchMap(it) },
+                    originalKfzw = state.activeSwitchOriginal,
+                    outputKfzw = state.activeSwitchOutput,
                     toolLogs = toolLogs,
-                    knockOverlay = knockOverlay,
-                    knockMarginFactor = knockMarginFactor,
-                    onKnockMarginFactorChange = { knockMarginFactor = it },
-                    knockAppliedNote = knockAppliedNote,
-                    onApplyKnockRetard = {
-                        val baseMap = activeEdited
-                        val ov = knockOverlay
-                        if (baseMap != null && ov != null && ov.affectedCellCount > 0) {
-                            val pulled = KfzwKnockOverlay.applySafeKnockRetard(baseMap, ov)
-                            editedInputMaps = editedInputMaps.toMutableMap().also { it[activeSwitchIndex] = pulled }
-                            knockAppliedNote = "Applied safe knock retard to ${ov.affectedCellCount} cell(s) (max pull ${String.format(java.util.Locale.ROOT, "%.2f", ov.cells.flatMap { it.asList() }.maxOfOrNull { it.suggestedRetardDeg } ?: 0.0)}°)"
-                        }
-                    }
+                    knockOverlay = state.knockOverlay,
+                    knockMarginFactor = state.knockMarginFactor,
+                    onKnockMarginFactorChange = { vm.setKnockMarginFactor(it) },
+                    knockAppliedNote = state.knockAppliedNote,
+                    onApplyKnockRetard = { vm.applyKnockRetard() }
                 )
             }
         )
 
-        // Write section
         SwitchMapWriteSection(
-            binLoaded = binLoaded,
-            binFileName = if (binLoaded) binFile.name else null,
-            switchMapCount = switchMaps.count { it.second != null },
-            canWrite = canWrite,
+            binLoaded = state.binLoaded,
+            binFileName = state.binFileName,
+            switchMapCount = state.resolvedSwitchMapCount,
+            canWrite = state.canWriteSwitch,
             writeTarget = writeTarget,
             writeStatus = writeStatus,
-            onWriteClick = { showWriteConfirmation = true }
+            onWriteClick = { vm.requestSwitchWrite(writeTarget) }
         )
     }
 }
+
+// ============================================================================
+// Single-Map Mode (ME7 + MED17 non-scalar)
+// ============================================================================
+
+@Composable
+private fun KfzwSingleMapContent(
+    state: KfzwUiState,
+    toolLogs: ToolLogs?,
+    writeTarget: WriteTarget,
+    writeStatus: BinWriteStatus,
+    selectedTab: Int,
+    onTabSelected: (Int) -> Unit,
+    onSelectKfzw: () -> Unit,
+    onSelectKfmiop: () -> Unit,
+    onSwitchToMultiSwitch: (() -> Unit)?,
+    vm: KfzwViewModel
+) {
+    // Main layout: Configure -> Compare -> Write. Tight vertically: the draft bar above takes 32 dp
+    // and the table must still show its first row in a 1100x800 window.
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (state.isDs1MapSwitch) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                tonalElevation = 1.dp,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        if (state.kfmiopIsScalar)
+                            "DS1 Note: KFMIOP is scalar; KFZW rescales to target max load."
+                        else
+                            "DS1 Note: DS1 uses map-switch KFZW tables — select one or open Multi-Switch.",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                    if (onSwitchToMultiSwitch != null && state.switchMapTotalCount > 0) {
+                        TextButton(
+                            onClick = onSwitchToMultiSwitch,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("kfzw-mode-multi-switch")
+                        ) {
+                            Text("Multi-Switch (${state.switchMapTotalCount})", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        SettingsAndComparison(
+            modifier = Modifier.weight(1f),
+            gap = 8.dp,
+            settings = {
+                if (state.kfmiopIsScalar) {
+                    ScalarRescaleConfigCard(
+                        kfzwMapName = state.kfzwMapName,
+                        onSelectKfzw = onSelectKfzw,
+                        currentMaxLoad = state.singleKfmiopScalarValue,
+                        targetMaxLoad = state.singleTargetMaxLoad,
+                        onTargetMaxLoadChange = { vm.updateSingleTargetMaxLoad(it) }
+                    )
+                } else {
+                    ConfigurationCard(
+                        kfzwMapName = state.kfzwMapName,
+                        kfmiopMapName = state.kfmiopMapName,
+                        isDs1MapSwitch = state.isDs1MapSwitch,
+                        onSelectKfzw = onSelectKfzw,
+                        onSelectKfmiop = onSelectKfmiop,
+                        editedXAxis = state.editedXAxis,
+                        onXAxisChanged = { vm.updateSingleXAxis(it) },
+                        editedYAxis = state.editedYAxis,
+                        onYAxisChanged = { vm.updateSingleYAxis(it) },
+                        pastAxisNotice = state.pastAxisNotice,
+                        upwardExtrapolationWarning = state.singleUpwardExtrapolationWarning,
+                        syncYAxis = state.kfmiopSyncYAxis,
+                        onApplySyncYAxis = { vm.applySyncYAxisToSingle(it) },
+                        syncXAxis = state.kfmiopSyncXAxis,
+                        stretchLoadAxis = !state.isDs1MapSwitch,
+                        syncRefusal = state.syncRefusal,
+                        onApplySyncXAxis = { vm.applySyncXAxisToSingle(it) }
+                    )
+                }
+            },
+            comparison = {
+                ComparisonArea(
+                    modifier = Modifier.fillMaxSize(),
+                    selectedTab = selectedTab,
+                    onTabSelected = onTabSelected,
+                    editedInputMap = state.editedInputMap,
+                    onInputMapChanged = { vm.updateSingleInputMap(it) },
+                    onMapPasted = if (state.kfmiopIsScalar) null else { pasted -> vm.pasteSingleMap(pasted) },
+                    originalKfzw = state.originalKfzw,
+                    outputKfzw = state.outputKfzw,
+                    toolLogs = toolLogs,
+                    knockOverlay = state.knockOverlay,
+                    knockMarginFactor = state.knockMarginFactor,
+                    onKnockMarginFactorChange = { vm.setKnockMarginFactor(it) },
+                    knockAppliedNote = state.knockAppliedNote,
+                    onApplyKnockRetard = { vm.applyKnockRetard() }
+                )
+            }
+        )
+
+        WriteToBinarySection(
+            binLoaded = state.binLoaded,
+            binFileName = state.binFileName,
+            kfzwMapConfigured = state.kfzwMapConfigured,
+            kfzwMapName = state.kfzwMapName,
+            kfmiopMapConfigured = state.kfmiopMapConfigured,
+            kfmiopMapName = state.kfmiopMapName,
+            canWrite = state.canWriteSingle,
+            writeTarget = writeTarget,
+            writeStatus = writeStatus,
+            onWriteClick = { vm.requestSingleWrite(writeTarget) }
+        )
+    }
+}
+
+// ============================================================================
+// Shared Composables
+// ============================================================================
 
 @Composable
 private fun SwitchMapConfigCard(
     switchMaps: List<Pair<Int, Pair<TableDefinition, Map3d>?>>,
     discoveredDs1Maps: List<TableDefinition> = emptyList(),
+    isDs1MapSwitch: Boolean = false,
     onDiscoverAllDs1: () -> Unit = {},
     activeSwitchIndex: Int,
     dropdownExpanded: Boolean,
@@ -726,7 +592,7 @@ private fun SwitchMapConfigCard(
             ) {
                 Text("KFMIOP Value (current):", style = MaterialTheme.typography.bodySmall)
                 Text(
-                    "%.2f%%".format(java.util.Locale.ROOT, kfmiopScalarValue),
+                    "%.2f%%".format(Locale.ROOT, kfmiopScalarValue),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -771,7 +637,7 @@ private fun SwitchMapConfigCard(
                     editedAxis = editedXAxis,
                     onApply = onApplySyncXAxis,
                     testTagPrefix = "kfzw-switch-sync-x",
-                    stretchWhenSizesDiffer = !ui.navigation.currentEcuModule().workflow.capabilities.hasDs1FlexMapSwitch
+                    stretchWhenSizesDiffer = !isDs1MapSwitch
                 )
             }
             if (editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()) {
@@ -898,477 +764,6 @@ private fun SwitchMapWriteSection(
     }
 }
 
-/**
- * The notice under KFZW's axes: how many cells of [output] lie past the axes of [source], the map it is
- * calculated from, and how each direction was filled. Null when none do.
- */
-private fun kfzwPastAxisNotice(source: Map3d, output: Map3d): String? {
-    val tol = 1e-9
-    fun past(value: Double, axis: Array<Double>) = axis.isNotEmpty() && (value < axis.first() - tol || value > axis.last() + tol)
-    val columns = output.xAxis.size
-    val rows = output.yAxis.size
-    val pastColumns = output.xAxis.count { past(it, source.xAxis) }
-    val pastRows = output.yAxis.count { past(it, source.yAxis) }
-    val cells = rows * columns - (rows - pastRows) * (columns - pastColumns)
-    if (cells == 0) return null
-    return buildString {
-        append("$cells of ${rows * columns} cells are past the original axis range.")
-        // Kfzw.generateKfzw along load, AxisRescaler's edge clamp along rpm.
-        if (pastColumns > 0) append(" Past the load axis: extrapolated linearly, floored at −13.5°.")
-        if (pastRows > 0) append(" Past the RPM axis: edge values held constant.")
-    }
-}
-
-/**
- * Safety warning when linear load extrapolation past [source]'s highest load breakpoint projects
- * ignition advance *upward* (> 1.5° more advance than the source row's max-load cell).
- *
- * Higher load normally requires less ignition timing; a positive slope across the last two source
- * columns (e.g. after editing only the outermost input column) can project extreme advance at
- * 350–500% load. Returns null when no extrapolated high-load cell advances more than 1.5°.
- */
-internal fun kfzwUpwardExtrapolationWarning(source: Map3d, output: Map3d): String? {
-    if (source.xAxis.isEmpty() || source.zAxis.isEmpty() || output.xAxis.isEmpty() || output.zAxis.isEmpty()) return null
-    val srcMaxX = source.xAxis.last()
-    val pastCols = output.xAxis.indices.filter { output.xAxis[it] > srcMaxX + 1e-6 }
-    if (pastCols.isEmpty()) return null
-
-    var count = 0
-    var maxAdvance = Double.NEGATIVE_INFINITY
-    var maxDelta = 0.0
-    for (r in output.zAxis.indices) {
-        val srcRow = if (source.yAxis.isNotEmpty() && r < output.yAxis.size) {
-            val targetRpm = output.yAxis[r]
-            source.yAxis.indices.minByOrNull { kotlin.math.abs(source.yAxis[it] - targetRpm) }
-                ?: r.coerceAtMost(source.zAxis.lastIndex)
-        } else {
-            r.coerceAtMost(source.zAxis.lastIndex)
-        }
-        val srcTopVal = source.zAxis[srcRow].lastOrNull() ?: continue
-        for (c in pastCols) {
-            val outVal = output.zAxis[r].getOrNull(c) ?: continue
-            val delta = outVal - srcTopVal
-            if (outVal.isFinite() && delta > 1.5) {
-                count++
-                if (outVal > maxAdvance) maxAdvance = outVal
-                if (delta > maxDelta) maxDelta = delta
-            }
-        }
-    }
-    if (count == 0) return null
-    val maxStr = String.format(java.util.Locale.ROOT, "%+.1f", maxAdvance)
-    val deltaStr = String.format(java.util.Locale.ROOT, "+%.1f", maxDelta)
-    return "Warning: $count extrapolated high-load cell${if (count == 1) "" else "s"} advance timing " +
-        "above the source max-load column (up to $maxStr° BTDC, $deltaStr° more advance). " +
-        "Higher load normally requires less timing — verify KFZW (Calculated) before writing."
-}
-
-// ============================================================================
-// Single-Map Mode (ME7 + MED17 non-scalar)
-// ============================================================================
-
-@Composable
-private fun KfzwSingleMapScreen(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    tableDefinitions: List<TableDefinition>,
-    kfzwPair: Pair<TableDefinition, Map3d>?,
-    kfmiopPair: Pair<TableDefinition, Map3d>?,
-    kfmiopIsScalar: Boolean,
-    isDs1MapSwitch: Boolean,
-    showKfzwPicker: Boolean,
-    onShowKfzwPicker: (Boolean) -> Unit,
-    showKfmiopPicker: Boolean,
-    onShowKfmiopPicker: (Boolean) -> Unit,
-    switchMapCount: Int = 0,
-    onSwitchToMultiSwitch: (() -> Unit)? = null
-) {
-    val inputKfzw = kfzwPair?.second
-    val inputKfmiop = kfmiopPair?.second
-
-    // --- DS1 scalar mode: target max load input ---
-    val kfmiopScalarValue = if (kfmiopIsScalar) {
-        inputKfmiop!!.zAxis.firstOrNull()?.firstOrNull() ?: 400.0
-    } else 0.0
-
-    var targetMaxLoad by remember(kfmiopScalarValue) {
-        mutableStateOf(kfmiopScalarValue.toString())
-    }
-
-    // The target axis must always be the axis displayed by this screen. Start
-    // from KFZW's native breakpoints; KFMIOP is an optional sync source.
-    var editedXAxis by remember(inputKfzw, kfmiopIsScalar) {
-        mutableStateOf(
-            if (!kfmiopIsScalar && inputKfzw != null) arrayOf(inputKfzw.xAxis.copyOf())
-            else arrayOf(emptyArray<Double>())
-        )
-    }
-
-    // Editable Y-axis (RPM breakpoints)
-    var editedYAxis by remember(inputKfzw) {
-        mutableStateOf(
-            if (inputKfzw != null && inputKfzw.yAxis.isNotEmpty()) arrayOf(inputKfzw.yAxis.copyOf())
-            else arrayOf(emptyArray<Double>())
-        )
-    }
-
-    // Collect KFMIOP axis edits for sync banners
-    val kfmiopSyncYAxis by SharedAxisPreferences.kfmiopEditedYAxis.collectAsState(initial = null)
-    val kfmiopSyncXAxis by SharedAxisPreferences.kfmiopEditedXAxis.collectAsState(initial = null)
-
-    // Editable input map
-    var editedInputMap by remember(inputKfzw) {
-        mutableStateOf(inputKfzw?.let { Map3d(it) })
-    }
-
-    // Calculate the rescaled KFZW output — different path for scalar vs 2D KFMIOP
-    val rescaleResult = remember(editedInputMap, editedXAxis, editedYAxis, kfmiopIsScalar, targetMaxLoad) {
-        val input = editedInputMap ?: return@remember null
-
-        val xRescaledMap = if (kfmiopIsScalar) {
-            val newMax = targetMaxLoad.parseDecimalOrNull() ?: return@remember null
-            computeRescaledOutput(input, newMax)
-        } else {
-            if (editedXAxis.isNotEmpty() && editedXAxis[0].isNotEmpty()) {
-                val newXAxis = editedXAxis[0]
-                if (newXAxis.size != input.xAxis.size) return@remember null
-                val newZAxis = Kfzw.generateKfzw(input.xAxis, input.zAxis, newXAxis)
-                Map3d(newXAxis, input.yAxis, newZAxis)
-            } else null
-        } ?: return@remember null
-
-        // Y-axis rescaling
-        val hasYAxisEdit = editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty() &&
-            inputKfzw != null && !editedYAxis[0].contentEquals(inputKfzw.yAxis)
-        if (hasYAxisEdit) {
-            try {
-                AxisRescaler.rescaleMap(xRescaledMap, newYAxis = editedYAxis[0])
-            } catch (_: IllegalArgumentException) { null }
-        } else {
-            AxisRescaler.RescaleResult(
-                rescaledMap = xRescaledMap,
-                extrapolatedCells = Array(xRescaledMap.yAxis.size) { BooleanArray(xRescaledMap.xAxis.size) },
-                extrapolatedCount = 0,
-                exactMatchCount = xRescaledMap.xAxis.size * xRescaledMap.yAxis.size,
-                totalCells = xRescaledMap.xAxis.size * xRescaledMap.yAxis.size
-            )
-        }
-    }
-
-    val outputKfzw = rescaleResult?.rescaledMap
-    val upwardExtrapolationWarning = remember(editedInputMap, outputKfzw) {
-        val source = editedInputMap
-        if (source != null && outputKfzw != null) kfzwUpwardExtrapolationWarning(source, outputKfzw)
-        else null
-    }
-
-    // Write prerequisites
-    val binFile by BinFilePreferences.file.collectAsState()
-    val writeTarget = rememberWriteTarget()
-    val binLoaded = binFile.exists() && binFile.isFile
-    val kfzwMapConfigured = kfzwPair != null
-    val kfmiopMapConfigured = kfmiopPair != null
-    val canWrite = binLoaded && kfzwMapConfigured && outputKfzw != null &&
-        (kfmiopIsScalar || kfmiopMapConfigured)
-
-    var showWriteConfirmation by remember { mutableStateOf(false) }
-    var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
-    var selectedTab by remember { mutableStateOf(0) }
-
-    // Knock-retard overlay loaded from the car's revision logs
-    val toolLogs = rememberToolLogs(LogTool.KFZW)
-    var knockMarginFactor by remember { mutableStateOf(1.0) }
-    var knockOverlay by remember { mutableStateOf<KfzwKnockOverlayResult?>(null) }
-    var knockAppliedNote by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(toolLogs?.signature, editedInputMap?.xAxis?.size, editedInputMap?.yAxis?.size, knockMarginFactor) {
-        val target = editedInputMap
-        val files = toolLogs?.files.orEmpty()
-        if (target == null || files.isEmpty()) {
-            knockOverlay = null
-            return@LaunchedEffect
-        }
-        val platform = EcuPlatformPreference.platform
-        knockOverlay = withContext(Dispatchers.IO) {
-            runCatching {
-                KfzwKnockOverlay.analyzeFiles(files, platform, target, safetyMarginFactor = knockMarginFactor)
-            }.getOrNull()
-        }
-    }
-
-    LaunchedEffect(writeStatus) {
-        if (writeStatus == BinWriteStatus.Success) {
-            delay(3000)
-            writeStatus = BinWriteStatus.Idle
-        }
-    }
-
-    // Dialogs
-    if (showKfzwPicker) {
-        MapPickerDialog(
-            title = "Select KFZW Map",
-            tableDefinitions = tableDefinitions,
-            initialValue = kfzwPair?.first,
-            onSelected = { KfzwPreferences.setSelectedMap(it) },
-            onDismiss = { onShowKfzwPicker(false) }
-        )
-    }
-
-    if (showKfmiopPicker) {
-        MapPickerDialog(
-            title = "Select KFMIOP Map",
-            tableDefinitions = tableDefinitions,
-            initialValue = kfmiopPair?.first,
-            onSelected = { KfmiopPreferences.setSelectedMap(it) },
-            onDismiss = { onShowKfmiopPicker(false) }
-        )
-    }
-
-    if (showWriteConfirmation) {
-        val tableDef = kfzwPair?.first
-        val sharedAxisImpacts = remember(outputKfzw, tableDef, tableDefinitions) {
-            if (outputKfzw != null && tableDef != null) {
-                SharedAxisQuery.affectedTables(tableDefinitions, tableDef, outputKfzw, kfzwPair?.second)
-            } else emptyList()
-        }
-        // The batch Yes submits; the dialog's wording is derived from it.
-        val confirmBatch: (() -> List<Pair<TableDefinition, Map3d>>)? =
-            if (outputKfzw != null && tableDef != null) {
-                {
-                    val batch = SharedAxisBatch.build(tableDef to outputKfzw, sharedAxisSiblingPairs(sharedAxisImpacts))
-                    refuseUnreliableKpResample(batch, listOf(tableDef))
-                }
-            } else null
-        val listedMapsResampled = remember(sharedAxisImpacts, outputKfzw, tableDef) {
-            confirmResamplesListedMaps(sharedAxisImpacts, confirmBatch)
-        }
-        // #193: another definition of these values that reads an axis this write changes from other storage.
-        val otherReaders = remember(mapList, tableDef, outputKfzw, kfzwPair) {
-            if (outputKfzw != null && tableDef != null) {
-                otherAxisReaders(mapList.map { it.first }, tableDef, outputKfzw, kfzwPair?.second)
-            } else emptyList()
-        }
-        val currentModule = ui.navigation.currentEcuModule()
-        val otherDs1SwitchMapsCount = remember(isDs1MapSwitch, mapList, tableDef, sharedAxisImpacts, currentModule) {
-            if (isDs1MapSwitch && tableDef != null && sharedAxisImpacts.isEmpty()) {
-                val policy = currentModule.writeTargetPolicy
-                policy.discoverTargets(MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN, mapList)
-                    .allSwitchPairs.count { it.first.zAxis.address != tableDef.zAxis.address }
-            } else 0
-        }
-        AlertDialog(
-            onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion("KFZW")) },
-            text = {
-                Column {
-                    SharedAxisConfirmationText(
-                        baseText = "Are you sure you want to write KFZW to the binary?",
-                        impacts = sharedAxisImpacts,
-                        listedMapsResampled = listedMapsResampled
-                    )
-                    if (otherDs1SwitchMapsCount > 0) {
-                        Text(
-                            text = "DS1 Note: Z-only timing changes apply only to this map; " +
-                                "$otherDs1SwitchMapsCount other DS1 map-switch ignition tables will remain unchanged. " +
-                                "Use Multi-Switch mode to edit multiple slots together.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp).testTag("kfzw-zonly-switch-warning")
-                        )
-                    }
-                    if (otherReaders.isNotEmpty()) {
-                        Text(
-                            text = otherAxisWarning(otherReaders),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 8.dp).testTag("kfzw-other-axis-warning")
-                        )
-                    }
-                    if (upwardExtrapolationWarning != null) {
-                        Text(
-                            text = upwardExtrapolationWarning,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 8.dp).testTag("kfzw-upward-extrap-dialog-warning")
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    modifier = Modifier.testTag("write-confirm-yes"),
-                    onClick = {
-                        showWriteConfirmation = false
-                        if (confirmBatch != null) {
-                            writeStatus = binWriteStatusToDraft { draftBin ->
-                                BinWriter.writeBatch(draftBin, confirmBatch())
-                            }
-                        }
-                    }
-                ) { Text(if (sharedAxisImpacts.isEmpty() && otherReaders.isEmpty()) "Yes" else "Write anyway") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showWriteConfirmation = false }) { Text("No") }
-            }
-        )
-    }
-
-    // Main layout: Configure -> Compare -> Write. Tight vertically: the draft bar above takes 32 dp
-    // and the table must still show its first row in a 1100x800 window.
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // DS1 note for map-switched ECUs
-        if (isDs1MapSwitch) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                tonalElevation = 1.dp,
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        if (kfmiopIsScalar)
-                            "DS1 Note: KFMIOP is scalar; KFZW rescales to target max load."
-                        else
-                            "DS1 Note: DS1 uses map-switch KFZW tables — select one or open Multi-Switch.",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                    if (onSwitchToMultiSwitch != null && switchMapCount > 0) {
-                        TextButton(
-                            onClick = onSwitchToMultiSwitch,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("kfzw-mode-multi-switch")
-                        ) {
-                            Text("Multi-Switch ($switchMapCount)", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-            }
-        }
-
-        SettingsAndComparison(
-            modifier = Modifier.weight(1f),
-            gap = 8.dp,
-            settings = {
-                if (kfmiopIsScalar) {
-                    ScalarRescaleConfigCard(
-                        kfzwMapName = kfzwPair?.first?.tableName,
-                        onSelectKfzw = { onShowKfzwPicker(true) },
-                        currentMaxLoad = kfmiopScalarValue,
-                        targetMaxLoad = targetMaxLoad,
-                        onTargetMaxLoadChange = { targetMaxLoad = it }
-                    )
-                } else {
-                    ConfigurationCard(
-                        kfzwMapName = kfzwPair?.first?.tableName,
-                        kfmiopMapName = kfmiopPair?.first?.tableName,
-                        isDs1MapSwitch = isDs1MapSwitch,
-                        onSelectKfzw = { onShowKfzwPicker(true) },
-                        onSelectKfmiop = { onShowKfmiopPicker(true) },
-                        editedXAxis = editedXAxis,
-                        onXAxisChanged = { newData -> editedXAxis = newData },
-                        editedYAxis = editedYAxis,
-                        onYAxisChanged = { newData -> editedYAxis = newData },
-                        pastAxisNotice = editedInputMap?.let { source ->
-                            outputKfzw?.let { output -> kfzwPastAxisNotice(source, output) }
-                        },
-                        upwardExtrapolationWarning = upwardExtrapolationWarning,
-                        syncYAxis = kfmiopSyncYAxis,
-                        onApplySyncYAxis = { syncAxis -> editedYAxis = arrayOf(syncAxis) },
-                        syncXAxis = kfmiopSyncXAxis,
-                        // Bug #15: on MED17 apply KFMIOP's load axis only when the
-                        // breakpoint counts match. Stretching KFZW's native axis to
-                        // KFMIOP's max rewrote an axis dozens of other maps read; a
-                        // size mismatch shows the KFMIOP axis as a read-only reference
-                        // there. Other platforms keep the stretch (ME7 unchanged).
-                        stretchLoadAxis = !isDs1MapSwitch,
-                        // #138: a KP KFMIOP with no counted record (kpAddressNote) has guessed axes; applying them would
-                        // write breakpoints computed from misread values.
-                        syncRefusal = if (kfmiopPair?.first?.kpAddressNote == true) {
-                            "Not applied: MxT reads this KP's KFMIOP only by guessing its layout (the KP stores no counted record for it), so its axes can't be trusted"
-                        } else null,
-                        onApplySyncXAxis = { syncAxis ->
-                            val native = inputKfzw?.xAxis
-                            if (native == null || syncAxis.size == native.size) {
-                                editedXAxis = arrayOf(syncAxis.copyOf())
-                            } else if (!isDs1MapSwitch && syncAxis.isNotEmpty() && native.size >= 2 &&
-                                native.last() > native.first() && syncAxis.last().isFinite() && syncAxis.last() > native.first()
-                            ) {
-                                editedXAxis = arrayOf(RescaleAxis.rescaleAxis(native, syncAxis.last()))
-                            }
-                        }
-                    )
-                }
-            },
-            comparison = {
-                ComparisonArea(
-                    modifier = Modifier.fillMaxSize(),
-                    selectedTab = selectedTab,
-                    onTabSelected = { selectedTab = it },
-                    editedInputMap = editedInputMap,
-                    onInputMapChanged = { editedInputMap = it },
-                    // A map copied out of the Axis Rescaler already sits on its own axes: it replaces the input
-                    // together with both axes, so the output is the pasted map and not a second resample of it.
-                    onMapPasted = if (kfmiopIsScalar) null else { pasted ->
-                        val base = inputKfzw
-                        when {
-                            base == null -> "No KFZW map is loaded"
-                            pasted.yAxis.size != base.yAxis.size || pasted.xAxis.size != base.xAxis.size ->
-                                "Pasted map is ${pasted.yAxis.size}×${pasted.xAxis.size} (rows × columns) but the KFZW in the BIN is " +
-                                    "${base.yAxis.size}×${base.xAxis.size}; rescale it to the same number of breakpoints first"
-                            else -> {
-                                // The copy has two decimals; keep every breakpoint and value it only rounds as it is in the BIN.
-                                val snapped = pasted.snappedTo(base)
-                                editedInputMap = snapped
-                                editedXAxis = arrayOf(snapped.xAxis.copyOf())
-                                editedYAxis = arrayOf(snapped.yAxis.copyOf())
-                                null
-                            }
-                        }
-                    },
-                    originalKfzw = kfzwPair?.second,
-                    outputKfzw = outputKfzw,
-                    toolLogs = toolLogs,
-                    knockOverlay = knockOverlay,
-                    knockMarginFactor = knockMarginFactor,
-                    onKnockMarginFactorChange = { knockMarginFactor = it },
-                    knockAppliedNote = knockAppliedNote,
-                    onApplyKnockRetard = {
-                        val baseMap = editedInputMap
-                        val ov = knockOverlay
-                        if (baseMap != null && ov != null && ov.affectedCellCount > 0) {
-                            editedInputMap = KfzwKnockOverlay.applySafeKnockRetard(baseMap, ov)
-                            knockAppliedNote = "Applied safe knock retard to ${ov.affectedCellCount} cell(s) (max pull ${String.format(java.util.Locale.ROOT, "%.2f", ov.cells.flatMap { it.asList() }.maxOfOrNull { it.suggestedRetardDeg } ?: 0.0)}°)"
-                        }
-                    }
-                )
-            }
-        )
-
-        WriteToBinarySection(
-            binLoaded = binLoaded,
-            binFileName = if (binLoaded) binFile.name else null,
-            kfzwMapConfigured = kfzwMapConfigured,
-            kfzwMapName = kfzwPair?.first?.tableName,
-            kfmiopMapConfigured = kfmiopMapConfigured,
-            kfmiopMapName = kfmiopPair?.first?.tableName,
-            canWrite = canWrite,
-            writeTarget = writeTarget,
-            writeStatus = writeStatus,
-            onWriteClick = { showWriteConfirmation = true }
-        )
-    }
-}
-
-// ============================================================================
-// Shared Composables
-// ============================================================================
-
 @Composable
 private fun ScalarRescaleConfigCard(
     kfzwMapName: String?,
@@ -1422,7 +817,7 @@ private fun ScalarRescaleConfigCard(
             ) {
                 Text("KFMIOP Value (current):", style = MaterialTheme.typography.bodySmall)
                 Text(
-                    "%.2f%%".format(java.util.Locale.ROOT, currentMaxLoad),
+                    "%.2f%%".format(Locale.ROOT, currentMaxLoad),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1747,7 +1142,7 @@ internal fun AxisSyncBanner(
                 Text(
                     text = "Reference only — KFMIOP has ${syncAxis.size} breakpoints but this " +
                         "ECU's $mapLabel keeps its own ${editedAxis[0].size}-point axis: " +
-                        syncAxis.joinToString(", ") { "%.2f".format(java.util.Locale.ROOT, it) },
+                        syncAxis.joinToString(", ") { "%.2f".format(Locale.ROOT, it) },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                     modifier = Modifier.testTag("$testTagPrefix-reference")
@@ -1956,7 +1351,7 @@ private fun KnockOverlaySection(
         } else {
             Text(
                 String.format(
-                    java.util.Locale.ROOT,
+                    Locale.ROOT,
                     "Scanned %,d samples (≥40%% load) · %,d knock events · Peak KR %.2f° · %d affected cell(s) — Green = knock-free logged, Amber = 0.75–2.25° KR, Red = ≥3.0° KR",
                     knockOverlay.totalSamples,
                     knockOverlay.knockEventSamples,
@@ -2147,12 +1542,6 @@ private fun WriteToBinarySection(
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                // The error and the no-draft reason share the width left of the button, one above the
-                // other, so neither is squeezed to nothing by the other. In the button's row, not under
-                // it: with no draft the line under the button took the 18 px the table above needs for
-                // its first row at 1100x800. Three lines at most: the error's first two (the rest in
-                // its tooltip) and the reason's one, so a narrow window (the rail takes ~200 px) does
-                // not grow the row.
                 Column(modifier = Modifier.weight(1f)) {
                     WriteStatusLine(
                         status = writeStatus,

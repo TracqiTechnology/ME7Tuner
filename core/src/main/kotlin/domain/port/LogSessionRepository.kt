@@ -2,9 +2,12 @@ package domain.port
 
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
+import data.model.EcuPlatform
 import data.parser.me7log.LogLoadProgress
 import domain.math.map.Map3d
 import domain.model.kfmiop.Kfmiop
+import domain.model.kfzw.KfzwKnockOverlayResult
+import ecu.api.EcuLogAdapter
 import ecu.api.EcuModule
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -47,6 +50,14 @@ sealed interface AfrLogOutcome {
 }
 
 /**
+ * Domain outcome of loading ME7 KFVPDKSD log files.
+ */
+sealed interface KfvpdksdLogOutcome {
+    data class Loaded(val data: Map<Me7LogFileContract.Header, List<Double>>) : KfvpdksdLogOutcome
+    data class Empty(val reason: String) : KfvpdksdLogOutcome
+}
+
+/**
  * Domain port for loading and streaming calibration logs inside a car session, replacing
  * direct access to global `*LogParser` singletons in presentation code.
  */
@@ -56,6 +67,8 @@ interface LogSessionRepository {
 
     val openLoopLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>>
     val externalAfrLogs: StateFlow<Map<String, List<Double>>>
+
+    val kfvpdksdLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>?>
 
     suspend fun loadClosedLoopFiles(
         files: List<File>,
@@ -83,4 +96,28 @@ interface LogSessionRepository {
         files: List<File>,
         normalizedKfmiop: Map3d?
     ): Kfmiop.LoggedEnvelopeSummary?
+
+    suspend fun parsePlsolLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        carIs5120: Boolean,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): EcuLogAdapter.ParsedPlsolLogs
+
+    suspend fun loadKfvpdksdFiles(
+        files: List<File>,
+        label: String,
+        holder: String = "it",
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): KfvpdksdLogOutcome
+
+    fun clearKfvpdksdLogs()
+
+    suspend fun analyzeKfzwKnockFiles(
+        files: List<File>,
+        platform: EcuPlatform,
+        target: Map3d,
+        safetyMarginFactor: Double
+    ): KfzwKnockOverlayResult?
 }

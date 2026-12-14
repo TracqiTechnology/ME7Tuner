@@ -3,8 +3,10 @@ package data.adapter
 import data.contract.AfrLogFileContract
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
+import data.model.EcuPlatform
 import data.parser.afrlog.AfrLogParser
 import data.parser.me7log.ClosedLoopLogParser
+import data.parser.me7log.KfvpdksdLogParser
 import data.parser.me7log.LogLoadProgress
 import data.parser.me7log.Me7LogParser
 import data.parser.me7log.OpenLoopLogParser
@@ -12,12 +14,16 @@ import data.parser.med17log.Med17LogParser
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimAnalyzer
 import domain.model.kfmiop.Kfmiop
+import domain.model.kfzw.KfzwKnockOverlay
+import domain.model.kfzw.KfzwKnockOverlayResult
 import domain.port.AfrLogOutcome
 import domain.port.ClosedLoopLogOutcome
 import domain.port.DispatcherProvider
 import domain.port.FuelTrimLogOutcome
+import domain.port.KfvpdksdLogOutcome
 import domain.port.LogSessionRepository
 import domain.port.OpenLoopLogOutcome
+import ecu.api.EcuLogAdapter
 import ecu.api.EcuModule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +55,7 @@ class ParserLogSessionRepository(
     private val closedLoopGeneration = AtomicLong(0L)
     private val openLoopGeneration = AtomicLong(0L)
     private val afrGeneration = AtomicLong(0L)
+    private val kfvpdksdGeneration = AtomicLong(0L)
 
     private val _closedLoopLogs = MutableStateFlow<Map<Me7LogFileContract.Header, List<Double>>>(emptyMap())
     override val closedLoopLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>> = _closedLoopLogs.asStateFlow()
@@ -61,6 +68,9 @@ class ParserLogSessionRepository(
 
     private val _externalAfrLogs = MutableStateFlow<Map<String, List<Double>>>(emptyMap())
     override val externalAfrLogs: StateFlow<Map<String, List<Double>>> = _externalAfrLogs.asStateFlow()
+
+    private val _kfvpdksdLogs = MutableStateFlow<Map<Me7LogFileContract.Header, List<Double>>?>(null)
+    override val kfvpdksdLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>?> = _kfvpdksdLogs.asStateFlow()
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -81,6 +91,11 @@ class ParserLogSessionRepository(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             AfrLogParser.logs.collect { emitted ->
                 _externalAfrLogs.value = emitted
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            KfvpdksdLogParser.logs.collect { emitted ->
+                _kfvpdksdLogs.value = emitted
             }
         }
     }
@@ -246,10 +261,79 @@ class ParserLogSessionRepository(
         ecuModule.logs.summarizeKfmiopEnvelope(files, normalizedKfmiop)
     }
 
+    override suspend fun parsePlsolLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        carIs5120: Boolean,
+        onProgress: (Int, Int) -> Unit
+    ): EcuLogAdapter.ParsedPlsolLogs = withContext(dispatchers.io) {
+        ecuModule.logs.parsePlsolLogs(files, label, carIs5120, onProgress)
+    }
+
+    override suspend fun loadKfvpdksdFiles(
+        files: List<File>,
+        label: String,
+        holder: String,
+        onProgress: (Int, Int) -> Unit
+    ): KfvpdksdLogOutcome {
+        val gen = kfvpdksdGeneration.incrementAndGet()
+        return try {
+            withContext(dispatchers.io) {
+                val parser = Me7LogParser()
+                val logMap = parser.parseLogFiles(Me7LogParser.LogType.KFVPDKSD, files) { loaded, total ->
+                    if (gen == kfvpdksdGeneration.get()) {
+                        onProgress(loaded, total)
+                    }
+                }
+                if (gen != kfvpdksdGeneration.get()) {
+                    throw CancellationException("Superseded KFVPDKSD log load")
+                }
+                if (logMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
+                    _kfvpdksdLogs.value = null
+                    KfvpdksdLogOutcome.Empty(
+                        noKfvpdksdDataReason(label, holder, files.isEmpty(), parser.filesWithoutColumns)
+                    )
+                } else {
+                    _kfvpdksdLogs.value = logMap
+                    KfvpdksdLogOutcome.Loaded(logMap)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (gen == kfvpdksdGeneration.get()) {
+                _kfvpdksdLogs.value = null
+            }
+            KfvpdksdLogOutcome.Empty("No usable log data in $label: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    override fun clearKfvpdksdLogs() {
+        kfvpdksdGeneration.incrementAndGet()
+        _kfvpdksdLogs.value = null
+        KfvpdksdLogParser.clear()
+    }
+
+    override suspend fun analyzeKfzwKnockFiles(
+        files: List<File>,
+        platform: EcuPlatform,
+        target: Map3d,
+        safetyMarginFactor: Double
+    ): KfzwKnockOverlayResult? = withContext(dispatchers.io) {
+        KfzwKnockOverlay.analyzeFiles(
+            files = files,
+            platform = platform,
+            targetMap = target,
+            safetyMarginFactor = safetyMarginFactor
+        )
+    }
+
     override fun close() {
         closedLoopGeneration.incrementAndGet()
         openLoopGeneration.incrementAndGet()
         afrGeneration.incrementAndGet()
+        kfvpdksdGeneration.incrementAndGet()
         scope.cancel()
     }
 
@@ -279,4 +363,31 @@ class ParserLogSessionRepository(
         "No usable AFR data in ${file.name}. A Zeitronix export needs the columns " +
             "${AfrLogFileContract.TIMESTAMP}, ${AfrLogFileContract.RPM_HEADER}, ${AfrLogFileContract.TPS_HEADER}, " +
             "${AfrLogFileContract.AFR_HEADER} and ${AfrLogFileContract.BOOST_HEADER}, and data rows that can be read."
+
+    private fun noKfvpdksdDataReason(
+        source: String,
+        holder: String,
+        noFiles: Boolean,
+        lacking: Map<String, List<Me7LogFileContract.Header>>
+    ): String {
+        val names = listOf(
+            Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER,
+            Me7LogFileContract.Header.RPM_COLUMN_HEADER,
+            Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER,
+            Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER,
+            Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER
+        ).map { it.header }
+        val needs = "KFVPDKSD needs a log with the columns ${names.dropLast(1).joinToString()} and ${names.last()}."
+        if (noFiles) {
+            return "No usable log data in $source: $holder holds no files. $needs"
+        }
+        val detail = if (lacking.isEmpty()) {
+            "No file there has a data row that can be read."
+        } else {
+            lacking.entries.take(3).joinToString(" ") { (file, missing) ->
+                "$file lacks ${missing.joinToString { it.header }}."
+            } + if (lacking.size > 3) " ${lacking.size - 3} more files lack columns." else ""
+        }
+        return "No usable log data in $source. $needs $detail"
+    }
 }

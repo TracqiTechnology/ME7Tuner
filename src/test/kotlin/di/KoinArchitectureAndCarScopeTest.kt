@@ -15,8 +15,12 @@ import ui.screens.closedloop.ClosedLoopViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
 import ui.screens.kfmiop.KfmiopViewModel
 import ui.screens.kfmirl.KfmirlViewModel
+import ui.screens.kfvpdksd.KfvpdksdViewModel
+import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
+import ui.screens.plsol.PlsolViewModel
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -51,13 +55,25 @@ class KoinArchitectureAndCarScopeTest {
             val kfmiopVm = me7Scope.get<KfmiopViewModel> { parametersOf(me7Ctx) }
             val kfmirlVm = me7Scope.get<KfmirlViewModel> { parametersOf(me7Ctx) }
             val kfzwopVm = me7Scope.get<KfzwopViewModel> { parametersOf(me7Ctx) }
+            val mlhfmVm = me7Scope.get<MlhfmViewModel> { parametersOf(me7Ctx) }
+            val plsolVm = me7Scope.get<PlsolViewModel> { parametersOf(me7Ctx) }
+            val kfvpdksdVm = me7Scope.get<KfvpdksdViewModel> { parametersOf(me7Ctx) }
+            val kfzwVm = me7Scope.get<KfzwViewModel> { parametersOf(me7Ctx) }
             val ftVm = med17Scope.get<FuelTrimViewModel> { parametersOf(med17Ctx) }
+            val med17PlsolVm = med17Scope.get<PlsolViewModel> { parametersOf(med17Ctx) }
+            val med17KfzwVm = med17Scope.get<KfzwViewModel> { parametersOf(med17Ctx) }
 
             assertTrue(clVm.uiState.value.hasMlhfmCapability)
             assertTrue(olVm.uiState.value.hasMlhfmCapability)
             assertEquals("KFMIOP", kfmiopVm.uiState.value.mapLabel)
             assertEquals("KFMIRL", kfmirlVm.uiState.value.kfmirlLabel)
             assertFalse(kfzwopVm.uiState.value.hasDualInjectionVariants)
+            assertEquals("No Definition Selected", mlhfmVm.uiState.value.statusText)
+            assertFalse(plsolVm.uiState.value.usesAdaptiveVe)
+            assertTrue(med17PlsolVm.uiState.value.usesAdaptiveVe)
+            assertEquals("KFVPDKSD", kfvpdksdVm.uiState.value.mapLabel)
+            assertFalse(kfzwVm.uiState.value.isDs1MapSwitch)
+            assertTrue(med17KfzwVm.uiState.value.isDs1MapSwitch)
             assertEquals(EcuPlatform.MED17, med17Session.context.family)
 
             clVm.close()
@@ -65,7 +81,13 @@ class KoinArchitectureAndCarScopeTest {
             kfmiopVm.close()
             kfmirlVm.close()
             kfzwopVm.close()
+            mlhfmVm.close()
+            plsolVm.close()
+            kfvpdksdVm.close()
+            kfzwVm.close()
             ftVm.close()
+            med17PlsolVm.close()
+            med17KfzwVm.close()
             me7Scope.close()
             med17Scope.close()
         } finally {
@@ -142,10 +164,18 @@ class KoinArchitectureAndCarScopeTest {
             File("src/main/kotlin/ui/screens/kfmirl/KfmirlViewModel.kt"),
             File("src/main/kotlin/ui/screens/kfmirl/KfmirlScreen.kt"),
             File("src/main/kotlin/ui/screens/kfzwop/KfzwopViewModel.kt"),
-            File("src/main/kotlin/ui/screens/kfzwop/KfzwopScreen.kt")
+            File("src/main/kotlin/ui/screens/kfzwop/KfzwopScreen.kt"),
+            File("src/main/kotlin/ui/screens/mlhfm/MlhfmViewModel.kt"),
+            File("src/main/kotlin/ui/screens/mlhfm/MlhfmScreen.kt"),
+            File("src/main/kotlin/ui/screens/plsol/PlsolViewModel.kt"),
+            File("src/main/kotlin/ui/screens/plsol/PlsolScreen.kt"),
+            File("src/main/kotlin/ui/screens/kfvpdksd/KfvpdksdViewModel.kt"),
+            File("src/main/kotlin/ui/screens/kfvpdksd/KfvpdksdScreen.kt"),
+            File("src/main/kotlin/ui/screens/kfzw/KfzwViewModel.kt"),
+            File("src/main/kotlin/ui/screens/kfzw/KfzwScreen.kt")
         )
         val forbidden = Regex(
-            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|org\.koin\.)""",
+            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|org\.koin\.)""",
             RegexOption.MULTILINE
         )
         val violations = mutableListOf<String>()
