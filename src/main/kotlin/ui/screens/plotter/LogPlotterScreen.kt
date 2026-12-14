@@ -25,15 +25,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import data.logs.ProjectAccess
-import data.logs.StoredLog
 import data.project.Car
-import data.project.CurrentProject
+import di.rememberLogPlotterViewModel
 import domain.model.logplotter.*
 import domain.model.optimizer.PullSegmenter.PullQuality
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import ui.components.InteractiveMultiPaneChart
 import ui.components.KnockRailSample
 import ui.components.LocalFileChooser
@@ -41,14 +36,12 @@ import ui.components.PaneKeySpec
 import ui.components.PlotBand
 import ui.components.PlotPaneSpec
 import ui.components.PlotTrace
-import ui.components.exportPlotterPng
 import ui.components.tq.Kicker
 import ui.components.tq.Plate
 import ui.components.tq.PlateVariant
 import ui.theme.TqColors
 import ui.theme.TqFonts
 import ui.theme.TqTheme
-import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
@@ -71,15 +64,10 @@ fun LogPlotterScreen(
     initialLogId: String? = null,
 ) {
     val tq = TqTheme.colors
-    val scope = rememberCoroutineScope()
     val fileChooser = LocalFileChooser.current
-    val store by CurrentProject.store.collectAsState()
-    val allCustomerCars by store.cars.collectAsState()
-    val otherCars = remember(allCustomerCars, car) {
-        allCustomerCars.filter { it.customerId == car.customerId && it.id != car.id }
-    }
-    val logStore = ProjectAccess.logs()
-    val logChanges by logStore.changes.collectAsState()
+    val vm = rememberLogPlotterViewModel()
+    vm.bindCar(car, initialLogId)
+    val state by vm.uiState.collectAsState()
 
     // Entity colors ordered for maximum contrast on dark & light backgrounds (Amber, Blue, Lime, Violet, Mint, Pink)
     val entityPalette = remember(tq) {
@@ -89,347 +77,22 @@ fun LogPlotterScreen(
         listOf(tq.amber, tq.blue, tq.mint, tq.lime, tq.chart[5], tq.chart[6], tq.chart[7], tq.chart[8])
     }
 
-    // All stored logs across every revision of this car (newest revision first)
-    val logsByRevision: List<Pair<Int, List<StoredLog>>> = remember(car, logChanges) {
-        logStore.listCar(car)
-            .entries
-            .filter { it.value.isNotEmpty() }
-            .sortedByDescending { it.key }
-            .map { it.key to it.value }
-    }
-    val availableRevisions = remember(logsByRevision) { logsByRevision.map { it.first } }
-    val allCarLogs: List<StoredLog> = remember(logsByRevision) { logsByRevision.flatMap { it.second } }
-
-    // External CSVs added directly from disk
-    var externalLogs by remember(car.id) { mutableStateOf<List<ExternalLogSource>>(emptyList()) }
-
-    val defaultLogIds = remember(car.id, initialLogId, allCarLogs) {
-        when {
-            initialLogId != null && allCarLogs.any { it.id == initialLogId } -> setOf(initialLogId)
-            else -> {
-                val preferredRev = car.activeRevision
-                    ?: car.revisions.firstOrNull { it.onTheCar }?.number
-                val orderedRevs = buildList {
-                    if (preferredRev != null) logsByRevision.firstOrNull { it.first == preferredRev }?.let { add(it) }
-                    logsByRevision.forEach { entry ->
-                        if (entry.first != preferredRev) add(entry)
-                    }
-                }
-                orderedRevs.take(2).flatMap { it.second }.take(6).map { it.id }.toSet()
-            }
-        }
-    }
-    var selectedLogIds by remember(car.id, initialLogId) { mutableStateOf(defaultLogIds) }
-    LaunchedEffect(allCarLogs, initialLogId) {
-        if (initialLogId != null && allCarLogs.any { it.id == initialLogId }) {
-            selectedLogIds = selectedLogIds + initialLogId
-        } else if (selectedLogIds.isEmpty() && defaultLogIds.isNotEmpty()) {
-            selectedLogIds = defaultLogIds
-        }
-    }
-
-    // Top-level workspace UI state
-    var dataPanelOpen by remember { mutableStateOf(true) }
-    var setupDrawerOpen by remember { mutableStateOf(false) }
-    var activePicker by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
-    var exportMenuOpen by remember { mutableStateOf(false) }
-
-    var plotMode by remember { mutableStateOf(PlotMode.WOT_PULLS) }
-    var activeViewPreset by remember { mutableStateOf(PlotterPreset.DYNO) }
-    var userCustomizedPanes by remember(car.id) { mutableStateOf(false) }
-    var xAxisSelection by remember { mutableStateOf<PlotterXAxisSelection>(PlotterXAxisSelection.Standard(PlotterXAxis.RPM)) }
-    var units by remember { mutableStateOf(PlotterUnits.IMPERIAL) }
-    var zoomRange by remember { mutableStateOf<Pair<Double, Double>?>(null) }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
-
-    // Vehicle dyno profile, pull filters, and custom ET ranges
-    var dynoProfile by remember(car.id, car.family, car.name) { mutableStateOf(VehicleDynoProfile.defaultFor(car.family, car.name)) }
-    var pullFilter by remember { mutableStateOf(PullFilterConfig()) }
-    var etRanges by remember { mutableStateOf(EtRangeSpec.DEFAULTS) }
-
-    // Unified multi-pane channel configuration (1–4 panes, left + right axis lists)
-    var paneConfigs by remember(car.id) { mutableStateOf<List<PlotPaneConfig>>(emptyList()) }
-    var nextPaneId by remember(car.id) { mutableStateOf(3) }
-
-    // Aggregate Sets (Cohorts) state — defaults cleanly across available revisions
-    var cohorts by remember(car.id) {
-        val revsAsc = availableRevisions.sorted()
-        val setARevs = if (revsAsc.size >= 2) revsAsc.take(revsAsc.size / 2).toSet() else revsAsc.toSet()
-        val setBRevs = if (revsAsc.size >= 2) revsAsc.drop(revsAsc.size / 2).toSet() else emptySet()
-        val setALabel = if (setARevs.size == 1) data.logs.RevisionLogStore.revisionLabel(setARevs.first()) else "Set A"
-        val setBLabel = if (setBRevs.size == 1) data.logs.RevisionLogStore.revisionLabel(setBRevs.first()) else "Set B"
-        mutableStateOf(
-            listOf(
-                LogCohortDefinition("set-a", setALabel, colorIndex = 0, revisions = setARevs),
-                LogCohortDefinition("set-b", setBLabel, colorIndex = 1, revisions = setBRevs),
-            )
-        )
-    }
-    var showStdBands by remember { mutableStateOf(true) }
-    var showIndividualPullsInSets by remember { mutableStateOf(false) }
-
-    // Load individual selected logs asynchronously
-    val selectedStored = remember(allCarLogs, selectedLogIds) { allCarLogs.filter { it.id in selectedLogIds } }
-    val selectedExternal = remember(externalLogs, selectedLogIds) { externalLogs.filter { it.id in selectedLogIds } }
-
-    var loadedTables by remember(car.id) { mutableStateOf<List<LogTable>>(emptyList()) }
-    var isLoadingLogs by remember { mutableStateOf(false) }
-
-    LaunchedEffect(selectedStored, selectedExternal, car.hack5120) {
-        isLoadingLogs = true
-        val tables = withContext(Dispatchers.IO) {
-            val out = mutableListOf<LogTable>()
-            for (log in selectedStored) {
-                runCatching {
-                    val revNum = log.revision.takeIf { it >= 0 }
-                    val label = if (revNum != null) "R$revNum · ${log.name}" else log.name
-                    UniversalLogLoader.load(log.file, log.id, label, revNum, car.hack5120)
-                }.getOrNull()?.takeIf { it.rowCount > 0 }?.let { out += it }
-            }
-            for (ext in selectedExternal) {
-                runCatching {
-                    UniversalLogLoader.load(ext.file, ext.id, ext.file.name, null, car.hack5120)
-                }.getOrNull()?.takeIf { it.rowCount > 0 }?.let { out += it }
-            }
-            out
-        }
-        loadedTables = tables
-        isLoadingLogs = false
-    }
-
-    // Load cohort log tables asynchronously
-    var cohortTablesById by remember(car.id) { mutableStateOf<Map<String, List<LogTable>>>(emptyMap()) }
-    var isLoadingCohorts by remember { mutableStateOf(false) }
-    var cohortLoadProgress by remember { mutableStateOf<String?>(null) }
-
-    val cohortMembersKey = remember(cohorts, logChanges, allCustomerCars) {
-        cohorts.map { c -> Triple(c.id, c.revisions to c.otherCarIds, c.folders.map { it.absolutePath } to c.files.map { it.absolutePath }) }
-    }
-
-    LaunchedEffect(plotMode, cohortMembersKey, car.hack5120) {
-        if (plotMode != PlotMode.AGGREGATE_SETS) return@LaunchedEffect
-        isLoadingCohorts = true
-        val loaded = withContext(Dispatchers.IO) {
-            val result = LinkedHashMap<String, List<LogTable>>()
-            val parseCache = HashMap<String, LogTable?>()
-
-            fun loadCached(file: File, id: String, label: String, rev: Int?, hack: Boolean): LogTable? {
-                val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath) + "|$hack"
-                val cached = parseCache.getOrPut(key) {
-                    runCatching { UniversalLogLoader.load(file, id, label, rev, hack) }.getOrNull()?.takeIf { it.rowCount > 0 }
-                }
-                return cached?.copy(id = id, label = label, revision = rev)
-            }
-
-            for (cohort in cohorts) {
-                val memberFiles = LinkedHashMap<String, CohortLogFile>()
-                for (rev in cohort.revisions.sorted()) {
-                    val revNum = rev.takeIf { it >= 0 }
-                    for (log in logStore.list(car.id, rev)) {
-                        val canon = runCatching { log.file.canonicalPath }.getOrDefault(log.file.absolutePath)
-                        val label = if (revNum != null) "R$revNum · ${log.name}" else log.name
-                        memberFiles.putIfAbsent(canon, CohortLogFile(log.id, log.file, label, revNum, car.hack5120))
-                    }
-                }
-                for (otherId in cohort.otherCarIds) {
-                    val otherCar = allCustomerCars.firstOrNull { it.id == otherId } ?: continue
-                    logStore.listCar(otherCar).forEach { (rev, logs) ->
-                        val revNum = rev.takeIf { it >= 0 }
-                        for (log in logs) {
-                            val canon = runCatching { log.file.canonicalPath }.getOrDefault(log.file.absolutePath)
-                            val label = if (revNum != null) "${otherCar.name} R$revNum · ${log.name}" else "${otherCar.name} · ${log.name}"
-                            memberFiles.putIfAbsent(canon, CohortLogFile("${otherCar.id}/${log.id}", log.file, label, revNum, otherCar.hack5120))
-                        }
-                    }
-                }
-                for (folder in cohort.folders) {
-                    for (f in AggregateSetAnalyzer.scanLogFilesInFolder(folder)) {
-                        val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
-                        memberFiles.putIfAbsent(canon, CohortLogFile("folder:$canon", f, "${folder.name}/${f.name}", null, car.hack5120))
-                    }
-                }
-                for (f in cohort.files) {
-                    val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
-                    memberFiles.putIfAbsent(canon, CohortLogFile("file:$canon", f, f.name, null, car.hack5120))
-                }
-
-                val list = memberFiles.values.toList()
-                val tables = mutableListOf<LogTable>()
-                list.forEachIndexed { i, entry ->
-                    if (list.size > 10 && i % 5 == 0) {
-                        cohortLoadProgress = "Loading ${cohort.name}: ${i + 1}/${list.size} logs…"
-                    }
-                    loadCached(entry.file, entry.id, entry.label, entry.revision, entry.hack5120)?.let { tables += it }
-                }
-                result[cohort.id] = tables
-            }
-            result
-        }
-        cohortTablesById = loaded
-        cohortLoadProgress = null
-        isLoadingCohorts = false
-    }
-
-    // All detected WOT pulls (before gear/good filters) so hidden-by-filter count is exact and filter flips are instantaneous
-    val basePullFilter = remember(pullFilter.minThrottlePct, pullFilter.minRpmSpan, pullFilter.rpmMinClip, pullFilter.rpmMaxClip) {
-        pullFilter.copy(gearFilter = null, goodPullsOnly = false)
-    }
-    val allDetectedPulls: List<PlotterWotPull> = remember(loadedTables, dynoProfile, basePullFilter, etRanges) {
-        loadedTables.flatMap { table ->
-            VirtualDynoCalculator.segmentAndAnalyzePulls(table, dynoProfile, basePullFilter, etRanges)
-        }
-    }
-    val filteredPulls: List<PlotterWotPull> = remember(allDetectedPulls, pullFilter.gearFilter, pullFilter.goodPullsOnly) {
-        allDetectedPulls.filter { p ->
-            (pullFilter.gearFilter == null || p.gear == pullFilter.gearFilter) &&
-                (!pullFilter.goodPullsOnly || p.quality == PullQuality.GOOD)
-        }
-    }
-
-    var selectedPullIds by remember(car.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var userEditedPullSelection by remember(car.id) { mutableStateOf(false) }
-
-    LaunchedEffect(filteredPulls) {
-        val validIds = filteredPulls.map { it.pullId }.toSet()
-        val kept = selectedPullIds.filter { it in validIds }.toSet()
-        if (kept.isEmpty() && filteredPulls.isNotEmpty() && !userEditedPullSelection) {
-            // Select the single best pull initially so the 6-column KPI plate & knock rail shine right away
-            val best = filteredPulls.sortedWith(
-                compareByDescending<PlotterWotPull> { it.quality == PullQuality.GOOD }
-                    .thenByDescending { it.revision ?: Int.MIN_VALUE }
-                    .thenByDescending { it.rpmEnd - it.rpmStart }
-            ).firstOrNull()
-            if (best != null) selectedPullIds = setOf(best.pullId)
-        } else if (kept.size != selectedPullIds.size) {
-            selectedPullIds = kept
-        }
-    }
-
-    val activePulls = remember(filteredPulls, selectedPullIds) { filteredPulls.filter { it.pullId in selectedPullIds } }
-    val tablesById = remember(loadedTables) { loadedTables.associateBy { it.id } }
-
-    // Aggregate Cohort Results (recomputed immediately on SAE / Crank / ET / smoothing / gear changes)
-    val cohortResults: List<AggregatedCohortResult> = remember(cohorts, cohortTablesById, dynoProfile, pullFilter, etRanges) {
-        cohorts.map { cohort ->
-            val tables = cohortTablesById[cohort.id].orEmpty()
-            AggregateSetAnalyzer.aggregateCohort(
-                cohortId = cohort.id,
-                name = cohort.name,
-                colorIndex = cohort.colorIndex,
-                tables = tables,
-                profile = cohort.profileOverride ?: dynoProfile,
-                filter = pullFilter,
-                etRanges = etRanges,
-            )
-        }
-    }
-    val nonEmptyCohortResults = remember(cohortResults) { cohortResults.filter { it.pullCount > 0 } }
-    val cohortDeltas: List<CohortDeltaSummary> = remember(nonEmptyCohortResults, etRanges) {
-        if (nonEmptyCohortResults.size < 2) emptyList()
-        else {
-            val base = nonEmptyCohortResults.first()
-            nonEmptyCohortResults.drop(1).map { comp -> AggregateSetAnalyzer.compareCohorts(base, comp, etRanges) }
-        }
-    }
-
-    val allCohortTables = remember(cohortTablesById) { cohortTablesById.values.flatten() }
-    val allCohortTablesById = remember(allCohortTables) { allCohortTables.associateBy { it.id } }
-    val effectiveTables = if (plotMode == PlotMode.AGGREGATE_SETS) allCohortTables else loadedTables
-
-    val parameterCatalog = remember(effectiveTables, units, plotMode) {
-        LogChannelCatalog.buildCatalog(
-            tables = effectiveTables,
-            units = units,
-            includeDyno = plotMode != PlotMode.FULL_LOG,
-        )
-    }
-    val catalogById = remember(parameterCatalog) { parameterCatalog.associateBy { it.id } }
-
-    // Populate / adapt unified paneConfigs cleanly when logs load, view switches, or Imperial/Crank toggles
-    LaunchedEffect(effectiveTables, units, dynoProfile.showCrankEstimate, plotMode) {
-        if (paneConfigs.isEmpty() || !userCustomizedPanes) {
-            if (effectiveTables.isNotEmpty()) {
-                val desiredPreset = if (plotMode == PlotMode.FULL_LOG && activeViewPreset == PlotterPreset.DYNO) {
-                    PlotterPreset.BOOST_SPOOL
-                } else {
-                    activeViewPreset
-                }
-                paneConfigs = LogChannelCatalog.presetPaneConfigs(
-                    preset = desiredPreset,
-                    tables = effectiveTables,
-                    units = units,
-                    showCrank = dynoProfile.showCrankEstimate,
-                    isAggregateSets = plotMode == PlotMode.AGGREGATE_SETS,
-                )
-            }
-        } else {
-            val adapted = LogChannelCatalog.adaptPaneIdsForDisplaySettings(paneConfigs, units, dynoProfile.showCrankEstimate)
-            val cleaned = if (plotMode == PlotMode.FULL_LOG) {
-                val dynoIds = LogChannelCatalog.virtualDynoDescriptors(PlotterUnits.IMPERIAL).map { it.id }.toSet() +
-                    LogChannelCatalog.virtualDynoDescriptors(PlotterUnits.METRIC).map { it.id }.toSet()
-                val stripped = adapted.map { p ->
-                    p.copy(
-                        leftChannelIds = p.leftChannelIds.filterNot { it in dynoIds },
-                        rightChannelIds = p.rightChannelIds.filterNot { it in dynoIds },
-                    )
-                }
-                if (stripped.all { it.totalSelected == 0 } && effectiveTables.isNotEmpty()) {
-                    LogChannelCatalog.presetPaneConfigs(PlotterPreset.BOOST_SPOOL, effectiveTables, units, dynoProfile.showCrankEstimate)
-                } else stripped
-            } else adapted
-            if (cleaned != paneConfigs) paneConfigs = cleaned
-        }
-    }
-
-    // Clamp activePicker if pane count shrank
-    LaunchedEffect(paneConfigs.size) {
-        val pk = activePicker
-        if (pk != null && pk.first !in paneConfigs.indices) activePicker = null
-    }
-
-    fun toggleChannelsOnAxis(paneIdx: Int, useRightAxis: Boolean, channelIds: List<String>, force: Boolean?) {
-        val base = if (paneConfigs.isEmpty()) listOf(PlotPaneConfig(0)) else paneConfigs
-        if (paneIdx !in base.indices || channelIds.isEmpty()) return
-        paneConfigs = base.mapIndexed { idx, p ->
-            if (idx != paneIdx) p
-            else {
-                val cur = if (useRightAxis) p.rightChannelIds else p.leftChannelIds
-                val allPresent = channelIds.all { it in cur }
-                val shouldAdd = force ?: !allPresent
-                val next = if (shouldAdd) {
-                    (cur + channelIds).distinct()
-                } else {
-                    val rm = channelIds.toSet()
-                    cur.filterNot { it in rm }
-                }
-                if (useRightAxis) p.copy(rightChannelIds = next) else p.copy(leftChannelIds = next)
-            }
-        }
-        userCustomizedPanes = true
-    }
-
-    fun handleSearchToggle(desc: PlotParameterDescriptor, target: ChannelTargetAxis) {
-        val existing = LogChannelCatalog.locateChannel(desc.id, paneConfigs)
-        if (existing != null) {
-            toggleChannelsOnAxis(existing.first, existing.second, listOf(desc.id), force = false)
-            return
-        }
-        when (target) {
-            ChannelTargetAxis.NewPane -> {
-                if (paneConfigs.size < 4) {
-                    paneConfigs = paneConfigs + PlotPaneConfig(paneId = nextPaneId++, leftChannelIds = listOf(desc.id))
-                    userCustomizedPanes = true
-                }
-            }
-            is ChannelTargetAxis.PaneAxis -> {
-                toggleChannelsOnAxis(target.paneIndex, target.useRightAxis, listOf(desc.id), force = true)
-            }
-            ChannelTargetAxis.Auto -> {
-                val auto = LogChannelCatalog.autoTargetAxis(desc, paneConfigs, catalogById)
-                handleSearchToggle(desc, auto)
-            }
-        }
-    }
+    val plotMode = state.plotMode
+    val units = state.units
+    val dynoProfile = state.dynoProfile
+    val pullFilter = state.pullFilter
+    val etRanges = state.etRanges
+    val paneConfigs = state.paneConfigs
+    val activePulls = state.activePulls
+    val filteredPulls = state.filteredPulls
+    val loadedTables = state.loadedTables
+    val tablesById = state.tablesById
+    val nonEmptyCohortResults = state.nonEmptyCohortResults
+    val allCohortTables = state.allCohortTables
+    val allCohortTablesById = state.allCohortTablesById
+    val effectiveTables = state.effectiveTables
+    val parameterCatalog = state.parameterCatalog
+    val catalogById = state.catalogById
 
     // Lazy cached waveform sparkline provider for the two-column channel picker
     val sparklinePull = remember(plotMode, activePulls, filteredPulls, nonEmptyCohortResults) {
@@ -458,12 +121,12 @@ fun LogPlotterScreen(
     }
 
     // Single-pull dedicated Knock Rail impulse samples
-    val knockRailSamples: List<KnockRailSample> = remember(plotMode, activePulls, tablesById, xAxisSelection, units) {
+    val knockRailSamples: List<KnockRailSample> = remember(plotMode, activePulls, tablesById, state.xAxisSelection, units) {
         if (plotMode != PlotMode.WOT_PULLS || activePulls.size != 1) return@remember emptyList()
         val pull = activePulls.first()
         val table = tablesById[pull.logId] ?: return@remember emptyList()
         val knockCh = table.channel(DerivedChannelIds.MAX_KNOCK_DEG) ?: return@remember emptyList()
-        val xs = extractPullXValues(pull, table, xAxisSelection, units == PlotterUnits.IMPERIAL)
+        val xs = extractPullXValues(pull, table, state.xAxisSelection, units == PlotterUnits.IMPERIAL)
         val out = ArrayList<KnockRailSample>()
         for (k in pull.dyno.rowIndices.indices) {
             val v = knockCh.values.getOrNull(pull.dyno.rowIndices[k]) ?: Double.NaN
@@ -477,9 +140,9 @@ fun LogPlotterScreen(
 
     // Build synchronized PlotPaneSpecs for the active mode
     val panes = remember(
-        paneConfigs, plotMode, xAxisSelection, units, dynoProfile.showCrankEstimate,
+        paneConfigs, plotMode, state.xAxisSelection, units, dynoProfile.showCrankEstimate,
         activePulls, loadedTables, tablesById,
-        nonEmptyCohortResults, allCohortTablesById, showStdBands, showIndividualPullsInSets,
+        nonEmptyCohortResults, allCohortTablesById, state.showStdBands, state.showIndividualPullsInSets,
         catalogById, tq, entityPalette, channelPalette,
     ) {
         if (plotMode == PlotMode.AGGREGATE_SETS) {
@@ -489,8 +152,8 @@ fun LogPlotterScreen(
                 cohorts = nonEmptyCohortResults,
                 tablesById = allCohortTablesById,
                 catalogById = catalogById,
-                showStdBands = showStdBands,
-                showIndividualPulls = showIndividualPullsInSets,
+                showStdBands = state.showStdBands,
+                showIndividualPulls = state.showIndividualPullsInSets,
                 entityPalette = entityPalette,
                 channelPalette = channelPalette,
                 coral = tq.coral,
@@ -499,7 +162,7 @@ fun LogPlotterScreen(
             buildUnifiedPlotPanes(
                 paneConfigs = paneConfigs,
                 plotMode = plotMode,
-                xAxisSelection = xAxisSelection,
+                xAxisSelection = state.xAxisSelection,
                 units = units,
                 pulls = activePulls,
                 tables = loadedTables,
@@ -512,9 +175,7 @@ fun LogPlotterScreen(
         }
     }
 
-    val effectiveXAxisSelection = if (plotMode == PlotMode.AGGREGATE_SETS) {
-        PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
-    } else xAxisSelection
+    val effectiveXAxisSelection = state.effectiveXAxisSelection
     val effectiveXLabel = effectiveXAxisSelection.chartAxisName
     val xUnit = when (effectiveXAxisSelection) {
         is PlotterXAxisSelection.Standard -> when (effectiveXAxisSelection.axis) {
@@ -525,18 +186,6 @@ fun LogPlotterScreen(
         is PlotterXAxisSelection.Channel -> effectiveXAxisSelection.unit
     }
 
-    // Readout pill summary label ("Wheel · Uncorrected · Imperial")
-    val readoutPillText = remember(dynoProfile.showCrankEstimate, dynoProfile.correctionStandard, units) {
-        val basis = if (dynoProfile.showCrankEstimate) "Crank" else "Wheel"
-        val corr = when (dynoProfile.correctionStandard) {
-            DynoCorrectionStandard.UNCORRECTED -> "Uncorrected"
-            DynoCorrectionStandard.SAE_J1349 -> "SAE"
-            DynoCorrectionStandard.STD_J607 -> "STD"
-        }
-        val u = if (units == PlotterUnits.IMPERIAL) "Imperial" else "Metric"
-        "$basis · $corr · $u"
-    }
-
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -545,137 +194,54 @@ fun LogPlotterScreen(
     ) {
         // ── Left Collapsible Data Panel (`300.dp` ↔ `44.dp`) ─────────────
         PlotterDataPanel(
-            expanded = dataPanelOpen,
-            onToggleExpanded = { dataPanelOpen = !dataPanelOpen },
+            expanded = state.dataPanelOpen,
+            onToggleExpanded = vm::toggleDataPanel,
             plotMode = plotMode,
-            onSelectMode = { mode ->
-                plotMode = mode
-                activePicker = null
-                if (mode == PlotMode.AGGREGATE_SETS) {
-                    xAxisSelection = PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
-                } else if (mode == PlotMode.FULL_LOG && xAxisSelection == PlotterXAxisSelection.Standard(PlotterXAxis.PULL_TIME)) {
-                    xAxisSelection = PlotterXAxisSelection.Standard(PlotterXAxis.TIME)
-                }
-                zoomRange = null
-            },
-            logsByRevision = logsByRevision,
-            externalLogs = externalLogs,
-            selectedLogIds = selectedLogIds,
-            onToggleLog = { id ->
-                userEditedPullSelection = false
-                selectedLogIds = if (id in selectedLogIds) selectedLogIds - id else selectedLogIds + id
-                zoomRange = null
-            },
-            onLoadRevisionLogs = { rev ->
-                val ids = logsByRevision.firstOrNull { it.first == rev }?.second.orEmpty().map { it.id }
-                if (ids.isNotEmpty()) {
-                    selectedLogIds = selectedLogIds + ids
-                }
-            },
-            onSelectAllLogs = {
-                selectedLogIds = allCarLogs.map { it.id }.toSet() + externalLogs.map { it.id }.toSet()
-                userEditedPullSelection = false
-                zoomRange = null
-            },
-            onClearAllLogs = {
-                selectedLogIds = emptySet()
-                selectedPullIds = emptySet()
-                zoomRange = null
-            },
+            onSelectMode = vm::selectPlotMode,
+            logsByRevision = state.logsByRevision,
+            externalLogs = state.externalLogs,
+            selectedLogIds = state.selectedLogIds,
+            onToggleLog = vm::toggleLog,
+            onLoadRevisionLogs = vm::loadRevisionLogs,
+            onSelectAllLogs = vm::selectAllLogs,
+            onClearAllLogs = vm::clearAllLogs,
             onAddExternalCsv = {
                 val picked = fileChooser.openMultiple("Open CSV Log Files") { name ->
                     name.endsWith(".csv", ignoreCase = true) || name.endsWith(".log", ignoreCase = true)
                 }
-                if (picked.isNotEmpty()) {
-                    val added = picked.map { f -> ExternalLogSource("ext:${f.absolutePath}", f) }
-                    val existingIds = externalLogs.map { it.id }.toSet()
-                    externalLogs = externalLogs + added.filter { it.id !in existingIds }
-                    selectedLogIds = selectedLogIds + added.map { it.id }
-                    userEditedPullSelection = false
-                    zoomRange = null
-                }
+                vm.addExternalCsvFiles(picked)
             },
-            onRemoveExternal = { id ->
-                externalLogs = externalLogs.filterNot { it.id == id }
-                selectedLogIds = selectedLogIds - id
-            },
-            allDetectedPulls = allDetectedPulls,
+            onRemoveExternal = vm::removeExternalLog,
+            allDetectedPulls = state.allDetectedPulls,
             filteredPulls = filteredPulls,
-            selectedPullIds = selectedPullIds,
+            selectedPullIds = state.selectedPullIds,
             pullFilter = pullFilter,
-            onPullFilterChange = { pullFilter = it; zoomRange = null },
+            onPullFilterChange = vm::updatePullFilter,
             units = units,
             showCrank = dynoProfile.showCrankEstimate,
             entityPalette = entityPalette,
-            onTogglePull = { pid ->
-                userEditedPullSelection = true
-                selectedPullIds = if (pid in selectedPullIds) selectedPullIds - pid else selectedPullIds + pid
-                if (plotMode == PlotMode.AGGREGATE_SETS) plotMode = PlotMode.WOT_PULLS
-                zoomRange = null
-            },
-            onSelectBestPerLog = {
-                userEditedPullSelection = true
-                selectedPullIds = filteredPulls.groupBy { it.logId }.values.mapNotNull { grp ->
-                    grp.sortedWith(
-                        compareByDescending<PlotterWotPull> { it.quality == PullQuality.GOOD }
-                            .thenByDescending { it.rpmEnd - it.rpmStart }
-                    ).firstOrNull()?.pullId
-                }.toSet()
-                zoomRange = null
-            },
-            onClearPulls = {
-                userEditedPullSelection = true
-                selectedPullIds = emptySet()
-            },
-            cohorts = cohorts,
-            cohortResults = cohortResults,
-            availableRevisions = availableRevisions,
-            otherCars = otherCars,
-            showStdBands = showStdBands,
-            onShowStdBandsChange = { showStdBands = it },
-            showIndividualPulls = showIndividualPullsInSets,
-            onShowIndividualPullsChange = { showIndividualPullsInSets = it },
-            onAddCohort = {
-                if (cohorts.size < 6) {
-                    val nextIdx = cohorts.size
-                    val letter = ('A' + nextIdx).toString()
-                    cohorts = cohorts + LogCohortDefinition(
-                        id = "set-${System.nanoTime()}",
-                        name = "Set $letter",
-                        colorIndex = nextIdx,
-                    )
-                }
-            },
-            onUpdateCohort = { updated ->
-                cohorts = cohorts.map { if (it.id == updated.id) updated else it }
-                zoomRange = null
-            },
-            onRemoveCohort = { id ->
-                cohorts = cohorts.filterNot { it.id == id }
-                zoomRange = null
-            },
+            onTogglePull = vm::togglePull,
+            onSelectBestPerLog = vm::selectBestPullPerLog,
+            onClearPulls = vm::clearSelectedPulls,
+            cohorts = state.cohorts,
+            cohortResults = state.cohortResults,
+            availableRevisions = state.availableRevisions,
+            otherCars = state.otherCars,
+            showStdBands = state.showStdBands,
+            onShowStdBandsChange = vm::setShowStdBands,
+            showIndividualPulls = state.showIndividualPullsInSets,
+            onShowIndividualPullsChange = vm::setShowIndividualPullsInSets,
+            onAddCohort = vm::addCohort,
+            onUpdateCohort = vm::updateCohort,
+            onRemoveCohort = vm::removeCohort,
             onPickFolderForCohort = { cohortId ->
-                val picked = fileChooser.openDirectory("Select Log Folder")
-                if (picked != null && picked.isDirectory) {
-                    cohorts = cohorts.map { c ->
-                        if (c.id == cohortId && c.folders.none { it.absolutePath == picked.absolutePath }) {
-                            c.copy(folders = c.folders + picked)
-                        } else c
-                    }
-                }
+                fileChooser.openDirectory("Select Log Folder")?.let { vm.addFolderToCohort(cohortId, it) }
             },
             onPickFilesForCohort = { cohortId ->
                 val picked = fileChooser.openMultiple("Select CSV Logs for Set") { name ->
                     name.endsWith(".csv", ignoreCase = true) || name.endsWith(".log", ignoreCase = true)
                 }
-                if (picked.isNotEmpty()) {
-                    cohorts = cohorts.map { c ->
-                        if (c.id == cohortId) {
-                            val existing = c.files.map { it.absolutePath }.toSet()
-                            c.copy(files = c.files + picked.filter { it.absolutePath !in existing })
-                        } else c
-                    }
-                }
+                vm.addFilesToCohort(cohortId, picked)
             },
         )
 
@@ -706,7 +272,7 @@ fun LogPlotterScreen(
                             PlotterPreset.FUELING_AFR to "Fueling",
                             PlotterPreset.IGNITION_KNOCK to "Ignition",
                         ).forEach { (p, label) ->
-                            val selected = activeViewPreset == p
+                            val selected = state.activeViewPreset == p
                             Row(
                                 modifier = Modifier
                                     .height(44.dp)
@@ -716,25 +282,7 @@ fun LogPlotterScreen(
                                             drawRect(tq.violet, topLeft = Offset(0f, size.height - h), size = androidx.compose.ui.geometry.Size(size.width, h))
                                         }
                                     }
-                                    .clickable {
-                                        activeViewPreset = p
-                                        userCustomizedPanes = false
-                                        activePicker = null
-                                        if (p == PlotterPreset.DYNO && plotMode == PlotMode.FULL_LOG) {
-                                            plotMode = PlotMode.WOT_PULLS
-                                            xAxisSelection = PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
-                                        }
-                                        if (effectiveTables.isNotEmpty()) {
-                                            paneConfigs = LogChannelCatalog.presetPaneConfigs(
-                                                preset = p,
-                                                tables = effectiveTables,
-                                                units = units,
-                                                showCrank = dynoProfile.showCrankEstimate,
-                                                isAggregateSets = plotMode == PlotMode.AGGREGATE_SETS,
-                                            )
-                                        }
-                                        zoomRange = null
-                                    }
+                                    .clickable { vm.selectViewPreset(p) }
                                     .padding(horizontal = 12.dp)
                                     .testTag("plotter-preset-${p.name}"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -748,31 +296,19 @@ fun LogPlotterScreen(
                                     color = if (selected) tq.text else tq.text2,
                                     maxLines = 1,
                                 )
-                                if (selected && userCustomizedPanes) {
+                                if (selected && state.userCustomizedPanes) {
                                     Text("•", fontSize = 12.sp, fontFamily = TqFonts.Mono, fontWeight = FontWeight.Bold, color = tq.amber)
                                 }
                             }
                         }
                     }
 
-                    if (userCustomizedPanes) {
+                    if (state.userCustomizedPanes) {
                         AmberLink(
                             label = "Reset",
                             testTag = "plotter-reset-view",
                             tq = tq,
-                            onClick = {
-                                userCustomizedPanes = false
-                                activePicker = null
-                                if (effectiveTables.isNotEmpty()) {
-                                    paneConfigs = LogChannelCatalog.presetPaneConfigs(
-                                        preset = activeViewPreset,
-                                        tables = effectiveTables,
-                                        units = units,
-                                        showCrank = dynoProfile.showCrankEstimate,
-                                        isAggregateSets = plotMode == PlotMode.AGGREGATE_SETS,
-                                    )
-                                }
-                            },
+                            onClick = vm::resetCustomPanes,
                         )
                     }
 
@@ -781,8 +317,8 @@ fun LogPlotterScreen(
                         catalog = parameterCatalog,
                         catalogById = catalogById,
                         paneConfigs = paneConfigs,
-                        onToggleFromSearch = ::handleSearchToggle,
-                        onOpened = { activePicker = null },
+                        onToggleFromSearch = vm::handleSearchToggle,
+                        onOpened = vm::dismissAxisPicker,
                         modifier = Modifier.weight(1f),
                     )
 
@@ -791,23 +327,20 @@ fun LogPlotterScreen(
                         modifier = Modifier
                             .height(38.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (setupDrawerOpen) tq.violetFill else Color.Transparent)
+                            .background(if (state.setupDrawerOpen) tq.violetFill else Color.Transparent)
                             .border(
                                 width = 1.dp,
-                                color = if (setupDrawerOpen) tq.violet else tq.outlineBorder,
+                                color = if (state.setupDrawerOpen) tq.violet else tq.outlineBorder,
                                 shape = RoundedCornerShape(999.dp),
                             )
-                            .clickable {
-                                setupDrawerOpen = !setupDrawerOpen
-                                if (setupDrawerOpen) activePicker = null
-                            }
+                            .clickable(onClick = vm::toggleSetupDrawer)
                             .padding(start = 14.dp, end = 10.dp)
                             .testTag("plotter-setup-toggle"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = readoutPillText,
+                            text = state.readoutPillText,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = tq.text,
@@ -825,7 +358,7 @@ fun LogPlotterScreen(
                                 .height(38.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .border(1.dp, tq.outlineBorder, RoundedCornerShape(999.dp))
-                                .clickable { exportMenuOpen = true }
+                                .clickable { vm.setExportMenuOpen(true) }
                                 .padding(horizontal = 16.dp)
                                 .testTag("plotter-export-menu"),
                             contentAlignment = Alignment.Center,
@@ -839,34 +372,19 @@ fun LogPlotterScreen(
                                 color = tq.text,
                             )
                         }
-                        DropdownMenu(expanded = exportMenuOpen, onDismissRequest = { exportMenuOpen = false }) {
+                        DropdownMenu(expanded = state.exportMenuOpen, onDismissRequest = { vm.setExportMenuOpen(false) }) {
                             DropdownMenuItem(
                                 text = { Text("Export summary CSV", fontSize = 12.5.sp) },
                                 enabled = canExportCsv,
                                 modifier = Modifier.testTag("plotter-export-csv"),
                                 onClick = {
-                                    exportMenuOpen = false
+                                    vm.setExportMenuOpen(false)
                                     val defaultName = if (plotMode == PlotMode.AGGREGATE_SETS) {
                                         "${car.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}_cohort_comparison.csv"
                                     } else {
                                         "${car.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}_dyno_pulls.csv"
                                     }
-                                    val dest = fileChooser.save("Export Summary CSV", defaultName)
-                                    if (dest != null) {
-                                        scope.launch {
-                                            val err = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val csvText = if (plotMode == PlotMode.AGGREGATE_SETS) {
-                                                        AggregateSetAnalyzer.formatAggregateCsv(nonEmptyCohortResults, etRanges, units)
-                                                    } else {
-                                                        VirtualDynoCalculator.formatPullsSummaryCsv(activePulls, units, etRanges)
-                                                    }
-                                                    dest.writeText(csvText, Charsets.UTF_8)
-                                                }.exceptionOrNull()?.message
-                                            }
-                                            statusNotice = err?.let { "Export failed: $it" } ?: "Saved summary CSV to ${dest.name}"
-                                        }
-                                    }
+                                    fileChooser.save("Export Summary CSV", defaultName)?.let(vm::exportSummaryCsv)
                                 },
                             )
                             DropdownMenuItem(
@@ -874,30 +392,13 @@ fun LogPlotterScreen(
                                 enabled = canExportPng,
                                 modifier = Modifier.testTag("plotter-export-png"),
                                 onClick = {
-                                    exportMenuOpen = false
-                                    val presetSlug = activeViewPreset.name.lowercase(Locale.ROOT)
-                                    val dest = fileChooser.save("Export Plot PNG", "${car.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}_$presetSlug.png")
-                                    if (dest != null) {
-                                        scope.launch {
-                                            val title = "${car.name} — ${if (plotMode == PlotMode.AGGREGATE_SETS) "Aggregate Comparison" else activeViewPreset.label}"
-                                            val subtitle = if (plotMode == PlotMode.AGGREGATE_SETS) {
-                                                nonEmptyCohortResults.joinToString("  |  ") { c ->
-                                                    val p = if (units == PlotterUnits.IMPERIAL) "${fmt1(c.peakWhp?.mean ?: 0.0)} WHP" else "${fmt1((c.peakWhp?.mean ?: 0.0) * VehicleDynoProfile.HP_TO_KW)} WkW"
-                                                    "${c.name} (n=${c.pullCount}): $p (${dynoProfile.correctionStandard.label})"
-                                                }
-                                            } else {
-                                                activePulls.joinToString("  |  ") { p ->
-                                                    val pwr = if (units == PlotterUnits.IMPERIAL) "${fmt1(p.dyno.peakWhp)} WHP" else "${fmt1(p.dyno.peakWhp * VehicleDynoProfile.HP_TO_KW)} WkW"
-                                                    "${p.shortLabel}: $pwr"
-                                                }
-                                            }
-                                            val err = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    exportPlotterPng(dest, title, subtitle, panes, effectiveXLabel, xUnit, zoomRange)
-                                                }.exceptionOrNull()?.message
-                                            }
-                                            statusNotice = err?.let { "PNG export failed: $it" } ?: "Saved chart image to ${dest.name}"
-                                        }
+                                    vm.setExportMenuOpen(false)
+                                    val presetSlug = state.activeViewPreset.name.lowercase(Locale.ROOT)
+                                    fileChooser.save(
+                                        "Export Plot PNG",
+                                        "${car.name.replace(Regex("[^A-Za-z0-9_-]"), "_")}_$presetSlug.png"
+                                    )?.let { dest ->
+                                        vm.exportChartPng(dest, panes, effectiveXLabel, xUnit)
                                     }
                                 },
                             )
@@ -906,7 +407,7 @@ fun LogPlotterScreen(
                 }
 
                 // Optional status toast (e.g. export saved)
-                statusNotice?.let { msg ->
+                state.statusNotice?.let { msg ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -917,25 +418,25 @@ fun LogPlotterScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(msg, fontSize = 11.5.sp, fontFamily = TqFonts.Mono, color = tq.text2, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { statusNotice = null }, modifier = Modifier.size(18.dp)) {
+                        IconButton(onClick = vm::dismissStatusNotice, modifier = Modifier.size(18.dp)) {
                             Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = tq.text3, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
 
                 // 2. Compact Chamfered Summary Plate (Single Pull KPIs / Multi-Pull Table / Aggregate Sets Table)
-                if (isLoadingLogs || isLoadingCohorts) {
+                if (state.isLoadingLogs || state.isLoadingCohorts) {
                     Plate(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = tq.amber)
-                            Text(cohortLoadProgress ?: "Parsing log channels and computing dyno curves…", fontSize = 12.sp, color = tq.text2)
+                            Text(state.cohortLoadProgress ?: "Parsing log channels and computing dyno curves…", fontSize = 12.sp, color = tq.text2)
                         }
                     }
                 } else if (plotMode == PlotMode.AGGREGATE_SETS) {
                     if (nonEmptyCohortResults.isNotEmpty()) {
                         AggregateComparisonPlate(
                             cohorts = nonEmptyCohortResults,
-                            deltas = cohortDeltas,
+                            deltas = state.cohortDeltas,
                             etRanges = etRanges,
                             profile = dynoProfile,
                             units = units,
@@ -987,33 +488,17 @@ fun LogPlotterScreen(
                     panes = panes,
                     xAxisLabel = effectiveXLabel,
                     xUnit = xUnit,
-                    zoomRange = zoomRange,
-                    onZoomChange = { zoomRange = it },
+                    zoomRange = state.zoomRange,
+                    onZoomChange = vm::setZoomRange,
                     knockRailSamples = knockRailSamples,
                     showEmptyPanes = effectiveTables.isNotEmpty() && (plotMode != PlotMode.WOT_PULLS || activePulls.isNotEmpty()),
                     canAddPane = paneConfigs.size < 4,
-                    onAddPane = {
-                        if (paneConfigs.size < 4) {
-                            val newIdx = paneConfigs.size
-                            paneConfigs = paneConfigs + PlotPaneConfig(paneId = nextPaneId++)
-                            userCustomizedPanes = true
-                            activePicker = newIdx to false
-                        }
-                    },
+                    onAddPane = vm::addPane,
                     canRemovePane = paneConfigs.size > 1,
-                    onRemovePane = { idx ->
-                        if (paneConfigs.size > 1 && idx in paneConfigs.indices) {
-                            paneConfigs = paneConfigs.filterIndexed { i, _ -> i != idx }
-                            userCustomizedPanes = true
-                            if (activePicker?.first == idx) activePicker = null
-                        }
-                    },
-                    onOpenAxisPicker = { paneIdx, right ->
-                        setupDrawerOpen = false
-                        activePicker = if (activePicker == paneIdx to right) null else paneIdx to right
-                    },
+                    onRemovePane = vm::removePane,
+                    onOpenAxisPicker = vm::openOrToggleAxisPicker,
                     onRemoveAxisChannels = { paneIdx, right, ids ->
-                        toggleChannelsOnAxis(paneIdx, right, ids, force = false)
+                        vm.toggleChannelsOnAxis(paneIdx, right, ids, force = false)
                     },
                     xAxisFooterControl = {
                         FooterXAxisSpinner(
@@ -1021,16 +506,12 @@ fun LogPlotterScreen(
                             selection = effectiveXAxisSelection,
                             lockedForSets = plotMode == PlotMode.AGGREGATE_SETS,
                             allowPullTime = plotMode == PlotMode.WOT_PULLS,
-                            onSelect = { sel ->
-                                xAxisSelection = sel
-                                zoomRange = null
-                            },
+                            onSelect = vm::selectXAxis,
                         )
                     },
                     emptyMessage = emptyText,
-                    overlayContent = if (activePicker != null) {
+                    overlayContent = state.activePicker?.let { (pIdx, right) ->
                         {
-                            val (pIdx, right) = activePicker!!
                             PaneChannelPickerOverlay(
                                 paneIndex = pIdx,
                                 useRightAxis = right,
@@ -1038,34 +519,28 @@ fun LogPlotterScreen(
                                 paneConfigs = paneConfigs,
                                 catalog = parameterCatalog,
                                 sparklineProvider = sparklineProvider,
-                                onToggleChannels = { idx, isRight, ids, force ->
-                                    toggleChannelsOnAxis(idx, isRight, ids, force)
-                                },
-                                onDismiss = { activePicker = null },
+                                onToggleChannels = vm::toggleChannelsOnAxis,
+                                onDismiss = vm::dismissAxisPicker,
                             )
                         }
-                    } else null,
+                    },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
 
             // 4. Floating Right-Side 380dp Chamfered Dyno Setup Slide-Over Drawer
-            if (setupDrawerOpen) {
+            if (state.setupDrawerOpen) {
                 DynoSetupDrawer(
                     profile = dynoProfile,
-                    onProfileChange = { dynoProfile = it },
+                    onProfileChange = vm::updateDynoProfile,
                     units = units,
-                    onUnitsChange = { units = it },
+                    onUnitsChange = vm::updateUnits,
                     etRanges = etRanges,
-                    onAddEtRange = { spec ->
-                        if (etRanges.none { it.id == spec.id }) etRanges = etRanges + spec
-                    },
-                    onRemoveEtRange = { id ->
-                        etRanges = etRanges.filterNot { it.id == id }
-                    },
+                    onAddEtRange = vm::addEtRange,
+                    onRemoveEtRange = vm::removeEtRange,
                     pullFilter = pullFilter,
-                    onPullFilterChange = { pullFilter = it; zoomRange = null },
-                    onDismiss = { setupDrawerOpen = false },
+                    onPullFilterChange = vm::updatePullFilter,
+                    onDismiss = vm::dismissSetupDrawer,
                 )
             }
         }

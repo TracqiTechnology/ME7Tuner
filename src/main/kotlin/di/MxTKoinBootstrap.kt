@@ -31,10 +31,12 @@ import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
 import ui.screens.krkte.KrkteViewModel
 import ui.screens.ldrpid.LdrpidViewModel
+import ui.screens.logger.LoggerViewModel
 import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.optimizer.OptimizerViewModel
+import ui.screens.plotter.LogPlotterViewModel
 import ui.screens.plsol.PlsolViewModel
 import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
@@ -218,6 +220,14 @@ fun rememberSimulatorViewModel(): SimulatorViewModel =
 @Composable
 fun rememberOptimizerViewModel(): OptimizerViewModel =
     rememberCarScopedViewModel("standalone-opt")
+
+@Composable
+fun rememberLogPlotterViewModel(): LogPlotterViewModel =
+    rememberCarScopedViewModel("standalone-plotter")
+
+@Composable
+fun rememberLoggerViewModel(): LoggerViewModel =
+    rememberCarScopedViewModel("standalone-logger")
 
 @Composable
 fun rememberProjectWorkspace(): ProjectWorkspaceRepository {

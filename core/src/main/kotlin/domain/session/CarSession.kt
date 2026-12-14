@@ -5,7 +5,9 @@ import domain.port.BinWriteGateway
 import domain.port.CalibrationRepository
 import domain.port.CarSettingsRepository
 import domain.port.DispatcherProvider
+import domain.port.LogPlotterRepository
 import domain.port.LogSessionRepository
+import domain.port.LoggerGateway
 import domain.port.ProjectWorkspaceRepository
 import domain.port.SharedAxisWorkspace
 import domain.port.SimulationGateway
@@ -32,6 +34,8 @@ class CarSession(
     val sharedAxes: SharedAxisWorkspace,
     val workspace: ProjectWorkspaceRepository,
     val simulator: SimulationGateway,
+    val plotter: LogPlotterRepository,
+    val loggerGateway: LoggerGateway,
     val dispatchers: DispatcherProvider
 ) : Closeable {
 

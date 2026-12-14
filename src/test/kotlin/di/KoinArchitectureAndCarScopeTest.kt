@@ -23,10 +23,12 @@ import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
 import ui.screens.krkte.KrkteViewModel
 import ui.screens.ldrpid.LdrpidViewModel
+import ui.screens.logger.LoggerViewModel
 import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.optimizer.OptimizerViewModel
+import ui.screens.plotter.LogPlotterViewModel
 import ui.screens.plsol.PlsolViewModel
 import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
@@ -76,6 +78,8 @@ class KoinArchitectureAndCarScopeTest {
             val cfgVm = me7Scope.get<ConfigurationViewModel> { parametersOf(me7Ctx) }
             val simVm = me7Scope.get<SimulatorViewModel> { parametersOf(me7Ctx) }
             val optVm = me7Scope.get<OptimizerViewModel> { parametersOf(me7Ctx) }
+            val plotterVm = me7Scope.get<LogPlotterViewModel> { parametersOf(me7Ctx) }
+            val loggerVm = me7Scope.get<LoggerViewModel> { parametersOf(me7Ctx) }
             val ftVm = med17Scope.get<FuelTrimViewModel> { parametersOf(med17Ctx) }
             val med17PlsolVm = med17Scope.get<PlsolViewModel> { parametersOf(med17Ctx) }
             val med17KfzwVm = med17Scope.get<KfzwViewModel> { parametersOf(med17Ctx) }
@@ -84,6 +88,8 @@ class KoinArchitectureAndCarScopeTest {
             val med17CfgVm = med17Scope.get<ConfigurationViewModel> { parametersOf(med17Ctx) }
             val med17SimVm = med17Scope.get<SimulatorViewModel> { parametersOf(med17Ctx) }
             val med17OptVm = med17Scope.get<OptimizerViewModel> { parametersOf(med17Ctx) }
+            val med17PlotterVm = med17Scope.get<LogPlotterViewModel> { parametersOf(med17Ctx) }
+            val med17LoggerVm = med17Scope.get<LoggerViewModel> { parametersOf(med17Ctx) }
             val dualInjVm = med17Scope.get<DualInjectionViewModel> { parametersOf(med17Ctx) }
 
             assertTrue(clVm.uiState.value.hasMlhfmCapability)
@@ -110,6 +116,10 @@ class KoinArchitectureAndCarScopeTest {
             assertTrue(med17SimVm.uiState.value.supportsMapSwitching)
             assertFalse(optVm.uiState.value.isAdaptiveVe)
             assertTrue(med17OptVm.uiState.value.isAdaptiveVe)
+            assertTrue(plotterVm.uiState.value.etRanges.isNotEmpty())
+            assertTrue(med17PlotterVm.uiState.value.etRanges.isNotEmpty())
+            assertEquals(data.logger.LoggerMode.ME7LOGGER_EXE, loggerVm.uiState.value.loggerMode)
+            assertEquals(data.logger.LoggerMode.NATIVE_UDS, med17LoggerVm.uiState.value.loggerMode)
             assertTrue(dualInjVm.uiState.value.split.pfiResult.rpmAxis.isNotEmpty())
             assertEquals(EcuPlatform.MED17, med17Session.context.family)
 
@@ -130,6 +140,8 @@ class KoinArchitectureAndCarScopeTest {
             cfgVm.close()
             simVm.close()
             optVm.close()
+            plotterVm.close()
+            loggerVm.close()
             ftVm.close()
             med17PlsolVm.close()
             med17KfzwVm.close()
@@ -138,6 +150,8 @@ class KoinArchitectureAndCarScopeTest {
             med17CfgVm.close()
             med17SimVm.close()
             med17OptVm.close()
+            med17PlotterVm.close()
+            med17LoggerVm.close()
             dualInjVm.close()
             me7Scope.close()
             med17Scope.close()
@@ -242,10 +256,16 @@ class KoinArchitectureAndCarScopeTest {
             File("src/main/kotlin/ui/screens/simulator/SimulatorScreen.kt"),
             File("src/main/kotlin/ui/screens/optimizer/OptimizerViewModel.kt"),
             File("src/main/kotlin/ui/screens/optimizer/OptimizerScreen.kt"),
-            File("src/main/kotlin/ui/screens/optimizer/SignalChainView.kt")
+            File("src/main/kotlin/ui/screens/optimizer/SignalChainView.kt"),
+            File("src/main/kotlin/ui/screens/plotter/LogPlotterViewModel.kt"),
+            File("src/main/kotlin/ui/screens/plotter/LogPlotterScreen.kt"),
+            File("src/main/kotlin/ui/screens/plotter/ChannelPickerControls.kt"),
+            File("src/main/kotlin/ui/screens/plotter/LogPlotterSidebars.kt"),
+            File("src/main/kotlin/ui/screens/logger/LoggerViewModel.kt"),
+            File("src/main/kotlin/ui/screens/logger/LoggerScreen.kt")
         )
         val forbidden = Regex(
-            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|org\.koin\.)""",
+            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.writer\.EcuWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|data\.logger\.protocol\.JSerialCommProvider|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
             RegexOption.MULTILINE
         )
         val violations = mutableListOf<String>()

@@ -2,6 +2,8 @@ package di
 
 import data.adapter.LegacyBinWriteGateway
 import data.adapter.LegacyCalibrationRepository
+import data.adapter.LegacyLogPlotterRepository
+import data.adapter.LegacyLoggerGateway
 import data.adapter.LegacyProjectWorkspaceRepository
 import data.adapter.LegacySharedAxisWorkspace
 import data.adapter.LegacySimulationGateway
@@ -12,7 +14,9 @@ import domain.port.BinWriteGateway
 import domain.port.CalibrationRepository
 import domain.port.CarSettingsRepository
 import domain.port.DispatcherProvider
+import domain.port.LogPlotterRepository
 import domain.port.LogSessionRepository
+import domain.port.LoggerGateway
 import domain.port.ProjectWorkspaceRepository
 import domain.port.SharedAxisWorkspace
 import domain.port.SimulationGateway
@@ -32,10 +36,12 @@ import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
 import ui.screens.krkte.KrkteViewModel
 import ui.screens.ldrpid.LdrpidViewModel
+import ui.screens.logger.LoggerViewModel
 import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.optimizer.OptimizerViewModel
+import ui.screens.plotter.LogPlotterViewModel
 import ui.screens.plsol.PlsolViewModel
 import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
@@ -59,6 +65,8 @@ val mxTAppModule: Module = module {
     single<SharedAxisWorkspace> { LegacySharedAxisWorkspace() }
     single<ProjectWorkspaceRepository> { LegacyProjectWorkspaceRepository() }
     single<SimulationGateway> { LegacySimulationGateway() }
+    single<LogPlotterRepository> { LegacyLogPlotterRepository() }
+    single<LoggerGateway> { LegacyLoggerGateway() }
 
     scope<CarScopeOwner> {
         scoped<LogSessionRepository> { ParserLogSessionRepository(dispatchers = get()) }
@@ -72,6 +80,8 @@ val mxTAppModule: Module = module {
                 sharedAxes = get(),
                 workspace = get(),
                 simulator = get(),
+                plotter = get(),
+                loggerGateway = get(),
                 dispatchers = get()
             )
         }
@@ -131,6 +141,12 @@ val mxTAppModule: Module = module {
         }
         factory { (carContext: CarContext) ->
             OptimizerViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            LogPlotterViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            LoggerViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

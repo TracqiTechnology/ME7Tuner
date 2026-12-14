@@ -2,13 +2,26 @@ package di
 
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
+import data.logger.LogSample
+import data.logger.LogSession
+import data.logger.LogVariable
+import data.logger.LoggerConfig
+import data.logger.LoggerManager
+import data.logger.LoggerMode
+import data.logger.LoggerStatus
+import data.logger.uds.CanAdapterType
+import data.logger.uds.PcanEnvironmentStatus
+import data.logger.uds.UdsProbeResult
+import data.logs.StoredLog
 import data.model.EcuPlatform
 import data.parser.afrlog.AfrLogParser
+import data.parser.ecu.EcuFile
 import data.parser.me7log.LogLoadProgress
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.profile.ConfigurationProfile
 import data.profile.MapDefinitionRef
+import data.project.Car
 import data.project.CarContext
 import data.project.draft.WriteTarget
 import data.writer.BinWriter
@@ -18,6 +31,7 @@ import domain.model.fkkvs.FkkvsAnalyzer
 import domain.model.fueltrim.FuelTrimSettings
 import domain.model.kfmiop.Kfmiop
 import domain.model.kfzw.KfzwKnockOverlayResult
+import domain.model.logplotter.LogTable
 import domain.model.simulator.plant.BinComparisonResult
 import domain.model.simulator.plant.ClosedLoopEngineSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
@@ -36,7 +50,9 @@ import domain.port.DualInjectionSettings
 import domain.port.FuelTrimLogOutcome
 import domain.port.KfmiopSettings
 import domain.port.KfvpdksdLogOutcome
+import domain.port.LogPlotterRepository
 import domain.port.LogSessionRepository
+import domain.port.LoggerGateway
 import domain.port.OpenLoopFilterSettings
 import domain.port.OpenLoopLogOutcome
 import domain.port.OptimizerSettings
@@ -59,8 +75,11 @@ import ecu.registry.EcuModules
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.koin.core.module.Module
@@ -78,10 +97,12 @@ import ui.screens.kfzw.KfzwViewModel
 import ui.screens.kfzwop.KfzwopViewModel
 import ui.screens.krkte.KrkteViewModel
 import ui.screens.ldrpid.LdrpidViewModel
+import ui.screens.logger.LoggerViewModel
 import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
 import ui.screens.optimizer.OptimizerViewModel
+import ui.screens.plotter.LogPlotterViewModel
 import ui.screens.plsol.PlsolViewModel
 import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
@@ -806,6 +827,214 @@ class FakeSimulationGateway(
     }
 }
 
+/** Pure in-memory [LogPlotterRepository] fake (zero disk, zero `CurrentProject`/`ProjectAccess`). */
+class FakeLogPlotterRepository : LogPlotterRepository {
+    private val _changes = MutableStateFlow(0L)
+    override val changes: StateFlow<Long> = _changes.asStateFlow()
+
+    val cars = mutableListOf<Car>()
+    val carLogs = mutableMapOf<String, MutableMap<Int, List<StoredLog>>>()
+    val tablesByPath = mutableMapOf<String, LogTable>()
+    val folderFiles = mutableMapOf<String, List<File>>()
+    val loadCalls = mutableListOf<String>()
+
+    fun bumpChanges() {
+        _changes.update { it + 1 }
+    }
+
+    override fun allCars(): List<Car> = cars.toList()
+
+    override fun listCarLogs(car: Car): Map<Int, List<StoredLog>> =
+        carLogs[car.id]?.toMap() ?: emptyMap()
+
+    override fun listRevisionLogs(carId: String, revision: Int): List<StoredLog> =
+        carLogs[carId]?.get(revision).orEmpty()
+
+    override fun loadLogTable(
+        file: File,
+        id: String,
+        label: String,
+        revision: Int?,
+        hack5120: Boolean
+    ): LogTable? {
+        loadCalls += file.absolutePath
+        val template = tablesByPath[file.absolutePath] ?: tablesByPath[file.name] ?: return null
+        return template.copy(id = id, label = label, revision = revision)
+    }
+
+    override fun scanLogFilesInFolder(folder: File): List<File> =
+        folderFiles[folder.absolutePath] ?: emptyList()
+}
+
+/** Pure in-memory [LoggerManager] fake for deterministic LoggerViewModel tests. */
+class FakeLoggerManager : LoggerManager {
+    private val _status = MutableStateFlow(LoggerStatus.DISCONNECTED)
+    override val status: StateFlow<LoggerStatus> = _status.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow("")
+    override val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
+
+    private val _samples = MutableSharedFlow<LogSample>(extraBufferCapacity = 2048)
+    override val samples: SharedFlow<LogSample> = _samples.asSharedFlow()
+
+    private val _variables = MutableStateFlow<List<LogVariable>>(emptyList())
+    override val variables: StateFlow<List<LogVariable>> = _variables.asStateFlow()
+
+    private val _session = MutableStateFlow<LogSession?>(null)
+    override val session: StateFlow<LogSession?> = _session.asStateFlow()
+
+    val connectConfigs = mutableListOf<LoggerConfig>()
+    var startCount = 0
+    var stopCount = 0
+    var disconnectCount = 0
+
+    override suspend fun connect(config: LoggerConfig) {
+        connectConfigs += config
+        _status.value = LoggerStatus.CONNECTED
+        _statusMessage.value = "Connected (${config.loggerMode.name})"
+    }
+
+    override suspend fun startLogging() {
+        startCount++
+        if (_session.value == null) {
+            _session.value = LogSession(variables = _variables.value)
+        }
+        _status.value = LoggerStatus.LOGGING
+        _statusMessage.value = "Logging..."
+    }
+
+    override suspend fun stopLogging() {
+        stopCount++
+        if (_status.value == LoggerStatus.LOGGING) {
+            _status.value = LoggerStatus.CONNECTED
+            _statusMessage.value = "Stopped"
+        }
+    }
+
+    override suspend fun disconnect() {
+        disconnectCount++
+        _status.value = LoggerStatus.DISCONNECTED
+        _statusMessage.value = ""
+        _variables.value = emptyList()
+        _session.value = null
+    }
+
+    fun setVariables(vars: List<LogVariable>) {
+        _variables.value = vars
+    }
+
+    fun beginSession(vars: List<LogVariable>): LogSession {
+        _variables.value = vars
+        val s = LogSession(variables = vars)
+        _session.value = s
+        return s
+    }
+
+    suspend fun emitSample(sample: LogSample) {
+        _session.value?.samples?.add(sample)
+        _samples.emit(sample)
+    }
+
+    fun setStatus(status: LoggerStatus, message: String = "") {
+        _status.value = status
+        _statusMessage.value = message
+    }
+}
+
+/** Pure in-memory [LoggerGateway] fake (zero serial/CAN hardware, zero disk/prefs). */
+class FakeLoggerGateway(
+    initialCar: Car? = null,
+    var pcanAvailable: Boolean = false
+) : LoggerGateway {
+    private val _openCar = MutableStateFlow(initialCar)
+    override val openCar: StateFlow<Car?> = _openCar.asStateFlow()
+
+    var canStartResolver: (Car?) -> Boolean = { car ->
+        car?.let { it.revisions.isEmpty() || it.revisions.any { r -> r.onTheCar } } ?: true
+    }
+    var pcanEnv: PcanEnvironmentStatus = PcanEnvironmentStatus(
+        driverLoaded = false,
+        libraryName = null,
+        channels = emptyList(),
+        hintMessage = "No PCAN driver in fake"
+    )
+    var ports: List<String> = emptyList()
+    var nextProbeResult: UdsProbeResult = UdsProbeResult(
+        success = true,
+        summary = "OK: MED17.1.1",
+        vin = "WAUF2AFC5GN000001"
+    )
+    val ecuFiles = mutableMapOf<String, EcuFile>()
+    val cfgVariables = mutableMapOf<String, Set<String>>()
+    val parsedLogs = mutableMapOf<String, LogSession>()
+    var basicPresets: Set<String> = setOf("nmot", "rl_w", "pvdks_w")
+    var ldrpidPresets: Set<String> = setOf("nmot", "pvdks_w", "plsol_w", "ldtvm")
+
+    val createdLoggers = mutableListOf<Triple<LoggerMode, CanAdapterType, FakeLoggerManager>>()
+    val probeCalls = mutableListOf<Pair<CanAdapterType, LoggerConfig>>()
+    val writtenCfgs = mutableListOf<Triple<File, String, List<Triple<String, String, String>>>>()
+    val exportedCsvs = mutableListOf<Pair<LogSession, File>>()
+    var inspectPcanCalls = 0
+    var listPortsCalls = 0
+
+    fun setOpenCar(car: Car?) {
+        _openCar.value = car
+    }
+
+    override fun canStartLogging(car: Car?): Boolean = canStartResolver(car)
+    override fun isPcanAvailable(): Boolean = pcanAvailable
+
+    override fun inspectPcanEnvironment(): PcanEnvironmentStatus {
+        inspectPcanCalls++
+        return pcanEnv
+    }
+
+    override fun listSerialPorts(): List<String> {
+        listPortsCalls++
+        return ports
+    }
+
+    override fun createLogger(mode: LoggerMode, adapterType: CanAdapterType): LoggerManager {
+        val mgr = FakeLoggerManager()
+        createdLoggers += Triple(mode, adapterType, mgr)
+        return mgr
+    }
+
+    override suspend fun probeUdsEcu(
+        activeLogger: LoggerManager?,
+        adapterType: CanAdapterType,
+        config: LoggerConfig
+    ): UdsProbeResult {
+        probeCalls += adapterType to config
+        return nextProbeResult
+    }
+
+    override fun parseEcuFile(file: File): EcuFile? =
+        ecuFiles[file.absolutePath] ?: ecuFiles[file.name]
+
+    override fun parseCfgVariables(file: File): Set<String>? =
+        cfgVariables[file.absolutePath] ?: cfgVariables[file.name]
+
+    override fun writeCfgFile(
+        outputFile: File,
+        ecuFilename: String,
+        variables: List<Triple<String, String, String>>,
+        description: String
+    ) {
+        writtenCfgs += Triple(outputFile, ecuFilename, variables)
+    }
+
+    override fun basicPresetVariableNames(): Set<String> = basicPresets
+    override fun ldrpidPresetVariableNames(): Set<String> = ldrpidPresets
+
+    override fun parseLogFile(file: File): LogSession =
+        parsedLogs[file.absolutePath] ?: parsedLogs[file.name] ?: LogSession(variables = emptyList())
+
+    override fun exportCsv(session: LogSession, outputFile: File) {
+        exportedCsvs += session to outputFile
+    }
+}
+
 /** Builds an isolated Koin module wiring pure in-memory fakes for fast, zero-IO ViewModel tests. */
 fun fakeMxTModule(
     dispatchers: DispatcherProvider,
@@ -815,6 +1044,8 @@ fun fakeMxTModule(
     sharedAxes: FakeSharedAxisWorkspace = FakeSharedAxisWorkspace(),
     workspace: FakeProjectWorkspaceRepository = FakeProjectWorkspaceRepository(),
     simulator: FakeSimulationGateway = FakeSimulationGateway(),
+    plotter: FakeLogPlotterRepository = FakeLogPlotterRepository(),
+    loggerGateway: FakeLoggerGateway = FakeLoggerGateway(),
     logsFactory: () -> FakeLogSessionRepository = { FakeLogSessionRepository() }
 ): Module = module {
     single<DispatcherProvider> { dispatchers }
@@ -824,6 +1055,8 @@ fun fakeMxTModule(
     single<SharedAxisWorkspace> { sharedAxes }
     single<ProjectWorkspaceRepository> { workspace }
     single<SimulationGateway> { simulator }
+    single<LogPlotterRepository> { plotter }
+    single<LoggerGateway> { loggerGateway }
 
     scope<CarScopeOwner> {
         scoped<LogSessionRepository> { logsFactory() }
@@ -837,6 +1070,8 @@ fun fakeMxTModule(
                 sharedAxes = get(),
                 workspace = get(),
                 simulator = get(),
+                plotter = get(),
+                loggerGateway = get(),
                 dispatchers = get()
             )
         }
@@ -896,6 +1131,12 @@ fun fakeMxTModule(
         }
         factory { (carContext: CarContext) ->
             OptimizerViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            LogPlotterViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            LoggerViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,33 +32,30 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import data.logger.*
-import data.logs.ImportResult
-import data.logs.ProjectAccess
-import data.project.CurrentProject
-import data.logger.kwp2000.Kwp2000NativeLogger
-import data.logger.protocol.JSerialCommProvider
-import data.logger.protocol.SerialPortEnumerator
-import data.logger.uds.*
+import data.logger.ConnectionType
+import data.logger.LogSample
+import data.logger.LogVariable
+import data.logger.LoggerManager
+import data.logger.LoggerMode
+import data.logger.LoggerStatus
+import data.logger.UdsLoggingMethod
+import data.logger.uds.CanAdapterType
+import data.logger.uds.PcanChannel
+import data.logger.uds.PcanChannelInfo
+import data.logger.uds.PcanChannelState
+import data.logger.uds.PcanEnvironmentStatus
+import data.logger.uds.StandardUdsDids
+import data.logger.uds.UdsProbeResult
 import data.model.EcuPlatform
-import data.parser.a2l.EcuEntry
-import data.parser.ecu.CfgFileParser
 import data.parser.ecu.EcuFile
-import data.parser.ecu.EcuFileParser
-import data.writer.EcuWriter
+import di.rememberLoggerViewModel
 import ui.components.ChartSeries
 import ui.components.LineChart
+import ui.components.LocalFileChooser
 import ui.components.niceTickValues
 import ui.theme.TqTheme
-import ui.theme.GridColor
-import java.text.DecimalFormat
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import ui.components.LocalFileChooser
 import java.io.File
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
+import java.text.DecimalFormat
 
 /** Replaces the logger a screen creates (the replay sessions provide a [MockLoggerProcess] here). */
 val LocalLoggerManager = staticCompositionLocalOf<LoggerManager?> { null }
@@ -85,237 +83,34 @@ fun LoggerScreen(
     loggerManager: LoggerManager? = null,
     onOpenPlotter: ((String) -> Unit)? = null,
 ) {
-    val scope = rememberCoroutineScope()
-    val car by CurrentProject.car.collectAsState()
     val injectedLogger = loggerManager ?: LocalLoggerManager.current
+    val vm = rememberLoggerViewModel()
+    vm.bindContext(ecuPlatform, injectedLogger)
+    val state by vm.uiState.collectAsState()
 
-    // Filter logger modes to those available on the current platform via its EcuModule
-    val availableModes = remember(ecuPlatform) {
-        ecu.registry.EcuModules.forPlatform(ecuPlatform).logger.supportedModes
-    }
-
-    // Logger mode selection — auto-select first valid mode when platform changes
-    var loggerMode by remember(ecuPlatform) {
-        mutableStateOf(availableModes.first())
-    }
-
-    // CAN adapter type — auto-prefer PCAN when Peak/MacCAN driver is detected
-    var canAdapterType by remember {
-        mutableStateOf(if (PcanTransport.isAvailable()) CanAdapterType.PCAN else CanAdapterType.SLCAN)
-    }
-    var pcanChannel by remember { mutableStateOf(PcanChannel.USB1.id) }
-    var udsLoggingMethod by remember { mutableStateOf(UdsLoggingMethod.STANDARD_DID) }
-
-    // Create logger based on mode and adapter type (re-created when either changes)
-    val carId = car?.id
-    val modeLogger: LoggerManager = remember(loggerMode, canAdapterType, carId, injectedLogger) {
-        injectedLogger ?: run {
-            val create = {
-                when (loggerMode) {
-                    LoggerMode.ME7LOGGER_EXE -> Me7LoggerProcess()
-                    LoggerMode.NATIVE_KWP2000 -> Kwp2000NativeLogger(JSerialCommProvider())
-                    LoggerMode.NATIVE_UDS -> {
-                        val transport: CanTransport = when (canAdapterType) {
-                            CanAdapterType.SLCAN -> SlcanTransport(JSerialCommProvider())
-                            CanAdapterType.PCAN -> PcanTransport()
-                        }
-                        // Bosch MED17 runs on Infineon TriCore (little-endian)
-                        UdsNativeLogger(transport, littleEndian = true)
-                    }
-                }
-            }
-            // A car's logger outlives the screen; without a car the screen owns it.
-            if (carId != null) LoggerHolder.get("$carId/$loggerMode/$canAdapterType", create) else create()
-        }
-    }
-
-    // When the screen owns a standalone logger (no active car and not injected), ensure we release
-    // its process / serial port / CAN handle if the user navigates away or switches logger mode.
-    DisposableEffect(modeLogger, carId, injectedLogger) {
-        onDispose {
-            if (carId == null && injectedLogger == null) {
-                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-                    try { modeLogger.stopLogging() } catch (_: Exception) {}
-                }
-            }
-        }
-    }
-
-    // Dev mode state — Ctrl+Shift+D toggles mock replay
-    var devMode by remember { mutableStateOf(false) }
-    var devLogger by remember { mutableStateOf<MockLoggerProcess?>(null) }
-    val logger: LoggerManager = devLogger ?: modeLogger
+    val car = state.openCar
+    val modeLogger = state.modeLogger
+    val loggerStatus = state.loggerStatus
+    val statusMessage = state.statusMessage
+    val variables = state.variables
+    val currentSession = state.currentSession
+    val latestSample = state.latestSample
+    val recentSamples = state.recentSamples
+    val pullSamples = state.pullSamples
+    val selectedTab = state.selectedTab
+    val tabTitles = listOf("Connection", "Variables", "Live Data", "Chart")
 
     // Focus for keyboard events
     val focusRequester = remember { FocusRequester() }
 
-    // Bundled log fixtures for dev mode (cycled through)
-    val devLogFiles = remember {
-        listOf("open_loop_log.csv", "closed_loop_log.csv", "ldrpid_log.csv")
-    }
-    var devLogIndex by remember { mutableStateOf(0) }
-
-    // Collect logger state
-    val loggerStatus by logger.status.collectAsState()
-    val statusMessage by logger.statusMessage.collectAsState()
-    val loggerVariables by logger.variables.collectAsState()
-    // Signals of a log opened with "Open Log File"; they replace the live logger's until it logs again.
-    var openedLogVariables by remember { mutableStateOf<List<LogVariable>?>(null) }
-    val variables = openedLogVariables ?: loggerVariables
-    val currentSession by logger.session.collectAsState()
-
-    // Config state
-    var me7loggerPath by remember { mutableStateOf("") }
-    var comPort by remember { mutableStateOf("COM3") }
-    var ecuFile by remember { mutableStateOf("") }
-    var cfgFile by remember { mutableStateOf("") }
-    var connectionType by remember { mutableStateOf(ConnectionType.COM_PORT) }
-    var ftdiMode by remember { mutableStateOf("serial") }
-    var ftdiValue by remember { mutableStateOf("") }
-    var overrideSps by remember { mutableStateOf(false) }
-    var samplesPerSecond by remember { mutableStateOf("20") }
-    var overrideBaud by remember { mutableStateOf(false) }
-    var baudRate by remember { mutableStateOf("56000") }
-    var syncTimestamp by remember { mutableStateOf(false) }
-    var absoluteTimestamps by remember { mutableStateOf(false) }
-    var millisecondTimestamps by remember { mutableStateOf(false) }
-    var outputLogFile by remember { mutableStateOf("") }
-    var realTimeWrite by remember { mutableStateOf(false) }
-
-    // Native mode state
-    var canBitrate by remember { mutableStateOf("500000") }
-    var canTxId by remember { mutableStateOf("7E0") }
-    var canRxId by remember { mutableStateOf("7E8") }
-    val serialPorts = remember { mutableStateListOf<String>() }
-    var pcanStatus by remember { mutableStateOf<PcanEnvironmentStatus?>(null) }
-    var pcanRefreshTrigger by remember { mutableStateOf(0) }
-    var probeResult by remember { mutableStateOf<UdsProbeResult?>(null) }
-    var isProbing by remember { mutableStateOf(false) }
-
-    // Variable picker state
-    var parsedEcuFile by remember { mutableStateOf<EcuFile?>(null) }
-    var selectedVariableNames by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var selectedStandardDidNames by remember { mutableStateOf(StandardUdsDids.DEFAULTS.map { it.name }.toSet()) }
-
-    // Refresh PCAN environment & detected USB channels
-    LaunchedEffect(loggerMode, canAdapterType, pcanRefreshTrigger) {
-        if (loggerMode == LoggerMode.NATIVE_UDS && canAdapterType == CanAdapterType.PCAN) {
-            val env = withContext(Dispatchers.IO) { PcanTransport.inspectEnvironment() }
-            pcanStatus = env
-            env.channels.firstOrNull { it.isConnectable }?.let { ready ->
-                if (env.channels.none { it.channel.id == pcanChannel && it.isConnectable }) {
-                    pcanChannel = ready.channel.id
-                }
-            }
-        }
-    }
-
-    // Refresh serial ports on mode change or manual refresh
-    var portRefreshTrigger by remember { mutableStateOf(0) }
-    LaunchedEffect(loggerMode, portRefreshTrigger) {
-        if (loggerMode != LoggerMode.ME7LOGGER_EXE) {
-            val ports = withContext(Dispatchers.IO) {
-                SerialPortEnumerator.listPorts().map { it.displayName }
-            }
-            serialPorts.clear()
-            serialPorts.addAll(ports)
-        }
-    }
-
-    // Parse .ecu file when path changes
-    LaunchedEffect(ecuFile) {
-        if (ecuFile.isNotEmpty()) {
-            parsedEcuFile = try {
-                withContext(Dispatchers.IO) {
-                    val f = File(ecuFile)
-                    if (f.exists()) EcuFileParser.parse(f) else null
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            parsedEcuFile = null
-        }
-    }
-
-    // Pre-select variables when .cfg file is loaded
-    LaunchedEffect(cfgFile) {
-        if (cfgFile.isNotEmpty()) {
-            val loaded = try {
-                withContext(Dispatchers.IO) {
-                    val f = File(cfgFile)
-                    if (f.exists()) CfgFileParser.parse(f).variables.map { it.name }.toSet() else null
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            if (loaded != null) selectedVariableNames = loaded
-        }
-    }
-
-    // UI state
-    var selectedTab by remember { mutableStateOf(0) }
-    val tabTitles = listOf("Connection", "Variables", "Live Data", "Chart")
-
-    // Track latest samples for live display
-    var latestSample by remember { mutableStateOf<LogSample?>(null) }
-    val recentSamples = remember { mutableStateListOf<LogSample>() }
-    val maxRecentSamples = 500
-
-    // Collect samples — keyed on logger too so switching mode/adapter/dev-mode while logging subscribes cleanly
-    LaunchedEffect(loggerStatus, logger) {
-        if (loggerStatus == LoggerStatus.LOGGING) {
-            openedLogVariables = null
-            // Reset or re-seed from the active session so samples from a prior run don't bleed into a new one,
-            // while returning to the screen mid-recording preserves the live buffer.
-            val existing = logger.session.value?.let { s ->
-                synchronized(s.samples) { s.samples.takeLast(maxRecentSamples) }
-            }.orEmpty()
-            recentSamples.clear()
-            recentSamples.addAll(existing)
-            latestSample = existing.lastOrNull()
-            logger.samples.collect { sample ->
-                latestSample = sample
-                recentSamples.add(sample)
-                if (recentSamples.size > maxRecentSamples) {
-                    recentSamples.removeAt(0)
-                }
-            }
-        }
-    }
-
-    // Release dev-mode mock logger if the screen is disposed while replaying
-    DisposableEffect(devLogger) {
-        val currentDev = devLogger
-        onDispose {
-            if (currentDev != null) {
-                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-                    try { currentDev.stopLogging() } catch (_: Exception) {}
-                }
-            }
-        }
-    }
-
     // Recordings are saved by the app-level LoggerRecorder, which keeps watching this logger when the screen is gone.
-    val watch = remember(modeLogger, car?.id) { car?.let { LoggerRecorder.watch(modeLogger, it) } }
+    val watch = remember(modeLogger, car?.id) {
+        if (car != null && modeLogger != null) LoggerRecorder.watch(modeLogger, car) else null
+    }
     car?.let { watch?.car = it }
     val saveState by (watch?.save ?: remember { kotlinx.coroutines.flow.MutableStateFlow<RecordingSave>(RecordingSave.None) }).collectAsState()
     val recordingPhase by (watch?.phase ?: remember { kotlinx.coroutines.flow.MutableStateFlow(LoggerRecorder.Phase.IDLE) }).collectAsState()
     val frozenTarget by (watch?.target ?: remember { kotlinx.coroutines.flow.MutableStateFlow<LoggerRecorder.Target?>(null) }).collectAsState()
-    // Every sample of the recording, not only the 500 the charts keep: a pull of a long recording is counted whole.
-    var openedSamples by remember { mutableStateOf<List<LogSample>>(emptyList()) }
-    val pullSamples = remember(latestSample, loggerStatus, currentSession, openedLogVariables, openedSamples) {
-        if (openedLogVariables != null) {
-            openedSamples
-        } else {
-            currentSession?.let { s -> synchronized(s.samples) { s.samples.toList() } } ?: recentSamples.toList()
-        }
-    }
-    val canStartLogging = car?.let { it.revisions.isEmpty() || ProjectAccess.onTheCar(it) != null } ?: true
 
     // Request focus on first composition for keyboard events
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -330,45 +125,7 @@ fun LoggerScreen(
                     event.isCtrlPressed && event.isShiftPressed &&
                     event.key == Key.D
                 ) {
-                    scope.launch {
-                        if (!devMode || loggerStatus != LoggerStatus.LOGGING) {
-                            // Start dev mode
-                            val mock = MockLoggerProcess(replayDelayMs = 50)
-                            val logFile = File("example/med9/logs/${devLogFiles[devLogIndex % devLogFiles.size]}")
-                            devLogIndex++
-
-                            if (logFile.exists()) {
-                                devLogger = mock
-                                devMode = true
-                                recentSamples.clear()
-                                latestSample = null
-                                mock.connectWithFile(logFile)
-                                mock.startLogging()
-                                selectedTab = 3  // Switch to Chart tab
-                            }
-                        } else {
-                            // Stop dev mode — save log
-                            val mock = devLogger ?: return@launch
-                            mock.stopLogging()
-
-                            val session = mock.session.value
-                            if (session != null && session.sampleCount > 0) {
-                                withContext(Dispatchers.IO) {
-                                    val ts = LocalDateTime.now().format(
-                                        DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", java.util.Locale.ROOT)
-                                    )
-                                    val desktop = File(System.getProperty("user.home"), "Desktop")
-                                    val outDir = if (desktop.exists()) desktop else File(".")
-                                    val outFile = File(outDir, "mxt_demo_$ts.csv")
-                                    CsvExporter.export(session, outFile)
-                                }
-                            }
-
-                            mock.disconnect()
-                            devLogger = null
-                            devMode = false
-                        }
-                    }
+                    vm.toggleDevMode()
                     true
                 } else false
             }
@@ -376,7 +133,7 @@ fun LoggerScreen(
         car?.let { openCar ->
             LoggerRevisionPanel(
                 car = openCar, status = loggerStatus, variables = variables, latest = latestSample,
-                recent = recentSamples, save = saveState, ecu = parsedEcuFile,
+                recent = recentSamples, save = saveState, ecu = state.parsedEcuFile,
                 pullSamples = pullSamples,
                 recordingTarget = if (recordingPhase == LoggerRecorder.Phase.IDLE) null else frozenTarget?.revision,
                 onRetry = { watch?.retry() },
@@ -385,11 +142,11 @@ fun LoggerScreen(
         }
 
         // Tab row
-        TabRow(selectedTabIndex = selectedTab) {
+        PrimaryTabRow(selectedTabIndex = selectedTab) {
             tabTitles.forEachIndexed { index, title ->
                 Tab(
                     selected = selectedTab == index,
-                    onClick = { selectedTab = index },
+                    onClick = { vm.selectTab(index) },
                     text = { Text(title) },
                     icon = {
                         Icon(
@@ -397,7 +154,7 @@ fun LoggerScreen(
                                 0 -> Icons.Default.Settings
                                 1 -> Icons.Default.Checklist
                                 2 -> Icons.Default.Speed
-                                else -> Icons.Default.ShowChart
+                                else -> Icons.AutoMirrored.Filled.ShowChart
                             },
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
@@ -441,7 +198,7 @@ fun LoggerScreen(
                     style = MaterialTheme.typography.bodySmall
                 )
 
-                if (devMode) {
+                if (state.devMode) {
                     Spacer(modifier = Modifier.width(12.dp))
                     Surface(
                         color = MaterialTheme.colorScheme.tertiary,
@@ -460,7 +217,7 @@ fun LoggerScreen(
 
                 if (currentSession != null) {
                     Text(
-                        text = "${currentSession!!.sampleCount} samples",
+                        text = "${currentSession.sampleCount} samples",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -472,194 +229,86 @@ fun LoggerScreen(
         Box(modifier = Modifier.fillMaxSize().weight(1f)) {
             when (selectedTab) {
                 0 -> ConnectionTab(
-                    ecuPlatform = ecuPlatform,
-                    loggerMode = loggerMode,
-                    me7loggerPath = me7loggerPath,
-                    comPort = comPort,
-                    ecuFile = ecuFile,
-                    cfgFile = cfgFile,
-                    connectionType = connectionType,
-                    ftdiMode = ftdiMode,
-                    ftdiValue = ftdiValue,
-                    overrideSps = overrideSps,
-                    samplesPerSecond = samplesPerSecond,
-                    overrideBaud = overrideBaud,
-                    baudRate = baudRate,
-                    syncTimestamp = syncTimestamp,
-                    absoluteTimestamps = absoluteTimestamps,
-                    millisecondTimestamps = millisecondTimestamps,
-                    outputLogFile = outputLogFile,
-                    realTimeWrite = realTimeWrite,
+                    visibleModes = state.availableModes,
+                    loggerMode = state.loggerMode,
+                    me7loggerPath = state.me7loggerPath,
+                    comPort = state.comPort,
+                    ecuFile = state.ecuFile,
+                    cfgFile = state.cfgFile,
+                    connectionType = state.connectionType,
+                    ftdiMode = state.ftdiMode,
+                    ftdiValue = state.ftdiValue,
+                    overrideSps = state.overrideSps,
+                    samplesPerSecond = state.samplesPerSecond,
+                    overrideBaud = state.overrideBaud,
+                    baudRate = state.baudRate,
+                    syncTimestamp = state.syncTimestamp,
+                    absoluteTimestamps = state.absoluteTimestamps,
+                    millisecondTimestamps = state.millisecondTimestamps,
+                    outputLogFile = state.outputLogFile,
+                    realTimeWrite = state.realTimeWrite,
                     loggerStatus = loggerStatus,
-                    canAdapterType = canAdapterType,
-                    pcanChannel = pcanChannel,
-                    pcanStatus = pcanStatus,
-                    udsLoggingMethod = udsLoggingMethod,
-                    canBitrate = canBitrate,
-                    canTxId = canTxId,
-                    canRxId = canRxId,
-                    serialPorts = serialPorts,
-                    probeResult = probeResult,
-                    isProbing = isProbing,
-                    onLoggerModeChange = { loggerMode = it },
-                    onMe7loggerPathChange = { me7loggerPath = it },
-                    onComPortChange = { comPort = it },
-                    onEcuFileChange = { ecuFile = it },
-                    onCfgFileChange = { cfgFile = it },
-                    onConnectionTypeChange = { connectionType = it },
-                    onFtdiModeChange = { ftdiMode = it },
-                    onFtdiValueChange = { ftdiValue = it },
-                    onOverrideSpsChange = { overrideSps = it },
-                    onSamplesPerSecondChange = { samplesPerSecond = it },
-                    onOverrideBaudChange = { overrideBaud = it },
-                    onBaudRateChange = { baudRate = it },
-                    onSyncTimestampChange = { syncTimestamp = it },
-                    onAbsoluteTimestampsChange = { absoluteTimestamps = it },
-                    onMillisecondTimestampsChange = { millisecondTimestamps = it },
-                    onOutputLogFileChange = { outputLogFile = it },
-                    onRealTimeWriteChange = { realTimeWrite = it },
-                    onCanAdapterTypeChange = { canAdapterType = it; probeResult = null },
-                    onPcanChannelChange = { pcanChannel = it; probeResult = null },
-                    onRefreshPcan = { pcanRefreshTrigger++ },
-                    onUdsLoggingMethodChange = { udsLoggingMethod = it },
-                    onCanBitrateChange = { canBitrate = it },
-                    onCanTxIdChange = { canTxId = it },
-                    onCanRxIdChange = { canRxId = it },
-                    onRefreshPorts = { portRefreshTrigger++ },
-                    onProbeEcu = {
-                        if (!isProbing && loggerStatus != LoggerStatus.LOGGING) {
-                            scope.launch {
-                                isProbing = true
-                                probeResult = null
-                                val cfg = LoggerConfig(
-                                    loggerMode = LoggerMode.NATIVE_UDS,
-                                    comPort = comPort,
-                                    canAdapterType = canAdapterType,
-                                    pcanChannel = pcanChannel,
-                                    canBitrate = canBitrate.toIntOrNull() ?: 500_000,
-                                    canTxId = canTxId.toIntOrNull(16) ?: 0x7E0,
-                                    canRxId = canRxId.toIntOrNull(16) ?: 0x7E8,
-                                    udsLoggingMethod = udsLoggingMethod,
-                                )
-                                probeResult = withContext(Dispatchers.IO) {
-                                    val uds = logger as? UdsNativeLogger
-                                    if (uds != null) {
-                                        uds.probeEcu(cfg)
-                                    } else {
-                                        val tr: CanTransport = when (canAdapterType) {
-                                            CanAdapterType.SLCAN -> SlcanTransport(JSerialCommProvider())
-                                            CanAdapterType.PCAN -> PcanTransport()
-                                        }
-                                        UdsNativeLogger(tr, littleEndian = true).probeEcu(cfg)
-                                    }
-                                }
-                                isProbing = false
-                            }
-                        }
-                    },
-                    onConnect = {
-                        scope.launch {
-                            val ftdiIdentifier = when (ftdiMode) {
-                                "serial" -> if (ftdiValue.isNotEmpty()) FtdiIdentifier.Serial(ftdiValue) else FtdiIdentifier.None
-                                "description" -> if (ftdiValue.isNotEmpty()) FtdiIdentifier.Description(ftdiValue) else FtdiIdentifier.None
-                                "location" -> if (ftdiValue.isNotEmpty()) FtdiIdentifier.Location(ftdiValue) else FtdiIdentifier.None
-                                else -> FtdiIdentifier.None
-                            }
-                            val activeVars = if (loggerMode == LoggerMode.NATIVE_UDS && udsLoggingMethod == UdsLoggingMethod.STANDARD_DID) {
-                                selectedStandardDidNames.toList()
-                            } else {
-                                selectedVariableNames.toList()
-                            }
-                            logger.connect(
-                                LoggerConfig(
-                                    loggerMode = loggerMode,
-                                    me7loggerPath = me7loggerPath,
-                                    comPort = comPort,
-                                    ecuFile = ecuFile,
-                                    cfgFile = cfgFile,
-                                    connectionType = connectionType,
-                                    ftdiIdentifier = ftdiIdentifier,
-                                    overrideSamplesPerSecond = overrideSps,
-                                    samplesPerSecond = samplesPerSecond.toIntOrNull() ?: 20,
-                                    overrideBaudRate = overrideBaud,
-                                    baudRate = baudRate.toIntOrNull() ?: 56000,
-                                    syncTimestamp = syncTimestamp,
-                                    absoluteTimestamps = absoluteTimestamps,
-                                    millisecondTimestamps = millisecondTimestamps,
-                                    outputLogFile = outputLogFile,
-                                    realTimeWrite = realTimeWrite,
-                                    canAdapterType = canAdapterType,
-                                    pcanChannel = pcanChannel,
-                                    canBitrate = canBitrate.toIntOrNull() ?: 500_000,
-                                    canTxId = canTxId.toIntOrNull(16) ?: 0x7E0,
-                                    canRxId = canRxId.toIntOrNull(16) ?: 0x7E8,
-                                    udsLoggingMethod = udsLoggingMethod,
-                                    selectedVariableNames = activeVars
-                                )
-                            )
-                        }
-                    },
-                    canStartLogging = canStartLogging,
+                    canAdapterType = state.canAdapterType,
+                    pcanChannel = state.pcanChannel,
+                    pcanStatus = state.pcanStatus,
+                    udsLoggingMethod = state.udsLoggingMethod,
+                    canBitrate = state.canBitrate,
+                    canTxId = state.canTxId,
+                    canRxId = state.canRxId,
+                    serialPorts = state.serialPorts,
+                    probeResult = state.probeResult,
+                    isProbing = state.isProbing,
+                    onLoggerModeChange = vm::selectLoggerMode,
+                    onMe7loggerPathChange = vm::setMe7loggerPath,
+                    onComPortChange = vm::setComPort,
+                    onEcuFileChange = vm::setEcuFile,
+                    onCfgFileChange = vm::setCfgFile,
+                    onConnectionTypeChange = vm::setConnectionType,
+                    onFtdiModeChange = vm::setFtdiMode,
+                    onFtdiValueChange = vm::setFtdiValue,
+                    onOverrideSpsChange = vm::setOverrideSps,
+                    onSamplesPerSecondChange = vm::setSamplesPerSecond,
+                    onOverrideBaudChange = vm::setOverrideBaud,
+                    onBaudRateChange = vm::setBaudRate,
+                    onSyncTimestampChange = vm::setSyncTimestamp,
+                    onAbsoluteTimestampsChange = vm::setAbsoluteTimestamps,
+                    onMillisecondTimestampsChange = vm::setMillisecondTimestamps,
+                    onOutputLogFileChange = vm::setOutputLogFile,
+                    onRealTimeWriteChange = vm::setRealTimeWrite,
+                    onCanAdapterTypeChange = vm::selectCanAdapterType,
+                    onPcanChannelChange = vm::selectPcanChannel,
+                    onRefreshPcan = vm::refreshPcan,
+                    onUdsLoggingMethodChange = vm::selectUdsLoggingMethod,
+                    onCanBitrateChange = vm::setCanBitrate,
+                    onCanTxIdChange = vm::setCanTxId,
+                    onCanRxIdChange = vm::setCanRxId,
+                    onRefreshPorts = vm::refreshPorts,
+                    onProbeEcu = vm::probeEcu,
+                    onConnect = vm::connect,
+                    canStartLogging = state.canStartLogging,
                     onStartLogging = {
-                        val openCar = car
-                        if (openCar != null) watch?.begin(openCar)
-                        scope.launch { logger.startLogging() }
+                        if (car != null) watch?.begin(car)
+                        vm.startLogging()
                     },
-                    onStopLogging = {
-                        scope.launch { logger.stopLogging() }
-                    },
-                    onDisconnect = {
-                        scope.launch { logger.disconnect() }
-                    },
-                    onLoadLogFile = { file ->
-                        scope.launch {
-                            val session = withContext(Dispatchers.IO) {
-                                Me7LoggerProcess().parseLogFile(file)
-                            }
-                            recentSamples.clear()
-                            recentSamples.addAll(session.samples.takeLast(maxRecentSamples))
-                            latestSample = session.samples.lastOrNull()
-                            openedLogVariables = session.variables
-                            openedSamples = session.samples.toList()
-                            selectedTab = 2  // Live Data tab
-                        }
-                    },
-                    onExportCsv = { file ->
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                currentSession?.let { CsvExporter.export(it, file) }
-                            }
-                        }
-                    }
+                    onStopLogging = vm::stopLogging,
+                    onDisconnect = vm::disconnect,
+                    onLoadLogFile = vm::loadLogFile,
+                    onExportCsv = vm::exportCsv
                 )
-                1 -> if (loggerMode == LoggerMode.NATIVE_UDS && udsLoggingMethod == UdsLoggingMethod.STANDARD_DID) {
+                1 -> if (state.loggerMode == LoggerMode.NATIVE_UDS && state.udsLoggingMethod == UdsLoggingMethod.STANDARD_DID) {
                     StandardUdsVariablesTab(
-                        selectedNames = selectedStandardDidNames,
-                        onSelectionChange = { selectedStandardDidNames = it },
+                        selectedNames = state.selectedStandardDidNames,
+                        onSelectionChange = vm::setSelectedStandardDidNames,
                     )
                 } else {
                     VariablesTab(
-                        ecuFile = parsedEcuFile,
-                        selectedNames = selectedVariableNames,
-                        onSelectionChange = { selectedVariableNames = it },
-                        ecuFilePath = ecuFile,
-                        onSaveAsCfg = { outputFile, varNames ->
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    val ecuName = File(ecuFile).name
-                                    val triples = varNames.map { name ->
-                                        val entry = parsedEcuFile?.entries?.get(name)
-                                        Triple(name, entry?.alias ?: "", entry?.comment ?: "")
-                                    }
-                                    EcuWriter.writeCfgFile(
-                                        outputFile = outputFile,
-                                        ecuFilename = ecuName,
-                                        variables = triples,
-                                        description = "Custom log configuration"
-                                    )
-                                }
-                            }
-                        }
+                        ecuFile = state.parsedEcuFile,
+                        selectedNames = state.selectedVariableNames,
+                        onSelectionChange = vm::setSelectedVariableNames,
+                        onApplyBasicPreset = vm::applyBasicPreset,
+                        onApplyLdrpidPreset = vm::applyLdrpidPreset,
+                        ecuFilePath = state.ecuFile,
+                        onSaveAsCfg = vm::saveAsCfg
                     )
                 }
                 2 -> LiveDataTab(
@@ -686,7 +335,7 @@ private fun SectionTitle(text: String) {
 
 @Composable
 private fun ConnectionTab(
-    ecuPlatform: EcuPlatform,
+    visibleModes: List<LoggerMode>,
     loggerMode: LoggerMode,
     me7loggerPath: String,
     comPort: String,
@@ -759,10 +408,6 @@ private fun ConnectionTab(
 
         // Section 0: Logger Mode
         SectionTitle("Logger Mode")
-
-        val visibleModes = remember(ecuPlatform) {
-            ecu.registry.EcuModules.forPlatform(ecuPlatform).logger.supportedModes
-        }
 
         SingleChoiceSegmentedButtonRow(modifier = Modifier.padding(bottom = 8.dp)) {
             visibleModes.forEachIndexed { index, mode ->
@@ -1463,6 +1108,8 @@ private fun VariablesTab(
     ecuFile: EcuFile?,
     selectedNames: Set<String>,
     onSelectionChange: (Set<String>) -> Unit,
+    onApplyBasicPreset: () -> Unit,
+    onApplyLdrpidPreset: () -> Unit,
     ecuFilePath: String,
     onSaveAsCfg: (File, List<String>) -> Unit
 ) {
@@ -1547,24 +1194,16 @@ private fun VariablesTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    val availableNames = remember(allEntries) { allEntries.map { it.name }.toSet() }
-
                     FilterChip(
                         selected = false,
-                        onClick = {
-                            val basicNames = EcuWriter.BASIC_VARIABLES.map { it.first }.toSet()
-                            onSelectionChange(selectedNames + basicNames.intersect(availableNames))
-                        },
+                        onClick = onApplyBasicPreset,
                         label = { Text("+ Basic", style = MaterialTheme.typography.labelSmall) },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
 
                     FilterChip(
                         selected = false,
-                        onClick = {
-                            val ldrpidNames = EcuWriter.LDRPID_VARIABLES.map { it.first }.toSet()
-                            onSelectionChange(selectedNames + ldrpidNames.intersect(availableNames))
-                        },
+                        onClick = onApplyLdrpidPreset,
                         label = { Text("+ LDRPID", style = MaterialTheme.typography.labelSmall) },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )

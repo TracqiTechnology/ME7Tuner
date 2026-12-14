@@ -46,13 +46,13 @@ import java.io.File
 import java.text.NumberFormat
 import java.util.Locale
 
-internal enum class PlotMode(val label: String) {
+enum class PlotMode(val label: String) {
     WOT_PULLS("Pulls"),
     AGGREGATE_SETS("Sets"),
     FULL_LOG("Full log"),
 }
 
-internal data class ExternalLogSource(
+data class ExternalLogSource(
     val id: String,
     val file: File,
 )
