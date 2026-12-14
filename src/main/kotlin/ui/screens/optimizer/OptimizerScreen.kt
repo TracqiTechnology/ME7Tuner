@@ -20,81 +20,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import data.parser.bin.BinParser
-import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
-import ecu.api.EcuOptimizerAdapter
-import ecu.registry.EcuModules
-import data.preferences.MapPreferenceManager
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldrq0.Kfldrq0Preferences
-import data.preferences.kfldrq1.Kfldrq1Preferences
-import data.preferences.kfldrq2.Kfldrq2Preferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfpbrk.KfpbrkPreferences
-import data.preferences.kfpbrknw.KfpbrknwPreferences
-import data.preferences.optimizer.OptimizerPreferences
-import data.preferences.kfurl.KfurlPreferences
-import data.project.CurrentProject
-import ui.components.tq.TqOutlineButton
-import ui.components.tq.TqPrimaryButton
-import data.model.EcuPlatform
-import data.writer.BinWriter
+import di.rememberOptimizerViewModel
 import domain.math.map.Map3d
+import domain.model.ldrpid.KfldimxAxisConflict
+import domain.model.ldrpid.scaledKfldimx
 import domain.model.optimizer.*
 import domain.model.simulator.Me7Simulator
-import domain.model.ldrpid.KfldimxAxisConflict
-import domain.model.ldrpid.LdrpidOptimizerBridge
-import domain.model.ldrpid.kfldimxAxisConflicts
-import domain.model.ldrpid.scaledKfldimx
-import ui.components.tq.TqSegmented
-import data.writer.XdfPatchWriter
-import data.writer.ReportExporter
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import ui.components.BinWriteStatus
 import ui.components.ChartSeries
 import ui.components.LineChart
 import ui.components.LocalFileChooser
-import ui.screens.logs.LogTool
-import ui.screens.logs.ToolLogsBar
-import ui.screens.logs.rememberToolLogs
 import ui.components.MapTable
 import ui.components.ParameterField
 import ui.components.PidGainOptimizationCard
 import ui.components.WriteStatusLine
-import ui.components.binWriteStatusOf
-import data.project.draft.Drafts
-import ui.components.rememberBinWriteStatus
+import ui.components.WriteTargetNote
+import ui.components.isWritable
+import ui.components.rememberWriteTarget
+import ui.components.tq.TqOutlineButton
+import ui.components.tq.TqPrimaryButton
+import ui.components.tq.TqSegmented
+import ui.components.writeLabel
+import ui.screens.logs.LogTool
+import ui.screens.logs.ToolLogsBar
+import ui.screens.logs.rememberToolLogs
 import ui.theme.TqTheme
 import ui.theme.*
 import java.io.File
-import ui.components.WriteTargetNote
-import ui.components.parseDecimalOrNull
-import ui.components.binWriteStatusToDraft
-import ui.components.isWritable
-import ui.components.rememberWriteTarget
-import ui.components.writeLabel
-import ui.components.writeQuestion
-import data.project.draft.WriteTarget
-
-private fun findMap(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    pref: data.preferences.MapPreference
-): Pair<TableDefinition, Map3d>? {
-    val selected = pref.getSelectedMap()
-    return if (selected != null) {
-        mapList.find {
-            it.first.tableName == selected.first.tableName &&
-                it.first.tableDescription == selected.first.tableDescription &&
-                it.first.zAxis.unit == selected.first.zAxis.unit
-        }
-    } else null
-}
 
 // ── Reusable icon-aware composables ──────────────────────────────────
 
@@ -237,257 +190,24 @@ private fun optimizerSubtitle(r: OptimizerCalculator.OptimizerResult): String {
 
 @Composable
 fun OptimizerScreen() {
-    val mapList by BinParser.mapList.collectAsState()
-    val mapPrefVersion by MapPreferenceManager.changeVersion.collectAsState()
-    // The list the maps below were resolved from (mapList itself reads the newest value wherever it is read).
-    val composedMaps = mapList
-    val scope = rememberCoroutineScope()
+    val vm = rememberOptimizerViewModel()
+    val state by vm.uiState.collectAsState()
     val scrollState = rememberScrollState()
 
-    // Resolve current maps from preferences
-    val kfldrlPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldrlPreferences) }
-    val kfldimxPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfldimxPreferences) }
-    // #317: another definition of KFLDIMX's load axis storage that reads it at another scale, and which reading
-    // the tuner chose: 0 is KFLDIMX's own axis, i + 1 the i-th other definition's. The analysis bins by it.
-    val mapSource by BinParser.mapSource.collectAsState()
-    val kfldimxConflicts = remember(mapList, kfldimxPair) {
-        kfldimxPair?.let { kfldimxAxisConflicts(mapList, it) } ?: emptyList()
-    }
-    var kfldimxAxisChoice by remember(kfldimxPair?.first, mapSource) { mutableStateOf(0) }
-    val kfldimxChosen = kfldimxConflicts.getOrNull(kfldimxAxisChoice - 1)
-    val kfldimxScaled = remember(kfldimxPair, kfldimxChosen) { kfldimxPair?.let { scaledKfldimx(it, kfldimxChosen) } }
-    val kfpbrkPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfpbrkPreferences) }
-    val kfpbrknwPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfpbrknwPreferences) }
-    val kfmiopPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfmiopPreferences) }
-    val kfmirlPair = remember(mapList, mapPrefVersion) { findMap(mapList, KfmirlPreferences) }
-    // v4: PID gain maps
-    val kfldrq0Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq0Preferences) }
-    val kfldrq1Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq1Preferences) }
-    val kfldrq2Pair = remember(mapList, mapPrefVersion) { findMap(mapList, Kfldrq2Preferences) }
-
-    // KFURL: the table the car's setup assigns, or the only one the definition file holds. A file with two
-    // and none assigned is never guessed: the analysis falls back to the scalar and the chain does not judge PLSOL and VE.
-    val kfurlSelection = remember(mapList, mapPrefVersion) { KfurlSolver.selectKfurl(mapList, findMap(mapList, KfurlPreferences)) }
-    val autoKfurlMap = kfurlSelection.table?.second
-    val autoKfurl = autoKfurlMap?.zAxis?.firstOrNull()?.firstOrNull()
-
-    // Preference-backed input state
-    var toleranceMbar by remember { mutableStateOf(OptimizerPreferences.mapToleranceMbar.toString()) }
-    var ldrxnTarget by remember { mutableStateOf(OptimizerPreferences.ldrxnTarget.toString()) }
-    var kfldimxOverhead by remember { mutableStateOf(OptimizerPreferences.kfldimxOverheadPercent.toString()) }
-    var minThrottleAngle by remember { mutableStateOf(OptimizerPreferences.minThrottleAngle.toString()) }
-    var kfurl by remember { mutableStateOf(OptimizerPreferences.kfurl.toString()) }
-    var invertThroughKfldrl by remember { mutableStateOf(false) }
-    var boostControlMode by remember(mapSource) { mutableStateOf(OptimizerCalculator.BoostControlMode.AUTO) }
-
-    // Auto-populate KFURL from BIN on first load
-    LaunchedEffect(autoKfurl) {
-        if (autoKfurl != null && autoKfurl.isFinite() && autoKfurl > 0.0 && kfurl == "0.106") {
-            kfurl = String.format(java.util.Locale.ROOT, "%.4f", autoKfurl)
-            OptimizerPreferences.kfurl = autoKfurl
-        }
-    }
-
-    // Result state. [analysed] is what the analysis returned for the BIN in [mapSource]; [result] is what the tabs show.
-    var analysed by remember { mutableStateOf<OptimizerCalculator.OptimizerResult?>(null) }
-    // The newest analysis run: one that ends after another BIN was opened, or after a newer run began, is dropped.
-    val analysisRun = remember { intArrayOf(0) }
-    // Raised when an analysis ended on maps that were read again meanwhile: the analysis effect runs once more.
-    var reanalyse by remember { mutableStateOf(0) }
-    // With KFURL defined twice and none assigned, what depends on a KFURL table is taken out (see KFURL_MUST_BE_ASSIGNED).
-    val result = remember(analysed, kfurlSelection.definedTwice) {
-        analysed?.let { if (kfurlSelection.definedTwice) it.withoutKfurlDependents() else it }
-    }
-    var logFileName by remember { mutableStateOf("No Log Selected") }
-    // Why the last logs gave no analysis (a log lacks a column), or null.
-    var logProblem by remember { mutableStateOf<String?>(null) }
-    var parseDiagnostics by remember { mutableStateOf<Med17LogParser.ParseDiagnostics?>(null) }
-
-    var showProgress by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableStateOf(0) }
-
-    // Reads exactly [files] (a directory's logs, or the revision's chosen logs) and analyses them.
-    fun loadLogFiles(files: List<File>, label: String) {
-        // #170: the most KFMIOP's z can store; a row scaled past it is left as it is and named.
-        val kfmiopMaxEncodable = kfmiopPair?.first?.let { BinWriter.encodableRange(it.zAxis)?.endInclusive }
-        logFileName = label
-        showProgress = true
-        val run = ++analysisRun[0]
-        val source = BinParser.mapSource.value
-        val usedMaps = composedMaps
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                val minAngle = minThrottleAngle.parseDecimalOrNull()?.takeIf { it in 0.0..100.0 } ?: OptimizerPreferences.minThrottleAngle
-                val activeFamily = CurrentProject.ecuFamily.value ?: data.preferences.platform.EcuPlatformPreference.platform
-                val ecuModule = EcuModules.forPlatform(activeFamily)
-
-                val parsedLogs = ecuModule.logs.parseOptimizerLogs(
-                    files = files,
-                    label = label,
-                    minThrottleAngle = minAngle
-                )
-                val normalizedMergedValues = parsedLogs.me7FormatValues
-                val rawMed17Values = parsedLogs.rawMed17Values
-                val summaries = parsedLogs.logSummaries
-                val boostChannel = parsedLogs.boostChannel
-                val diagnostics = parsedLogs.diagnostics
-                var problem = parsedLogs.fatalError ?: parsedLogs.warning
-                var fatalProblem = parsedLogs.fatalError != null
-                val isRaw5120Normalized = parsedLogs.normalizedFrom5120
-
-                val safeLdrxn = ldrxnTarget.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.ldrxnTarget
-                val safeTolerance = toleranceMbar.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.mapToleranceMbar
-                val safeOverhead = kfldimxOverhead.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: OptimizerPreferences.kfldimxOverheadPercent
-                val safeKfurl = kfurl.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.kfurl
-
-                val normKfurlMap = autoKfurlMap?.let { m ->
-                    val maxU = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
-                    if (isRaw5120Normalized && maxU > 0.17) {
-                        Map3d(m.xAxis.copyOf(), m.yAxis.copyOf(), Array(m.zAxis.size) { r -> Array(m.zAxis[r].size) { c -> m.zAxis[r][c] * 0.5 } })
-                    } else m
-                }
-                val normKfldrq2Map = kfldrq2Pair?.second?.let { m ->
-                    val xMax = m.xAxis.maxOrNull() ?: 0.0
-                    if (isRaw5120Normalized && xMax in 100.0..420.0) {
-                        Map3d(Array(m.xAxis.size) { i -> m.xAxis[i] * 2.0 }, m.yAxis.copyOf(), Array(m.zAxis.size) { r -> m.zAxis[r].copyOf() })
-                    } else m
-                }
-                val analysisResult = if (fatalProblem || !ecuModule.optimizer.supported) {
-                    null
-                } else try {
-                    ecuModule.optimizer.analyze(
-                        EcuOptimizerAdapter.AnalysisRequest(
-                            values = normalizedMergedValues,
-                            rawMed17Values = rawMed17Values,
-                            kfldrlMap = kfldrlPair?.second,
-                            kfldimxMap = kfldimxScaled?.second,
-                            kfpbrkMap = kfpbrkPair?.second,
-                            kfmiopMap = kfmiopPair?.second,
-                            kfmiopDefinition = kfmiopPair?.first,
-                            kfmirlMap = kfmirlPair?.second,
-                            kfldrq0Map = kfldrq0Pair?.second,
-                            kfldrq1Map = kfldrq1Pair?.second,
-                            kfldrq2Map = normKfldrq2Map,
-                            kfurl = safeKfurl,
-                            kfurlMap = normKfurlMap,
-                            ldrxnTarget = safeLdrxn,
-                            toleranceMbar = safeTolerance,
-                            minThrottleAngle = minAngle,
-                            kfldimxOverheadPercent = safeOverhead,
-                            logSummaries = summaries,
-                            kfmiopMaxEncodable = kfmiopMaxEncodable,
-                            invertThroughKfldrl = invertThroughKfldrl,
-                            boostControlMode = boostControlMode
-                        )
-                    )
-                } catch (e: Exception) {
-                    fatalProblem = true
-                    problem = "Optimizer analysis failed: ${e.message ?: e::class.simpleName}"
-                    null
-                }
-
-                withContext(Dispatchers.Main) {
-                    // A newer run, or another BIN opened since, owns the screen now: this one is of the old BIN.
-                    if (run != analysisRun[0]) return@withContext
-                    showProgress = false
-                    if (BinParser.mapSource.value != source) return@withContext
-                    if (BinParser.mapList.value !== usedMaps) {
-                        // The BIN was read again while the analysis ran (a write): run it on the maps now held.
-                        reanalyse++
-                        return@withContext
-                    }
-                    logProblem = problem
-                    parseDiagnostics = diagnostics
-                    analysed = if (fatalProblem || analysisResult == null) null else analysisResult.copy(boostChannel = boostChannel, kfldimxAxis = kfldimxChosen)
-                }
-            }
-        }
-    }
-
-    // The open car's logs: the revision's logs are read as soon as the maps they need are known.
     val toolLogs = rememberToolLogs(LogTool.OPTIMIZER)
-    val logSignature = toolLogs?.signature
-    val mapsKnown = kfldrlPair != null && kfldimxPair != null
-    // The results belong to the BIN they were made from: another BIN opened (File > Open Bin, the BIN card) drops
-    // them, with the tabs' own state, and any analysis still running for the previous one. The same file read again
-    // after a write keeps its source, so its results stay.
-    LaunchedEffect(mapSource) {
-        analysisRun[0]++
-        analysed = null
-        logProblem = null
-        parseDiagnostics = null
-        showProgress = false
+    val toolLogsInput = remember(toolLogs?.signature, toolLogs?.files, toolLogs?.label) {
+        toolLogs?.let { OptimizerToolLogsInput(it.signature, it.files, it.label) }
     }
-    val optimizerParamKey = Triple(
-        toleranceMbar.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.mapToleranceMbar,
-        ldrxnTarget.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.ldrxnTarget,
-        kfldimxOverhead.parseDecimalOrNull()?.takeIf { it >= 0.0 } ?: OptimizerPreferences.kfldimxOverheadPercent,
-    ) to Pair(
-        minThrottleAngle.parseDecimalOrNull()?.takeIf { it in 0.0..100.0 } ?: OptimizerPreferences.minThrottleAngle,
-        kfurl.parseDecimalOrNull()?.takeIf { it > 0.0 } ?: OptimizerPreferences.kfurl,
-    )
-    val activeFamily = optimizerEcuFamily()
-    val activeModule = EcuModules.forPlatform(activeFamily)
-    LaunchedEffect(logSignature, mapsKnown, mapSource, reanalyse, kfldimxAxisChoice, optimizerParamKey, invertThroughKfldrl, boostControlMode, activeFamily) {
-        if (!activeModule.optimizer.supported) {
-            analysisRun[0]++
-            analysed = null
-            logProblem = null
-            parseDiagnostics = null
-            showProgress = false
-            return@LaunchedEffect
-        }
-        val logs = toolLogs ?: return@LaunchedEffect
-        if (logs.logs.isEmpty()) {
-            analysisRun[0]++
-            analysed = null
-            logProblem = null
-            parseDiagnostics = null
-            showProgress = false
-            return@LaunchedEffect
-        }
-        if (!mapsKnown) {
-            analysisRun[0]++
-            analysed = null
-            logProblem = null
-            parseDiagnostics = null
-            showProgress = false
-            return@LaunchedEffect
-        }
-        loadLogFiles(logs.files, logs.label)
+    LaunchedEffect(toolLogsInput) {
+        vm.onToolLogsChanged(toolLogsInput)
     }
 
-    val family = optimizerEcuFamily()
-    val ecuModule = EcuModules.forPlatform(family)
-    val isAdaptiveVe = ecuModule.physics.usesAdaptiveVeModel
-    val hasKfpbrk = kfpbrkPair != null && ecuModule.optimizer.hasStaticVeTab
-    val tabTitles = if (hasKfpbrk) {
-        listOf("Signal chain", "Details", "Boost Control", "VE Model", "Calibration", "Prediction", "Pulls", "Export")
-    } else {
-        listOf("Signal chain", "Details", "Boost Control", "Calibration", "Prediction", "Pulls", "Export")
-    }
-    LaunchedEffect(tabTitles.size) {
-        if (selectedTab >= tabTitles.size) selectedTab = 0
-    }
-    // The maps Setup could assign that are not: the reason the Changes plate may have for being empty, and the
-    // ones the analysis cannot start without (KFLDRL, KFLDIMX) when logs are there and it has not run.
-    val unassignedMaps = buildList {
-        if (kfmiopPair == null) add(SignalChain.MapKey.KFMIOP)
-        if (kfmirlPair == null) add(SignalChain.MapKey.KFMIRL)
-        if (kfpbrkPair == null && ecuModule.workflow.capabilities.hasKfpbrkVeModel && ecuModule.workflow.capabilities.has5120Hack) {
-            add(SignalChain.MapKey.KFPBRK)
-        }
-        if (kfldrlPair == null) add(SignalChain.MapKey.KFLDRL)
-        if (kfldimxPair == null) add(SignalChain.MapKey.KFLDIMX)
-    }
-    val blockingMaps = unassignedMaps.filter { it == SignalChain.MapKey.KFLDRL || it == SignalChain.MapKey.KFLDIMX }
-    val logsPresent = toolLogs?.logs?.isNotEmpty() == true
-    var showSettings by remember { mutableStateOf(false) }
     // A tab opens at its top, also when "Open map →" was clicked far down the Signal chain tab.
-    LaunchedEffect(selectedTab) { scrollState.scrollTo(0) }
-    fun openTab(title: String) {
-        tabTitles.indexOf(title).takeIf { it >= 0 }?.let { selectedTab = it }
-    }
+    LaunchedEffect(state.selectedTab) { scrollState.scrollTo(0) }
+
+    val result = state.result
+    val isAdaptiveVe = state.isAdaptiveVe
+    val hasKfpbrk = state.hasKfpbrk
 
     Column(
         modifier = Modifier
@@ -513,14 +233,14 @@ fun OptimizerScreen() {
                 }
             }
             TqOutlineButton(
-                text = if (showSettings) "Hide settings" else "Settings",
-                onClick = { showSettings = !showSettings },
+                text = if (state.showSettings) "Hide settings" else "Settings",
+                onClick = vm::toggleSettings,
                 modifier = Modifier.testTag("opt-settings")
             )
         }
 
         // ── Parameters row ────────────────────────────────────────────
-        if (showSettings) Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        if (state.showSettings) Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
             Column(modifier = Modifier.padding(12.dp)) {
                 Text("Optimizer Parameters", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
@@ -529,13 +249,8 @@ fun OptimizerScreen() {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     ParameterField(
-                        value = toleranceMbar,
-                        onValueChange = {
-                            toleranceMbar = it
-                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
-                                OptimizerPreferences.mapToleranceMbar = v
-                            }
-                        },
+                        value = state.toleranceMbarText,
+                        onValueChange = vm::onToleranceMbarChanged,
                         label = "MAP Tolerance (mbar)",
                         tooltip = "Maximum allowed deviation between requested boost pressure (pssol) and actual boost pressure (pvdks_w). " +
                             "Log entries within this tolerance are considered \"on-target\" and used for boost control and KFPBRK suggestions. " +
@@ -543,13 +258,8 @@ fun OptimizerScreen() {
                         modifier = Modifier.weight(1f)
                     )
                     ParameterField(
-                        value = ldrxnTarget,
-                        onValueChange = {
-                            ldrxnTarget = it
-                            it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
-                                OptimizerPreferences.ldrxnTarget = v
-                            }
-                        },
+                        value = state.ldrxnTargetText,
+                        onValueChange = vm::onLdrxnTargetChanged,
                         label = if (isAdaptiveVe) "Target Load (%)" else "LDRXN Target (%)",
                         tooltip = if (isAdaptiveVe) {
                             "Target peak specified engine load (%) for MED17 torque-capping detection. " +
@@ -562,13 +272,8 @@ fun OptimizerScreen() {
                         modifier = Modifier.weight(1f)
                     )
                     ParameterField(
-                        value = kfldimxOverhead,
-                        onValueChange = {
-                            kfldimxOverhead = it
-                            it.parseDecimalOrNull()?.takeIf { v -> v >= 0.0 }?.let { v ->
-                                OptimizerPreferences.kfldimxOverheadPercent = v
-                            }
-                        },
+                        value = state.kfldimxOverheadText,
+                        onValueChange = vm::onKfldimxOverheadChanged,
                         label = "KFLDIMX Overhead (%)",
                         tooltip = "Percentage headroom added on top of the logged steady-state duty to derive KFLDIMX (the PID I-regulator limit). " +
                             "This gives the PID controller room to make corrections without winding up. " +
@@ -576,13 +281,8 @@ fun OptimizerScreen() {
                         modifier = Modifier.weight(1f)
                     )
                     ParameterField(
-                        value = minThrottleAngle,
-                        onValueChange = {
-                            minThrottleAngle = it
-                            it.parseDecimalOrNull()?.takeIf { v -> v in 0.0..100.0 }?.let { v ->
-                                OptimizerPreferences.minThrottleAngle = v
-                            }
-                        },
+                        value = state.minThrottleAngleText,
+                        onValueChange = vm::onMinThrottleAngleChanged,
                         label = "Min Throttle Angle",
                         tooltip = "Minimum throttle plate angle (wdkba) to qualify a log entry as Wide-Open Throttle (WOT). " +
                             "Only log rows above this threshold are used for analysis. " +
@@ -591,17 +291,12 @@ fun OptimizerScreen() {
                     )
                     if (!isAdaptiveVe) {
                         ParameterField(
-                            value = kfurl,
-                            onValueChange = {
-                                kfurl = it
-                                it.parseDecimalOrNull()?.takeIf { v -> v > 0.0 }?.let { v ->
-                                    OptimizerPreferences.kfurl = v
-                                }
-                            },
-                            label = if (autoKfurl != null) "KFURL (Auto)" else "KFURL",
+                            value = state.kfurlText,
+                            onValueChange = vm::onKfurlChanged,
+                            label = if (state.autoKfurl != null) "KFURL (Auto)" else "KFURL",
                             tooltip = "Slope of the rl(ps) characteristic — the VE constant used in the PLSOL/RLSOL " +
                                 "pressure\u2194load conversion. This is the single most important constant for simulation accuracy. " +
-                                (if (autoKfurl != null) "Auto-read from BIN: ${String.format(java.util.Locale.ROOT, "%.4f", autoKfurl)}. " else "") +
+                                (if (state.autoKfurl != null) "Auto-read from BIN: ${String.format(java.util.Locale.ROOT, "%.4f", state.autoKfurl)}. " else "") +
                                 "Default: 0.106. The KFURL Solver can find the optimal value from your log data.",
                             modifier = Modifier.weight(1f)
                         )
@@ -613,8 +308,8 @@ fun OptimizerScreen() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Checkbox(
-                        checked = invertThroughKfldrl,
-                        onCheckedChange = { invertThroughKfldrl = it },
+                        checked = state.invertThroughKfldrl,
+                        onCheckedChange = vm::onInvertThroughKfldrlChanged,
                         modifier = Modifier.testTag("opt-invert-kfldrl")
                     )
                     Text(
@@ -638,11 +333,11 @@ fun OptimizerScreen() {
                     facts = wot.takeIf { it.isNotEmpty() }?.let { w ->
                         "%,d WOT rows \u00B7 %,d\u2013%,d rpm".format(java.util.Locale.ROOT, w.size, w.minOf { it.rpm }.toInt(), w.maxOf { it.rpm }.toInt())
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f)
                 )
             }
 
-            parseDiagnostics?.let { diag ->
+            state.parseDiagnostics?.let { diag ->
                 if (diag.missingHeaders.isNotEmpty()) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -653,12 +348,12 @@ fun OptimizerScreen() {
                 }
             }
 
-            if (showProgress) {
+            if (state.showProgress) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp))
             }
         }
 
-        logProblem?.let {
+        state.logProblem?.let {
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,
@@ -668,13 +363,13 @@ fun OptimizerScreen() {
         }
 
         // ── Log header diagnostics (MED17 only) ──────────────────────
-        parseDiagnostics?.let { diag ->
+        state.parseDiagnostics?.let { diag ->
             if (diag.missingHeaders.isNotEmpty()) {
                 Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text("Log Header Diagnostics", style = MaterialTheme.typography.labelMedium)
                         Text(
-                            "Matched: ${diag.matchedHeaders.size} | Missing: ${diag.missingHeaders.size} | Rows: ${diag.totalRows}",
+                            "Matched: ${diag.matchedHeaderCount} | Missing: ${diag.missingHeaders.size} | Rows: ${diag.totalRows}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -718,45 +413,84 @@ fun OptimizerScreen() {
         }
 
         // KFURL: said above every tab, as what depends on it is left out of all of them.
-        if (result != null && kfurlSelection.definedTwice) {
+        if (result != null && state.kfurlDefinedTwice) {
             OptNotice(KFURL_MUST_BE_ASSIGNED, Modifier.testTag("opt-kfurl-twice"))
             Spacer(Modifier.height(8.dp))
         }
 
         // ── Tabbed results ────────────────────────────────────────────
         if (result != null && result.wotEntries.isNotEmpty()) {
-            OptTabStrip(tabTitles, selectedTab, onSelect = { selectedTab = it })
+            OptTabStrip(state.tabTitles, state.selectedTab, onSelect = vm::selectTab)
 
             Spacer(Modifier.height(8.dp))
 
-            val twice = kfurlSelection.definedTwice
-            when (selectedTab) {
+            val twice = state.kfurlDefinedTwice
+            when (state.selectedTab) {
                 0 -> SignalChainTab(
-                    result, family, hasKfpbrk, ::openTab, kfurlDefinedTwice = twice,
-                    unassigned = unassignedMaps, logsPresent = logsPresent
+                    result = result,
+                    platform = state.platform,
+                    hasVeTab = hasKfpbrk,
+                    onOpenTab = vm::openTabByTitle,
+                    kfurlDefinedTwice = twice,
+                    unassigned = state.unassignedMaps,
+                    logsPresent = state.logsPresent,
+                    kfldimxConflicts = state.kfldimxConflicts,
+                    onWriteChanges = vm::writeSelectedChanges
                 )
                 1 -> OverviewTab(result, isAdaptiveVe)
                 2 -> BoostControlTab(
-                    result, kfldrlPair, kfldimxPair, kfldimxConflicts, kfldimxAxisChoice,
-                    onKfldimxAxisChoice = { kfldimxAxisChoice = it },
-                    boostControlMode = boostControlMode,
-                    onBoostControlModeChange = { boostControlMode = it },
-                    kfldrq0Pair = kfldrq0Pair,
-                    kfldrq1Pair = kfldrq1Pair,
-                    kfldrq2Pair = kfldrq2Pair
+                    result = result,
+                    kfldrlPair = state.kfldrlPair,
+                    kfldimxPair = state.kfldimxPair,
+                    kfldimxConflicts = state.kfldimxConflicts,
+                    kfldimxAxisChoice = state.kfldimxAxisChoice,
+                    onKfldimxAxisChoice = vm::onKfldimxAxisChoiceChanged,
+                    boostControlMode = state.boostControlMode,
+                    onBoostControlModeChange = vm::onBoostControlModeChanged,
+                    kfldrq0Pair = state.kfldrq0Pair,
+                    kfldrq1Pair = state.kfldrq1Pair,
+                    kfldrq2Pair = state.kfldrq2Pair,
+                    importedKfldrl = state.importedKfldrl,
+                    kfldrlWriteStatus = state.kfldrlWriteStatus,
+                    kfldimxWriteStatus = state.kfldimxWriteStatus,
+                    onImportFromLdrpid = vm::importKfldrlFromLdrpid,
+                    onWriteKfldrl = vm::writeSuggestedKfldrl,
+                    onWriteKfldimx = vm::writeSuggestedKfldimx
                 )
-                3 -> if (hasKfpbrk) VeModelTab(result, kfpbrkPair, kfpbrknwPair, twice) else CalibrationTab(result, kfpbrkPair, kfmirlPair)
-                4 -> if (hasKfpbrk) CalibrationTab(result, kfpbrkPair, kfmirlPair) else PredictionTab(result, isAdaptiveVe)
+                3 -> if (hasKfpbrk) VeModelTab(
+                    result = result,
+                    kfpbrkPair = state.kfpbrkPair,
+                    kfpbrknwPair = state.kfpbrknwPair,
+                    kfurlDefinedTwice = twice,
+                    kfpbrkWriteStatus = state.kfpbrkWriteStatus,
+                    onWriteKfpbrk = vm::writeSuggestedKfpbrk
+                ) else CalibrationTab(result, state.kfpbrkPair, state.kfmirlPair)
+                4 -> if (hasKfpbrk) CalibrationTab(result, state.kfpbrkPair, state.kfmirlPair) else PredictionTab(result, isAdaptiveVe)
                 5 -> if (hasKfpbrk) PredictionTab(result, isAdaptiveVe) else PullsTab(result)
-                6 -> if (hasKfpbrk) PullsTab(result) else ExportTab(result, kfldrlPair, kfldimxPair, kfpbrkPair, kfmiopPair, kfmirlPair, twice)
-                7 -> if (hasKfpbrk) ExportTab(result, kfldrlPair, kfldimxPair, kfpbrkPair, kfmiopPair, kfmirlPair, twice)
+                6 -> if (hasKfpbrk) PullsTab(result) else ExportTab(
+                    exportStatus = state.exportStatus,
+                    onExportXdfPatch = vm::exportXdfPatch,
+                    onExportHtmlReport = vm::exportHtmlReport
+                )
+                7 -> if (hasKfpbrk) ExportTab(
+                    exportStatus = state.exportStatus,
+                    onExportXdfPatch = vm::exportXdfPatch,
+                    onExportHtmlReport = vm::exportHtmlReport
+                )
             }
         } else {
             // No logs yet, or none with WOT rows: the chain's shape and why it has no numbers.
             SignalChainTab(
-                result, family, hasKfpbrk, {}, kfurlDefinedTwice = kfurlSelection.definedTwice,
-                unassigned = if (result == null) blockingMaps else unassignedMaps, logsPresent = logsPresent,
-                isLoading = showProgress
+                result = result,
+                platform = state.platform,
+                hasVeTab = hasKfpbrk,
+                onOpenTab = {},
+                kfurlDefinedTwice = state.kfurlDefinedTwice,
+                unassigned = if (result == null) state.blockingMaps else state.unassignedMaps,
+                logsPresent = state.logsPresent,
+                isLoading = state.showProgress,
+                kfldimxConflicts = state.kfldimxConflicts,
+                onWriteChanges = vm::writeSelectedChanges
             )
         }
     }
@@ -829,19 +563,20 @@ private fun BoostControlTab(
     onBoostControlModeChange: (OptimizerCalculator.BoostControlMode) -> Unit = {},
     kfldrq0Pair: Pair<TableDefinition, Map3d>? = null,
     kfldrq1Pair: Pair<TableDefinition, Map3d>? = null,
-    kfldrq2Pair: Pair<TableDefinition, Map3d>? = null
+    kfldrq2Pair: Pair<TableDefinition, Map3d>? = null,
+    importedKfldrl: Map3d? = null,
+    kfldrlWriteStatus: BinWriteStatus = BinWriteStatus.Idle,
+    kfldimxWriteStatus: BinWriteStatus = BinWriteStatus.Idle,
+    onImportFromLdrpid: () -> Unit = {},
+    onWriteKfldrl: (Map3d) -> Unit = {},
+    onWriteKfldimx: (Map3d) -> Unit = {}
 ) {
     val tq = TqTheme.colors
     // #317: KFLDIMX on the scale this result was binned on, which is the scale it is written on
     val kfldimxScaled = kfldimxPair?.let { scaledKfldimx(it, result.kfldimxAxis) }
-    var kfldrlWriteStatus by rememberBinWriteStatus()
-    var kfldimxWriteStatus by rememberBinWriteStatus()
     val writeTarget = rememberWriteTarget()
     val kfldrlDelta = result.suggestedMaps.kfldrl
     val kfldimxDelta = result.suggestedMaps.kfldimx
-
-    // LDRPID import state
-    var importedKfldrl by remember { mutableStateOf<Map3d?>(null) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -886,7 +621,7 @@ private fun BoostControlTab(
                 if (refusal != null) {
                     Text(refusal, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("opt-kfldrl-refusal"))
                     Spacer(Modifier.height(8.dp))
-                    TqOutlineButton(text = "Import from LDRPID", onClick = { importedKfldrl = LdrpidOptimizerBridge.importKfldrl() })
+                    TqOutlineButton(text = "Import from LDRPID", onClick = onImportFromLdrpid)
                 } else if (suggestedKfldrl != null) {
                     Box(modifier = Modifier.heightIn(max = 400.dp)) {
                         MapTable(
@@ -909,14 +644,9 @@ private fun BoostControlTab(
                             text = writeTarget.writeLabel("KFLDRL"),
                             modifier = Modifier.testTag("opt-kfldrl-write"),
                             enabled = writeTarget.isWritable,
-                            onClick = {
-                                kfldrlWriteStatus =
-                                    writeSuggestedMap("KFLDRL", KfldrlPreferences.getSelectedMap()?.first, suggestedKfldrl)
-                            }
+                            onClick = { onWriteKfldrl(suggestedKfldrl) }
                         )
-                        TqOutlineButton(text = "Import from LDRPID", onClick = {
-                            importedKfldrl = LdrpidOptimizerBridge.importKfldrl()
-                        })
+                        TqOutlineButton(text = "Import from LDRPID", onClick = onImportFromLdrpid)
                     }
                     WriteStatusLine(kfldrlWriteStatus, Modifier.testTag("opt-kfldrl-write-status"))
                     WriteTargetNote(writeTarget)
@@ -1004,10 +734,7 @@ private fun BoostControlTab(
                         text = writeTarget.writeLabel("KFLDIMX"),
                         modifier = Modifier.testTag("opt-kfldimx-write"),
                         enabled = writeTarget.isWritable,
-                        onClick = {
-                            kfldimxWriteStatus =
-                                writeSuggestedMap("KFLDIMX", kfldimxScaled?.first, suggestedKfldimx)
-                        }
+                        onClick = { onWriteKfldimx(suggestedKfldimx) }
                     )
                     kfldimxConflicts.forEach { conflict ->
                         Text(
@@ -1148,14 +875,6 @@ private fun KfldimxAxisChoice(
     }
 }
 
-/** Writes an Optimizer suggestion to [definition]; any refusal comes back as the status. */
-private fun writeSuggestedMap(name: String, definition: TableDefinition?, map: Map3d): BinWriteStatus =
-    binWriteStatusToDraft { binFile ->
-        val table = requireNotNull(definition) { "$name map not configured" }
-        require(binFile.exists()) { "BIN file not loaded" }
-        BinWriter.write(binFile, table, map)
-    }
-
 // ── Tab: VE Model ─────────────────────────────────────────────────────
 
 @Composable
@@ -1163,9 +882,10 @@ private fun VeModelTab(
     result: OptimizerCalculator.OptimizerResult,
     kfpbrkPair: Pair<TableDefinition, Map3d>?,
     kfpbrknwPair: Pair<TableDefinition, Map3d>?,
-    kfurlDefinedTwice: Boolean = false
+    kfurlDefinedTwice: Boolean = false,
+    kfpbrkWriteStatus: BinWriteStatus = BinWriteStatus.Idle,
+    onWriteKfpbrk: (Map3d) -> Unit = {}
 ) {
-    var kfpbrkWriteStatus by rememberBinWriteStatus()
     val writeTarget = rememberWriteTarget()
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1219,10 +939,7 @@ private fun VeModelTab(
                         text = writeTarget.writeLabel("KFPBRK"),
                         modifier = Modifier.testTag("opt-kfpbrk-write"),
                         enabled = writeTarget.isWritable,
-                        onClick = {
-                            kfpbrkWriteStatus =
-                                writeSuggestedMap("KFPBRK", KfpbrkPreferences.getSelectedMap()?.first, suggestedKfpbrk)
-                        }
+                        onClick = { onWriteKfpbrk(suggestedKfpbrk) }
                     )
                     WriteStatusLine(kfpbrkWriteStatus, Modifier.testTag("opt-kfpbrk-write-status"))
                     WriteTargetNote(writeTarget)
@@ -2233,18 +1950,12 @@ private fun PullsTab(result: OptimizerCalculator.OptimizerResult) {
 
 @Composable
 private fun ExportTab(
-    result: OptimizerCalculator.OptimizerResult,
-    kfldrlPair: Pair<TableDefinition, Map3d>?,
-    kfldimxPair: Pair<TableDefinition, Map3d>?,
-    kfpbrkPair: Pair<TableDefinition, Map3d>?,
-    kfmiopPair: Pair<TableDefinition, Map3d>? = null,
-    kfmirlPair: Pair<TableDefinition, Map3d>? = null,
-    kfurlDefinedTwice: Boolean = false
+    exportStatus: String,
+    onExportXdfPatch: (File) -> Unit,
+    onExportHtmlReport: (File) -> Unit
 ) {
     val fileChooser = LocalFileChooser.current
     Column(modifier = Modifier.fillMaxWidth()) {
-        val sm = result.suggestedMaps
-
         // The BIN write is on the Signal chain tab ("Changes for draft"); this tab keeps the reports.
 
         // ── v4: Export Options ────────────────────────────────
@@ -2253,50 +1964,15 @@ private fun ExportTab(
                 IconSectionTitle(Icons.Filled.Description, "Export Reports")
                 Spacer(Modifier.height(12.dp))
 
-                var exportStatus by remember { mutableStateOf("") }
-
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     // XDF Patch Export
                     TqOutlineButton(text = "Export XDF Patch", onClick = {
-                        val target = fileChooser.save("Save XDF Patch", "MxT_corrections.xdf")
-                        if (target != null) {
-                            try {
-                                val corrections = mutableListOf<Pair<TableDefinition, MapDelta>>()
-                                sm.kfmiop?.let { d -> kfmiopPair?.first?.let { corrections.add(it to d) } }
-                                sm.kfmirl?.let { d -> kfmirlPair?.first?.let { corrections.add(it to d) } }
-                                sm.kfpbrk?.let { d -> kfpbrkPair?.first?.let { corrections.add(it to d) } }
-                                sm.kfldrl?.let { d -> kfldrlPair?.first?.let { corrections.add(it to d) } }
-                                sm.kfldimx?.let { d ->
-                                    kfldimxPair?.let { scaledKfldimx(it, result.kfldimxAxis).first }?.let { corrections.add(it to d) }
-                                }
-                                XdfPatchWriter.write(target, corrections)
-                                exportStatus = "OK: XDF patch exported (${corrections.size} maps)" +
-                                    if (kfurlDefinedTwice) ". KFPBRK left out: KFURL is defined twice and none is assigned in Setup." else ""
-                            } catch (e: Exception) {
-                                exportStatus = "ERROR: XDF export failed: ${e.message}"
-                            }
-                        }
+                        fileChooser.save("Save XDF Patch", "MxT_corrections.xdf")?.let(onExportXdfPatch)
                     })
 
                     // HTML Report Export
                     TqOutlineButton(text = "Export HTML Report", onClick = {
-                        val target = fileChooser.save("Save HTML Report", "MxT_report.html")
-                        if (target != null) {
-                            try {
-                                ReportExporter.export(
-                                    outputFile = target,
-                                    result = result,
-                                    pulls = result.pulls,
-                                    transients = result.transients,
-                                    safetyModes = result.safetyModes,
-                                    convergence = result.convergenceHistory,
-                                    kfurlResult = result.kfurlSolverResult
-                                )
-                                exportStatus = "OK: HTML report exported"
-                            } catch (e: Exception) {
-                                exportStatus = "ERROR: Report export failed: ${e.message}"
-                            }
-                        }
+                        fileChooser.save("Save HTML Report", "MxT_report.html")?.let(onExportHtmlReport)
                     })
                 }
 

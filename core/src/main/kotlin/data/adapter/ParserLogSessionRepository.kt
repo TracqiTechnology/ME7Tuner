@@ -399,6 +399,19 @@ class ParserLogSessionRepository(
         )
     }
 
+    override suspend fun parseOptimizerLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        minThrottleAngle: Double
+    ): EcuLogAdapter.ParsedOptimizerLogs = withContext(dispatchers.io) {
+        ecuModule.logs.parseOptimizerLogs(
+            files = files,
+            label = label,
+            minThrottleAngle = minThrottleAngle
+        )
+    }
+
     override fun close() {
         closedLoopGeneration.incrementAndGet()
         openLoopGeneration.incrementAndGet()

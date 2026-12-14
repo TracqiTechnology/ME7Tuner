@@ -35,6 +35,7 @@ import ui.screens.ldrpid.LdrpidViewModel
 import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
+import ui.screens.optimizer.OptimizerViewModel
 import ui.screens.plsol.PlsolViewModel
 import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
@@ -127,6 +128,9 @@ val mxTAppModule: Module = module {
         }
         factory { (carContext: CarContext) ->
             SimulatorViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            OptimizerViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

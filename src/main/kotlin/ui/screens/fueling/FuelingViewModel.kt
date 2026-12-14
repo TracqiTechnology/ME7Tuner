@@ -232,7 +232,6 @@ class FuelingViewModel(
     private val fkkvsGeneration = AtomicLong(0L)
     private var fkkvsJob: Job? = null
     private var lastFkkvsFiles: List<File> = emptyList()
-    private var lastCurrentTeminMs: Double? = null
 
     private val _uiState: MutableStateFlow<FuelingUiState>
     val uiState: StateFlow<FuelingUiState>
@@ -548,8 +547,7 @@ class FuelingViewModel(
         val currentTeminMs = teminPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
         val currentTeminVaMs = teminVaPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
 
-        val teminChanged = currentTeminMs != lastCurrentTeminMs
-        lastCurrentTeminMs = currentTeminMs
+        val teminChanged = currentTeminMs != state.currentTeminMs
         val targetTeminText = if (forceTeminTextSync || teminChanged) {
             currentTeminMs?.let { String.format(Locale.ROOT, "%.3f", it) } ?: ""
         } else state.targetTeminText

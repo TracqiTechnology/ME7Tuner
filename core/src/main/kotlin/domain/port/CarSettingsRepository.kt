@@ -112,6 +112,17 @@ data class WdkugdnLogHeaders(
 )
 
 /**
+ * Immutable domain value object for Optimizer analysis preferences (`OptimizerPreferences`).
+ */
+data class OptimizerSettings(
+    val mapToleranceMbar: Double = 30.0,
+    val ldrxnTarget: Double = 191.0,
+    val kfldimxOverheadPercent: Double = 8.0,
+    val minThrottleAngle: Double = 80.0,
+    val kfurl: Double = 0.106
+)
+
+/**
  * Domain port for per-car calibration settings and active profile updates.
  */
 interface CarSettingsRepository {
@@ -126,6 +137,7 @@ interface CarSettingsRepository {
     val plsolSettings: StateFlow<PlsolSettings>
     val primaryFuelingSettings: StateFlow<PrimaryFuelingSettings>
     val dualInjectionSettings: StateFlow<DualInjectionSettings>
+    val optimizerSettings: StateFlow<OptimizerSettings>
 
     fun loadClosedLoopSettings(): ClosedLoopFilterSettings
     fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings)
@@ -150,6 +162,9 @@ interface CarSettingsRepository {
 
     fun loadDualInjectionSettings(): DualInjectionSettings
     fun saveDualInjectionSettings(settings: DualInjectionSettings)
+
+    fun loadOptimizerSettings(): OptimizerSettings
+    fun saveOptimizerSettings(settings: OptimizerSettings)
 
     fun setHack5120(enabled: Boolean)
     fun loadWdkugdnLogHeaders(): WdkugdnLogHeaders

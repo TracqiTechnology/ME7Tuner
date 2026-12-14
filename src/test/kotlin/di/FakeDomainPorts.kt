@@ -39,6 +39,7 @@ import domain.port.KfvpdksdLogOutcome
 import domain.port.LogSessionRepository
 import domain.port.OpenLoopFilterSettings
 import domain.port.OpenLoopLogOutcome
+import domain.port.OptimizerSettings
 import domain.port.ParsedWdkugdnLogs
 import domain.port.PlsolModelSettings
 import domain.port.PlsolSettings
@@ -80,6 +81,7 @@ import ui.screens.ldrpid.LdrpidViewModel
 import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
+import ui.screens.optimizer.OptimizerViewModel
 import ui.screens.plsol.PlsolViewModel
 import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
@@ -257,6 +259,7 @@ class FakeCarSettingsRepository(
     initialPlsolFull: PlsolSettings = PlsolSettings(kfurl = initialPlsol.kfurl, pbrints = initialPlsol.pbrints),
     initialPrimaryFueling: PrimaryFuelingSettings = PrimaryFuelingSettings(),
     initialDualInjection: DualInjectionSettings = DualInjectionSettings(),
+    initialOptimizer: OptimizerSettings = OptimizerSettings(),
     initialHack5120: Boolean = false,
     initialWdkugdnHeaders: WdkugdnLogHeaders = WdkugdnLogHeaders()
 ) : CarSettingsRepository {
@@ -293,6 +296,9 @@ class FakeCarSettingsRepository(
 
     private val _dualInjectionSettings = MutableStateFlow(initialDualInjection)
     override val dualInjectionSettings: StateFlow<DualInjectionSettings> = _dualInjectionSettings.asStateFlow()
+
+    private val _optimizerSettings = MutableStateFlow(initialOptimizer)
+    override val optimizerSettings: StateFlow<OptimizerSettings> = _optimizerSettings.asStateFlow()
 
     override fun loadClosedLoopSettings(): ClosedLoopFilterSettings = _closedLoopSettings.value
     override fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings) {
@@ -334,6 +340,11 @@ class FakeCarSettingsRepository(
     override fun loadDualInjectionSettings(): DualInjectionSettings = _dualInjectionSettings.value
     override fun saveDualInjectionSettings(settings: DualInjectionSettings) {
         _dualInjectionSettings.value = settings
+    }
+
+    override fun loadOptimizerSettings(): OptimizerSettings = _optimizerSettings.value
+    override fun saveOptimizerSettings(settings: OptimizerSettings) {
+        _optimizerSettings.value = settings
     }
 
     override fun setHack5120(enabled: Boolean) {
@@ -429,6 +440,9 @@ class FakeLogSessionRepository : LogSessionRepository {
     var nextLdrpidLogs: EcuLogAdapter.ParsedLdrpidLogs = EcuLogAdapter.ParsedLdrpidLogs(
         me7FormatValues = emptyMap()
     )
+    var nextOptimizerLogs: EcuLogAdapter.ParsedOptimizerLogs = EcuLogAdapter.ParsedOptimizerLogs(
+        me7FormatValues = emptyMap()
+    )
 
     var suspendGate: CompletableDeferred<Unit>? = null
     var closedLoopLoadCalls = 0
@@ -448,6 +462,7 @@ class FakeLogSessionRepository : LogSessionRepository {
     var wdkugdnParseCalls = 0
     var alphaNParseCalls = 0
     var ldrpidParseCalls = 0
+    var optimizerParseCalls = 0
 
     override suspend fun loadClosedLoopFiles(
         files: List<File>,
@@ -614,6 +629,17 @@ class FakeLogSessionRepository : LogSessionRepository {
         suspendGate?.await()
         onProgress(files.size.coerceAtLeast(1), files.size.coerceAtLeast(1))
         return nextLdrpidLogs
+    }
+
+    override suspend fun parseOptimizerLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        minThrottleAngle: Double
+    ): EcuLogAdapter.ParsedOptimizerLogs {
+        optimizerParseCalls++
+        suspendGate?.await()
+        return nextOptimizerLogs
     }
 }
 
@@ -867,6 +893,9 @@ fun fakeMxTModule(
         }
         factory { (carContext: CarContext) ->
             SimulatorViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            OptimizerViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

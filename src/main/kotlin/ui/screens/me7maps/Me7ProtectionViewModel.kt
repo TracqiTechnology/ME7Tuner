@@ -371,59 +371,21 @@ class Me7ProtectionViewModel(
         }
     }
 
-    private fun rebuildState(mutate: (Me7ProtectionUiState) -> Me7ProtectionUiState = { it }) {
-        synchronized(stateLock) {
-            _uiState.update { prev -> projectStateLocked(mutate(prev)) }
-        }
-    }
+    private data class GroupProjectionSnap(
+        val resolved: Map<Me7MapSpec, Pair<TableDefinition, Map3d>?>,
+        val selectedSpec: Me7MapSpec,
+        val sourceChanged: Boolean,
+        val activeMapCopy: Map3d?,
+        val activeScalarText: String,
+        val encodableRange: ClosedFloatingPointRange<Double>?
+    )
 
-    private fun projectStateLocked(state: Me7ProtectionUiState): Me7ProtectionUiState {
-        val cal = session.calibration.state.value
-        val mapList = cal.tables
-        val hack5120 = state.hack5120
-
-        val (dslgradPair, dslofsPair) = MapSensorWizard.resolveDslDefinitions(mapList)
-        val binHint = Hack5120Mode.detectHintFromBin(mapList)
-        val calcResult = run {
-            val v1 = state.v1Text.parseDecimalOrNull()
-            val p1 = state.p1Text.parseDecimalOrNull()
-            val v2 = state.v2Text.parseDecimalOrNull()
-            val p2 = state.p2Text.parseDecimalOrNull()
-            if (v1 != null && p1 != null && v2 != null && p2 != null) {
-                runCatching { MapSensorWizard.calculate(v1, p1, v2, p2, hack5120) }.getOrNull()
-            } else null
-        }
-
-        val nextProtection = projectGroupLocked(
-            group = state.protectionEditor,
-            mapList = mapList,
-            hack5120 = hack5120,
-            isFuelingGroup = false
-        )
-        val nextFueling = projectGroupLocked(
-            group = state.fuelingEditor,
-            mapList = mapList,
-            hack5120 = hack5120,
-            isFuelingGroup = true
-        )
-
-        return state.copy(
-            binLoaded = cal.binLoaded,
-            dslgradPair = dslgradPair,
-            dslofsPair = dslofsPair,
-            binHint = binHint,
-            calcResult = calcResult,
-            protectionEditor = nextProtection,
-            fuelingEditor = nextFueling
-        )
-    }
-
-    private fun projectGroupLocked(
+    private fun computeGroupSnapLocked(
         group: Me7EditorGroupState,
         mapList: List<Pair<TableDefinition, Map3d>>,
         hack5120: Boolean,
         isFuelingGroup: Boolean
-    ): Me7EditorGroupState {
+    ): GroupProjectionSnap {
         val resolved = group.specs.associateWith { Me7ProtectionMaps.resolve(mapList, it, hack5120) }
         val wasInit = if (isFuelingGroup) fuelingInitialized else protectionInitialized
         val selectedSpec = if (!wasInit) {
@@ -439,16 +401,83 @@ class Me7ProtectionViewModel(
         val sourceChanged = activePair?.second != prevSource || (activePair != null && group.editedMap == null)
         if (isFuelingGroup) lastFuelingSourceMap = activePair?.second else lastProtectionSourceMap = activePair?.second
 
-        val editedMap = if (sourceChanged) activePair?.second?.let { Map3d(it) } else group.editedMap
-        val scalarText = if (sourceChanged) formatScalar(activePair?.second) else group.scalarText
-        val encRange = activePair?.first?.zAxis?.let { session.binWriter.encodableRange(it) }
-
-        return group.copy(
-            resolvedBySpec = resolved,
+        return GroupProjectionSnap(
+            resolved = resolved,
             selectedSpec = selectedSpec,
-            editedMap = editedMap,
-            scalarText = scalarText,
-            encodableRange = encRange
+            sourceChanged = sourceChanged,
+            activeMapCopy = activePair?.second?.let { Map3d(it) },
+            activeScalarText = formatScalar(activePair?.second),
+            encodableRange = activePair?.first?.zAxis?.let { session.binWriter.encodableRange(it) }
+        )
+    }
+
+    private fun applyGroupSnap(group: Me7EditorGroupState, snap: GroupProjectionSnap): Me7EditorGroupState {
+        val resetEditors = snap.sourceChanged || (snap.activeMapCopy != null && group.editedMap == null)
+        return group.copy(
+            resolvedBySpec = snap.resolved,
+            selectedSpec = snap.selectedSpec,
+            editedMap = if (resetEditors) snap.activeMapCopy?.let { Map3d(it) } else group.editedMap,
+            scalarText = if (resetEditors) snap.activeScalarText else group.scalarText,
+            encodableRange = snap.encodableRange
+        )
+    }
+
+    private fun rebuildState(mutate: (Me7ProtectionUiState) -> Me7ProtectionUiState = { it }) {
+        synchronized(stateLock) {
+            val base = mutate(_uiState.value)
+            val cal = session.calibration.state.value
+            val mapList = cal.tables
+            val hack5120 = base.hack5120
+            val (dslgradPair, dslofsPair) = MapSensorWizard.resolveDslDefinitions(mapList)
+            val binHint = Hack5120Mode.detectHintFromBin(mapList)
+            val protSnap = computeGroupSnapLocked(base.protectionEditor, mapList, hack5120, isFuelingGroup = false)
+            val fuelSnap = computeGroupSnapLocked(base.fuelingEditor, mapList, hack5120, isFuelingGroup = true)
+
+            _uiState.update { prev ->
+                val mutated = mutate(prev)
+                val v1 = mutated.v1Text.parseDecimalOrNull()
+                val p1 = mutated.p1Text.parseDecimalOrNull()
+                val v2 = mutated.v2Text.parseDecimalOrNull()
+                val p2 = mutated.p2Text.parseDecimalOrNull()
+                val calcResult = if (v1 != null && p1 != null && v2 != null && p2 != null) {
+                    runCatching { MapSensorWizard.calculate(v1, p1, v2, p2, mutated.hack5120) }.getOrNull()
+                } else null
+                mutated.copy(
+                    binLoaded = cal.binLoaded,
+                    dslgradPair = dslgradPair,
+                    dslofsPair = dslofsPair,
+                    binHint = binHint,
+                    calcResult = calcResult,
+                    protectionEditor = applyGroupSnap(mutated.protectionEditor, protSnap),
+                    fuelingEditor = applyGroupSnap(mutated.fuelingEditor, fuelSnap)
+                )
+            }
+        }
+    }
+
+    private fun projectStateLocked(state: Me7ProtectionUiState): Me7ProtectionUiState {
+        val cal = session.calibration.state.value
+        val mapList = cal.tables
+        val hack5120 = state.hack5120
+        val (dslgradPair, dslofsPair) = MapSensorWizard.resolveDslDefinitions(mapList)
+        val binHint = Hack5120Mode.detectHintFromBin(mapList)
+        val v1 = state.v1Text.parseDecimalOrNull()
+        val p1 = state.p1Text.parseDecimalOrNull()
+        val v2 = state.v2Text.parseDecimalOrNull()
+        val p2 = state.p2Text.parseDecimalOrNull()
+        val calcResult = if (v1 != null && p1 != null && v2 != null && p2 != null) {
+            runCatching { MapSensorWizard.calculate(v1, p1, v2, p2, hack5120) }.getOrNull()
+        } else null
+        val protSnap = computeGroupSnapLocked(state.protectionEditor, mapList, hack5120, isFuelingGroup = false)
+        val fuelSnap = computeGroupSnapLocked(state.fuelingEditor, mapList, hack5120, isFuelingGroup = true)
+        return state.copy(
+            binLoaded = cal.binLoaded,
+            dslgradPair = dslgradPair,
+            dslofsPair = dslofsPair,
+            binHint = binHint,
+            calcResult = calcResult,
+            protectionEditor = applyGroupSnap(state.protectionEditor, protSnap),
+            fuelingEditor = applyGroupSnap(state.fuelingEditor, fuelSnap)
         )
     }
 

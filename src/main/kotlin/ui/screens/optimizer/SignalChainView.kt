@@ -55,21 +55,18 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import data.model.EcuPlatform
-import data.project.CurrentProject
-import data.project.draft.Drafts
 import data.project.draft.WriteTarget
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfpbrk.KfpbrkPreferences
-import data.parser.bin.BinParser
-import data.writer.BinWriter
+import di.rememberBinWriteGateway
+import di.rememberCalibrationRepository
 import domain.model.ldrpid.KfldimxAxisConflict
 import domain.model.ldrpid.kfldimxAxisConflicts
 import domain.model.ldrpid.scaledKfldimx
 import domain.model.optimizer.OptimizerCalculator
 import domain.model.optimizer.SignalChain
+import domain.port.BinWriteGateway
+import domain.port.BinWriteOutcome
+import domain.port.CalibrationMapSlot
+import domain.port.CalibrationRepository
 import ui.components.ChartSeries
 import ui.components.tq.TqOutlineButton
 import ui.theme.TqTheme
@@ -77,14 +74,12 @@ import ui.components.LineChart
 import ui.components.WriteTargetNote
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
+import ui.navigation.currentCarContext
 import java.util.Locale
 
 /** The ECU family of the open car; the Optimizer is a car section, so the fallback is only for a screen drawn with no car. */
 @Composable
-internal fun optimizerEcuFamily(): EcuPlatform =
-    ui.navigation.LocalCarContext.current?.family
-        ?: CurrentProject.ecuFamily.collectAsState().value
-        ?: EcuPlatform.ME7
+internal fun optimizerEcuFamily(): EcuPlatform = currentCarContext().family
 
 private val Mono: FontFamily @Composable get() = optMono
 
@@ -166,7 +161,9 @@ internal fun SignalChainTab(
     kfurlDefinedTwice: Boolean = false,
     unassigned: List<SignalChain.MapKey> = emptyList(),
     logsPresent: Boolean = false,
-    isLoading: Boolean = false
+    isLoading: Boolean = false,
+    kfldimxConflicts: List<KfldimxAxisConflict>? = null,
+    onWriteChanges: ((List<SignalChain.Change>, KfldimxAxisConflict?) -> String)? = null
 ) {
     val ecuModule = ecu.registry.EcuModules.forPlatform(platform)
     val optimizerSupported = ecuModule.optimizer.supported
@@ -196,12 +193,23 @@ internal fun SignalChainTab(
             }
         }
         if (optimizerSupported && (result != null || notAnalysed)) {
-            // #317: the definitions that read KFLDIMX's load axis words at another scale, named in the confirmation
-            val mapList by BinParser.mapList.collectAsState()
-            var kfldimxMapVersion by remember { mutableStateOf(0) }
-            LaunchedEffect(Unit) { KfldimxPreferences.mapChanged.collect { kfldimxMapVersion++ } }
-            val kfldimxConflicts = remember(mapList, kfldimxMapVersion) {
-                KfldimxPreferences.getSelectedMap()?.let { kfldimxAxisConflicts(mapList, it) }.orEmpty()
+            val resolvedConflicts: List<KfldimxAxisConflict>
+            val writeAction: (List<SignalChain.Change>, KfldimxAxisConflict?) -> String
+            if (kfldimxConflicts != null && onWriteChanges != null) {
+                resolvedConflicts = kfldimxConflicts
+                writeAction = onWriteChanges
+            } else {
+                val calibration = rememberCalibrationRepository()
+                val binWriter = rememberBinWriteGateway()
+                val calState by calibration.state.collectAsState()
+                resolvedConflicts = kfldimxConflicts ?: remember(calState.tables, calState.mapSelectionVersion) {
+                    calibration.findMap(CalibrationMapSlot.KFLDIMX)
+                        ?.let { kfldimxAxisConflicts(calState.tables, it) }
+                        .orEmpty()
+                }
+                writeAction = onWriteChanges ?: { selected, axis ->
+                    writeChangesViaPorts(selected, axis, platform, calibration, binWriter)
+                }
             }
             val changes = remember(result, labels, kfurlDefinedTwice) {
                 result?.let { SignalChain.changes(it, labels, kfurlDefinedTwice) }.orEmpty()
@@ -216,7 +224,8 @@ internal fun SignalChainTab(
                         ecuModule.workflow.capabilities.has5120Hack && hasVeTab
                 ),
                 kfldimxAxis = result?.kfldimxAxis,
-                kfldimxConflicts = kfldimxConflicts
+                kfldimxConflicts = resolvedConflicts,
+                onWriteChanges = writeAction
             )
         }
     }
@@ -468,7 +477,8 @@ private fun ChangesPlate(
     changes: List<SignalChain.Change>,
     emptyReason: String,
     kfldimxAxis: KfldimxAxisConflict? = null,
-    kfldimxConflicts: List<KfldimxAxisConflict> = emptyList()
+    kfldimxConflicts: List<KfldimxAxisConflict> = emptyList(),
+    onWriteChanges: (List<SignalChain.Change>, KfldimxAxisConflict?) -> String
 ) {
     val checked = remember(changes) { mutableStateMapOf<SignalChain.MapKey, Boolean>() }
     var writeStatus by remember(changes) { mutableStateOf("") }
@@ -543,7 +553,7 @@ private fun ChangesPlate(
                     confirmButton = {
                         OptPrimaryButton(text = "Confirm Write", modifier = Modifier.testTag("opt-export-confirm"), onClick = {
                             showConfirm = false
-                            writeStatus = writeChanges(selected, kfldimxAxis)
+                            writeStatus = onWriteChanges(selected, kfldimxAxis)
                         })
                     },
                     dismissButton = { TqOutlineButton(text = "Cancel", onClick = { showConfirm = false }) }
@@ -563,38 +573,39 @@ private fun ChangesPlate(
 }
 
 /**
- * Writes [selected] into the open car's draft as one batch (the target is read again now: the draft may
- * have been finished or the car switched while the dialog was open); the status is what the screen shows.
+ * Standalone fallback write path when [SignalChainTab] is mounted directly without [OptimizerViewModel].
  */
-private fun writeChanges(selected: List<SignalChain.Change>, kfldimxAxis: KfldimxAxisConflict? = null): String {
-    val target = Drafts.resolveWriteTarget()
+private fun writeChangesViaPorts(
+    selected: List<SignalChain.Change>,
+    kfldimxAxis: KfldimxAxisConflict?,
+    platform: EcuPlatform,
+    calibration: CalibrationRepository,
+    binWriter: BinWriteGateway
+): String {
+    val target = binWriter.resolveWriteTarget()
     if (target !is WriteTarget.ToDraft) return "ERROR: No maps written — " + (target as WriteTarget.Refused).reason
-    val binFile = target.draft.binFile
-    if (!binFile.exists()) return "ERROR: BIN file not found"
-    return try {
-        val writes = selected.mapNotNull { change ->
-            val map = when (change.key) {
-                SignalChain.MapKey.KFMIOP -> KfmiopPreferences.getSelectedMap()
-                SignalChain.MapKey.KFMIRL -> KfmirlPreferences.getSelectedMap()
-                SignalChain.MapKey.KFPBRK -> KfpbrkPreferences.getSelectedMap()
-                SignalChain.MapKey.KFLDRL -> KfldrlPreferences.getSelectedMap()
-                // #317: the load axis words are written too, through the reading the result was binned on
-                SignalChain.MapKey.KFLDIMX -> KfldimxPreferences.getSelectedMap()?.let { scaledKfldimx(it, kfldimxAxis) }
-            }
-            map?.let { (def, _) ->
-                val activePlatform = CurrentProject.ecuFamily.value
-                    ?: data.preferences.platform.EcuPlatformPreference.platform
-                val toWrite = if (change.key == SignalChain.MapKey.KFMIOP) {
-                    ecu.registry.EcuModules.forPlatform(activePlatform).physics.denormalizeKfmiopForWrite(change.delta.suggested, def)
-                } else {
-                    change.delta.suggested
-                }
-                def to toWrite
-            }
+    if (!target.draft.binFile.exists()) return "ERROR: BIN file not found"
+    val physics = ecu.registry.EcuModules.forPlatform(platform).physics
+    val writes = selected.mapNotNull { change ->
+        val map = when (change.key) {
+            SignalChain.MapKey.KFMIOP -> calibration.findMap(CalibrationMapSlot.KFMIOP)
+            SignalChain.MapKey.KFMIRL -> calibration.findMap(CalibrationMapSlot.KFMIRL)
+            SignalChain.MapKey.KFPBRK -> calibration.findMap(CalibrationMapSlot.KFPBRK)
+            SignalChain.MapKey.KFLDRL -> calibration.findMap(CalibrationMapSlot.KFLDRL)
+            SignalChain.MapKey.KFLDIMX -> calibration.findMap(CalibrationMapSlot.KFLDIMX)
+                ?.let { scaledKfldimx(it, kfldimxAxis) }
         }
-        BinWriter.writeBatch(binFile, writes)
-        "OK: ${writes.size} map(s) written to BIN successfully"
-    } catch (e: Exception) {
-        "ERROR: No maps written — ${e.message}"
+        map?.let { (def, _) ->
+            val toWrite = if (change.key == SignalChain.MapKey.KFMIOP) {
+                physics.denormalizeKfmiopForWrite(change.delta.suggested, def)
+            } else {
+                change.delta.suggested
+            }
+            def to toWrite
+        }
+    }
+    return when (val outcome = binWriter.writeBatchToDraft(writes)) {
+        is BinWriteOutcome.Success -> "OK: ${writes.size} map(s) written to BIN successfully"
+        is BinWriteOutcome.Error -> "ERROR: No maps written — ${outcome.message}"
     }
 }

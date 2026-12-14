@@ -17,6 +17,7 @@ import data.preferences.kfldrq2.Kfldrq2Preferences
 import data.preferences.kfmiop.KfmiopPreferences
 import data.preferences.kfmirl.KfmirlPreferences
 import data.preferences.kfpbrk.KfpbrkPreferences
+import data.preferences.kfpbrknw.KfpbrknwPreferences
 import data.preferences.kfprg.KfprgPreferences
 import data.preferences.kfurl.KfurlPreferences
 import data.preferences.kfvpdksd.KfvpdksdPreferences
@@ -108,6 +109,7 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
                 KfurlPreferences.mapChanged,
                 KfprgPreferences.mapChanged,
                 KfpbrkPreferences.mapChanged,
+                KfpbrknwPreferences.mapChanged,
                 KfldrlPreferences.mapChanged,
                 KfldimxPreferences.mapChanged,
                 Kfldrq0Preferences.mapChanged,
@@ -212,6 +214,7 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
         CalibrationMapSlot.KFURL -> KfurlPreferences
         CalibrationMapSlot.KFPRG -> KfprgPreferences
         CalibrationMapSlot.KFPBRK -> KfpbrkPreferences
+        CalibrationMapSlot.KFPBRKNW -> KfpbrknwPreferences
         CalibrationMapSlot.KFLDRL -> KfldrlPreferences
         CalibrationMapSlot.KFLDIMX -> KfldimxPreferences
         CalibrationMapSlot.KFLDRQ0 -> Kfldrq0Preferences

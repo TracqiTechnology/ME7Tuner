@@ -6,6 +6,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import data.project.CarContext
+import domain.port.BinWriteGateway
 import domain.port.CalibrationRepository
 import domain.port.ProjectWorkspaceRepository
 import domain.session.CarSession
@@ -33,6 +34,7 @@ import ui.screens.ldrpid.LdrpidViewModel
 import ui.screens.me7maps.Me7ProtectionViewModel
 import ui.screens.mlhfm.MlhfmViewModel
 import ui.screens.openloop.OpenLoopViewModel
+import ui.screens.optimizer.OptimizerViewModel
 import ui.screens.plsol.PlsolViewModel
 import ui.screens.simulator.SimulatorViewModel
 import ui.screens.wdkugdn.WdkugdnViewModel
@@ -214,6 +216,10 @@ fun rememberSimulatorViewModel(): SimulatorViewModel =
     rememberCarScopedViewModel("standalone-sim")
 
 @Composable
+fun rememberOptimizerViewModel(): OptimizerViewModel =
+    rememberCarScopedViewModel("standalone-opt")
+
+@Composable
 fun rememberProjectWorkspace(): ProjectWorkspaceRepository {
     LocalCarSession.current?.workspace?.let { return it }
     val koin = LocalMxTKoin.current
@@ -223,6 +229,13 @@ fun rememberProjectWorkspace(): ProjectWorkspaceRepository {
 @Composable
 fun rememberCalibrationRepository(): CalibrationRepository {
     LocalCarSession.current?.calibration?.let { return it }
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}
+
+@Composable
+fun rememberBinWriteGateway(): BinWriteGateway {
+    LocalCarSession.current?.binWriter?.let { return it }
     val koin = LocalMxTKoin.current
     return remember(koin) { koin.get() }
 }

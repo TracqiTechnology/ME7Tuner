@@ -6,6 +6,7 @@ import data.preferences.dualinjection.DualInjectionPreferences
 import data.preferences.fueltrim.FuelTrimPreferences
 import data.preferences.kfmiop.KfmiopPreferences
 import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
+import data.preferences.optimizer.OptimizerPreferences
 import data.preferences.plsol.PlsolPreferences
 import data.preferences.primaryfueling.PrimaryFuelingPreferences
 import data.profile.ProfileManager
@@ -16,6 +17,7 @@ import domain.port.ClosedLoopFilterSettings
 import domain.port.DualInjectionSettings
 import domain.port.KfmiopSettings
 import domain.port.OpenLoopFilterSettings
+import domain.port.OptimizerSettings
 import domain.port.PlsolModelSettings
 import domain.port.PlsolSettings
 import domain.port.PrimaryFuelingSettings
@@ -74,6 +76,9 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
     private val _dualInjectionSettings = MutableStateFlow(readDualInjectionPrefs())
     override val dualInjectionSettings: StateFlow<DualInjectionSettings> = _dualInjectionSettings.asStateFlow()
 
+    private val _optimizerSettings = MutableStateFlow(readOptimizerPrefs())
+    override val optimizerSettings: StateFlow<OptimizerSettings> = _optimizerSettings.asStateFlow()
+
     init {
         // Observe active car's 5120-hack flag synchronously
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -93,6 +98,7 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
                 _plsolSettings.value = readPlsolPrefs()
                 _primaryFuelingSettings.value = readPrimaryFuelingPrefs()
                 _dualInjectionSettings.value = readDualInjectionPrefs()
+                _optimizerSettings.value = readOptimizerPrefs()
             }
         }
     }
@@ -214,6 +220,18 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         _dualInjectionSettings.value = settings
     }
 
+    override fun loadOptimizerSettings(): OptimizerSettings =
+        readOptimizerPrefs().also { _optimizerSettings.value = it }
+
+    override fun saveOptimizerSettings(settings: OptimizerSettings) {
+        OptimizerPreferences.mapToleranceMbar = settings.mapToleranceMbar
+        OptimizerPreferences.ldrxnTarget = settings.ldrxnTarget
+        OptimizerPreferences.kfldimxOverheadPercent = settings.kfldimxOverheadPercent
+        OptimizerPreferences.minThrottleAngle = settings.minThrottleAngle
+        OptimizerPreferences.kfurl = settings.kfurl
+        _optimizerSettings.value = settings
+    }
+
     override fun setHack5120(enabled: Boolean) {
         if (CurrentProject.car.value != null) {
             CurrentProject.setHack5120(enabled)
@@ -307,5 +325,13 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         referenceDirectPressureBarAbsolute = DualInjectionPreferences.referenceDirectPressureBarAbsolute,
         numPortInjectors = DualInjectionPreferences.numPortInjectors,
         numDirectInjectors = DualInjectionPreferences.numDirectInjectors
+    )
+
+    private fun readOptimizerPrefs(): OptimizerSettings = OptimizerSettings(
+        mapToleranceMbar = OptimizerPreferences.mapToleranceMbar.takeIf { it.isFinite() && it > 0.0 } ?: 30.0,
+        ldrxnTarget = OptimizerPreferences.ldrxnTarget.takeIf { it.isFinite() && it > 0.0 } ?: 191.0,
+        kfldimxOverheadPercent = OptimizerPreferences.kfldimxOverheadPercent.takeIf { it.isFinite() && it >= 0.0 } ?: 8.0,
+        minThrottleAngle = OptimizerPreferences.minThrottleAngle.takeIf { it.isFinite() && it in 0.0..100.0 } ?: 80.0,
+        kfurl = OptimizerPreferences.kfurl.takeIf { it.isFinite() && it > 0.0 } ?: 0.106
     )
 }

@@ -26,6 +26,7 @@ enum class CalibrationMapSlot {
     KFURL,
     KFPRG,
     KFPBRK,
+    KFPBRKNW,
     KFLDRL,
     KFLDIMX,
     KFLDRQ0,

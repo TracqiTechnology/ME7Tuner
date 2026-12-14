@@ -384,4 +384,88 @@ class Wave4AViewModelTest {
             koinApp.close()
         }
     }
+
+    @Test
+    fun `LdrpidViewModel clears derived maps reliably when KFLDIMX re-parse races with concurrent UI state updates`(
+        @TempDir tmp: File
+    ) = runTest {
+        val bin = File(tmp, "race.bin").apply { writeBytes(ByteArray(64)) }
+        val kfldrlDef = fakeTableDef("KFLDRL", "KFLDRL", "%", rows = 2, cols = 3, xUnit = "%", yUnit = "1/min")
+        val kfldrlMap = Map3d(
+            arrayOf(20.0, 50.0, 80.0),
+            arrayOf(2500.0, 4500.0),
+            arrayOf(arrayOf(20.0, 50.0, 80.0), arrayOf(22.0, 52.0, 82.0))
+        )
+        val kfldimxDef = fakeTableDef("KFLDIMX", "KFLDIMX", "%", rows = 2, cols = 3, xUnit = "mbar", yUnit = "1/min")
+        fun imxMap(offset: Double) = Map3d(
+            arrayOf(400.0, 800.0, 1200.0),
+            arrayOf(2500.0, 4500.0),
+            arrayOf(arrayOf(30.0 + offset, 55.0 + offset, 80.0 + offset), arrayOf(32.0 + offset, 57.0 + offset, 82.0 + offset))
+        )
+        val initialImx = imxMap(0.0)
+        val cal = FakeCalibrationRepository(
+            CalibrationState(
+                tables = listOf(kfldrlDef to kfldrlMap, kfldimxDef to initialImx),
+                tableDefinitions = listOf(kfldrlDef, kfldimxDef),
+                binFile = bin,
+                mapSource = bin
+            )
+        )
+        cal.assignSlot(CalibrationMapSlot.KFLDRL, kfldrlDef to kfldrlMap)
+        cal.assignSlot(CalibrationMapSlot.KFLDIMX, kfldimxDef to initialImx)
+
+        val logsRepo = FakeLogSessionRepository().apply {
+            nextLdrpidLogs = EcuLogAdapter.ParsedLdrpidLogs(
+                me7FormatValues = mapOf(
+                    Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER to listOf(0.0, 0.1, 0.2, 0.3, 0.4, 0.5),
+                    Me7LogFileContract.Header.RPM_COLUMN_HEADER to listOf(2500.0, 2500.0, 2500.0, 4500.0, 4500.0, 4500.0),
+                    Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER to List(6) { 99.5 },
+                    Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER to listOf(20.0, 50.0, 80.0, 20.0, 50.0, 80.0),
+                    Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER to List(6) { 1000.0 },
+                    Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER to listOf(1400.0, 1900.0, 2400.0, 1450.0, 1950.0, 2450.0),
+                    Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER to List(6) { 2200.0 },
+                    Me7LogFileContract.Header.SELECTED_GEAR_HEADER to List(6) { 3.0 }
+                )
+            )
+        }
+
+        val koinApp = MxTKoin.createApplication(
+            listOf(fakeMxTModule(TestDispatcherProvider(StandardTestDispatcher(testScheduler)), cal, logsFactory = { logsRepo }))
+        )
+        try {
+            val ctx = CarContext.forPlatform(EcuPlatform.ME7)
+            val (scope, _) = MxTKoin.openCarScope(koinApp.koin, ctx, "ldrpid-race")
+            val vm = scope.get<LdrpidViewModel> { parametersOf(ctx) }
+
+            val running = java.util.concurrent.atomic.AtomicBoolean(true)
+            val contender = Thread {
+                var i = 0
+                while (running.get()) {
+                    vm.selectTab(i++ and 3)
+                }
+            }.apply { start() }
+            try {
+                repeat(200) { iter ->
+                    vm.onToolLogsChanged("rev0:iter-$iter", listOf(File(tmp, "pull.csv")), "1 log", hasLogs = true)
+                    advanceUntilIdle()
+                    assertNotNull(vm.uiState.value.kfldimxMap, "Derived KFLDIMX should populate on iter $iter")
+
+                    val updatedImx = imxMap((iter + 1) * 0.5)
+                    cal.assignSlot(CalibrationMapSlot.KFLDIMX, kfldimxDef to updatedImx)
+                    assertNull(
+                        vm.uiState.value.kfldimxMap,
+                        "Updated KFLDIMX from BIN re-parse MUST clear derived tables even under concurrent UI state updates (iter $iter)"
+                    )
+                }
+            } finally {
+                running.set(false)
+                contender.join(5_000)
+            }
+
+            vm.close()
+            scope.close()
+        } finally {
+            koinApp.close()
+        }
+    }
 }

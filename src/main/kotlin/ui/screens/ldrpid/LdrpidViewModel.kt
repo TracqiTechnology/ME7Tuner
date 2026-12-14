@@ -197,7 +197,8 @@ class LdrpidViewModel(
     val uiState: StateFlow<LdrpidUiState>
 
     init {
-        _uiState = MutableStateFlow(projectCalibrationLocked(LdrpidUiState()))
+        val initialCal = computeCalibrationSnapshotLocked()
+        _uiState = MutableStateFlow(applyCalibrationSnapshot(LdrpidUiState(), initialCal))
         uiState = _uiState.asStateFlow()
 
         viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
@@ -365,14 +366,32 @@ class LdrpidViewModel(
     private fun storedLoad(kfldimx: TableDefinition, value: Double): Double =
         kfldimx.xAxis?.let { session.binWriter.storedValue(it, value) } ?: value
 
+    private data class CalibrationSnapshot(
+        val binLoaded: Boolean,
+        val binFileName: String?,
+        val kfldrlPair: Pair<TableDefinition, Map3d>?,
+        val kfldimxPair: Pair<TableDefinition, Map3d>?,
+        val kfldrq0Pair: Pair<TableDefinition, Map3d>?,
+        val kfldrq1Pair: Pair<TableDefinition, Map3d>?,
+        val kfldrq2Pair: Pair<TableDefinition, Map3d>?,
+        val conflicts: List<KfldimxAxisConflict>,
+        val writeBlockReason: String?,
+        val pairsChanged: Boolean
+    )
+
     private fun onCalibrationChanged() {
         synchronized(stateLock) {
-            _uiState.update { prev -> projectCalibrationLocked(prev) }
+            val snap = computeCalibrationSnapshotLocked()
+            if (snap.pairsChanged) {
+                loadRun.incrementAndGet()
+                loadJob?.cancel()
+            }
+            _uiState.update { prev -> applyCalibrationSnapshot(prev, snap) }
         }
         maybeTriggerLogLoad()
     }
 
-    private fun projectCalibrationLocked(prev: LdrpidUiState): LdrpidUiState {
+    private fun computeCalibrationSnapshotLocked(): CalibrationSnapshot {
         val cal = session.calibration.state.value
         val kfldrlPair = session.calibration.findMap(CalibrationMapSlot.KFLDRL)
         val kfldimxPair = session.calibration.findMap(CalibrationMapSlot.KFLDIMX)
@@ -390,8 +409,7 @@ class LdrpidViewModel(
             kfldrlDef = kfldrlPair?.first,
             kfldimxDef = kfldimxPair?.first
         )
-
-        var next = prev.copy(
+        return CalibrationSnapshot(
             binLoaded = cal.binLoaded,
             binFileName = if (cal.binLoaded) cal.binFile?.name else null,
             kfldrlPair = kfldrlPair,
@@ -399,12 +417,26 @@ class LdrpidViewModel(
             kfldrq0Pair = kfldrq0Pair,
             kfldrq1Pair = kfldrq1Pair,
             kfldrq2Pair = kfldrq2Pair,
-            kfldimxConflicts = conflicts,
-            writeBlockReason = writeBlockReason
+            conflicts = conflicts,
+            writeBlockReason = writeBlockReason,
+            pairsChanged = pairsChanged
         )
-        if (pairsChanged) {
-            loadRun.incrementAndGet()
-            loadJob?.cancel()
+    }
+
+    /** Pure, side-effect-free state transform safe under `MutableStateFlow.update` CAS retries. */
+    private fun applyCalibrationSnapshot(prev: LdrpidUiState, snap: CalibrationSnapshot): LdrpidUiState {
+        var next = prev.copy(
+            binLoaded = snap.binLoaded,
+            binFileName = snap.binFileName,
+            kfldrlPair = snap.kfldrlPair,
+            kfldimxPair = snap.kfldimxPair,
+            kfldrq0Pair = snap.kfldrq0Pair,
+            kfldrq1Pair = snap.kfldrq1Pair,
+            kfldrq2Pair = snap.kfldrq2Pair,
+            kfldimxConflicts = snap.conflicts,
+            writeBlockReason = snap.writeBlockReason
+        )
+        if (snap.pairsChanged) {
             next = clearDerivedState(next).copy(kfldimxAxisChoice = 0)
         }
         return clearStaleNothingToWriteRefusal(next)

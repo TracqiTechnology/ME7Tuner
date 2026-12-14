@@ -299,7 +299,6 @@ class DualInjectionViewModel(
     private var pfiLogJob: Job? = null
     private var loadedLogData: Map<Med17LogFileContract.Header, List<Double>>? = null
     private var lastProfileVersion: Int = session.settings.profileVersion.value
-    private var lastHasDs1SplitSlots: Boolean? = null
 
     private val _uiState: MutableStateFlow<DualInjectionUiState>
     val uiState: StateFlow<DualInjectionUiState>
@@ -1052,8 +1051,8 @@ class DualInjectionViewModel(
                 m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2
         }
 
-        val writeScope = if (lastHasDs1SplitSlots != pfiSplitCatalog.hasDs1Slots) {
-            lastHasDs1SplitSlots = pfiSplitCatalog.hasDs1Slots
+        val hadDs1SlotsBefore = state.split.pfiSplitCatalog?.hasDs1Slots
+        val writeScope = if (hadDs1SlotsBefore != pfiSplitCatalog.hasDs1Slots) {
             if (pfiSplitCatalog.hasDs1Slots) PfiShareCalculator.PfiWriteScope.ACTIVE_SWITCH
             else PfiShareCalculator.PfiWriteScope.NATIVE_ONLY
         } else state.split.pfiWriteScope

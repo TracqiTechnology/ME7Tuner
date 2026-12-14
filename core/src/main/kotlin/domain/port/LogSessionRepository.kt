@@ -161,4 +161,11 @@ interface LogSessionRepository {
         carIs5120: Boolean = false,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): EcuLogAdapter.ParsedLdrpidLogs
+
+    suspend fun parseOptimizerLogs(
+        ecuModule: EcuModule,
+        files: List<File>,
+        label: String,
+        minThrottleAngle: Double
+    ): EcuLogAdapter.ParsedOptimizerLogs
 }
