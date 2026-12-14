@@ -16,16 +16,64 @@ data class ClosedLoopFilterSettings(
 )
 
 /**
+ * Immutable domain value object for Open-Loop MLHFM filter & airflow estimation parameters.
+ */
+data class OpenLoopFilterSettings(
+    val minThrottleAngle: Double = 80.0,
+    val minRpm: Double = 2000.0,
+    val minMe7Points: Int = 75,
+    val minAfrPoints: Int = 150,
+    val maxAfr: Double = 16.0,
+    val fuelInjectorSize: Double = 349.0,
+    val gasolineGramsPerCubicCentimeter: Double = 0.7,
+    val numFuelInjectors: Double = 6.0,
+    val stoichAfr: Double = 14.7,
+    val transportLagMs: Double = 0.0,
+    val mlofsKgH: Double = 0.0,
+    val widebandMe75Mode: Boolean = false,
+    val cleanBinning: Boolean = false,
+    val tvubDeadTimeMs: Double = 0.0
+)
+
+/**
+ * Immutable domain value object for KFMIOP target pressure preferences.
+ */
+data class KfmiopSettings(
+    val maxMapPressure: Double = 2550.0,
+    val maxBoostPressure: Double = 2100.0
+)
+
+/**
+ * Immutable domain value object for PLSOL / MED17 adaptive VE pressure-to-load parameters.
+ */
+data class PlsolModelSettings(
+    val kfurl: Double = 0.1037,
+    val pbrints: Double = 0.0
+)
+
+/**
  * Domain port for per-car calibration settings and active profile updates.
  */
 interface CarSettingsRepository {
     val profileVersion: StateFlow<Int>
     val closedLoopSettings: StateFlow<ClosedLoopFilterSettings>
+    val openLoopSettings: StateFlow<OpenLoopFilterSettings>
     val fuelTrimSettings: StateFlow<FuelTrimSettings>
+    val kfmiopSettings: StateFlow<KfmiopSettings>
+    val plsolModelSettings: StateFlow<PlsolModelSettings>
 
     fun loadClosedLoopSettings(): ClosedLoopFilterSettings
     fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings)
 
+    fun loadOpenLoopSettings(): OpenLoopFilterSettings
+    fun saveOpenLoopSettings(settings: OpenLoopFilterSettings)
+
     fun loadFuelTrimSettings(): FuelTrimSettings
     fun saveFuelTrimSettings(settings: FuelTrimSettings)
+
+    fun loadKfmiopSettings(): KfmiopSettings
+    fun saveKfmiopSettings(settings: KfmiopSettings)
+
+    fun loadPlsolModelSettings(): PlsolModelSettings
+    fun savePlsolModelSettings(settings: PlsolModelSettings)
 }

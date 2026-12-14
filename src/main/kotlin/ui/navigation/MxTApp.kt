@@ -73,7 +73,7 @@ fun MxTApp(navState: NavigationState = remember { NavigationState() }) {
                             val scopedCarContext = remember(activeCar) { CarContext.forCar(activeCar) }
                             ProvideCarScope(
                                 carContext = scopedCarContext,
-                                scopeKey = "car-${activeCar.id}"
+                                scopeKey = "car-${activeCar.id}-${activeCar.hack5120}"
                             ) {
                                 CarSectionContent(screen.section, activeCar, navState)
                             }

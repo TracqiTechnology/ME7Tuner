@@ -193,7 +193,8 @@ internal fun confirmResamplesListedMaps(
 internal fun SharedAxisConfirmationText(
     baseText: String,
     impacts: List<SharedAxisQuery.SharedAxisImpact>,
-    listedMapsResampled: Boolean
+    listedMapsResampled: Boolean,
+    listEntries: List<String>? = null
 ) {
     if (impacts.isEmpty()) {
         Text(baseText)
@@ -223,7 +224,7 @@ internal fun SharedAxisConfirmationText(
                 .verticalScroll(rememberScrollState())
                 .testTag("shared-axis-affected-list")
         ) {
-            sharedAxisListEntries(impacts).forEach { name ->
+            (listEntries ?: sharedAxisListEntries(impacts)).forEach { name ->
                 Text(
                     text = "• $name",
                     style = MaterialTheme.typography.bodySmall,

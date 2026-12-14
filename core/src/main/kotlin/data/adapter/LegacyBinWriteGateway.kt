@@ -1,5 +1,6 @@
 package data.adapter
 
+import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.project.draft.Drafts
 import data.project.draft.WriteTarget
@@ -54,4 +55,7 @@ class LegacyBinWriteGateway : BinWriteGateway {
 
     override fun changedCellCount(file: File, definition: TableDefinition, values: Map3d): Result<Int> =
         runCatching { BinWriter.changedCellCount(file, definition, values) }
+
+    override fun encodableRange(axis: AxisDefinition): ClosedFloatingPointRange<Double>? =
+        runCatching { BinWriter.encodableRange(axis) }.getOrNull()
 }

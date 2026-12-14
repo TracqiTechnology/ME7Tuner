@@ -2,10 +2,16 @@ package data.adapter
 
 import data.preferences.closedloopfueling.ClosedLoopFuelingLogPreferences
 import data.preferences.fueltrim.FuelTrimPreferences
+import data.preferences.kfmiop.KfmiopPreferences
+import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
+import data.preferences.plsol.PlsolPreferences
 import data.profile.ProfileManager
 import domain.model.fueltrim.FuelTrimSettings
 import domain.port.CarSettingsRepository
 import domain.port.ClosedLoopFilterSettings
+import domain.port.KfmiopSettings
+import domain.port.OpenLoopFilterSettings
+import domain.port.PlsolModelSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +25,8 @@ import java.io.Closeable
 
 /**
  * Production [CarSettingsRepository] adapter mapping `java.util.prefs`-backed preference
- * singletons ([ClosedLoopFuelingLogPreferences], [FuelTrimPreferences], [ProfileManager])
+ * singletons ([ClosedLoopFuelingLogPreferences], [OpenLoopFuelingLogFilterPreferences],
+ * [FuelTrimPreferences], [KfmiopPreferences], [PlsolPreferences], [ProfileManager])
  * to immutable domain value objects.
  */
 class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
@@ -31,15 +38,27 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
     private val _closedLoopSettings = MutableStateFlow(readClosedLoopPrefs())
     override val closedLoopSettings: StateFlow<ClosedLoopFilterSettings> = _closedLoopSettings.asStateFlow()
 
+    private val _openLoopSettings = MutableStateFlow(readOpenLoopPrefs())
+    override val openLoopSettings: StateFlow<OpenLoopFilterSettings> = _openLoopSettings.asStateFlow()
+
     private val _fuelTrimSettings = MutableStateFlow(FuelTrimPreferences.load())
     override val fuelTrimSettings: StateFlow<FuelTrimSettings> = _fuelTrimSettings.asStateFlow()
+
+    private val _kfmiopSettings = MutableStateFlow(readKfmiopPrefs())
+    override val kfmiopSettings: StateFlow<KfmiopSettings> = _kfmiopSettings.asStateFlow()
+
+    private val _plsolModelSettings = MutableStateFlow(readPlsolModelPrefs())
+    override val plsolModelSettings: StateFlow<PlsolModelSettings> = _plsolModelSettings.asStateFlow()
 
     init {
         // Refresh cached settings whenever a configuration profile is applied
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             ProfileManager.profileVersion.collect {
                 _closedLoopSettings.value = readClosedLoopPrefs()
+                _openLoopSettings.value = readOpenLoopPrefs()
                 _fuelTrimSettings.value = FuelTrimPreferences.load()
+                _kfmiopSettings.value = readKfmiopPrefs()
+                _plsolModelSettings.value = readPlsolModelPrefs()
             }
         }
     }
@@ -56,12 +75,51 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         _closedLoopSettings.value = settings
     }
 
+    override fun loadOpenLoopSettings(): OpenLoopFilterSettings =
+        readOpenLoopPrefs().also { _openLoopSettings.value = it }
+
+    override fun saveOpenLoopSettings(settings: OpenLoopFilterSettings) {
+        OpenLoopFuelingLogFilterPreferences.minThrottleAngle = settings.minThrottleAngle
+        OpenLoopFuelingLogFilterPreferences.minRpm = settings.minRpm
+        OpenLoopFuelingLogFilterPreferences.minMe7Points = settings.minMe7Points
+        OpenLoopFuelingLogFilterPreferences.minAfrPoints = settings.minAfrPoints
+        OpenLoopFuelingLogFilterPreferences.maxAfr = settings.maxAfr
+        OpenLoopFuelingLogFilterPreferences.fuelInjectorSize = settings.fuelInjectorSize
+        OpenLoopFuelingLogFilterPreferences.gasolineGramsPerCubicCentimeter = settings.gasolineGramsPerCubicCentimeter
+        OpenLoopFuelingLogFilterPreferences.numFuelInjectors = settings.numFuelInjectors
+        OpenLoopFuelingLogFilterPreferences.stoichAfr = settings.stoichAfr
+        OpenLoopFuelingLogFilterPreferences.transportLagMs = settings.transportLagMs
+        OpenLoopFuelingLogFilterPreferences.mlofsKgH = settings.mlofsKgH
+        OpenLoopFuelingLogFilterPreferences.widebandMe75Mode = settings.widebandMe75Mode
+        OpenLoopFuelingLogFilterPreferences.cleanBinning = settings.cleanBinning
+        OpenLoopFuelingLogFilterPreferences.tvubDeadTimeMs = settings.tvubDeadTimeMs
+        _openLoopSettings.value = settings
+    }
+
     override fun loadFuelTrimSettings(): FuelTrimSettings =
         FuelTrimPreferences.load().also { _fuelTrimSettings.value = it }
 
     override fun saveFuelTrimSettings(settings: FuelTrimSettings) {
         FuelTrimPreferences.save(settings)
         _fuelTrimSettings.value = settings
+    }
+
+    override fun loadKfmiopSettings(): KfmiopSettings =
+        readKfmiopPrefs().also { _kfmiopSettings.value = it }
+
+    override fun saveKfmiopSettings(settings: KfmiopSettings) {
+        KfmiopPreferences.maxMapPressure = settings.maxMapPressure
+        KfmiopPreferences.maxBoostPressure = settings.maxBoostPressure
+        _kfmiopSettings.value = settings
+    }
+
+    override fun loadPlsolModelSettings(): PlsolModelSettings =
+        readPlsolModelPrefs().also { _plsolModelSettings.value = it }
+
+    override fun savePlsolModelSettings(settings: PlsolModelSettings) {
+        PlsolPreferences.kfurl = settings.kfurl
+        PlsolPreferences.pbrints = settings.pbrints
+        _plsolModelSettings.value = settings
     }
 
     override fun close() {
@@ -74,5 +132,32 @@ class PreferencesCarSettingsRepository : CarSettingsRepository, Closeable {
         maxDerivative = ClosedLoopFuelingLogPreferences.maxDerivative,
         mlofsKgH = ClosedLoopFuelingLogPreferences.mlofsKgH,
         useRobustEstimator = ClosedLoopFuelingLogPreferences.useRobustEstimator
+    )
+
+    private fun readOpenLoopPrefs(): OpenLoopFilterSettings = OpenLoopFilterSettings(
+        minThrottleAngle = OpenLoopFuelingLogFilterPreferences.minThrottleAngle,
+        minRpm = OpenLoopFuelingLogFilterPreferences.minRpm,
+        minMe7Points = OpenLoopFuelingLogFilterPreferences.minMe7Points,
+        minAfrPoints = OpenLoopFuelingLogFilterPreferences.minAfrPoints,
+        maxAfr = OpenLoopFuelingLogFilterPreferences.maxAfr,
+        fuelInjectorSize = OpenLoopFuelingLogFilterPreferences.fuelInjectorSize,
+        gasolineGramsPerCubicCentimeter = OpenLoopFuelingLogFilterPreferences.gasolineGramsPerCubicCentimeter,
+        numFuelInjectors = OpenLoopFuelingLogFilterPreferences.numFuelInjectors,
+        stoichAfr = OpenLoopFuelingLogFilterPreferences.stoichAfr,
+        transportLagMs = OpenLoopFuelingLogFilterPreferences.transportLagMs,
+        mlofsKgH = OpenLoopFuelingLogFilterPreferences.mlofsKgH,
+        widebandMe75Mode = OpenLoopFuelingLogFilterPreferences.widebandMe75Mode,
+        cleanBinning = OpenLoopFuelingLogFilterPreferences.cleanBinning,
+        tvubDeadTimeMs = OpenLoopFuelingLogFilterPreferences.tvubDeadTimeMs
+    )
+
+    private fun readKfmiopPrefs(): KfmiopSettings = KfmiopSettings(
+        maxMapPressure = KfmiopPreferences.maxMapPressure,
+        maxBoostPressure = KfmiopPreferences.maxBoostPressure
+    )
+
+    private fun readPlsolModelPrefs(): PlsolModelSettings = PlsolModelSettings(
+        kfurl = PlsolPreferences.kfurl.takeIf { it.isFinite() && it > 0.0 } ?: 0.1037,
+        pbrints = PlsolPreferences.pbrints.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     )
 }

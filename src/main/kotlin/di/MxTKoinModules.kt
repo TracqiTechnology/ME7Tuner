@@ -2,6 +2,7 @@ package di
 
 import data.adapter.LegacyBinWriteGateway
 import data.adapter.LegacyCalibrationRepository
+import data.adapter.LegacySharedAxisWorkspace
 import data.adapter.ParserLogSessionRepository
 import data.adapter.PreferencesCarSettingsRepository
 import data.project.CarContext
@@ -10,12 +11,17 @@ import domain.port.CalibrationRepository
 import domain.port.CarSettingsRepository
 import domain.port.DispatcherProvider
 import domain.port.LogSessionRepository
+import domain.port.SharedAxisWorkspace
 import domain.session.CarSession
 import org.koin.core.module.Module
 import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import ui.screens.closedloop.ClosedLoopViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
+import ui.screens.kfmiop.KfmiopViewModel
+import ui.screens.kfmirl.KfmirlViewModel
+import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.openloop.OpenLoopViewModel
 
 /** Marker type for Koin's per-open-car scope (`AppScope -> CarScope`). */
 class CarScopeOwner
@@ -33,6 +39,7 @@ val mxTAppModule: Module = module {
     single<CalibrationRepository> { LegacyCalibrationRepository() }
     single<BinWriteGateway> { LegacyBinWriteGateway() }
     single<CarSettingsRepository> { PreferencesCarSettingsRepository() }
+    single<SharedAxisWorkspace> { LegacySharedAxisWorkspace() }
 
     scope<CarScopeOwner> {
         scoped<LogSessionRepository> { ParserLogSessionRepository(dispatchers = get()) }
@@ -43,6 +50,7 @@ val mxTAppModule: Module = module {
                 binWriter = get(),
                 settings = get(),
                 logs = get(),
+                sharedAxes = get(),
                 dispatchers = get()
             )
         }
@@ -50,7 +58,19 @@ val mxTAppModule: Module = module {
             ClosedLoopViewModel(session = get { parametersOf(carContext) })
         }
         factory { (carContext: CarContext) ->
+            OpenLoopViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
             FuelTrimViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfmiopViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfmirlViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfzwopViewModel(session = get { parametersOf(carContext) })
         }
     }
 }

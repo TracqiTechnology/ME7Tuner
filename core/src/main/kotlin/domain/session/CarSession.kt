@@ -6,6 +6,7 @@ import domain.port.CalibrationRepository
 import domain.port.CarSettingsRepository
 import domain.port.DispatcherProvider
 import domain.port.LogSessionRepository
+import domain.port.SharedAxisWorkspace
 import ecu.api.EcuModule
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -26,6 +27,7 @@ class CarSession(
     val binWriter: BinWriteGateway,
     val settings: CarSettingsRepository,
     val logs: LogSessionRepository,
+    val sharedAxes: SharedAxisWorkspace,
     val dispatchers: DispatcherProvider
 ) : Closeable {
 

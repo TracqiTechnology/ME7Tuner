@@ -3,6 +3,9 @@ package domain.port
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
 import data.parser.me7log.LogLoadProgress
+import domain.math.map.Map3d
+import domain.model.kfmiop.Kfmiop
+import ecu.api.EcuModule
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
@@ -28,12 +31,31 @@ sealed interface FuelTrimLogOutcome {
 }
 
 /**
+ * Domain outcome of loading an ME7 open-loop log file.
+ */
+sealed interface OpenLoopLogOutcome {
+    data class Loaded(val data: Map<Me7LogFileContract.Header, List<Double>>) : OpenLoopLogOutcome
+    data class Empty(val reason: String) : OpenLoopLogOutcome
+}
+
+/**
+ * Domain outcome of loading an external wideband (Zeitronix) AFR log file.
+ */
+sealed interface AfrLogOutcome {
+    data class Loaded(val data: Map<String, List<Double>>) : AfrLogOutcome
+    data class Empty(val reason: String) : AfrLogOutcome
+}
+
+/**
  * Domain port for loading and streaming calibration logs inside a car session, replacing
  * direct access to global `*LogParser` singletons in presentation code.
  */
 interface LogSessionRepository {
     val closedLoopLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>>
     val closedLoopProgress: StateFlow<LogLoadProgress?>
+
+    val openLoopLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>>
+    val externalAfrLogs: StateFlow<Map<String, List<Double>>>
 
     suspend fun loadClosedLoopFiles(
         files: List<File>,
@@ -43,5 +65,22 @@ interface LogSessionRepository {
 
     fun clearClosedLoopLogs()
 
+    suspend fun loadOpenLoopFile(file: File): OpenLoopLogOutcome
+    fun clearOpenLoopLogs()
+
+    suspend fun loadAfrFile(file: File): AfrLogOutcome
+    fun clearAfrLogs()
+
+    fun extractEmbeddedAfr(
+        me7Log: Map<Me7LogFileContract.Header, List<Double>>,
+        stoichAfr: Double
+    ): Map<String, List<Double>>
+
     suspend fun loadFuelTrimFiles(files: List<File>): FuelTrimLogOutcome
+
+    suspend fun summarizeKfmiopEnvelope(
+        ecuModule: EcuModule,
+        files: List<File>,
+        normalizedKfmiop: Map3d?
+    ): Kfmiop.LoggedEnvelopeSummary?
 }

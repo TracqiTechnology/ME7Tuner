@@ -128,7 +128,6 @@ class ClosedLoopViewModel(
     private val filterTick = MutableStateFlow(0)
     private var correctionJob: Job? = null
     private var logLoadJob: Job? = null
-    private var writeResetJob: Job? = null
     private var lastToolSignature: String? = null
 
     init {
@@ -334,6 +333,10 @@ class ClosedLoopViewModel(
         _uiState.update { it.copy(fitError = null) }
     }
 
+    fun clearSuccessWriteOutcome() {
+        _uiState.update { if (it.writeOutcome is BinWriteOutcome.Success) it.copy(writeOutcome = null) else it }
+    }
+
     fun writeMlhfmToDraft(): BinWriteOutcome? {
         val current = _uiState.value.correction ?: return null
         val nativePair = session.calibration.findMap(CalibrationMapSlot.MLHFM) ?: return null
@@ -345,13 +348,6 @@ class ClosedLoopViewModel(
             MlhfmCurve.forWrite(mlhfmToWrite, nativePair.second)
         )
         _uiState.update { it.copy(writeOutcome = outcome) }
-        writeResetJob?.cancel()
-        if (outcome is BinWriteOutcome.Success) {
-            writeResetJob = viewModelScope.launch {
-                withContext(session.dispatchers.default) { delay(3000) }
-                _uiState.update { if (it.writeOutcome is BinWriteOutcome.Success) it.copy(writeOutcome = null) else it }
-            }
-        }
         return outcome
     }
 

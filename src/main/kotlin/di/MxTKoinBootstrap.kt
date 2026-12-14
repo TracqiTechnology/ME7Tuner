@@ -18,6 +18,10 @@ import ui.navigation.LocalCarContext
 import ui.navigation.currentCarContext
 import ui.screens.closedloop.ClosedLoopViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
+import ui.screens.kfmiop.KfmiopViewModel
+import ui.screens.kfmirl.KfmirlViewModel
+import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.openloop.OpenLoopViewModel
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicLong
 
@@ -97,20 +101,22 @@ fun ProvideCarScope(
 }
 
 /**
- * Resolves a [ClosedLoopViewModel] from the active Koin [CarScopeOwner] scope (when inside
- * `MxTApp`) or creates a self-disposing standalone Koin car scope for isolated screen tests.
+ * Generic helper resolving a car-scoped [Closeable] ViewModel from the active Koin
+ * [CarScopeOwner] scope (when inside `MxTApp`) or opening a self-disposing standalone Koin
+ * car scope for isolated screen tests.
  */
 @Composable
-fun rememberClosedLoopViewModel(): ClosedLoopViewModel {
+internal inline fun <reified VM : Closeable> rememberCarScopedViewModel(standalonePrefix: String): VM {
     val koin = LocalMxTKoin.current
     val activeScope = LocalCarScope.current
     val carContext = currentCarContext()
-    val ownedScope = remember(koin, activeScope, carContext.family) {
-        if (activeScope != null) null else MxTKoin.openCarScope(koin, carContext, keyPrefix = "standalone-cl").first
+    val ownedScope = remember(koin, activeScope, carContext.family, carContext.hack5120) {
+        if (activeScope != null) null
+        else MxTKoin.openCarScope(koin, carContext, keyPrefix = standalonePrefix).first
     }
     val effectiveScope = activeScope ?: ownedScope!!
     val viewModel = remember(effectiveScope) {
-        effectiveScope.get<ClosedLoopViewModel> { parametersOf(carContext) }
+        effectiveScope.get<VM> { parametersOf(carContext) }
     }
     DisposableEffect(viewModel, ownedScope) {
         onDispose {
@@ -121,27 +127,26 @@ fun rememberClosedLoopViewModel(): ClosedLoopViewModel {
     return viewModel
 }
 
-/**
- * Resolves a [FuelTrimViewModel] from the active Koin [CarScopeOwner] scope (when inside
- * `MxTApp`) or creates a self-disposing standalone Koin car scope for isolated screen tests.
- */
 @Composable
-fun rememberFuelTrimViewModel(): FuelTrimViewModel {
-    val koin = LocalMxTKoin.current
-    val activeScope = LocalCarScope.current
-    val carContext = currentCarContext()
-    val ownedScope = remember(koin, activeScope, carContext.family) {
-        if (activeScope != null) null else MxTKoin.openCarScope(koin, carContext, keyPrefix = "standalone-ft").first
-    }
-    val effectiveScope = activeScope ?: ownedScope!!
-    val viewModel = remember(effectiveScope) {
-        effectiveScope.get<FuelTrimViewModel> { parametersOf(carContext) }
-    }
-    DisposableEffect(viewModel, ownedScope) {
-        onDispose {
-            viewModel.close()
-            if (ownedScope != null && !ownedScope.closed) ownedScope.close()
-        }
-    }
-    return viewModel
-}
+fun rememberClosedLoopViewModel(): ClosedLoopViewModel =
+    rememberCarScopedViewModel("standalone-cl")
+
+@Composable
+fun rememberOpenLoopViewModel(): OpenLoopViewModel =
+    rememberCarScopedViewModel("standalone-ol")
+
+@Composable
+fun rememberFuelTrimViewModel(): FuelTrimViewModel =
+    rememberCarScopedViewModel("standalone-ft")
+
+@Composable
+fun rememberKfmiopViewModel(): KfmiopViewModel =
+    rememberCarScopedViewModel("standalone-kfmiop")
+
+@Composable
+fun rememberKfmirlViewModel(): KfmirlViewModel =
+    rememberCarScopedViewModel("standalone-kfmirl")
+
+@Composable
+fun rememberKfzwopViewModel(): KfzwopViewModel =
+    rememberCarScopedViewModel("standalone-kfzwop")

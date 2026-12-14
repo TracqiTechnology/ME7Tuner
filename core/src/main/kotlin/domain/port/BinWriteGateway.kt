@@ -1,5 +1,6 @@
 package domain.port
 
+import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.project.draft.WriteTarget
 import domain.math.map.Map3d
@@ -38,4 +39,7 @@ interface BinWriteGateway {
 
     /** Count how many cells in [values] differ from what is currently encoded in [file]. */
     fun changedCellCount(file: File, definition: TableDefinition, values: Map3d): Result<Int>
+
+    /** Physical range that [axis] can encode in the binary, or `null` if unconstrained/unparsable. */
+    fun encodableRange(axis: AxisDefinition): ClosedFloatingPointRange<Double>?
 }

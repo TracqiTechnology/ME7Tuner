@@ -1,16 +1,24 @@
 package data.adapter
 
+import data.contract.AfrLogFileContract
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
+import data.parser.afrlog.AfrLogParser
 import data.parser.me7log.ClosedLoopLogParser
 import data.parser.me7log.LogLoadProgress
 import data.parser.me7log.Me7LogParser
+import data.parser.me7log.OpenLoopLogParser
 import data.parser.med17log.Med17LogParser
+import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimAnalyzer
+import domain.model.kfmiop.Kfmiop
+import domain.port.AfrLogOutcome
 import domain.port.ClosedLoopLogOutcome
 import domain.port.DispatcherProvider
 import domain.port.FuelTrimLogOutcome
 import domain.port.LogSessionRepository
+import domain.port.OpenLoopLogOutcome
+import ecu.api.EcuModule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -26,11 +34,12 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Per-car [LogSessionRepository] implementation wrapping [Me7LogParser] and [Med17LogParser]
- * with structured coroutine cancellation and generation guards.
+ * Per-car [LogSessionRepository] implementation wrapping [Me7LogParser], [AfrLogParser],
+ * and [Med17LogParser] with structured coroutine cancellation and generation guards.
  *
- * Also mirrors legacy [ClosedLoopLogParser] emissions so existing tests and tools that
- * interact with [ClosedLoopLogParser] directly remain 100% compatible during migration.
+ * Also mirrors legacy [ClosedLoopLogParser], [OpenLoopLogParser], and [AfrLogParser]
+ * emissions so existing tests and tools that invoke them directly remain 100% compatible
+ * during migration.
  */
 class ParserLogSessionRepository(
     private val dispatchers: DispatcherProvider
@@ -38,12 +47,20 @@ class ParserLogSessionRepository(
 
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
     private val closedLoopGeneration = AtomicLong(0L)
+    private val openLoopGeneration = AtomicLong(0L)
+    private val afrGeneration = AtomicLong(0L)
 
     private val _closedLoopLogs = MutableStateFlow<Map<Me7LogFileContract.Header, List<Double>>>(emptyMap())
     override val closedLoopLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>> = _closedLoopLogs.asStateFlow()
 
     private val _closedLoopProgress = MutableStateFlow<LogLoadProgress?>(null)
     override val closedLoopProgress: StateFlow<LogLoadProgress?> = _closedLoopProgress.asStateFlow()
+
+    private val _openLoopLogs = MutableStateFlow<Map<Me7LogFileContract.Header, List<Double>>>(emptyMap())
+    override val openLoopLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>> = _openLoopLogs.asStateFlow()
+
+    private val _externalAfrLogs = MutableStateFlow<Map<String, List<Double>>>(emptyMap())
+    override val externalAfrLogs: StateFlow<Map<String, List<Double>>> = _externalAfrLogs.asStateFlow()
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -54,6 +71,16 @@ class ParserLogSessionRepository(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             ClosedLoopLogParser.progress.collect { prog ->
                 _closedLoopProgress.value = prog
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            OpenLoopLogParser.logs.collect { emitted ->
+                _openLoopLogs.value = emitted
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            AfrLogParser.logs.collect { emitted ->
+                _externalAfrLogs.value = emitted
             }
         }
     }
@@ -107,6 +134,76 @@ class ParserLogSessionRepository(
         ClosedLoopLogParser.clear()
     }
 
+    override suspend fun loadOpenLoopFile(file: File): OpenLoopLogOutcome {
+        val gen = openLoopGeneration.incrementAndGet()
+        return try {
+            withContext(dispatchers.io) {
+                val parser = Me7LogParser()
+                val logMap = parser.parseLogFile(Me7LogParser.LogType.OPEN_LOOP, file)
+                if (gen != openLoopGeneration.get()) {
+                    throw CancellationException("Superseded open-loop log load")
+                }
+                if (logMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
+                    _openLoopLogs.value = emptyMap()
+                    OpenLoopLogOutcome.Empty(noOpenLoopDataReason(file, parser.filesWithoutColumns[file.name]))
+                } else {
+                    _openLoopLogs.value = logMap
+                    OpenLoopLogOutcome.Loaded(logMap)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (gen == openLoopGeneration.get()) {
+                _openLoopLogs.value = emptyMap()
+            }
+            OpenLoopLogOutcome.Empty("No usable log data in ${file.name}: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    override fun clearOpenLoopLogs() {
+        openLoopGeneration.incrementAndGet()
+        _openLoopLogs.value = emptyMap()
+        OpenLoopLogParser.clear()
+    }
+
+    override suspend fun loadAfrFile(file: File): AfrLogOutcome {
+        val gen = afrGeneration.incrementAndGet()
+        return try {
+            withContext(dispatchers.io) {
+                val logMap = AfrLogParser.parseFile(file)
+                if (gen != afrGeneration.get()) {
+                    throw CancellationException("Superseded AFR log load")
+                }
+                if (logMap[AfrLogFileContract.TIMESTAMP].isNullOrEmpty()) {
+                    _externalAfrLogs.value = emptyMap()
+                    AfrLogOutcome.Empty(noAfrDataReason(file))
+                } else {
+                    _externalAfrLogs.value = logMap
+                    AfrLogOutcome.Loaded(logMap)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (gen == afrGeneration.get()) {
+                _externalAfrLogs.value = emptyMap()
+            }
+            AfrLogOutcome.Empty(noAfrDataReason(file))
+        }
+    }
+
+    override fun clearAfrLogs() {
+        afrGeneration.incrementAndGet()
+        _externalAfrLogs.value = emptyMap()
+        AfrLogParser.clear()
+    }
+
+    override fun extractEmbeddedAfr(
+        me7Log: Map<Me7LogFileContract.Header, List<Double>>,
+        stoichAfr: Double
+    ): Map<String, List<Double>> = AfrLogParser.parseMe7Log(me7Log, stoichAfr)
+
     override suspend fun loadFuelTrimFiles(files: List<File>): FuelTrimLogOutcome =
         withContext(dispatchers.io) {
             try {
@@ -141,8 +238,18 @@ class ParserLogSessionRepository(
             }
         }
 
+    override suspend fun summarizeKfmiopEnvelope(
+        ecuModule: EcuModule,
+        files: List<File>,
+        normalizedKfmiop: Map3d?
+    ): Kfmiop.LoggedEnvelopeSummary? = withContext(dispatchers.io) {
+        ecuModule.logs.summarizeKfmiopEnvelope(files, normalizedKfmiop)
+    }
+
     override fun close() {
         closedLoopGeneration.incrementAndGet()
+        openLoopGeneration.incrementAndGet()
+        afrGeneration.incrementAndGet()
         scope.cancel()
     }
 
@@ -159,4 +266,17 @@ class ParserLogSessionRepository(
         } + if (lacking.size > 3) " ${lacking.size - 3} more files lack columns." else ""
         return "No usable log data in $source. $detail Column names are set in Configuration → Log Headers."
     }
+
+    private fun noOpenLoopDataReason(file: File, missing: List<Me7LogFileContract.Header>?): String =
+        if (missing == null) {
+            "No usable log data in ${file.name}: no data row can be read."
+        } else {
+            "No usable log data in ${file.name}: it lacks ${missing.joinToString { it.header }}. " +
+                "Column names are set in Configuration → Log Headers."
+        }
+
+    private fun noAfrDataReason(file: File): String =
+        "No usable AFR data in ${file.name}. A Zeitronix export needs the columns " +
+            "${AfrLogFileContract.TIMESTAMP}, ${AfrLogFileContract.RPM_HEADER}, ${AfrLogFileContract.TPS_HEADER}, " +
+            "${AfrLogFileContract.AFR_HEADER} and ${AfrLogFileContract.BOOST_HEADER}, and data rows that can be read."
 }

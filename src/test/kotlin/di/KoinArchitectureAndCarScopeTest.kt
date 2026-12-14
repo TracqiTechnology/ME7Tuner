@@ -13,6 +13,10 @@ import org.junit.jupiter.api.Test
 import org.koin.core.parameter.parametersOf
 import ui.screens.closedloop.ClosedLoopViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
+import ui.screens.kfmiop.KfmiopViewModel
+import ui.screens.kfmirl.KfmirlViewModel
+import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.openloop.OpenLoopViewModel
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -21,13 +25,13 @@ import kotlin.test.assertTrue
 
 /**
  * Architectural & lifecycle contract tests for the Koin DI composition root and layered
- * Clean Architecture vertical slice.
+ * Clean Architecture vertical slices.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class KoinArchitectureAndCarScopeTest {
 
     @Test
-    fun `production Koin module resolves AppScope and isolated CarScopes without touching GlobalContext`() {
+    fun `production Koin module resolves AppScope, isolated CarScopes, and all migrated ViewModels`() {
         val koinApp = MxTKoin.createApplication(listOf(mxTAppModule))
         try {
             val koin = koinApp.koin
@@ -43,11 +47,24 @@ class KoinArchitectureAndCarScopeTest {
             assertEquals(EcuPlatform.MED17, med17Session.ecuModule.platform)
 
             val clVm = me7Scope.get<ClosedLoopViewModel> { parametersOf(me7Ctx) }
+            val olVm = me7Scope.get<OpenLoopViewModel> { parametersOf(me7Ctx) }
+            val kfmiopVm = me7Scope.get<KfmiopViewModel> { parametersOf(me7Ctx) }
+            val kfmirlVm = me7Scope.get<KfmirlViewModel> { parametersOf(me7Ctx) }
+            val kfzwopVm = me7Scope.get<KfzwopViewModel> { parametersOf(me7Ctx) }
             val ftVm = med17Scope.get<FuelTrimViewModel> { parametersOf(med17Ctx) }
+
             assertTrue(clVm.uiState.value.hasMlhfmCapability)
+            assertTrue(olVm.uiState.value.hasMlhfmCapability)
+            assertEquals("KFMIOP", kfmiopVm.uiState.value.mapLabel)
+            assertEquals("KFMIRL", kfmirlVm.uiState.value.kfmirlLabel)
+            assertFalse(kfzwopVm.uiState.value.hasDualInjectionVariants)
             assertEquals(EcuPlatform.MED17, med17Session.context.family)
 
             clVm.close()
+            olVm.close()
+            kfmiopVm.close()
+            kfmirlVm.close()
+            kfzwopVm.close()
             ftVm.close()
             me7Scope.close()
             med17Scope.close()
@@ -76,7 +93,6 @@ class KoinArchitectureAndCarScopeTest {
             assertTrue(sessionA.scope.isActive)
             assertTrue(sessionB.scope.isActive)
 
-            // Switching cars closes Car A's Koin scope -> cancels Car A's session & child coroutines
             scopeA.close()
             advanceUntilIdle()
 
@@ -113,15 +129,23 @@ class KoinArchitectureAndCarScopeTest {
     }
 
     @Test
-    fun `migrated ClosedLoop and FuelTrim screens and ViewModels have zero direct legacy singleton imports`() {
+    fun `migrated screens and ViewModels have zero direct legacy singleton imports`() {
         val migratedFiles = listOf(
             File("src/main/kotlin/ui/screens/closedloop/ClosedLoopViewModel.kt"),
             File("src/main/kotlin/ui/screens/closedloop/ClosedLoopScreen.kt"),
+            File("src/main/kotlin/ui/screens/openloop/OpenLoopViewModel.kt"),
+            File("src/main/kotlin/ui/screens/openloop/OpenLoopScreen.kt"),
             File("src/main/kotlin/ui/screens/fueltrim/FuelTrimViewModel.kt"),
-            File("src/main/kotlin/ui/screens/fueltrim/FuelTrimScreen.kt")
+            File("src/main/kotlin/ui/screens/fueltrim/FuelTrimScreen.kt"),
+            File("src/main/kotlin/ui/screens/kfmiop/KfmiopViewModel.kt"),
+            File("src/main/kotlin/ui/screens/kfmiop/KfmiopScreen.kt"),
+            File("src/main/kotlin/ui/screens/kfmirl/KfmirlViewModel.kt"),
+            File("src/main/kotlin/ui/screens/kfmirl/KfmirlScreen.kt"),
+            File("src/main/kotlin/ui/screens/kfzwop/KfzwopViewModel.kt"),
+            File("src/main/kotlin/ui/screens/kfzwop/KfzwopScreen.kt")
         )
         val forbidden = Regex(
-            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.med17log\.Med17LogParser|data\.preferences\.|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|org\.koin\.)""",
+            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|org\.koin\.)""",
             RegexOption.MULTILINE
         )
         val violations = mutableListOf<String>()

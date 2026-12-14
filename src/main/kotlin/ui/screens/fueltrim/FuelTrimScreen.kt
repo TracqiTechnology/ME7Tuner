@@ -19,6 +19,7 @@ import di.rememberFuelTrimViewModel
 import domain.model.fueltrim.FuelTrimBulkApply
 import domain.model.fueltrim.RkwTableMetadata
 import domain.port.BinWriteOutcome
+import kotlinx.coroutines.delay
 import ui.components.BinWriteStatus
 import ui.components.MapTable
 import ui.components.WriteStatusLine
@@ -81,6 +82,12 @@ fun FuelTrimScreen(
     var showFilterSettings by remember { mutableStateOf(false) }
     var showBulkApply by remember { mutableStateOf(false) }
     val writeStatus = state.writeOutcome.toWriteStatus()
+    LaunchedEffect(state.writeOutcome) {
+        if (state.writeOutcome is BinWriteOutcome.Success) {
+            delay(3000)
+            vm.clearSuccessWriteOutcome()
+        }
+    }
 
     // ── Write confirmation dialog ──
     state.pendingWrite?.let { pending ->

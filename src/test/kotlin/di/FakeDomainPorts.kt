@@ -2,6 +2,7 @@ package di
 
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
+import data.parser.afrlog.AfrLogParser
 import data.parser.me7log.LogLoadProgress
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
@@ -9,6 +10,8 @@ import data.project.CarContext
 import data.project.draft.WriteTarget
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimSettings
+import domain.model.kfmiop.Kfmiop
+import domain.port.AfrLogOutcome
 import domain.port.BinWriteGateway
 import domain.port.BinWriteOutcome
 import domain.port.CalibrationMapSlot
@@ -19,10 +22,18 @@ import domain.port.ClosedLoopFilterSettings
 import domain.port.ClosedLoopLogOutcome
 import domain.port.DispatcherProvider
 import domain.port.FuelTrimLogOutcome
+import domain.port.KfmiopSettings
 import domain.port.LogSessionRepository
+import domain.port.OpenLoopFilterSettings
+import domain.port.OpenLoopLogOutcome
+import domain.port.PlsolModelSettings
+import domain.port.SharedAxisWorkspace
+import domain.port.SharedWorkspaceValue
 import domain.session.CarSession
+import ecu.api.EcuModule
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +43,10 @@ import org.koin.core.parameter.parametersOf
 import org.koin.dsl.module
 import ui.screens.closedloop.ClosedLoopViewModel
 import ui.screens.fueltrim.FuelTrimViewModel
+import ui.screens.kfmiop.KfmiopViewModel
+import ui.screens.kfmirl.KfmirlViewModel
+import ui.screens.kfzwop.KfzwopViewModel
+import ui.screens.openloop.OpenLoopViewModel
 import java.io.File
 
 /** Deterministic [DispatcherProvider] backed by a single test dispatcher. */
@@ -64,6 +79,17 @@ class FakeCalibrationRepository(
 
     override fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? = slotMaps[slot]
 
+    override fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition) {
+        val found = _state.value.tables.firstOrNull {
+            it.first.tableName == definition.tableName &&
+                it.first.tableDescription == definition.tableDescription
+        }
+        if (found != null) {
+            slotMaps[slot] = found
+        }
+        _state.update { it.copy(mapSelectionVersion = it.mapSelectionVersion + 1) }
+    }
+
     override fun readTablesFromBin(
         binFile: File,
         definitions: List<TableDefinition>
@@ -94,6 +120,13 @@ class FakeBinWriteGateway(
     var failBatchWith: Exception? = null
     val failingTableNames = mutableSetOf<String>()
     var changedCellOverride: Int? = null
+    var encodableRangeResolver: (AxisDefinition) -> ClosedFloatingPointRange<Double>? = { axis ->
+        when (axis.unit) {
+            "%" -> 0.0..99.99847412109375
+            "Nm" -> 0.0..2550.0
+            else -> 0.0..65535.0
+        }
+    }
 
     override fun resolveWriteTarget(): WriteTarget = writeTarget
 
@@ -107,6 +140,9 @@ class FakeBinWriteGateway(
 
     override fun writeBatchToDraft(writes: List<Pair<TableDefinition, Map3d>>): BinWriteOutcome {
         if (writeTarget is WriteTarget.Refused) return BinWriteOutcome.Error((writeTarget as WriteTarget.Refused).reason)
+        failBatchWith?.let { return BinWriteOutcome.Error(it.message ?: it.javaClass.simpleName) }
+        val bad = writes.firstOrNull { it.first.tableName in failingTableNames }
+        if (bad != null) return BinWriteOutcome.Error("Out of range on ${bad.first.tableName}")
         writtenBatches += null to writes
         _commitCount.update { it + 1 }
         return BinWriteOutcome.Success
@@ -127,12 +163,18 @@ class FakeBinWriteGateway(
 
     override fun changedCellCount(file: File, definition: TableDefinition, values: Map3d): Result<Int> =
         Result.success(changedCellOverride ?: values.zAxis.sumOf { it.size })
+
+    override fun encodableRange(axis: AxisDefinition): ClosedFloatingPointRange<Double>? =
+        encodableRangeResolver(axis)
 }
 
 /** Pure in-memory [CarSettingsRepository] fake (zero `java.util.prefs`). */
 class FakeCarSettingsRepository(
     initialClosedLoop: ClosedLoopFilterSettings = ClosedLoopFilterSettings(),
-    initialFuelTrim: FuelTrimSettings = FuelTrimSettings()
+    initialOpenLoop: OpenLoopFilterSettings = OpenLoopFilterSettings(),
+    initialFuelTrim: FuelTrimSettings = FuelTrimSettings(),
+    initialKfmiop: KfmiopSettings = KfmiopSettings(),
+    initialPlsol: PlsolModelSettings = PlsolModelSettings()
 ) : CarSettingsRepository {
 
     private val _profileVersion = MutableStateFlow(0)
@@ -141,12 +183,26 @@ class FakeCarSettingsRepository(
     private val _closedLoopSettings = MutableStateFlow(initialClosedLoop)
     override val closedLoopSettings: StateFlow<ClosedLoopFilterSettings> = _closedLoopSettings.asStateFlow()
 
+    private val _openLoopSettings = MutableStateFlow(initialOpenLoop)
+    override val openLoopSettings: StateFlow<OpenLoopFilterSettings> = _openLoopSettings.asStateFlow()
+
     private val _fuelTrimSettings = MutableStateFlow(initialFuelTrim)
     override val fuelTrimSettings: StateFlow<FuelTrimSettings> = _fuelTrimSettings.asStateFlow()
+
+    private val _kfmiopSettings = MutableStateFlow(initialKfmiop)
+    override val kfmiopSettings: StateFlow<KfmiopSettings> = _kfmiopSettings.asStateFlow()
+
+    private val _plsolModelSettings = MutableStateFlow(initialPlsol)
+    override val plsolModelSettings: StateFlow<PlsolModelSettings> = _plsolModelSettings.asStateFlow()
 
     override fun loadClosedLoopSettings(): ClosedLoopFilterSettings = _closedLoopSettings.value
     override fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings) {
         _closedLoopSettings.value = settings
+    }
+
+    override fun loadOpenLoopSettings(): OpenLoopFilterSettings = _openLoopSettings.value
+    override fun saveOpenLoopSettings(settings: OpenLoopFilterSettings) {
+        _openLoopSettings.value = settings
     }
 
     override fun loadFuelTrimSettings(): FuelTrimSettings = _fuelTrimSettings.value
@@ -154,8 +210,58 @@ class FakeCarSettingsRepository(
         _fuelTrimSettings.value = settings
     }
 
+    override fun loadKfmiopSettings(): KfmiopSettings = _kfmiopSettings.value
+    override fun saveKfmiopSettings(settings: KfmiopSettings) {
+        _kfmiopSettings.value = settings
+    }
+
+    override fun loadPlsolModelSettings(): PlsolModelSettings = _plsolModelSettings.value
+    override fun savePlsolModelSettings(settings: PlsolModelSettings) {
+        _plsolModelSettings.value = settings
+    }
+
     fun bumpProfileVersion() {
         _profileVersion.update { it + 1 }
+    }
+}
+
+/** Pure in-memory [SharedAxisWorkspace] fake supporting cross-screen sync and Dropped injection. */
+class FakeSharedAxisWorkspace : SharedAxisWorkspace {
+    private val _kfmiopEditedYAxis = MutableStateFlow<Array<Double>?>(null)
+    override val kfmiopEditedYAxis: Flow<Array<Double>?> = _kfmiopEditedYAxis.asStateFlow()
+
+    private val _kfmirlEditedYAxis = MutableStateFlow<Array<Double>?>(null)
+    override val kfmirlEditedYAxis: Flow<Array<Double>?> = _kfmirlEditedYAxis.asStateFlow()
+
+    private val _kfmiopEditedXAxis = MutableStateFlow<Array<Double>?>(null)
+    override val kfmiopEditedXAxis: Flow<Array<Double>?> = _kfmiopEditedXAxis.asStateFlow()
+
+    private val _kfmiopCalculatedMap = MutableStateFlow<SharedWorkspaceValue<Map3d>>(SharedWorkspaceValue.Empty)
+    override val kfmiopCalculatedMap: Flow<SharedWorkspaceValue<Map3d>> = _kfmiopCalculatedMap.asStateFlow()
+
+    val currentKfmiopYAxis: Array<Double>? get() = _kfmiopEditedYAxis.value
+    val currentKfmirlYAxis: Array<Double>? get() = _kfmirlEditedYAxis.value
+    val currentKfmiopXAxis: Array<Double>? get() = _kfmiopEditedXAxis.value
+    val currentKfmiopCalculated: SharedWorkspaceValue<Map3d> get() = _kfmiopCalculatedMap.value
+
+    override fun setKfmiopEditedYAxis(axis: Array<Double>?) {
+        _kfmiopEditedYAxis.value = axis?.copyOf()
+    }
+
+    override fun setKfmirlEditedYAxis(axis: Array<Double>?) {
+        _kfmirlEditedYAxis.value = axis?.copyOf()
+    }
+
+    override fun setKfmiopEditedXAxis(axis: Array<Double>?) {
+        _kfmiopEditedXAxis.value = axis?.copyOf()
+    }
+
+    override fun setKfmiopCalculatedMap(map: Map3d?) {
+        _kfmiopCalculatedMap.value = if (map == null) SharedWorkspaceValue.Empty else SharedWorkspaceValue.Available(Map3d(map))
+    }
+
+    fun dropKfmiopCalculated(reason: String) {
+        _kfmiopCalculatedMap.value = SharedWorkspaceValue.Dropped(reason)
     }
 }
 
@@ -168,12 +274,27 @@ class FakeLogSessionRepository : LogSessionRepository {
     private val _closedLoopProgress = MutableStateFlow<LogLoadProgress?>(null)
     override val closedLoopProgress: StateFlow<LogLoadProgress?> = _closedLoopProgress.asStateFlow()
 
+    private val _openLoopLogs = MutableStateFlow<Map<Me7LogFileContract.Header, List<Double>>>(emptyMap())
+    override val openLoopLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>> = _openLoopLogs.asStateFlow()
+
+    private val _externalAfrLogs = MutableStateFlow<Map<String, List<Double>>>(emptyMap())
+    override val externalAfrLogs: StateFlow<Map<String, List<Double>>> = _externalAfrLogs.asStateFlow()
+
     var nextClosedLoopOutcome: ClosedLoopLogOutcome = ClosedLoopLogOutcome.Empty("No logs")
+    var nextOpenLoopOutcome: OpenLoopLogOutcome = OpenLoopLogOutcome.Empty("No ME7 logs")
+    var nextAfrOutcome: AfrLogOutcome = AfrLogOutcome.Empty("No AFR logs")
     var nextFuelTrimOutcome: FuelTrimLogOutcome = FuelTrimLogOutcome.Failed("No logs")
+    var nextKfmiopEnvelope: Kfmiop.LoggedEnvelopeSummary? = null
+
     var suspendGate: CompletableDeferred<Unit>? = null
     var closedLoopLoadCalls = 0
     var closedLoopClearCalls = 0
+    var openLoopLoadCalls = 0
+    var openLoopClearCalls = 0
+    var afrLoadCalls = 0
+    var afrClearCalls = 0
     var fuelTrimLoadCalls = 0
+    var envelopeCalls = 0
 
     override suspend fun loadClosedLoopFiles(
         files: List<File>,
@@ -198,10 +319,51 @@ class FakeLogSessionRepository : LogSessionRepository {
         _closedLoopProgress.value = null
     }
 
+    override suspend fun loadOpenLoopFile(file: File): OpenLoopLogOutcome {
+        openLoopLoadCalls++
+        suspendGate?.await()
+        val out = nextOpenLoopOutcome
+        _openLoopLogs.value = (out as? OpenLoopLogOutcome.Loaded)?.data ?: emptyMap()
+        return out
+    }
+
+    override fun clearOpenLoopLogs() {
+        openLoopClearCalls++
+        _openLoopLogs.value = emptyMap()
+    }
+
+    override suspend fun loadAfrFile(file: File): AfrLogOutcome {
+        afrLoadCalls++
+        suspendGate?.await()
+        val out = nextAfrOutcome
+        _externalAfrLogs.value = (out as? AfrLogOutcome.Loaded)?.data ?: emptyMap()
+        return out
+    }
+
+    override fun clearAfrLogs() {
+        afrClearCalls++
+        _externalAfrLogs.value = emptyMap()
+    }
+
+    override fun extractEmbeddedAfr(
+        me7Log: Map<Me7LogFileContract.Header, List<Double>>,
+        stoichAfr: Double
+    ): Map<String, List<Double>> = AfrLogParser.parseMe7Log(me7Log, stoichAfr)
+
     override suspend fun loadFuelTrimFiles(files: List<File>): FuelTrimLogOutcome {
         fuelTrimLoadCalls++
         suspendGate?.await()
         return nextFuelTrimOutcome
+    }
+
+    override suspend fun summarizeKfmiopEnvelope(
+        ecuModule: EcuModule,
+        files: List<File>,
+        normalizedKfmiop: Map3d?
+    ): Kfmiop.LoggedEnvelopeSummary? {
+        envelopeCalls++
+        suspendGate?.await()
+        return nextKfmiopEnvelope
     }
 }
 
@@ -211,12 +373,14 @@ fun fakeMxTModule(
     calibration: FakeCalibrationRepository = FakeCalibrationRepository(),
     binWriter: FakeBinWriteGateway = FakeBinWriteGateway(),
     settings: FakeCarSettingsRepository = FakeCarSettingsRepository(),
+    sharedAxes: FakeSharedAxisWorkspace = FakeSharedAxisWorkspace(),
     logsFactory: () -> FakeLogSessionRepository = { FakeLogSessionRepository() }
 ): Module = module {
     single<DispatcherProvider> { dispatchers }
     single<CalibrationRepository> { calibration }
     single<BinWriteGateway> { binWriter }
     single<CarSettingsRepository> { settings }
+    single<SharedAxisWorkspace> { sharedAxes }
 
     scope<CarScopeOwner> {
         scoped<LogSessionRepository> { logsFactory() }
@@ -227,6 +391,7 @@ fun fakeMxTModule(
                 binWriter = get(),
                 settings = get(),
                 logs = get(),
+                sharedAxes = get(),
                 dispatchers = get()
             )
         }
@@ -234,7 +399,19 @@ fun fakeMxTModule(
             ClosedLoopViewModel(session = get { parametersOf(carContext) })
         }
         factory { (carContext: CarContext) ->
+            OpenLoopViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
             FuelTrimViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfmiopViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfmirlViewModel(session = get { parametersOf(carContext) })
+        }
+        factory { (carContext: CarContext) ->
+            KfzwopViewModel(session = get { parametersOf(carContext) })
         }
     }
 }
@@ -244,17 +421,23 @@ internal fun fakeTableDef(
     description: String = name,
     unit: String = "kg/h",
     rows: Int = 4,
-    cols: Int = 1
+    cols: Int = 1,
+    xAddress: Int = 0,
+    yAddress: Int = 0,
+    zAddress: Int = 0,
+    xUnit: String = unit,
+    yUnit: String = "1/min",
+    kpAddressNote: Boolean = false
 ): TableDefinition {
-    fun axis(id: String, count: Int) = AxisDefinition(
+    fun axis(id: String, count: Int, addr: Int, u: String) = AxisDefinition(
         id = id,
         type = 0,
-        address = 0,
+        address = addr,
         indexCount = count,
         sizeBits = 16,
         rowCount = if (id == "z") rows else 1,
         columnCount = if (id == "z") cols else count,
-        unit = unit,
+        unit = u,
         equation = "X",
         varId = "X",
         axisValues = emptyList()
@@ -262,8 +445,9 @@ internal fun fakeTableDef(
     return TableDefinition(
         tableName = name,
         tableDescription = description,
-        xAxis = axis("x", cols),
-        yAxis = axis("y", rows),
-        zAxis = axis("z", rows * cols)
+        xAxis = axis("x", cols, xAddress, xUnit),
+        yAxis = axis("y", rows, yAddress, yUnit),
+        zAxis = axis("z", rows * cols, zAddress, unit),
+        kpAddressNote = kpAddressNote
     )
 }

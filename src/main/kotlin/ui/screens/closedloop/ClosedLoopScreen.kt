@@ -17,6 +17,7 @@ import domain.math.CurveFitter
 import domain.model.closedloopfueling.ClosedLoopFuelingCorrection
 import domain.port.BinWriteOutcome
 import domain.port.ClosedLoopFilterSettings
+import kotlinx.coroutines.delay
 import org.apache.commons.math3.stat.descriptive.moment.Mean
 import ui.components.*
 import ui.screens.fueling.Med9MlhfmUnavailable
@@ -53,6 +54,12 @@ fun ClosedLoopScreen(
     val state by vm.uiState.collectAsState()
     LaunchedEffect(initialTab) {
         if (initialTab != 0) vm.setInitialTab(initialTab)
+    }
+    LaunchedEffect(state.writeOutcome) {
+        if (state.writeOutcome is BinWriteOutcome.Success) {
+            delay(3000)
+            vm.clearSuccessWriteOutcome()
+        }
     }
 
     val tabTitles = listOf("ME7 Logs", "MLHFM", "Correction")

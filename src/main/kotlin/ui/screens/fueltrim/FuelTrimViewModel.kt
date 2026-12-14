@@ -257,7 +257,6 @@ class FuelTrimViewModel(
 
     private var loadJob: Job? = null
     private var bulkJob: Job? = null
-    private var writeResetJob: Job? = null
 
     init {
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -583,15 +582,12 @@ class FuelTrimViewModel(
         return outcome
     }
 
+    fun clearSuccessWriteOutcome() {
+        _uiState.update { if (it.writeOutcome is BinWriteOutcome.Success) it.copy(writeOutcome = null) else it }
+    }
+
     private fun publishWriteOutcome(outcome: BinWriteOutcome) {
         rebuildDerivedState { it.copy(writeOutcome = outcome) }
-        writeResetJob?.cancel()
-        if (outcome is BinWriteOutcome.Success) {
-            writeResetJob = viewModelScope.launch {
-                withContext(session.dispatchers.default) { delay(3000) }
-                _uiState.update { if (it.writeOutcome is BinWriteOutcome.Success) it.copy(writeOutcome = null) else it }
-            }
-        }
     }
 
     fun setSelectActiveSwitchOnly(activeOnly: Boolean) {

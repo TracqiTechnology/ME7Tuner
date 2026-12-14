@@ -1,6 +1,5 @@
 package ui.screens.kfmirl
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.layout.*
@@ -18,264 +17,68 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import data.parser.bin.BinParser
-import data.parser.xdf.TableDefinition
-import data.preferences.MapPreference
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.writer.BinWriter
-import data.preferences.SharedAxisPreferences
-import data.preferences.WorkspaceResult
-import domain.math.AxisRescaler
-import domain.math.RescaleMap
-import domain.model.kfmirl.KfmirlInverse
+import data.project.draft.WriteTarget
+import di.rememberKfmirlViewModel
 import domain.math.map.Map3d
-import data.preferences.platform.EcuPlatformPreference
-import ecu.registry.EcuModules
+import domain.port.BinWriteOutcome
+import domain.port.SharedWorkspaceValue
 import kotlinx.coroutines.delay
-import ui.components.rememberTableDefinitions
+import ui.components.BinWriteStatus
+import ui.components.BoundedWriteStatusLine
 import ui.components.MapAxis
 import ui.components.MapPickerDialog
 import ui.components.MapTable
-import ui.components.BinWriteStatus
 import ui.components.ParameterField
-import data.writer.SharedAxisBatch
 import ui.components.SharedAxisConfirmationText
-import ui.components.confirmResamplesListedMaps
-import ui.components.refuseUnreliableKpResample
-import ui.components.sharedAxisSiblingPairs
 import ui.components.TimingCharts
-import ui.components.BoundedWriteStatusLine
-import ui.components.binWriteStatusOf
-import ui.components.valueAboveMaximumText
-import ui.navigation.CalibrationTab
-import data.parser.xdf.SharedAxisQuery
 import ui.components.WriteTargetNote
-import ui.components.parseDecimalOrNull
-import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
 import ui.components.writeLabel
-import ui.components.writeQuestion
-import data.project.draft.WriteTarget
+import ui.navigation.CalibrationTab
+import java.util.Locale
 
-private fun findMap(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    pref: MapPreference
-): Pair<TableDefinition, Map3d>? {
-    val selected = pref.getSelectedMap()
-    return if (selected != null) {
-        mapList.find {
-            it.first.tableName == selected.first.tableName &&
-                it.first.tableDescription == selected.first.tableDescription &&
-                it.first.zAxis.unit == selected.first.zAxis.unit
-        }
-    } else null
+private fun BinWriteOutcome?.toWriteStatus(): BinWriteStatus = when (this) {
+    null -> BinWriteStatus.Idle
+    is BinWriteOutcome.Success -> BinWriteStatus.Success
+    is BinWriteOutcome.Error -> BinWriteStatus.Error(message)
 }
 
+/**
+ * KFMIRL / KFLMIRL inverse torque-to-load screen.
+ *
+ * Pure declarative Compose view backed by [KfmirlViewModel] (injected via Koin `CarScope`
+ * or supplied explicitly in fake-backed tests). Contains zero direct calls to `BinParser`,
+ * `BinWriter`, `KfmiopPreferences`, `KfmirlPreferences`, `SharedAxisPreferences`,
+ * `BinFilePreferences`, or `EcuPlatformPreference`.
+ */
 @Composable
-fun KfmirlScreen() {
-    val mapList by BinParser.mapList.collectAsState()
-    val tableDefinitions = rememberTableDefinitions()
+fun KfmirlScreen(
+    viewModel: KfmirlViewModel? = null
+) {
+    val vm = viewModel ?: rememberKfmirlViewModel()
+    val state by vm.uiState.collectAsState()
+    val writeTarget = rememberWriteTarget()
 
     var showKfmiopPicker by remember { mutableStateOf(false) }
     var showKfmirlPicker by remember { mutableStateOf(false) }
-
-    // Reactive map selection — recompose when user picks a new map
-    var mapVersion by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { KfmiopPreferences.mapChanged.collect { mapVersion++ } }
-    LaunchedEffect(Unit) { KfmirlPreferences.mapChanged.collect { mapVersion++ } }
-
-    val ecuModule = ui.navigation.currentEcuModule()
-    val platform = ecuModule.platform
-    val kfmiopLabel = CalibrationTab.KFMIOP.labelFor(platform)
-    val kfmirlLabel = CalibrationTab.KFMIRL.labelFor(platform)
-
-    val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
-    val kfmirlPair = remember(mapList, mapVersion) { findMap(mapList, KfmirlPreferences) }
-
-    // Normalize KFMIOP to logical (xAxis = Load %, yAxis = RPM) so MED9's transposed
-    // stored-RPM-on-X KFMIOP does not invert (torque -> RPM) in KfmirlInverse.
-    val kfmiopStoredRpmOnX = remember(kfmiopPair, platform) {
-        kfmiopPair?.first?.let { ui.screens.kfmiop.KfmiopAxisConvention.storedRpmOnX(it, platform) } ?: false
-    }
-    val inputKfmiop = remember(kfmiopPair, kfmiopStoredRpmOnX) {
-        kfmiopPair?.second?.let { ui.screens.kfmiop.KfmiopAxisConvention.normalize(it, kfmiopStoredRpmOnX) }
-    }
-
-    // Detect scalar KFMIOP (DS1: 1×1 map with empty axes)
-    val kfmiopIsScalar = inputKfmiop != null && inputKfmiop.xAxis.isEmpty() && inputKfmiop.yAxis.isEmpty()
-
-    // --- DS1 scalar mode: target max load input ---
-    val kfmiopScalarValue = if (kfmiopIsScalar) {
-        inputKfmiop!!.zAxis.firstOrNull()?.firstOrNull() ?: 400.0
-    } else 0.0
-
-    var targetMaxLoad by remember(kfmiopScalarValue) {
-        mutableStateOf(kfmiopScalarValue.toString())
-    }
-    var scaleLoadZValues by remember { mutableStateOf(false) }
-
-    // --- ME7 / non-DS1 mode: editable KFMIOP xAxis ---
-    var editedXAxis by remember(inputKfmiop, kfmiopIsScalar) {
-        mutableStateOf(
-            if (!kfmiopIsScalar && inputKfmiop != null) arrayOf(inputKfmiop.xAxis.copyOf())
-            else arrayOf(emptyArray<Double>())
-        )
-    }
-
-    var editedInputMap by remember(inputKfmiop, kfmiopIsScalar) {
-        mutableStateOf(if (!kfmiopIsScalar) inputKfmiop?.let { Map3d(it) } else null)
-    }
-
-    // Editable Y-axis (RPM breakpoints) for KFMIRL output
-    var editedYAxis by remember(kfmirlPair, kfmiopIsScalar) {
-        val kfmirlY = kfmirlPair?.second?.yAxis
-        mutableStateOf(
-            if (kfmirlY != null && kfmirlY.isNotEmpty()) arrayOf(kfmirlY.copyOf())
-            else arrayOf(emptyArray<Double>())
-        )
-    }
-
-    val scalarTargetRefusal: String? = remember(kfmiopIsScalar, targetMaxLoad, kfmirlPair) {
-        if (!kfmiopIsScalar) return@remember null
-        val newMax = targetMaxLoad.parseDecimalOrNull()
-        val axisStart = kfmirlPair?.second?.xAxis?.firstOrNull() ?: 0.0
-        if (newMax == null || !newMax.isFinite() || newMax <= axisStart) {
-            "Target max load must be a finite number greater than ${String.format(java.util.Locale.ROOT, "%.2f", axisStart)}%."
-        } else null
-    }
-
-    // Calculate KFMIRL output — different path for scalar vs 2D KFMIOP.
-    // In 2D mode, when the KFMIRL RPM Y-axis is edited (e.g. from "Apply to KFLMIRL" after editing
-    // KFMIOP's RPM axis to 9000 RPM), resample kfmirlBase onto editedYAxis FIRST and then invert
-    // KFMIOP directly at the edited RPM breakpoints instead of inverting at the old RPMs and clamping.
-    val computedResult = remember(editedInputMap, editedXAxis, editedYAxis, kfmirlPair, kfmiopIsScalar, targetMaxLoad, scalarTargetRefusal, scaleLoadZValues) {
-        val kfmirlBase = kfmirlPair?.second ?: return@remember Pair<Map3d?, AxisRescaler.RescaleResult?>(null, null)
-        val hasYAxisEdit = editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()
-
-        if (kfmiopIsScalar) {
-            if (scalarTargetRefusal != null) return@remember Pair(null, null)
-            val newMax = targetMaxLoad.parseDecimalOrNull()!!
-            val baseScaled = if (scaleLoadZValues) {
-                val currentMaxZ = kfmirlBase.zAxis.maxOfOrNull { row -> row.maxOfOrNull { it } ?: 0.0 } ?: 0.0
-                if (currentMaxZ <= 0.0) return@remember Pair(null, null)
-                val ratio = newMax / currentMaxZ
-                val scaledZ = Array(kfmirlBase.zAxis.size) { r ->
-                    Array(kfmirlBase.zAxis[r].size) { c ->
-                        (kfmirlBase.zAxis[r][c] * ratio).coerceAtLeast(0.0)
-                    }
-                }
-                Map3d(kfmirlBase.xAxis.copyOf(), kfmirlBase.yAxis.copyOf(), scaledZ)
-            } else {
-                RescaleMap.rescaleMapXAxis(kfmirlBase, newMax) ?: return@remember Pair(null, null)
-            }
-            val yRes = if (hasYAxisEdit) {
-                try {
-                    AxisRescaler.rescaleMap(baseScaled, newYAxis = editedYAxis[0])
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
-            } else null
-            Pair(yRes?.rescaledMap ?: baseScaled, yRes)
-        } else {
-            val kfmiop = editedInputMap
-            if (kfmiop != null && editedXAxis.isNotEmpty() && editedXAxis[0].isNotEmpty()) {
-                val kfmiopWithNewXAxis = Map3d(editedXAxis[0], kfmiop.yAxis, kfmiop.zAxis)
-                val yRes = if (hasYAxisEdit) {
-                    try {
-                        AxisRescaler.rescaleMap(kfmirlBase, newYAxis = editedYAxis[0])
-                    } catch (_: IllegalArgumentException) {
-                        null
-                    }
-                } else null
-                val targetBase = yRes?.rescaledMap ?: kfmirlBase
-                val inverted = KfmirlInverse.calculate(kfmiopWithNewXAxis, targetBase)
-                Pair(inverted, yRes)
-            } else Pair(null, null)
-        }
-    }
-
-    val yAxisRescaleResult = computedResult.second
-    val finalOutputKfmirl = computedResult.first
-
-    // Refuse (rather than clamp, which would create duplicate breakpoints) a
-    // torque x-axis above what the binary can encode; on DS1 the target max
-    // load rescales that axis (bug #15).
-    val kfmirlXEncodableMax = remember(kfmirlPair) {
-        kfmirlPair?.first?.xAxis?.let { axis ->
-            runCatching { BinWriter.encodableRange(axis) }.getOrNull()?.endInclusive
-        }
-    }
-    val torqueAxisRefusal: String? = remember(finalOutputKfmirl, kfmirlXEncodableMax, kfmirlLabel) {
-        val max = kfmirlXEncodableMax ?: return@remember null
-        val above = finalOutputKfmirl?.xAxis?.filter { it > max + 1e-9 }.orEmpty()
-        if (above.isEmpty()) null
-        else "$kfmirlLabel torque axis exceeds the maximum encodable ${"%.3f".format(java.util.Locale.ROOT, max)} %: " +
-            "breakpoint(s) ${above.joinToString(", ") { "${valueAboveMaximumText(it, max)} %" }}. " +
-            "The torque axis is normalised to MDNORM, which sets the torque scale: " +
-            "check MDNORM or reduce the target max load."
-    }
-
-    // #138: a KP map with no counted record (kpAddressNote) has axes MxT only guesses. KFMIRL's output is calculated
-    // from KFMIOP's axes and the selected KFMIRL's own, so nothing is written from guessed ones.
-    // Only said once both maps are selected: until then the screen asks for the missing selection.
-    val unreliableKpAxesRefusal: String? = remember(kfmiopPair, kfmirlPair, kfmiopIsScalar, kfmiopLabel, kfmirlLabel) {
-        if (kfmirlPair == null || !(kfmiopIsScalar || kfmiopPair != null)) return@remember null
-        val misread = buildList {
-            if (!kfmiopIsScalar && kfmiopPair?.first?.kpAddressNote == true) add(kfmiopLabel)
-            if (kfmirlPair?.first?.kpAddressNote == true) add(kfmirlLabel)
-        }
-        if (misread.isEmpty()) null
-        else if (misread.size == 1) "MxT reads this KP's ${misread.single()} only by guessing its layout (the KP " +
-            "stores no counted record for it), so its axes can't be trusted, and the $kfmirlLabel it would write " +
-            "is calculated from them"
-        else "MxT reads this KP's ${misread.joinToString(" and ")} only by guessing their layout (the KP stores no " +
-            "counted record for them), so their axes can't be trusted, and the $kfmirlLabel it would write is " +
-            "calculated from them"
-    }
-    val writeRefusal: String? = scalarTargetRefusal ?: torqueAxisRefusal ?: unreliableKpAxesRefusal
-
-    // Emit Y-axis edits for cross-screen sync
-    LaunchedEffect(editedYAxis) {
-        if (editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()) {
-            SharedAxisPreferences.setKfmirlEditedYAxis(editedYAxis[0])
-        }
-    }
-
-    // Collect Y-axis edits from KFMIOP for sync
-    val kfmiopSyncYAxis by SharedAxisPreferences.kfmiopEditedYAxis.collectAsState(initial = null)
-    val calculatedKfmiopResult by SharedAxisPreferences.kfmiopCalculatedMap
-        .collectAsState(initial = WorkspaceResult.Empty)
-    // Write prerequisites — scalar mode only needs KFMIRL configured
-    val binFile by BinFilePreferences.file.collectAsState()
-    var workspaceStatus by remember(inputKfmiop, calculatedKfmiopResult, binFile.absolutePath) { mutableStateOf<String?>(null) }
-    val writeTarget = rememberWriteTarget()
-    val binLoaded = binFile.exists() && binFile.isFile
-    val kfmiopMapConfigured = kfmiopPair != null
-    val kfmirlMapConfigured = kfmirlPair != null
-    val canWrite = binLoaded && kfmirlMapConfigured && finalOutputKfmirl != null &&
-        (kfmiopIsScalar || kfmiopMapConfigured) && writeRefusal == null
-
-    var showWriteConfirmation by remember { mutableStateOf(false) }
-    var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
     var selectedTab by remember { mutableStateOf(0) }
 
-    LaunchedEffect(writeStatus) {
-        if (writeStatus == BinWriteStatus.Success) {
+    val writeStatus = state.writeOutcome.toWriteStatus()
+    LaunchedEffect(state.writeOutcome) {
+        if (state.writeOutcome is BinWriteOutcome.Success) {
             delay(3000)
-            writeStatus = BinWriteStatus.Idle
+            vm.clearSuccessWriteOutcome()
         }
     }
 
     // Dialogs
     if (showKfmiopPicker) {
         MapPickerDialog(
-            title = "Select $kfmiopLabel Map",
-            tableDefinitions = tableDefinitions,
-            initialValue = kfmiopPair?.first,
-            onSelected = { KfmiopPreferences.setSelectedMap(it) },
+            title = "Select ${state.kfmiopLabel} Map",
+            tableDefinitions = state.tableDefinitions,
+            initialValue = state.kfmiopPair?.first,
+            onSelected = { vm.selectKfmiopMap(it) },
             onDismiss = { showKfmiopPicker = false },
             initialFilter = CalibrationTab.KFMIOP.label
         )
@@ -283,58 +86,35 @@ fun KfmirlScreen() {
 
     if (showKfmirlPicker) {
         MapPickerDialog(
-            title = "Select $kfmirlLabel Map",
-            tableDefinitions = tableDefinitions,
-            initialValue = kfmirlPair?.first,
-            onSelected = { KfmirlPreferences.setSelectedMap(it) },
+            title = "Select ${state.kfmirlLabel} Map",
+            tableDefinitions = state.tableDefinitions,
+            initialValue = state.kfmirlPair?.first,
+            onSelected = { vm.selectKfmirlMap(it) },
             onDismiss = { showKfmirlPicker = false },
             initialFilter = CalibrationTab.KFMIRL.label
         )
     }
 
-    if (showWriteConfirmation) {
-        val tableDef = kfmirlPair?.first
-        val sharedAxisImpacts = remember(finalOutputKfmirl, tableDef, tableDefinitions) {
-            if (finalOutputKfmirl != null && tableDef != null) {
-                SharedAxisQuery.affectedTables(tableDefinitions, tableDef, finalOutputKfmirl, kfmirlPair?.second)
-            } else emptyList()
-        }
-        // The batch Yes submits; the dialog's wording is derived from it.
-        val confirmBatch: (() -> List<Pair<TableDefinition, Map3d>>)? =
-            if (finalOutputKfmirl != null && tableDef != null) {
-                {
-                    val batch = SharedAxisBatch.build(tableDef to finalOutputKfmirl, sharedAxisSiblingPairs(sharedAxisImpacts))
-                    refuseUnreliableKpResample(batch, listOf(tableDef))
-                }
-            } else null
-        val listedMapsResampled = remember(sharedAxisImpacts, finalOutputKfmirl, tableDef) {
-            confirmResamplesListedMaps(sharedAxisImpacts, confirmBatch)
-        }
+    state.pendingWrite?.let { pending ->
         AlertDialog(
-            onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion(kfmirlLabel)) },
+            onDismissRequest = { vm.dismissWrite() },
+            title = { Text(pending.title) },
             text = {
                 SharedAxisConfirmationText(
-                    baseText = "Are you sure you want to write $kfmirlLabel to the binary?",
-                    impacts = sharedAxisImpacts,
-                    listedMapsResampled = listedMapsResampled
+                    baseText = pending.baseText,
+                    impacts = pending.plan.impacts,
+                    listedMapsResampled = pending.plan.listedMapsResampled,
+                    listEntries = pending.plan.listEntries
                 )
             },
             confirmButton = {
                 TextButton(
                     modifier = Modifier.testTag("write-confirm-yes"),
-                    onClick = {
-                        showWriteConfirmation = false
-                        if (confirmBatch != null) {
-                            writeStatus = binWriteStatusToDraft { draftBin ->
-                                BinWriter.writeBatch(draftBin, confirmBatch())
-                            }
-                        }
-                    }
-                ) { Text(if (sharedAxisImpacts.isEmpty()) "Yes" else "Write anyway") }
+                    onClick = { vm.confirmWrite() }
+                ) { Text(if (pending.plan.impacts.isEmpty()) "Yes" else "Write anyway") }
             },
             dismissButton = {
-                TextButton(onClick = { showWriteConfirmation = false }) { Text("No") }
+                TextButton(onClick = { vm.dismissWrite() }) { Text("No") }
             }
         )
     }
@@ -347,11 +127,8 @@ fun KfmirlScreen() {
         SettingsAndComparison(
             modifier = Modifier.weight(1f),
             settings = {
-                // Bug #13: a calculated KFMIOP survives MxT's own writes; a value dropped
-                // for another reason (external modification, different KFMIOP map) shows
-                // that reason instead of silently disappearing.
-                if (!kfmiopIsScalar && calculatedKfmiopResult != WorkspaceResult.Empty) {
-                    val calculatedResult = calculatedKfmiopResult
+                if (!state.kfmiopIsScalar && state.calculatedKfmiopResult != SharedWorkspaceValue.Empty) {
+                    val calculatedResult = state.calculatedKfmiopResult
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -363,11 +140,11 @@ fun KfmirlScreen() {
                         ) {
                             Text(
                                 when (calculatedResult) {
-                                    is WorkspaceResult.Dropped ->
-                                        "The calculated $kfmiopLabel result was discarded: ${calculatedResult.reason}."
+                                    is SharedWorkspaceValue.Dropped ->
+                                        "The calculated ${state.kfmiopLabel} result was discarded: ${calculatedResult.reason}."
                                     else ->
-                                        workspaceStatus
-                                            ?: "A calculated $kfmiopLabel result is available from the $kfmiopLabel tab."
+                                        state.workspaceStatus
+                                            ?: "A calculated ${state.kfmiopLabel} result is available from the ${state.kfmiopLabel} tab."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -375,36 +152,19 @@ fun KfmirlScreen() {
                                     .weight(1f)
                                     .testTag("kfmirl-workspace-status")
                             )
-                            if (calculatedResult is WorkspaceResult.Available) {
+                            if (calculatedResult is SharedWorkspaceValue.Available) {
                                 TextButton(
                                     modifier = Modifier.testTag("kfmirl-use-kfmiop"),
-                                    onClick = {
-                                        val calculated = calculatedResult.value
-                                        editedInputMap = Map3d(calculated)
-                                        editedXAxis = arrayOf(calculated.xAxis.copyOf())
-                                        val kfmiopYEdited = (inputKfmiop != null && !calculated.yAxis.contentEquals(inputKfmiop.yAxis)) ||
-                                            (kfmiopSyncYAxis != null && calculated.yAxis.contentEquals(kfmiopSyncYAxis))
-                                        if (calculated.yAxis.isNotEmpty() &&
-                                            editedYAxis.isNotEmpty() &&
-                                            calculated.yAxis.size == editedYAxis[0].size &&
-                                            kfmiopYEdited &&
-                                            !calculated.yAxis.contentEquals(editedYAxis[0])
-                                        ) {
-                                            editedYAxis = arrayOf(calculated.yAxis.copyOf())
-                                        }
-                                        workspaceStatus = "Using calculated $kfmiopLabel output"
-                                    }
+                                    onClick = { vm.useCalculatedKfmiop() }
                                 ) {
-                                    Text("Use in $kfmirlLabel")
+                                    Text("Use in ${state.kfmirlLabel}")
                                 }
                             }
                         }
                     }
                 }
 
-                // Platform torque-structure note (e.g. DS1 note on MED17)
-                val platformNote = EcuModules.forPlatform(platform).workflow.kfmirlPlatformNote(kfmiopIsScalar)
-                if (platformNote != null) {
+                state.platformNote?.let { platformNote ->
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         tonalElevation = 1.dp,
@@ -420,83 +180,70 @@ fun KfmirlScreen() {
                     }
                 }
 
-                if (kfmiopIsScalar) {
-                    // DS1 scalar mode: show target max load input
+                if (state.kfmiopIsScalar) {
                     ScalarRescaleConfigCard(
-                        kfmiopLabel = kfmiopLabel,
-                        kfmirlLabel = kfmirlLabel,
-                        currentMaxLoad = kfmiopScalarValue,
-                        targetMaxLoad = targetMaxLoad,
-                        onTargetMaxLoadChange = { targetMaxLoad = it },
-                        scaleLoadZValues = scaleLoadZValues,
-                        onScaleLoadZValuesChange = { scaleLoadZValues = it }
+                        kfmiopLabel = state.kfmiopLabel,
+                        kfmirlLabel = state.kfmirlLabel,
+                        currentMaxLoad = state.kfmiopScalarValue,
+                        targetMaxLoad = state.targetMaxLoad,
+                        onTargetMaxLoadChange = { vm.updateTargetMaxLoad(it) },
+                        scaleLoadZValues = state.scaleLoadZValues,
+                        onScaleLoadZValuesChange = { vm.setScaleLoadZValues(it) }
                     )
                 } else {
-                    // ME7 mode: full KFMIOP axis editor
                     ConfigurationCard(
-                        kfmiopLabel = kfmiopLabel,
-                        kfmirlLabel = kfmirlLabel,
-                        kfmiopMapName = kfmiopPair?.first?.tableName,
-                        kfmirlMapName = kfmirlPair?.first?.tableName,
+                        kfmiopLabel = state.kfmiopLabel,
+                        kfmirlLabel = state.kfmirlLabel,
+                        kfmiopMapName = state.kfmiopMapName,
+                        kfmirlMapName = state.kfmirlMapName,
                         onSelectKfmiop = { showKfmiopPicker = true },
                         onSelectKfmirl = { showKfmirlPicker = true },
-                        editedXAxis = editedXAxis,
-                        onXAxisChanged = { newData ->
-                            editedXAxis = newData
-                            editedInputMap?.let { currentMap ->
-                                editedInputMap = Map3d(newData[0], currentMap.yAxis, currentMap.zAxis)
-                            }
-                        },
-                        editedYAxis = editedYAxis,
-                        onYAxisChanged = { editedYAxis = it },
-                        extrapolatedCount = yAxisRescaleResult?.extrapolatedCount ?: 0,
-                        totalCells = yAxisRescaleResult?.totalCells ?: 0,
-                        syncYAxis = kfmiopSyncYAxis,
-                        onApplySyncYAxis = { syncAxis -> editedYAxis = arrayOf(syncAxis) }
+                        editedXAxis = state.editedXAxis,
+                        onXAxisChanged = { vm.updateXAxis(it) },
+                        editedYAxis = state.editedYAxis,
+                        onYAxisChanged = { vm.updateYAxis(it) },
+                        extrapolatedCount = state.extrapolatedCount,
+                        totalCells = state.totalCells,
+                        syncYAxis = state.kfmiopSyncYAxis,
+                        onApplySyncYAxis = { vm.applySyncYAxis(it) }
                     )
                 }
             },
             comparison = {
                 ComparisonArea(
-                    kfmiopLabel = kfmiopLabel,
-                    kfmirlLabel = kfmirlLabel,
+                    kfmiopLabel = state.kfmiopLabel,
+                    kfmirlLabel = state.kfmirlLabel,
                     modifier = Modifier.fillMaxSize(),
                     selectedTab = selectedTab,
                     onTabSelected = { selectedTab = it },
-                    editedInputMap = editedInputMap,
-                    onInputMapChanged = { editedInputMap = it },
-                    originalKfmirl = kfmirlPair?.second,
-                    outputKfmirl = finalOutputKfmirl
+                    editedInputMap = state.editedInputMap,
+                    onInputMapChanged = { vm.updateInputMap(it) },
+                    originalKfmirl = state.originalKfmirl,
+                    outputKfmirl = state.finalOutputKfmirl
                 )
             }
         )
 
         WriteToBinarySection(
-            kfmiopLabel = kfmiopLabel,
-            kfmirlLabel = kfmirlLabel,
-            binLoaded = binLoaded,
-            binFileName = if (binLoaded) binFile.name else null,
-            kfmiopMapConfigured = kfmiopMapConfigured,
-            kfmiopMapName = kfmiopPair?.first?.tableName,
-            kfmirlMapConfigured = kfmirlMapConfigured,
-            kfmirlMapName = kfmirlPair?.first?.tableName,
-            canWrite = canWrite,
+            kfmiopLabel = state.kfmiopLabel,
+            kfmirlLabel = state.kfmirlLabel,
+            binLoaded = state.binLoaded,
+            binFileName = state.binFileName,
+            kfmiopMapConfigured = state.kfmiopMapConfigured,
+            kfmiopMapName = state.kfmiopMapName,
+            kfmirlMapConfigured = state.kfmirlMapConfigured,
+            kfmirlMapName = state.kfmirlMapName,
+            canWrite = state.canWrite,
             writeTarget = writeTarget,
-            writeStatus = if (writeRefusal != null) BinWriteStatus.Error(writeRefusal) else writeStatus,
-            refused = writeRefusal != null,
-            onWriteClick = { showWriteConfirmation = true }
+            writeStatus = state.writeRefusal?.let { BinWriteStatus.Error(it) } ?: writeStatus,
+            refused = state.writeRefusal != null,
+            onWriteClick = { vm.requestWrite(writeTarget) }
         )
     }
 }
 
-/** The least height the comparison area keeps: its tabs and a 16-row table. */
 private val COMPARISON_MIN_HEIGHT = 480.dp
 
-/**
- * The calculator's settings above its comparison area. In a tall window the comparison takes the height
- * the settings leave; where they leave less than [COMPARISON_MIN_HEIGHT], the two scroll together, so
- * the Write section below keeps its full height and stays on screen.
- */
 @Composable
 private fun SettingsAndComparison(
     modifier: Modifier,
@@ -523,7 +270,6 @@ private fun SettingsAndComparison(
             }
         }
         if (scroll.maxValue > 0 && scroll.maxValue < Int.MAX_VALUE) {
-            // In the screen's right padding, beside the content rather than over it.
             VerticalScrollbar(
                 adapter = rememberScrollbarAdapter(scroll),
                 modifier = Modifier.align(Alignment.CenterEnd).offset(x = 12.dp).fillMaxHeight(),
@@ -570,7 +316,7 @@ private fun ScalarRescaleConfigCard(
             ) {
                 Text("$kfmiopLabel Value (current):", style = MaterialTheme.typography.bodySmall)
                 Text(
-                    "%.2f%%".format(java.util.Locale.ROOT, currentMaxLoad),
+                    "%.2f%%".format(Locale.ROOT, currentMaxLoad),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -679,7 +425,6 @@ private fun ConfigurationCard(
                 )
             }
 
-            // Y-axis (RPM) editing
             if (editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -706,7 +451,6 @@ private fun ConfigurationCard(
                 )
             }
 
-            // Extrapolation warning
             if (extrapolatedCount > 0) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
@@ -734,10 +478,10 @@ private fun ConfigurationCard(
                 }
             }
 
-            // Sync banner from KFMIOP
             if (syncYAxis != null && syncYAxis.isNotEmpty() &&
                 editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty() &&
-                !syncYAxis.contentEquals(editedYAxis[0])) {
+                !syncYAxis.contentEquals(editedYAxis[0])
+            ) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -775,10 +519,7 @@ private fun MapSelectorRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium
-        )
+        Text(text = label, style = MaterialTheme.typography.bodyMedium)
         Text(
             text = mapName ?: "No Definition Selected",
             style = MaterialTheme.typography.bodySmall,
@@ -906,45 +647,45 @@ private fun SideBySideTables(
             modifier = Modifier.fillMaxWidth().weight(1f),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Text(
-                text = "$kfmirlLabel (Original)",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
-            if (originalKfmirl != null) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    MapTable(
-                        map = originalKfmirl,
-                        editable = false,
-                        testTagPrefix = "kfmirl-original"
-                    )
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Text(
+                    text = "$kfmirlLabel (Original)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+                if (originalKfmirl != null) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        MapTable(
+                            map = originalKfmirl,
+                            editable = false,
+                            testTagPrefix = "kfmirl-original"
+                        )
+                    }
+                } else {
+                    Text("No map loaded", style = MaterialTheme.typography.bodyMedium)
                 }
-            } else {
-                Text("No map loaded", style = MaterialTheme.typography.bodyMedium)
             }
-        }
 
-        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Text(
-                text = "$kfmirlLabel (Calculated)",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
-            if (calculatedKfmirl != null) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    MapTable(
-                        map = calculatedKfmirl,
-                        editable = false,
-                        testTagPrefix = "kfmirl-calculated"
-                    )
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Text(
+                    text = "$kfmirlLabel (Calculated)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+                if (calculatedKfmirl != null) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        MapTable(
+                            map = calculatedKfmirl,
+                            editable = false,
+                            testTagPrefix = "kfmirl-calculated"
+                        )
+                    }
+                } else {
+                    Text("No data", style = MaterialTheme.typography.bodyMedium)
                 }
-            } else {
-                Text("No data", style = MaterialTheme.typography.bodyMedium)
             }
-        }
         }
     }
 }

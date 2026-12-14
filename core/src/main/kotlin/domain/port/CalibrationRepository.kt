@@ -11,15 +11,19 @@ import java.io.File
  */
 enum class CalibrationMapSlot {
     MLHFM,
-    RKW
+    RKW,
+    KFMIOP,
+    KFMIRL,
+    KFZWOP
 }
 
 /**
- * Immutable snapshot of the open car's loaded calibration tables, BIN file, and parse/write
- * commit counters.
+ * Immutable snapshot of the open car's loaded calibration tables, definitions, BIN file, and
+ * parse/write commit counters.
  */
 data class CalibrationState(
     val tables: List<Pair<TableDefinition, Map3d>> = emptyList(),
+    val tableDefinitions: List<TableDefinition> = emptyList(),
     val binFile: File? = null,
     val mapSource: File? = null,
     val readCommit: Long = 0L,
@@ -40,6 +44,9 @@ interface CalibrationRepository {
 
     /** Resolve the currently assigned `(TableDefinition, Map3d)` for [slot], or `null` if unassigned/absent. */
     fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>?
+
+    /** Persist a new map [definition] assignment for [slot]. */
+    fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition)
 
     /** Read one or more [definitions] directly from [binFile] without mutating active session state. */
     fun readTablesFromBin(

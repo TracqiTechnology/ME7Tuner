@@ -1,6 +1,5 @@
 package ui.screens.kfzwop
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -11,204 +10,56 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import data.parser.bin.BinParser
-import data.parser.xdf.SharedAxisQuery
-import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
-import data.preferences.MapPreference
-import data.preferences.SharedAxisPreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.writer.BinWriter
-import data.preferences.kfmiop.KfmiopPreferences
-import domain.math.SharedAxisResample
+import data.project.draft.WriteTarget
+import di.rememberKfzwopViewModel
 import domain.math.map.Map3d
-import domain.math.map.snappedTo
-import data.preferences.platform.EcuPlatformPreference
-import ecu.registry.EcuModules
+import domain.port.BinWriteOutcome
 import kotlinx.coroutines.delay
-import ui.components.rememberTableDefinitions
+import ui.components.BinWriteStatus
 import ui.components.MapAxis
 import ui.components.MapPickerDialog
-import ui.components.BinWriteStatus
 import ui.components.MapTable
 import ui.components.SettingsAndComparison
-import data.writer.SharedAxisBatch
 import ui.components.SharedAxisConfirmationText
-import ui.components.confirmResamplesListedMaps
-import ui.components.refuseUnreliableKpResample
-import ui.components.sharedAxisSiblingPairs
 import ui.components.TimingCharts
 import ui.components.WriteStatusLine
-import ui.components.binWriteStatusOf
-import ui.screens.kfzw.AxisSyncBanner
-import ui.screens.kfmiop.KfmiopAxisConvention
-import kotlin.math.abs
 import ui.components.WriteTargetNote
-import ui.components.binWriteStatusToDraft
 import ui.components.isWritable
 import ui.components.rememberWriteTarget
 import ui.components.writeLabel
-import ui.components.writeQuestion
-import data.project.draft.WriteTarget
+import ui.screens.kfzw.AxisSyncBanner
 
-private fun findMap(
-    mapList: List<Pair<TableDefinition, Map3d>>,
-    pref: MapPreference
-): Pair<TableDefinition, Map3d>? {
-    val selected = pref.getSelectedMap()
-    return if (selected != null) {
-        mapList.find {
-            it.first.tableName == selected.first.tableName &&
-                it.first.tableDescription == selected.first.tableDescription &&
-                it.first.zAxis.unit == selected.first.zAxis.unit
-        }
-    } else null
-}
-
-/** The map's own breakpoints, as [SharedAxisResample] needs them: both axes strictly rising when it has rows. */
-private fun canResampleFrom(map: Map3d): Boolean {
-    fun rises(axis: Array<Double>) =
-        axis.all { it.isFinite() } && (1 until axis.size).all { axis[it] > axis[it - 1] }
-    return map.yAxis.isEmpty() || (rises(map.xAxis) && rises(map.yAxis))
+private fun BinWriteOutcome?.toWriteStatus(): BinWriteStatus = when (this) {
+    null -> BinWriteStatus.Idle
+    is BinWriteOutcome.Success -> BinWriteStatus.Success
+    is BinWriteOutcome.Error -> BinWriteStatus.Error(message)
 }
 
 /**
- * True when the KFMIOP screen holds a recalculated load or RPM axis that the BIN
- * does not have yet: some breakpoint differs from the parsed KFMIOP by at least
- * one raw encode step. Only then must KFMIOP be written before a KFZWOP edit of
- * their shared axis. Once KFMIOP is written, its stored result matches the parsed
- * axes to within the encode step and KFZWOP edits are no longer refused (review
- * finding kfzwop-axis-edit-dead-end).
+ * KFZWOP optimal ignition rescaling screen.
+ *
+ * Pure declarative Compose view backed by [KfzwopViewModel] (injected via Koin `CarScope`
+ * or supplied explicitly in fake-backed tests). Contains zero direct calls to `BinParser`,
+ * `BinWriter`, `KfzwopPreferences`, `KfmiopPreferences`, `SharedAxisPreferences`,
+ * `BinFilePreferences`, or `EcuPlatformPreference`.
  */
-private fun kfmiopAxisChangePending(
-    kfmiop: Pair<TableDefinition, Map3d>,
-    calculatedLoadAxis: Array<Double>?,
-    calculatedRpmAxis: Array<Double>?
-): Boolean {
-    val (def, parsed) = kfmiop
-    // The KFMIOP screen publishes its axes with load on x and RPM on y.
-    val rpmOnX = KfmiopAxisConvention.storedRpmOnX(def, EcuPlatformPreference.platform)
-    fun differs(axisDef: AxisDefinition?, calculated: Array<Double>?, current: Array<Double>): Boolean {
-        if (calculated == null || calculated.isEmpty()) return false
-        if (calculated.size != current.size) return true
-        val step = axisDef?.let { encodeStep(it) } ?: 0.0
-        return calculated.indices.any { abs(calculated[it] - current[it]) >= maxOf(step, 1e-9) }
-    }
-    return differs(if (rpmOnX) def.yAxis else def.xAxis, calculatedLoadAxis, if (rpmOnX) parsed.yAxis else parsed.xAxis) ||
-        differs(if (rpmOnX) def.xAxis else def.yAxis, calculatedRpmAxis, if (rpmOnX) parsed.xAxis else parsed.yAxis)
-}
-
-/** One raw count in engineering units (linear axis equations), from BinWriter.encodableRange. */
-private fun encodeStep(axis: AxisDefinition): Double {
-    val range = BinWriter.encodableRange(axis) ?: return 0.0
-    val counts = if (axis.sizeBits >= 32) 4_294_967_295.0 else ((1L shl axis.sizeBits) - 1).toDouble()
-    return (range.endInclusive - range.start) / counts
-}
-
 @Composable
-fun KfzwopScreen() {
-    val ecuModule = ui.navigation.currentEcuModule()
-    val hasDualInjectionVariants = ecuModule.workflow.capabilities.hasDualInjection
-    val mapList by BinParser.mapList.collectAsState()
-    val tableDefinitions = rememberTableDefinitions()
+fun KfzwopScreen(
+    viewModel: KfzwopViewModel? = null
+) {
+    val vm = viewModel ?: rememberKfzwopViewModel()
+    val state by vm.uiState.collectAsState()
+    val writeTarget = rememberWriteTarget()
 
     var showKfzwopPicker by remember { mutableStateOf(false) }
-
-    // Reactive map selection — recompose when user picks a new map
-    var mapVersion by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { KfzwopPreferences.mapChanged.collect { mapVersion++ } }
-    LaunchedEffect(Unit) { KfmiopPreferences.mapChanged.collect { mapVersion++ } }
-
-    val kfzwopPair = remember(mapList, mapVersion) { findMap(mapList, KfzwopPreferences) }
-    val kfmiopPair = remember(mapList, mapVersion) { findMap(mapList, KfmiopPreferences) }
-
-    // On dual-injection ECUs (MED17), resolve all 4 torque-model optimal ignition variants (Native, GDI, PFI, GDI+PFI)
-    val med17Variants: List<Pair<String, TableDefinition?>> = remember(mapList, hasDualInjectionVariants) {
-        if (!hasDualInjectionVariants) emptyList()
-        else {
-            fun resolveVariant(descToken: String, nameHint: String): TableDefinition? =
-                mapList.firstOrNull { (def, _) ->
-                    def.tableDescription.contains(descToken, ignoreCase = true)
-                }?.first ?: mapList.firstOrNull { (def, _) ->
-                    def.tableName.equals(nameHint, ignoreCase = true)
-                }?.first
-            listOf(
-                "Native" to resolveVariant("TrqMod_agOpt_GM", "Opt model ref ignition"),
-                "GDI" to resolveVariant("TrqMod_agOptGDI_GM", "Opt model ref ignition BDE op"),
-                "PFI" to resolveVariant("TrqMod_agOptPFI_GM", "Opt model ref ignition SRE op"),
-                "GDI+PFI" to resolveVariant("TrqMod_agOptGDIPFI_GM", "Opt model ref ignition BDE must be able to SRE")
-            )
-        }
-    }
-
-    val inputKfzwop = kfzwopPair?.second
-
-    // Editable X-axis (KFZWOP load axis)
-    var editedXAxis by remember(inputKfzwop) {
-        mutableStateOf(
-            if (inputKfzwop != null) arrayOf(inputKfzwop.xAxis.copyOf())
-            else arrayOf(emptyArray<Double>())
-        )
-    }
-
-    // Editable Y-axis (KFZWOP RPM axis)
-    var editedYAxis by remember(inputKfzwop) {
-        mutableStateOf(
-            if (inputKfzwop != null && inputKfzwop.yAxis.isNotEmpty()) arrayOf(inputKfzwop.yAxis.copyOf())
-            else arrayOf(emptyArray<Double>())
-        )
-    }
-
-    // Collect KFMIOP axis edits for sync banners
-    val kfmiopSyncYAxis by SharedAxisPreferences.kfmiopEditedYAxis.collectAsState(initial = null)
-    val kfmiopSyncXAxis by SharedAxisPreferences.kfmiopEditedXAxis.collectAsState(initial = null)
-
-    // Editable input map
-    var editedInputMap by remember(inputKfzwop) {
-        mutableStateOf(inputKfzwop?.let { Map3d(it) })
-    }
-
-    // A definition can give the map breakpoints it cannot be resampled from (a misread one); resampling
-    // such a map throws, so nothing is calculated from it
-    val sourceAxesUnusable = remember(inputKfzwop) { inputKfzwop != null && !canResampleFrom(inputKfzwop) }
-
-    // Calculate the rescaled KFZWOP output
-    val rescaleResult = remember(editedInputMap, editedXAxis, editedYAxis, sourceAxesUnusable) {
-        val input = editedInputMap ?: return@remember null
-        if (sourceAxesUnusable) return@remember null
-        if (editedXAxis.isEmpty() || editedXAxis[0].isEmpty()) return@remember null
-
-        val newXAxis = editedXAxis[0]
-        val hasYAxisEdit = editedYAxis.isNotEmpty() && editedYAxis[0].isNotEmpty()
-        val newYAxis = if (hasYAxisEdit) editedYAxis[0] else null
-
-        // Same composition SharedAxisBatch uses for shared-axis siblings —
-        // both orders of the KFMIOP/KFZWOP write flow must produce identical bytes.
-        runCatching { SharedAxisResample.resample(input, newXAxis, newYAxis) }.getOrNull()
-    }
-
-    val outputKfzwop = rescaleResult?.rescaledMap
-
-    // Write prerequisites
-    val binFile by BinFilePreferences.file.collectAsState()
-    val writeTarget = rememberWriteTarget()
-    val binLoaded = binFile.exists() && binFile.isFile
-    val kfzwopMapConfigured = kfzwopPair != null
-    val canWrite = binLoaded && kfzwopMapConfigured && outputKfzwop != null
-
-    var showWriteConfirmation by remember { mutableStateOf(false) }
-    var writeStatus by remember { mutableStateOf<BinWriteStatus>(BinWriteStatus.Idle) }
     var selectedTab by remember { mutableStateOf(0) }
-    // KFMIOP must be written first when it shares this axis and has a recalculated
-    // axis pending (its torque calculation must run from the original BIN);
-    // otherwise the shared-axis dialog applies.
-    var showKfmiopFirstRefusal by remember { mutableStateOf(false) }
 
-    LaunchedEffect(writeStatus) {
-        if (writeStatus == BinWriteStatus.Success) {
+    val writeStatus = state.writeOutcome.toWriteStatus()
+    LaunchedEffect(state.writeOutcome) {
+        if (state.writeOutcome is BinWriteOutcome.Success) {
             delay(3000)
-            writeStatus = BinWriteStatus.Idle
+            vm.clearSuccessWriteOutcome()
         }
     }
 
@@ -216,74 +67,40 @@ fun KfzwopScreen() {
     if (showKfzwopPicker) {
         MapPickerDialog(
             title = "Select KFZWOP Map",
-            tableDefinitions = tableDefinitions,
-            initialValue = kfzwopPair?.first,
-            onSelected = { KfzwopPreferences.setSelectedMap(it) },
+            tableDefinitions = state.tableDefinitions,
+            initialValue = state.kfzwopPair?.first,
+            onSelected = { vm.selectKfzwopMap(it) },
             onDismiss = { showKfzwopPicker = false }
         )
     }
 
-    if (showWriteConfirmation) {
-        val tableDef = kfzwopPair?.first
-        val sharedAxisImpacts = remember(outputKfzwop, tableDef, tableDefinitions) {
-            if (outputKfzwop != null && tableDef != null) {
-                SharedAxisQuery.affectedTables(tableDefinitions, tableDef, outputKfzwop, kfzwopPair?.second)
-            } else emptyList()
-        }
-        // KFMIOP shares this axis and its recalculated axis is not written yet:
-        // its torque calculation must run from the original BIN, so the
-        // KFZWOP-first order is refused. Once KFMIOP is written, the edit takes
-        // the shared-axis batch.
-        val kfmiop = KfmiopPreferences.getSelectedMap()
-        val kfmiopFirstRefused = kfmiop != null &&
-            sharedAxisImpacts.any { kfmiop.first.tableName in it.affectedTables } &&
-            kfmiopAxisChangePending(kfmiop, kfmiopSyncXAxis, kfmiopSyncYAxis)
-        // The batch Yes submits; the dialog's wording is derived from it.
-        val confirmBatch: (() -> List<Pair<TableDefinition, Map3d>>)? =
-            if (outputKfzwop != null && tableDef != null) {
-                {
-                    val batch = SharedAxisBatch.build(tableDef to outputKfzwop, sharedAxisSiblingPairs(sharedAxisImpacts))
-                    refuseUnreliableKpResample(batch, listOf(tableDef))
-                }
-            } else null
-        val batchResamples = remember(sharedAxisImpacts, outputKfzwop, tableDef) {
-            confirmResamplesListedMaps(sharedAxisImpacts, confirmBatch)
-        }
-        val listedMapsResampled = batchResamples && !kfmiopFirstRefused
+    state.pendingWrite?.let { pending ->
         AlertDialog(
-            onDismissRequest = { showWriteConfirmation = false },
-            title = { Text(writeTarget.writeQuestion("KFZWOP")) },
+            onDismissRequest = { vm.dismissWrite() },
+            title = { Text(pending.title) },
             text = {
                 SharedAxisConfirmationText(
-                    baseText = "Are you sure you want to write KFZWOP to the binary?",
-                    impacts = sharedAxisImpacts,
-                    listedMapsResampled = listedMapsResampled
+                    baseText = pending.baseText,
+                    impacts = pending.plan.impacts,
+                    listedMapsResampled = pending.plan.listedMapsResampled,
+                    listEntries = pending.plan.listEntries
                 )
             },
             confirmButton = {
                 TextButton(
                     modifier = Modifier.testTag("write-confirm-yes"),
-                    onClick = {
-                        showWriteConfirmation = false
-                        if (kfmiopFirstRefused) {
-                            showKfmiopFirstRefusal = true
-                        } else if (confirmBatch != null) {
-                            writeStatus = binWriteStatusToDraft { draftBin ->
-                                BinWriter.writeBatch(draftBin, confirmBatch())
-                            }
-                        }
-                    }
-                ) { Text(if (sharedAxisImpacts.isEmpty()) "Yes" else "Write anyway") }
+                    onClick = { vm.confirmWrite() }
+                ) { Text(if (pending.plan.impacts.isEmpty()) "Yes" else "Write anyway") }
             },
             dismissButton = {
-                TextButton(onClick = { showWriteConfirmation = false }) { Text("No") }
+                TextButton(onClick = { vm.dismissWrite() }) { Text("No") }
             }
         )
     }
 
-    if (showKfmiopFirstRefusal) {
+    if (state.showKfmiopFirstRefusal) {
         AlertDialog(
-            onDismissRequest = { showKfmiopFirstRefusal = false },
+            onDismissRequest = { vm.dismissKfmiopFirstRefusal() },
             title = { Text("Shared breakpoints") },
             text = {
                 Text(
@@ -292,7 +109,7 @@ fun KfzwopScreen() {
                 )
             },
             confirmButton = {
-                TextButton(onClick = { showKfmiopFirstRefusal = false }) { Text("OK") }
+                TextButton(onClick = { vm.dismissKfmiopFirstRefusal() }) { Text("OK") }
             }
         )
     }
@@ -305,8 +122,7 @@ fun KfzwopScreen() {
         SettingsAndComparison(
             modifier = Modifier.weight(1f),
             settings = {
-                // DS1 note for dual-injection MED17 users
-                if (hasDualInjectionVariants) {
+                if (state.hasDualInjectionVariants) {
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         tonalElevation = 1.dp,
@@ -325,40 +141,23 @@ fun KfzwopScreen() {
                     }
                 }
                 ConfigurationCard(
-                    kfzwopMapName = kfzwopPair?.first?.tableName,
+                    kfzwopMapName = state.kfzwopMapName,
                     onSelectKfzwop = { showKfzwopPicker = true },
-                    med17Variants = med17Variants,
-                    selectedTableDef = kfzwopPair?.first,
-                    onSelectVariant = { def -> KfzwopPreferences.setSelectedMap(def) },
-                    editedXAxis = editedXAxis,
-                    onXAxisChanged = { newData -> editedXAxis = newData },
-                    editedYAxis = editedYAxis,
-                    onYAxisChanged = { newData -> editedYAxis = newData },
-                    extrapolatedCount = rescaleResult?.extrapolatedCount ?: 0,
-                    totalCells = rescaleResult?.totalCells ?: 0,
-                    syncYAxis = kfmiopSyncYAxis,
-                    onApplySyncYAxis = { syncAxis -> editedYAxis = arrayOf(syncAxis) },
-                    syncXAxis = kfmiopSyncXAxis,
-                    // Bug #15: on MED17, KFZWOP sits on the 12-point SRLOPUW axis ~18
-                    // maps share — stretching it to KFMIOP's 14-point max broke those
-                    // maps, so a size mismatch shows KFMIOP's axis as a read-only
-                    // reference there. Same-size axes are copied directly (ME7 551M
-                    // shared storage); other platforms keep the stretch unchanged.
-                    stretchLoadAxis = !hasDualInjectionVariants,
-                    // #281: a legacy-read KP KFMIOP has axes MxT cannot read reliably (#138); refuse applying them, as KFZW does.
-                    syncRefusal = if (kfmiopPair?.first?.kpAddressNote == true) {
-                        "Not applied: MxT reads this KP's KFMIOP only by guessing its layout (the KP stores no counted record for it), so its axes can't be trusted"
-                    } else null,
-                    onApplySyncXAxis = { syncAxis ->
-                        val native = inputKfzwop?.xAxis
-                        if (native == null || syncAxis.size == native.size) {
-                            editedXAxis = arrayOf(syncAxis.copyOf())
-                        } else if (!hasDualInjectionVariants && syncAxis.isNotEmpty() && native.size >= 2 &&
-                            native.last() > native.first() && syncAxis.last().isFinite() && syncAxis.last() > native.first()
-                        ) {
-                            editedXAxis = arrayOf(domain.math.RescaleAxis.rescaleAxis(native, syncAxis.last()))
-                        }
-                    }
+                    med17Variants = state.med17Variants,
+                    selectedTableDef = state.kfzwopPair?.first,
+                    onSelectVariant = { vm.selectKfzwopMap(it) },
+                    editedXAxis = state.editedXAxis,
+                    onXAxisChanged = { vm.updateXAxis(it) },
+                    editedYAxis = state.editedYAxis,
+                    onYAxisChanged = { vm.updateYAxis(it) },
+                    extrapolatedCount = state.extrapolatedCount,
+                    totalCells = state.totalCells,
+                    syncYAxis = state.kfmiopSyncYAxis,
+                    onApplySyncYAxis = { vm.applySyncYAxis(it) },
+                    syncXAxis = state.kfmiopSyncXAxis,
+                    stretchLoadAxis = state.stretchLoadAxis,
+                    syncRefusal = state.syncRefusal,
+                    onApplySyncXAxis = { vm.applySyncXAxis(it) }
                 )
             },
             comparison = {
@@ -366,40 +165,25 @@ fun KfzwopScreen() {
                     modifier = Modifier.fillMaxSize(),
                     selectedTab = selectedTab,
                     onTabSelected = { selectedTab = it },
-                    editedInputMap = editedInputMap,
-                    onInputMapChanged = { editedInputMap = it },
-                    onMapPasted = { pasted ->
-                        val base = inputKfzwop
-                        when {
-                            base == null -> "No KFZWOP map is loaded"
-                            pasted.yAxis.size != base.yAxis.size || pasted.xAxis.size != base.xAxis.size ->
-                                "Pasted map is ${pasted.yAxis.size}×${pasted.xAxis.size} (rows × columns) but the KFZWOP in the BIN is " +
-                                    "${base.yAxis.size}×${base.xAxis.size}; rescale it to the same number of breakpoints first"
-                            else -> {
-                                val snapped = pasted.snappedTo(base)
-                                editedInputMap = snapped
-                                editedXAxis = arrayOf(snapped.xAxis.copyOf())
-                                editedYAxis = arrayOf(snapped.yAxis.copyOf())
-                                null
-                            }
-                        }
-                    },
-                    originalKfzwop = kfzwopPair?.second,
-                    outputKfzwop = outputKfzwop
+                    editedInputMap = state.editedInputMap,
+                    onInputMapChanged = { vm.updateInputMap(it) },
+                    onMapPasted = { vm.pasteMap(it) },
+                    originalKfzwop = state.originalKfzwop,
+                    outputKfzwop = state.outputKfzwop
                 )
             }
         )
 
         WriteToBinarySection(
-            binLoaded = binLoaded,
-            binFileName = if (binLoaded) binFile.name else null,
-            kfzwopMapConfigured = kfzwopMapConfigured,
-            kfzwopMapName = kfzwopPair?.first?.tableName,
-            canWrite = canWrite,
+            binLoaded = state.binLoaded,
+            binFileName = state.binFileName,
+            kfzwopMapConfigured = state.kfzwopMapConfigured,
+            kfzwopMapName = state.kfzwopMapName,
+            canWrite = state.canWrite,
             writeTarget = writeTarget,
-            sourceAxesUnusable = sourceAxesUnusable,
+            sourceAxesUnusable = state.sourceAxesUnusable,
             writeStatus = writeStatus,
-            onWriteClick = { showWriteConfirmation = true }
+            onWriteClick = { vm.requestWrite(writeTarget) }
         )
     }
 }
@@ -552,8 +336,7 @@ private fun ConfigurationCard(
                     }
                 }
             }
-            // Sync banners from KFMIOP (Apply only when breakpoint counts
-            // match — bug #15; see AxisSyncBanner).
+
             AxisSyncBanner(
                 label = "KFMIOP RPM axis was edited.",
                 mapLabel = "KFZWOP",
@@ -589,10 +372,7 @@ private fun MapSelectorRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium
-        )
+        Text(text = label, style = MaterialTheme.typography.bodyMedium)
         Text(
             text = mapName ?: "No Definition Selected",
             style = MaterialTheme.typography.bodySmall,
