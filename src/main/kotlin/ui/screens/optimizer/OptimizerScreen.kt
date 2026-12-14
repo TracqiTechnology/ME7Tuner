@@ -27,6 +27,7 @@ import domain.model.ldrpid.KfldimxAxisConflict
 import domain.model.ldrpid.scaledKfldimx
 import domain.model.optimizer.*
 import domain.model.simulator.Me7Simulator
+import domain.port.BinWriteOutcome
 import ui.components.BinWriteStatus
 import ui.components.ChartSeries
 import ui.components.LineChart
@@ -455,7 +456,8 @@ fun OptimizerScreen() {
                     kfldimxWriteStatus = state.kfldimxWriteStatus,
                     onImportFromLdrpid = vm::importKfldrlFromLdrpid,
                     onWriteKfldrl = vm::writeSuggestedKfldrl,
-                    onWriteKfldimx = vm::writeSuggestedKfldimx
+                    onWriteKfldimx = vm::writeSuggestedKfldimx,
+                    onWritePidGains = vm::writePidGainsBatch
                 )
                 3 -> if (hasKfpbrk) VeModelTab(
                     result = result,
@@ -569,7 +571,8 @@ private fun BoostControlTab(
     kfldimxWriteStatus: BinWriteStatus = BinWriteStatus.Idle,
     onImportFromLdrpid: () -> Unit = {},
     onWriteKfldrl: (Map3d) -> Unit = {},
-    onWriteKfldimx: (Map3d) -> Unit = {}
+    onWriteKfldimx: (Map3d) -> Unit = {},
+    onWritePidGains: (List<Pair<TableDefinition, Map3d>>) -> BinWriteOutcome = { BinWriteOutcome.Error("Not wired") }
 ) {
     val tq = TqTheme.colors
     // #317: KFLDIMX on the scale this result was binned on, which is the scale it is written on
@@ -767,6 +770,7 @@ private fun BoostControlTab(
             kfldrq1Pair = kfldrq1Pair,
             kfldrq2Pair = kfldrq2Pair,
             writeTarget = writeTarget,
+            onWriteBatch = onWritePidGains,
             testTagPrefix = "opt-pid-opt"
         )
     }

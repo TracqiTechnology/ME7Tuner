@@ -231,6 +231,13 @@ class Wave4B2ViewModelTest {
             assertEquals(1, writer.writtenBatches.size)
             assertEquals("KFLDIMX", writer.writtenBatches.single().second.single().first.tableName)
 
+            val q0Def = fakeTableDef("KFLDRQ0", "KFLDRQ0", "%", rows = 2, cols = 2)
+            val q0ZOnly = Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(12.0, 14.0), arrayOf(15.0, 18.0)))
+            val pidOutcome = vm.writePidGainsBatch(listOf(q0Def to q0ZOnly))
+            assertEquals(domain.port.BinWriteOutcome.Success, pidOutcome)
+            assertEquals(2, writer.writtenBatches.size)
+            assertEquals("KFLDRQ0", writer.writtenBatches.last().second.single().first.tableName)
+
             vm.close()
             scope.close()
         } finally {

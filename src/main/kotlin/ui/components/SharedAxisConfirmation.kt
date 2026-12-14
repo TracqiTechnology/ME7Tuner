@@ -1,24 +1,11 @@
 package ui.components
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import data.parser.bin.BinParser
 import data.parser.xdf.SharedAxisQuery
 import data.parser.xdf.TableDefinition
 import data.preferences.bin.BinFilePreferences
 import data.writer.BinWriter
 import domain.math.map.Map3d
-import ui.theme.TqTheme
 import java.io.File
 
 /**
@@ -179,58 +166,4 @@ internal fun confirmResamplesListedMaps(
     if (!everyListedMapWritten) return false
     // The writer refuses a batch whose bytes conflict even when every listed map is in it (#216): ask it.
     return binFile != null && binFile.isFile && runCatching { BinWriter.checkBatch(binFile, batch) }.isSuccess
-}
-
-/**
- * Write-confirmation dialog body. When the write would change an axis other
- * maps share, the affected map names are listed so the user can decide
- * whether to proceed (bug #15). [listedMapsResampled] says what Confirm does
- * to them on the caller's path (see [confirmResamplesListedMaps]); the text
- * claims resampling only when it is true, which includes the writer accepting
- * the batch.
- */
-@Composable
-internal fun SharedAxisConfirmationText(
-    baseText: String,
-    impacts: List<SharedAxisQuery.SharedAxisImpact>,
-    listedMapsResampled: Boolean,
-    listEntries: List<String>? = null
-) {
-    if (impacts.isEmpty()) {
-        Text(baseText)
-        return
-    }
-    Column {
-        Text(baseText)
-        Spacer(Modifier.height(8.dp))
-        val totalAffected = impacts.flatMap { it.affectedTables }.distinct().size
-        Text(
-            text = "Warning: this write changes " +
-                impacts.joinToString(" and ") { "the ${it.axisLabel}-axis" } +
-                " stored at an address shared by $totalAffected other map(s). " +
-                if (listedMapsResampled) {
-                    "Confirming includes the listed maps in the same write, resampled onto the new breakpoints:"
-                } else {
-                    "Confirming does not resample the listed maps:"
-                },
-            style = MaterialTheme.typography.bodySmall,
-            color = TqTheme.colors.bad,
-            modifier = Modifier.testTag("shared-axis-warning")
-        )
-        Spacer(Modifier.height(4.dp))
-        Column(
-            modifier = Modifier
-                .heightIn(max = 200.dp)
-                .verticalScroll(rememberScrollState())
-                .testTag("shared-axis-affected-list")
-        ) {
-            (listEntries ?: sharedAxisListEntries(impacts)).forEach { name ->
-                Text(
-                    text = "• $name",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
 }

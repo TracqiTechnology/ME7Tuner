@@ -209,6 +209,7 @@ fun LdrpidScreen(viewModel: LdrpidViewModel? = null) {
                     kfldrq1Pair = state.kfldrq1Pair,
                     kfldrq2Pair = state.kfldrq2Pair,
                     writeTarget = effectiveWriteTarget,
+                    onWritePidGains = vm::writePidGainsBatch,
                     onExportToOptimizer = { vm.exportToOptimizer() }
                 )
             }
@@ -403,6 +404,7 @@ private fun LdrpidComparisonArea(
     kfldrq1Pair: Pair<TableDefinition, Map3d>? = null,
     kfldrq2Pair: Pair<TableDefinition, Map3d>? = null,
     writeTarget: WriteTarget = WriteTarget.Refused("No draft"),
+    onWritePidGains: (List<Pair<TableDefinition, Map3d>>) -> BinWriteOutcome = { BinWriteOutcome.Error("Not wired") },
     onExportToOptimizer: () -> Unit = {}
 ) {
     Column(modifier = modifier) {
@@ -431,6 +433,7 @@ private fun LdrpidComparisonArea(
                 kfldrq1Pair = kfldrq1Pair,
                 kfldrq2Pair = kfldrq2Pair,
                 writeTarget = writeTarget,
+                onWritePidGains = onWritePidGains,
                 modifier = Modifier.fillMaxWidth().weight(1f)
             )
         }
@@ -648,6 +651,7 @@ private fun PidAnalysisTab(
     kfldrq1Pair: Pair<TableDefinition, Map3d>? = null,
     kfldrq2Pair: Pair<TableDefinition, Map3d>? = null,
     writeTarget: WriteTarget = WriteTarget.Refused("No draft"),
+    onWritePidGains: (List<Pair<TableDefinition, Map3d>>) -> BinWriteOutcome = { BinWriteOutcome.Error("Not wired") },
     modifier: Modifier = Modifier
 ) {
     val tq = TqTheme.colors
@@ -750,6 +754,7 @@ private fun PidAnalysisTab(
             kfldrq1Pair = kfldrq1Pair,
             kfldrq2Pair = kfldrq2Pair,
             writeTarget = writeTarget,
+            onWriteBatch = onWritePidGains,
             testTagPrefix = "ldrpid-pid-opt"
         )
     }

@@ -262,7 +262,9 @@ class KoinArchitectureAndCarScopeTest {
             File("src/main/kotlin/ui/screens/plotter/ChannelPickerControls.kt"),
             File("src/main/kotlin/ui/screens/plotter/LogPlotterSidebars.kt"),
             File("src/main/kotlin/ui/screens/logger/LoggerViewModel.kt"),
-            File("src/main/kotlin/ui/screens/logger/LoggerScreen.kt")
+            File("src/main/kotlin/ui/screens/logger/LoggerScreen.kt"),
+            File("src/main/kotlin/ui/components/PidGainOptimizationCard.kt"),
+            File("src/main/kotlin/ui/components/SharedAxisConfirmationText.kt")
         )
         val forbidden = Regex(
             """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.writer\.EcuWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|data\.logger\.protocol\.JSerialCommProvider|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",

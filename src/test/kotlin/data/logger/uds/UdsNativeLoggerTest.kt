@@ -65,6 +65,29 @@ class UdsNativeLoggerTest {
         assertEquals(LoggerStatus.DISCONNECTED, logger.status.value)
         assertTrue(logger.variables.value.isEmpty())
     }
+
+    @Test
+    fun `UDS CAN bitrate ignores K-line baudRate when overrideBaudRate is false`() = runBlocking {
+        val fakeCan = FakeCanTransport()
+        val logger = UdsNativeLogger(fakeCan, littleEndian = true)
+
+        val config = LoggerConfig(
+            loggerMode = LoggerMode.NATIVE_UDS,
+            canAdapterType = CanAdapterType.PCAN,
+            pcanChannel = PcanChannel.USB1.id,
+            canBitrate = 500_000,
+            baudRate = 125_000,
+            overrideBaudRate = false,
+            udsLoggingMethod = UdsLoggingMethod.STANDARD_DID
+        )
+
+        logger.probeEcu(config)
+        assertEquals(
+            500_000,
+            fakeCan.openConfig?.bitrate,
+            "PCAN CAN bitrate must stay 500000 and never be hijacked by an inactive K-line baudRate (125000)"
+        )
+    }
 }
 
 /**
@@ -687,7 +710,7 @@ temp     ;{CoolTemp}   ;{Coolant temperature}
             loggerMode = LoggerMode.NATIVE_UDS,
             ecuFile = ecuFile.absolutePath,
             comPort = "CAN_250K",
-            baudRate = 250_000
+            canBitrate = 250_000
         ))
 
         assertEquals(LoggerStatus.CONNECTED, logger.status.value)

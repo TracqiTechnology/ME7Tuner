@@ -366,12 +366,7 @@ class UdsNativeLogger(
     // ── Internal ─────────────────────────────────────────────────────────
 
     private fun buildCanConfig(cfg: LoggerConfig): CanConfig {
-        val resolvedBitrate = when {
-            cfg.canBitrate > 0 && cfg.canBitrate != 500_000 -> cfg.canBitrate
-            cfg.baudRate >= 100_000 -> cfg.baudRate
-            cfg.canBitrate > 0 -> cfg.canBitrate
-            else -> 500_000
-        }
+        val resolvedBitrate = if (cfg.canBitrate > 0) cfg.canBitrate else 500_000
         return CanConfig(
             portName = cfg.comPort,
             bitrate = resolvedBitrate,

@@ -378,6 +378,12 @@ class Wave4AViewModelTest {
             assertEquals(BinWriteOutcome.Error(LDRPID_NOTHING_TO_WRITE), vm.uiState.value.writeKfldrlOutcome)
             assertEquals(0, writer.writtenSingles.size)
 
+            val q2Def = fakeTableDef("KFLDRQ2", "KFLDRQ2", "%", rows = 1, cols = 2)
+            val q2ZOnly = Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(5.0, 7.5)))
+            assertEquals(BinWriteOutcome.Success, vm.writePidGainsBatch(listOf(q2Def to q2ZOnly)))
+            assertEquals(1, writer.writtenBatches.size)
+            assertEquals("KFLDRQ2", writer.writtenBatches.single().second.single().first.tableName)
+
             vm.close()
             scope.close()
         } finally {

@@ -265,6 +265,11 @@ class LdrpidViewModel(
         s.kfldimxMap?.let { LdrpidOptimizerBridge.exportKfldimx(it) }
     }
 
+    fun writePidGainsBatch(writes: List<Pair<TableDefinition, Map3d>>): BinWriteOutcome {
+        _uiState.value.writeBlockReason?.let { return BinWriteOutcome.Error(it) }
+        return session.binWriter.writeBatchToDraft(writes)
+    }
+
     // ── Write Actions ─────────────────────────────────────────────────────
 
     fun requestWriteKfldrl(writeTarget: WriteTarget = session.binWriter.resolveWriteTarget()) {

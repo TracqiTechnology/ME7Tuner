@@ -122,7 +122,8 @@ fun KfzwScreen(viewModel: KfzwViewModel? = null) {
                     SharedAxisConfirmationText(
                         baseText = pending.baseText,
                         impacts = pending.plan.impacts,
-                        listedMapsResampled = pending.plan.listedMapsResampled
+                        listedMapsResampled = pending.plan.listedMapsResampled,
+                        listEntries = pending.plan.listEntries
                     )
                     if (pending is KfzwPendingWrite.SingleMap) {
                         if (pending.otherDs1SwitchMapsCount > 0) {

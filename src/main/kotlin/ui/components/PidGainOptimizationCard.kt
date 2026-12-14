@@ -11,9 +11,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import data.parser.xdf.TableDefinition
 import data.project.draft.WriteTarget
-import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.optimizer.PidGainOptimizer
+import domain.port.BinWriteOutcome
 import ui.components.tq.TqOutlineButton
 import ui.components.tq.TqPrimaryButton
 import ui.theme.TqTheme
@@ -32,6 +32,7 @@ fun PidGainOptimizationCard(
     kfldrq1Pair: Pair<TableDefinition, Map3d>?,
     kfldrq2Pair: Pair<TableDefinition, Map3d>?,
     writeTarget: WriteTarget,
+    onWriteBatch: (List<Pair<TableDefinition, Map3d>>) -> BinWriteOutcome,
     testTagPrefix: String = "pid-opt"
 ) {
     val tq = TqTheme.colors
@@ -280,8 +281,9 @@ fun PidGainOptimizationCard(
                     modifier = Modifier.testTag("write-confirm-yes"),
                     onClick = {
                         pendingConfirm = null
-                        writeStatus = binWriteStatusToDraft { draftBin ->
-                            BinWriter.writeBatch(draftBin, writes)
+                        writeStatus = when (val outcome = onWriteBatch(writes)) {
+                            is BinWriteOutcome.Success -> BinWriteStatus.Success
+                            is BinWriteOutcome.Error -> BinWriteStatus.Error(outcome.message)
                         }
                     }
                 ) { Text("Yes") }

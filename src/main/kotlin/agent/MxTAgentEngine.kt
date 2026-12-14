@@ -49,6 +49,7 @@ import domain.model.optimizer.MapDelta
 import domain.model.optimizer.OptimizerCalculator
 import domain.model.pfi.FuelRailDiagnostics
 import domain.model.plsol.Plsol
+import domain.model.sharedaxis.SharedAxisWritePlanner
 import domain.model.simulator.Me7Simulator
 import domain.model.simulator.MechanicalLimitDetector
 import domain.model.simulator.PidSimulator
@@ -771,7 +772,10 @@ class MxTAgentEngine(
             mapList.firstOrNull { (d, _) -> d.tableName == sdef.tableName && d.zAxis.address == sdef.zAxis.address }
         }
 
-        val batch = SharedAxisBatch.build(def to newMap, siblings)
+        val batch = SharedAxisWritePlanner.refuseUnreliableKpResample(
+            SharedAxisBatch.build(def to newMap, siblings),
+            listOf(def)
+        )
 
         // Always validate encode + round-trip via BinWriter.checkBatch BEFORE touching disk!
         val beforeBytes = targetFile.readBytes()
@@ -829,17 +833,26 @@ class MxTAgentEngine(
             )
         }
         val targetFile = draftBin ?: activeBinFile ?: return errorObj("No BIN file loaded", code = "no_bin")
+        val plan = SharedAxisWritePlanner.planBatchWithSiblings(
+            tableDefinitions = tableDefs,
+            tables = mapList,
+            binFile = targetFile,
+            writes = writes,
+            checkBatch = BinWriter::checkBatch
+        )
+        val fullBatch = plan.buildBatch()
         val beforeBytes = targetFile.readBytes()
-        BinWriter.checkBatch(targetFile, writes)
+        BinWriter.checkBatch(targetFile, fullBatch)
         if (dryRun) {
             return okObj {
                 put("dry_run", true)
                 put("written", false)
-                put("tables_checked", writes.size)
+                put("tables_checked", fullBatch.size)
+                put("shared_axis_siblings", JsonArray(plan.listEntries.map { JsonPrimitive(it) }))
                 put("round_trip_valid", true)
             }
         }
-        BinWriter.writeBatch(targetFile, writes)
+        BinWriter.writeBatch(targetFile, fullBatch)
         val csStatus = BinWriter.lastChecksumStatus.value
         val afterBytes = targetFile.readBytes()
         var bytesChanged = 0
@@ -848,7 +861,8 @@ class MxTAgentEngine(
         return okObj {
             put("dry_run", false)
             put("written", true)
-            put("tables_written", writes.size)
+            put("tables_written", fullBatch.size)
+            put("shared_axis_siblings", JsonArray(plan.listEntries.map { JsonPrimitive(it) }))
             put("bytes_changed", bytesChanged)
             put("target_bin", targetFile.absolutePath)
             put("round_trip_valid", true)

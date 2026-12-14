@@ -331,6 +331,9 @@ class OptimizerViewModel(
         }
     }
 
+    fun writePidGainsBatch(writes: List<Pair<TableDefinition, Map3d>>): BinWriteOutcome =
+        session.binWriter.writeBatchToDraft(writes)
+
     fun writeSelectedChanges(
         selected: List<SignalChain.Change>,
         kfldimxAxis: KfldimxAxisConflict?

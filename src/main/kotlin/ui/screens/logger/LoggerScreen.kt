@@ -804,25 +804,27 @@ private fun ConnectionTab(
             )
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        if (loggerMode != LoggerMode.NATIVE_UDS) {
+            Spacer(modifier = Modifier.height(4.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Checkbox(checked = overrideBaud, onCheckedChange = onOverrideBaudChange)
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Override baud rate", style = MaterialTheme.typography.bodySmall)
-            Spacer(modifier = Modifier.width(12.dp))
-            OutlinedTextField(
-                value = baudRate,
-                onValueChange = onBaudRateChange,
-                label = { Text("Baud") },
-                singleLine = true,
-                enabled = overrideBaud,
-                modifier = Modifier.width(120.dp),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Checkbox(checked = overrideBaud, onCheckedChange = onOverrideBaudChange)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Override baud rate", style = MaterialTheme.typography.bodySmall)
+                Spacer(modifier = Modifier.width(12.dp))
+                OutlinedTextField(
+                    value = baudRate,
+                    onValueChange = onBaudRateChange,
+                    label = { Text("Baud") },
+                    singleLine = true,
+                    enabled = overrideBaud,
+                    modifier = Modifier.width(120.dp),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                )
+            }
         }
 
         // Section 4: Advanced (ME7Logger.exe only)

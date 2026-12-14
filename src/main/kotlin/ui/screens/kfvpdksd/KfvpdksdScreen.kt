@@ -93,7 +93,8 @@ fun KfvpdksdScreen(viewModel: KfvpdksdViewModel? = null) {
                 SharedAxisConfirmationText(
                     baseText = pending.baseText,
                     impacts = pending.plan.impacts,
-                    listedMapsResampled = pending.plan.listedMapsResampled
+                    listedMapsResampled = pending.plan.listedMapsResampled,
+                    listEntries = pending.plan.listEntries
                 )
             },
             confirmButton = {

@@ -22,6 +22,7 @@ import data.parser.med17log.Med17LogAdapter
 import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
 import data.writer.BinWriter
+import domain.math.AxisRescaler
 import domain.math.RescaleAxis
 import domain.math.map.Map3d
 import domain.model.closedloopfueling.ClosedLoopFuelingCorrectionManager
@@ -278,10 +279,13 @@ internal object MxTAgentCalibrators {
     private fun calcKfmirl(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
         val irlPair = engine.findMap(args.str("map_name") ?: "KFMIRL")
             ?: throw IllegalArgumentException("KFMIRL map not found")
+        val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+        val rawKfmiopPair = engine.findMap("KFMIOP")
         val iopMap = if (args.bool("use_pending_kfmiop", default = true)) {
-            engine.pendingProposals["KFMIOP"]?.second ?: engine.findMap("KFMIOP")?.second
+            engine.pendingProposals["KFMIOP"]?.second
+                ?: rawKfmiopPair?.let { (def, map) -> ecuModule.physics.normalizeKfmiop(map, def) }
         } else {
-            engine.findMap("KFMIOP")?.second
+            rawKfmiopPair?.let { (def, map) -> ecuModule.physics.normalizeKfmiop(map, def) }
         } ?: throw IllegalArgumentException("KFMIOP map not found (run kfmiop first or ensure KFMIOP is in definitions)")
 
         val computed = KfmirlInverse.calculate(iopMap, irlPair.second)
@@ -319,12 +323,20 @@ internal object MxTAgentCalibrators {
         val (def, baseMap) = pair
         var result = Map3d(baseMap)
 
+        val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+        val normalizedKfmiop by lazy {
+            engine.pendingProposals["KFMIOP"]?.second
+                ?: engine.findMap("KFMIOP")?.let { (iopDef, iopMap) ->
+                    ecuModule.physics.normalizeKfmiop(iopMap, iopDef)
+                }
+        }
+
         // Optional sync load axis from pending KFMIOP or explicit target_max_load
         val newLoadAxis = args.dblList("new_x_axis").takeIf { it.isNotEmpty() }?.toTypedArray()
             ?: args.dblList("new_load_axis").takeIf { it.isNotEmpty() }?.toTypedArray()
             ?: args.dbl("target_max_load")?.let { RescaleAxis.rescaleAxis(baseMap.xAxis, it) }
             ?: if (args.bool("sync_x_from_kfmiop", default = false)) {
-                engine.pendingProposals["KFMIOP"]?.second?.xAxis ?: engine.findMap("KFMIOP")?.second?.xAxis
+                normalizedKfmiop?.xAxis
             } else null
 
         if (newLoadAxis != null && newLoadAxis.size == baseMap.xAxis.size) {
@@ -332,15 +344,15 @@ internal object MxTAgentCalibrators {
             result = Map3d(newLoadAxis, result.yAxis, newZ)
         }
 
-        // Optional sync RPM axis
+        // Optional sync RPM axis (resample Z onto new RPM breakpoints via AxisRescaler)
         val newRpmAxis = args.dblList("new_y_axis").takeIf { it.isNotEmpty() }?.toTypedArray()
             ?: args.dbl("target_max_rpm")?.let { RescaleAxis.rescaleAxis(result.yAxis, it) }
             ?: if (args.bool("sync_y_from_kfmiop", default = false)) {
-                engine.pendingProposals["KFMIOP"]?.second?.yAxis ?: engine.findMap("KFMIOP")?.second?.yAxis
+                normalizedKfmiop?.yAxis
             } else null
 
         if (newRpmAxis != null && newRpmAxis.size == result.yAxis.size) {
-            result = Map3d(result.xAxis, newRpmAxis, result.zAxis)
+            result = AxisRescaler.rescaleYAxis(result, newRpmAxis).rescaledMap
         }
 
         // Optional knock-overlay safe retard (when logs are loaded and apply_knock_retard=true)
