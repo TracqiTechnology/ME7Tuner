@@ -87,11 +87,15 @@ class WiringSampleTest {
             s.write(def, Map3d(original))
         }
 
-        val left = ReplayOracles.changedOffsets(start, s.bytes())
+        val left = SweepOracles.nonChecksumChangedOffsets(start, s.bytes())
         if (left.isNotEmpty()) {
             val drift = sample.sumOf { (def, _) -> SweepOracles.splitOneCountDrift(def, start, s.bytes()).first }
-            problems += "${left.size} bytes differ from the original after putting every map back" +
+            problems += "${left.size} non-checksum bytes differ from the original after putting every map back" +
                 if (drift > 0) " ($drift values one raw count off)" else ""
+        }
+        val expectedFinal = SweepOracles.expectedChecksummedImage(start)
+        if (!expectedFinal.contentEquals(s.bytes())) {
+            problems += "restored BIN does not match expected checksummed original image"
         }
 
         println("WIRING: $pair: ${sample.size} of ${editable.size} editable maps edited, shown and restored")

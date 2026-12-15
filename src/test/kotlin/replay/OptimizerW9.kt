@@ -189,7 +189,9 @@ object OptimizerW9 {
         val cells: List<Cell>,
         val kfldrl: KfldrlRow,
         /** The boost channel line the screen must show; ME7 has one channel and shows none. */
-        val boostChannel: String? = null
+        val boostChannel: String? = null,
+        /** True when this BIN's KFLDIMX is uniform across RPM (repurposed Feed-Forward Pre-Control). */
+        val isFeedForward: Boolean = false
     )
 
     const val ROWS = 16
@@ -269,12 +271,17 @@ object OptimizerW9 {
         KfldrlRow(0x4D7B8, 3, listOf(0, 6000, 8000, 9000, 10000, 11000, 12000, 20000, 20000, 20000))
 
     private fun med17(
-        label: String, bin: String, xWords: List<Int>, cells: List<Cell>, kfldrl: KfldrlRow = KFLDRL_404E_OTS
+        label: String,
+        bin: String,
+        xWords: List<Int>,
+        cells: List<Cell>,
+        kfldrl: KfldrlRow = KFLDRL_404E_OTS,
+        isFeedForward: Boolean = false
     ) = Pair(
         label, EcuPlatform.MED17, "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json",
         MED17_DIR + "404E_normal.xdf", MED17_DIR + bin,
         listOf("example/med17/logs/2023-05-19_21.31.12_log.csv", "example/med17/logs/2024-10-25_17.50.39_log.csv"),
-        584, 0x4D3E2, 0x4EBBC, xWords, 0.0390625, 0x520F0, MED17_RPM, cells, kfldrl, BOOST_FROM_PVDG1
+        584, 0x4D3E2, 0x4EBBC, xWords, 0.0390625, 0x520F0, MED17_RPM, cells, kfldrl, BOOST_FROM_PVDG1, isFeedForward
     )
 
     /*
@@ -319,7 +326,10 @@ object OptimizerW9 {
     private val STAGE1_X = listOf(0, 7680, 15360, 23040, 30720, 38400, 46080, 53760)
     private val STAGE4_X = listOf(0, 35840, 40960, 46080, 51200, 56320, 61440, 65535)
 
-    /** Quick scope: stock and Stage 1. Full adds every 404E OTS BIN. */
+    /**
+     * Quick scope covers both boost control paths: Bosch PID (Stage 1, stock) and Feed-Forward
+     * Pre-Control (Stage 4). Full adds every remaining 404E OTS BIN.
+     */
     val med17Pairs: List<Pair>
         get() = buildList {
             add(med17("404E Stage 1", "ots/ots-stage-1.bin", STAGE1_X, STAGE1_CELLS))
@@ -328,8 +338,8 @@ object OptimizerW9 {
                 for (tune in listOf("2", "2-850cc", "2-980cc", "2x-850cc", "2x-980cc", "3-alpha")) {
                     add(med17("404E Stage $tune", "ots/ots-stage-$tune.bin", STAGE1_X, STAGE1_CELLS))
                 }
-                add(med17("404E Stage 4", "ots/ots-stage-4-alpha.bin", STAGE4_X, STAGE4_CELLS))
             }
+            add(med17("404E Stage 4", "ots/ots-stage-4-alpha.bin", STAGE4_X, STAGE4_CELLS, isFeedForward = true))
         }
 
     fun u16(bytes: ByteArray, at: Int): Int = (bytes[at].toInt() and 0xff) or ((bytes[at + 1].toInt() and 0xff) shl 8)

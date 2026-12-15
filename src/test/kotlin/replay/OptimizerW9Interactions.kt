@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import data.model.EcuPlatform
+import domain.model.optimizer.OptimizerCalculator
 import domain.port.CalibrationMapSlot
 import domain.port.OptimizerSettings
 import org.apache.commons.csv.CSVFormat
@@ -310,6 +311,74 @@ object OptimizerW9Interactions {
         }
         onNode(tab).performScrollTo().performClick()
         waitForIdle()
+    }
+
+    /** Switches the Boost Control Strategy segmented control on the Boost Control tab and awaits recompute. */
+    @OptIn(ExperimentalTestApi::class)
+    fun ComposeUiTest.selectBoostControlMode(
+        mode: OptimizerCalculator.BoostControlMode,
+        expectedEffective: OptimizerCalculator.BoostControlMode = mode,
+    ) {
+        openTab("Boost Control")
+        val tag = "opt-boost-mode-${mode.name.lowercase(java.util.Locale.ROOT)}"
+        onNodeWithTag(tag).performScrollTo().performClick()
+        waitForIdle()
+        val expectedSub = when (expectedEffective) {
+            OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL -> "Feed-Forward Pre-Control"
+            OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID -> "Bosch Linearized PID"
+            OptimizerCalculator.BoostControlMode.AUTO -> ""
+        }
+        if (expectedSub.isNotEmpty()) {
+            awaitTag("opt-boost-mode-explanation", TIMEOUT_MS) { expectedSub in it }
+        }
+        waitForIdle()
+    }
+
+    /** Verifies Boost Control, Calibration, and Signal Chain all reflect Feed-Forward Pre-Control (KFLDRL) mode. */
+    @OptIn(ExperimentalTestApi::class)
+    fun ComposeUiTest.assertFeedForwardBoostMode(expectAutoDetected: Boolean) {
+        openTab("Boost Control")
+        awaitTag("opt-boost-mode-explanation", TIMEOUT_MS) { "Feed-Forward Pre-Control" in it }
+        if (expectAutoDetected) {
+            val autoLabel = textUnder("opt-boost-mode-auto")
+            assertTrue(autoLabel != null && "Feed-Forward" in autoLabel, "Expected Auto (Feed-Forward), got $autoLabel")
+        }
+        assertTrue(
+            onAllNodes(hasTestTag("opt-kfldrl-write"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
+            "Feed-Forward mode must offer Write KFLDRL"
+        )
+        assertTrue(
+            onAllNodes(hasTestTag("opt-kfldimx-write"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
+            "Feed-Forward mode must keep KFLDIMX unchanged (no Write KFLDIMX button)"
+        )
+        assertEquals(
+            OptimizerCalculator.KFLDIMX_FEED_FORWARD_NOTE,
+            textUnder("opt-kfldimx-note"),
+            "Feed-Forward mode must explain why KFLDIMX is kept unchanged"
+        )
+
+        openTab("Calibration")
+        fun count(tag: String) = onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().size
+        assertTrue(count("opt-cal-kfldrl-suggested-cell-0-0") == 1, "Calibration must compare KFLDRL in Feed-Forward mode")
+        assertTrue(count("opt-cal-kfldimx-suggested-cell-0-0") == 0, "Calibration must not offer KFLDIMX in Feed-Forward mode")
+
+        openTab("Signal chain")
+        assertTrue(count("opt-export-kfldrl") == 1, "Changes for draft must offer KFLDRL in Feed-Forward mode")
+        assertTrue(count("opt-export-kfldimx") == 0, "Changes for draft must not offer KFLDIMX in Feed-Forward mode")
+        openTab("Boost Control")
+    }
+
+    /** Clicks "Write KFLDRL" and fails with the screen's own reason when the write is refused. */
+    @OptIn(ExperimentalTestApi::class)
+    fun ComposeUiTest.writeKfldrl() {
+        onNodeWithTag("opt-kfldrl-write").performScrollTo().performClick()
+        waitForIdle()
+        val inStatus = hasAnyAncestor(hasTestTag("opt-kfldrl-write-status"))
+        waitUntil(timeoutMillis = 30_000) { onAllNodes(inStatus, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        val refusals = onAllNodes(inStatus and hasText("Write failed", substring = true), useUnmergedTree = true)
+            .fetchSemanticsNodes()
+        assertTrue(refusals.isEmpty(), "Write KFLDRL was refused: ${screenText().lines().filter { "Write failed" in it }}")
+        onNode(inStatus and hasText("Written successfully"), useUnmergedTree = true).assertExists()
     }
 
     /** Clicks "Write KFLDIMX" and fails with the screen's own reason when the write is refused. */

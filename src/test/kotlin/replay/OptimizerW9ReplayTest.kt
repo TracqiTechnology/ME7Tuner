@@ -6,12 +6,14 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
+import domain.model.optimizer.OptimizerCalculator
 import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.OptimizerW9Interactions.applyProfile
 import replay.OptimizerW9Interactions.assertBoostChannel
 import replay.OptimizerW9Interactions.assertCalibrationWithoutKfldrl
 import replay.OptimizerW9Interactions.assertExportWithoutKfldrl
+import replay.OptimizerW9Interactions.assertFeedForwardBoostMode
 import replay.OptimizerW9Interactions.assertKfldimxAxes
 import replay.OptimizerW9Interactions.assertKfldimxCells
 import replay.OptimizerW9Interactions.assertNoKfldrlSuggestion
@@ -27,9 +29,11 @@ import replay.OptimizerW9Interactions.logDirectoryWithoutPvdg1
 import replay.OptimizerW9Interactions.offeredExports
 import replay.OptimizerW9Interactions.openSettings
 import replay.OptimizerW9Interactions.openTab
+import replay.OptimizerW9Interactions.selectBoostControlMode
 import replay.OptimizerW9Interactions.suggestedDuty
 import replay.OptimizerW9Interactions.uncheckExport
 import replay.OptimizerW9Interactions.writeKfldimx
+import replay.OptimizerW9Interactions.writeKfldrl
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import support.TestCarFixture
@@ -104,12 +108,93 @@ class OptimizerW9ReplayTest {
     // matches results by method name.
     private fun sessions(pairs: List<OptimizerW9.Pair>, file: (String) -> File) {
         val failures = pairs.mapNotNull { pair ->
-            runCatching { session(pair, file) }.exceptionOrNull()?.let { pair.label to it }
+            runCatching {
+                if (pair.isFeedForward) {
+                    feedForwardSession(pair, file)
+                }
+                session(pair, file)
+            }.exceptionOrNull()?.let { pair.label to it }
         }
         if (failures.isNotEmpty()) {
             throw AssertionError(
                 failures.joinToString("\n") { (label, cause) -> "$label: ${cause.message}" }, failures.first().second
             )
+        }
+    }
+
+    /**
+     * Full end-to-end Feed-Forward Pre-Control path on a repurposed uniform-KFLDIMX BIN (404E Stage 4):
+     * AUTO detects Feed-Forward, suggests KFLDRL while preserving KFLDIMX, writes strictly KFLDRL Z bytes
+     * into the draft, reloads the BIN, and reopens cleanly in a fresh session.
+     */
+    private fun feedForwardSession(pair: OptimizerW9.Pair, file: (String) -> File) {
+        val snapshots = Files.createTempDirectory("mxt-w9-ff").toFile()
+        var logs: File? = null
+        var session: ReplaySession? = null
+        try {
+            OptimizerW9Interactions.withDefaultParameters {
+                val xdf = file(pair.xdf)
+                var open = DraftSessions.open(xdf, file(pair.bin), family = pair.platform).also { session = it }
+                assertTrue(open.xdfLoaded, "the app must load ${xdf.name}")
+                applyProfile(pair)
+                val stock = open.bytes()
+                val kfldrlDef = checkNotNull(open.fixture.findMap(CalibrationMapSlot.KFLDRL)?.first) {
+                    "the profile must assign KFLDRL"
+                }
+                val kfldrlBytes = kfldrlDef.zAxis.rowCount * kfldrlDef.zAxis.columnCount * (kfldrlDef.zAxis.sizeBits / 8)
+                val kfldrlRange = kfldrlDef.zAxis.address until (kfldrlDef.zAxis.address + kfldrlBytes)
+
+                val directory = OptimizerW9Interactions.logDirectory(pair.logs.map(file)).also { logs = it }
+                OptimizerW9Interactions.openCarWithLogs(directory)
+                val generation = mutableStateOf(0)
+                val activeFixture = mutableStateOf<TestCarFixture?>(open.fixture)
+
+                runComposeUiTest(testTimeout = 10.minutes) {
+                    setContent {
+                        activeFixture.value?.let { f ->
+                            key(generation.value) { f.ProvideKoin { OptimizerScreen() } }
+                        }
+                    }
+                    waitForIdle()
+                    awaitAnalysis(pair.wotRows)
+                    assertLogsBar(pair.logs.size, pair.wotRows)
+                    assertFeedForwardBoostMode(expectAutoDetected = true)
+
+                    // Write suggested KFLDRL to the draft and verify strictly KFLDRL Z bytes changed (KFLDIMX untouched).
+                    writeKfldrl()
+                    val written = open.bytes()
+                    val changed = SweepOracles.nonChecksumChangedOffsets(stock, written)
+                    assertTrue(changed.isNotEmpty(), "Write KFLDRL in Feed-Forward mode changed no bytes")
+                    val outside = changed.filter { it !in kfldrlRange }
+                    assertTrue(outside.isEmpty(), "Write KFLDRL changed ${outside.size} bytes outside KFLDRL Z (first at 0x${outside.firstOrNull()?.toString(16)})")
+                    assertStockWords(pair, written)
+                    open.awaitShownMatchesDisk()
+                    waitForIdle()
+
+                    // Reopen written BIN in a fresh session and confirm Feed-Forward auto-detection & bytes stay intact.
+                    val copy = File(snapshots, "ff-${File(pair.bin).name}").apply { writeBytes(written) }
+                    activeFixture.value = null
+                    waitForIdle()
+                    open.close()
+                    open = DraftSessions.open(xdf, copy, family = pair.platform).also { session = it }
+                    applyProfile(pair)
+                    activeFixture.value = open.fixture
+                    generation.value++
+                    waitForIdle()
+                    OptimizerW9Interactions.openCarWithLogs(directory)
+                    reloadLogs()
+                    awaitAnalysis(pair.wotRows)
+                    assertFeedForwardBoostMode(expectAutoDetected = true)
+                    assertTrue(written.contentEquals(open.bytes()), "Feed-Forward reopen must not mutate the BIN")
+                }
+            }
+        } finally {
+            try {
+                session?.close()
+            } finally {
+                logs?.deleteRecursively()
+                snapshots.deleteRecursively()
+            }
         }
     }
 
@@ -149,6 +234,18 @@ class OptimizerW9ReplayTest {
                     awaitAnalysis(pair.wotRows)
                     assertLogsBar(pair.logs.size, pair.wotRows)
                     openTab("Boost Control")
+                    if (pair.isFeedForward) {
+                        // Also exercise the manual Bosch PID (KFLDIMX) override on a Feed-Forward BIN.
+                        selectBoostControlMode(OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID)
+                    } else if (pair.label == "551M stock" || pair.label == "404E Stage 1") {
+                        // Also exercise manual Feed-Forward toggle and return to Auto (Bosch PID) on a PID BIN.
+                        selectBoostControlMode(OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL)
+                        assertFeedForwardBoostMode(expectAutoDetected = false)
+                        selectBoostControlMode(
+                            OptimizerCalculator.BoostControlMode.AUTO,
+                            expectedEffective = OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID,
+                        )
+                    }
                     assertNoKfldrlSuggestion()
                     assertKfldimxAxes("opt-kfldimx-current", pair)
                     assertShownRaws("stock", pair) { it.stockRaw }

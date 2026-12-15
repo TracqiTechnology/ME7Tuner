@@ -155,7 +155,11 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
             }
             if (write != null) reopen(chooser, opened, configured) { assertReadings(pair, plan, opened, kfzw) }
             assertEquals(2 + reopenings, chooser.openTitles.size, "file dialogs")
-            assertContentEquals(stock, s.bytes(), if (write != null) "the BIN after the cell was put back" else "nothing was written")
+            val expectedFinal = if (write != null) SweepOracles.expectedChecksummedImage(stock) else stock
+            assertContentEquals(expectedFinal, s.bytes(), if (write != null) "the BIN after the cell was put back" else "nothing was written")
+            if (write != null) {
+                assertEquals(emptyList(), SweepOracles.nonChecksumChangedOffsets(stock, s.bytes()), "non-checksum bytes after the cell was put back")
+            }
         }
     }
 

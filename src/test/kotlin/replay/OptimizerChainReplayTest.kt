@@ -10,6 +10,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
+import domain.model.optimizer.OptimizerCalculator
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.OptimizerW9Interactions.applyProfile
 import replay.OptimizerW9Interactions.assertKfldimxCells
@@ -19,6 +21,7 @@ import replay.OptimizerW9Interactions.logDirectoryWithoutPvdg1
 import replay.OptimizerW9Interactions.offeredExports
 import replay.OptimizerW9Interactions.openTab
 import replay.OptimizerW9Interactions.reloadLogs
+import replay.OptimizerW9Interactions.selectBoostControlMode
 import replay.OptimizerW9Interactions.selectLink
 import replay.OptimizerW9Interactions.uncheckExport
 import support.PrivateTestData
@@ -224,12 +227,102 @@ class OptimizerChainReplayTest {
     // matches results by method name.
     private fun sessions(pairs: List<OptimizerW9.Pair>, file: (String) -> File) {
         val failures = pairs.mapNotNull { pair ->
-            runCatching { session(pair, file) }.exceptionOrNull()?.let { pair.label to it }
+            runCatching {
+                if (pair.isFeedForward) {
+                    feedForwardChainSession(pair, file)
+                }
+                session(pair, file)
+            }.exceptionOrNull()?.let { pair.label to it }
         }
         if (failures.isNotEmpty()) {
             throw AssertionError(
                 failures.joinToString("\n") { (label, cause) -> "$label: ${cause.message}" }, failures.first().second
             )
+        }
+    }
+
+    /**
+     * Signal chain tab end-to-end on a Feed-Forward Pre-Control BIN (404E Stage 4):
+     * verifies chain link counts, BOOST link fix offers KFLDRL with KFLDIMX_FEED_FORWARD_NOTE,
+     * Changes for draft offers KFLDRL (not KFLDIMX), writes KFLDRL, and reopens cleanly.
+     */
+    private fun feedForwardChainSession(pair: OptimizerW9.Pair, file: (String) -> File) {
+        val expect = OptimizerChain.MED17_PVDG1
+        val snapshots = Files.createTempDirectory("mxt-chain-ff").toFile()
+        var logs: File? = null
+        var session: ReplaySession? = null
+        try {
+            OptimizerW9Interactions.withDefaultParameters {
+                val xdf = file(pair.xdf)
+                var open = DraftSessions.open(xdf, file(pair.bin), family = pair.platform).also { session = it }
+                assertTrue(open.xdfLoaded, "the app must load ${xdf.name}")
+                applyProfile(pair)
+                val stock = open.bytes()
+                val kfldrlDef = checkNotNull(open.fixture.findMap(CalibrationMapSlot.KFLDRL)?.first)
+                val kfldrlRange = kfldrlDef.zAxis.address until
+                    (kfldrlDef.zAxis.address + kfldrlDef.zAxis.rowCount * kfldrlDef.zAxis.columnCount * (kfldrlDef.zAxis.sizeBits / 8))
+                val directory = OptimizerW9Interactions.logDirectory(pair.logs.map(file)).also { logs = it }
+                val generation = mutableStateOf(0)
+                val activeFixture = mutableStateOf<TestCarFixture?>(open.fixture)
+
+                OptimizerW9Interactions.openCarWithLogs(directory)
+                runComposeUiTest(testTimeout = 10.minutes) {
+                    setContent {
+                        activeFixture.value?.let { f ->
+                            key(generation.value) { f.ProvideKoin { OptimizerScreen() } }
+                        }
+                    }
+                    waitForIdle()
+                    awaitAnalysis(pair.wotRows)
+                    val problems = mutableListOf<String>()
+                    chainProblems(expect, problems)
+                    selectLink("BOOST")
+                    val kfldrlFix = textOfTag("opt-link-fix-KFLDRL")
+                    if (kfldrlFix == null || !kfldrlFix.startsWith("KFLDRL")) {
+                        problems += "${pair.label} (Feed-Forward): Boost fix shows $kfldrlFix"
+                    }
+                    if (count("opt-link-fix-KFLDIMX") != 0) {
+                        problems += "${pair.label} (Feed-Forward): Boost link offered KFLDIMX fix"
+                    }
+                    if (textOfTag("opt-link-fixnote") != OptimizerCalculator.KFLDIMX_FEED_FORWARD_NOTE) {
+                        problems += "${pair.label} (Feed-Forward): KFLDIMX note shows ${textOfTag("opt-link-fixnote")}"
+                    }
+                    val offered = offeredExports()
+                    if ("kfldrl" !in offered || "kfldimx" in offered) {
+                        problems += "${pair.label} (Feed-Forward): Changes for draft offered $offered"
+                    }
+                    assertTrue(problems.isEmpty(), problems.joinToString("\n"))
+
+                    assertEquals(OptimizerW9.written(offered.size), exportSelected(offered.size), "Feed-Forward Signal chain write status")
+                    val written = open.bytes()
+                    val torque = OptimizerKfmiopWrites.torqueRegions()
+                    val outside = SweepOracles.nonChecksumChangedOffsets(stock, written)
+                        .filter { at -> at !in kfldrlRange && torque.none { at in it } }
+                    assertTrue(outside.isEmpty(), "Feed-Forward write changed ${outside.size} bytes outside KFLDRL and torque maps")
+                    assertTrue(ReplayOracles.changedOffsets(stock, written).isNotEmpty(), "Feed-Forward write changed nothing")
+
+                    val copy = File(snapshots, "written-ff-${File(pair.bin).name}").apply { writeBytes(written) }
+                    activeFixture.value = null
+                    waitForIdle()
+                    open.close()
+                    open = DraftSessions.open(xdf, copy, family = pair.platform).also { session = it }
+                    applyProfile(pair)
+                    activeFixture.value = open.fixture
+                    generation.value++
+                    waitForIdle()
+                    OptimizerW9Interactions.openCarWithLogs(directory)
+                    reloadLogs()
+                    awaitAnalysis(pair.wotRows)
+                    assertTrue(written.contentEquals(open.bytes()), "Feed-Forward reopen must not change the BIN")
+                }
+            }
+        } finally {
+            try {
+                session?.close()
+            } finally {
+                logs?.deleteRecursively()
+                snapshots.deleteRecursively()
+            }
         }
     }
 
@@ -271,6 +364,10 @@ class OptimizerChainReplayTest {
                     }
                     waitForIdle()
                     awaitAnalysis(pair.wotRows)
+                    if (pair.isFeedForward) {
+                        // Explicitly exercise the Bosch Linearized PID (KFLDIMX) Signal Chain path on a Feed-Forward BIN.
+                        selectBoostControlMode(OptimizerCalculator.BoostControlMode.BOSCH_LINEARIZED_PID)
+                    }
                     val problems = mutableListOf<String>()
                     chainProblems(expect, problems)
                     assertTrue(problems.isEmpty(), problems.joinToString("\n"))
