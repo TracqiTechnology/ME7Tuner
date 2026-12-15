@@ -1,5 +1,7 @@
 package di
 
+import data.adapter.DefaultA2lToolsGateway
+import data.adapter.DefaultRamSnifferGateway
 import data.adapter.ParserLogSessionRepository
 import data.adapter.PlantSimulationGateway
 import data.preferences.AppUiPreferences
@@ -21,8 +23,6 @@ import domain.port.BinWriteGateway
 import domain.port.CalibrationRepository
 import domain.port.CarLogLibraryRepository
 import domain.port.CarSettingsRepository
-import domain.port.DefaultA2lToolsGateway
-import domain.port.DefaultRamSnifferGateway
 import domain.port.DispatcherProvider
 import domain.port.DraftRepository
 import domain.port.LogPlotterRepository
@@ -149,10 +149,15 @@ fun mxTStoreAppModule(
 ): Module = module {
     single<DispatcherProvider> { dispatchers }
     single<UiPreferencesStore> { uiPreferences }
-    single<AppProjectController> { controller } onClose { it?.close() }
-    single<AppProjectRepository> { controller }
-    single<DraftRepository> { StoreDraftRepository(controller.draftService, controller.logStore) }
-    single<CarLogLibraryRepository> { StoreCarLogLibraryRepository(controller) }
+    single<AppProjectController>(createdAtStart = true) { controller } onClose { it?.close() }
+    single<AppProjectRepository> { get<AppProjectController>() }
+    single<DraftRepository> {
+        val ctrl = get<AppProjectController>()
+        StoreDraftRepository(ctrl.draftService, ctrl.logStore)
+    }
+    single<CarLogLibraryRepository> { StoreCarLogLibraryRepository(get<AppProjectController>()) } onClose {
+        (it as? StoreCarLogLibraryRepository)?.close()
+    }
     single<RecordingCoordinator> {
         RecordingCoordinator(projects = get(), logs = get(), dispatchers = get())
     } onClose { it?.close() }
@@ -160,24 +165,27 @@ fun mxTStoreAppModule(
     single<RamSnifferGateway> { ramSniffer }
     single<BinWriteGateway> {
         createStoreBinWriteGateway(
-            draftService = controller.draftService,
-            knownDefinitionsProvider = { get<StoreCalibrationRepository>().state.value.tables.map { it.first } },
+            draftService = get<AppProjectController>().draftService,
+            knownDefinitionsProvider = {
+                val st = get<StoreCalibrationRepository>().state.value
+                st.tableDefinitions.ifEmpty { st.tables.map { it.first } }
+            },
         )
     }
     single {
         StoreCalibrationRepository(
-            controller = controller,
+            controller = get<AppProjectController>(),
             binWriteGateway = get(),
             dispatchers = get(),
         )
     } onClose { it?.close() }
     single<CalibrationRepository> { get<StoreCalibrationRepository>() }
-    single<CarSettingsRepository> { StoreCarSettingsRepository(controller) } onClose {
+    single<CarSettingsRepository> { StoreCarSettingsRepository(get<AppProjectController>()) } onClose {
         (it as? StoreCarSettingsRepository)?.close()
     }
     single<ProjectWorkspaceRepository> {
         StoreProjectWorkspaceRepository(
-            controller = controller,
+            controller = get<AppProjectController>(),
             calibration = get<StoreCalibrationRepository>(),
             drafts = get(),
             uiPrefs = get(),
@@ -196,7 +204,7 @@ fun mxTStoreAppModule(
                 binWriteGateway = get(),
                 platform = carContext.family,
             )
-        }
+        } onClose { (it as? CarSharedAxisWorkspace)?.close() }
         scoped<LogSessionRepository> { ParserLogSessionRepository(dispatchers = get()) }
         scoped { (carContext: CarContext) ->
             CarSession(

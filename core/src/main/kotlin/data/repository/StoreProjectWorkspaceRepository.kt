@@ -172,6 +172,7 @@ class StoreProjectWorkspaceRepository(
 
     override fun close() {
         scope.cancel()
+        syncContractHeaders(null)
     }
 
     private fun syncContractHeaders(car: Car?) {

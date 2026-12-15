@@ -213,7 +213,7 @@ class ReplaySession internal constructor(
             if (xdfFile.extension.equals("xdf", ignoreCase = true)) {
                 val parsed = state.xdfDefinitions
                 val matchesNames = parsed.map { it.tableName } == expectedNames
-                val sourceOk = state.xdfSource == null || state.xdfSource?.canonicalFile == wantedXdf
+                val sourceOk = state.xdfSource?.canonicalFile == wantedXdf
                 matchesNames && sourceOk && state.xdfParseError == null
             } else {
                 defs.map { it.tableName } == expectedNames

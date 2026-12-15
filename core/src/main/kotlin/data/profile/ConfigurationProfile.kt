@@ -100,10 +100,10 @@ data class OpenLoopFuelingConfig(
 
 @Serializable
 data class DualInjectionConfig(
-    val portInjectorFlowRateCcMin: Double = 220.0,
+    val portInjectorFlowRateCcMin: Double = 145.0,
     val portInjectorFuelPressureBar: Double = 4.0,
     val portInjectorDeadTimeMs: Double = 0.0,
-    val directInjectorFlowRateCcMin: Double = 160.0,
+    val directInjectorFlowRateCcMin: Double = 1077.0,
     val directInjectorFuelPressureBar: Double = 240.0,
     val directInjectorDeadTimeMs: Double = 0.0,
     val portSharePercentDefault: Double = 30.0,

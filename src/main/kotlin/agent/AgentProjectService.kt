@@ -109,10 +109,10 @@ internal object AgentProjectService {
                     ?: existingDraft?.let { engine.store.revisionBin(car.id, it.parent) }?.takeIf { it.isFile }
                     ?: binToLoad
 
+                engine.resetSessionState()
                 engine.activeCarId = car.id
                 engine.activeRevisionNumber = revNum
                 engine.activeDraft = if (binToLoad == existingDraft?.binFile) existingDraft else null
-                engine.standaloneDraftBin = null
                 engine.platform = car.family
                 engine.hack5120 = car.hack5120
                 engine.dynoProfile = VehicleDynoProfile.defaultFor(car.family)
@@ -146,15 +146,41 @@ internal object AgentProjectService {
                 if (carId != null) {
                     val car = engine.store.cars.value.firstOrNull { it.id == carId }
                         ?: throw IllegalArgumentException("Car not found: $carId")
-                    val fromParent = args.int("from_revision") ?: engine.activeRevisionNumber
+                    val switchingCar = car.id != engine.activeCarId
+                    val fromParent = args.int("from_revision")
+                        ?: if (switchingCar) {
+                            car.activeRevision
+                                ?: car.revisions.firstOrNull { it.onTheCar }?.number
+                                ?: car.revisions.maxOfOrNull { it.number }
+                        } else {
+                            engine.activeRevisionNumber
+                        }
                     val dc = DraftCar(car.id, engine.store.carDir(car.id))
                     val draft = engine.draftService.draftOf(dc) ?: engine.draftService.create(dc, fromParent = fromParent)
-                    engine.activeCarId = car.id
-                    engine.activeDraft = draft
-                    engine.standaloneDraftBin = null
-                    engine.baseBinFile = engine.store.revisionBin(car.id, draft.parent)
-                    engine.activeBinFile = draft.binFile
-                    reparseActiveBin(engine)
+                    if (switchingCar) {
+                        engine.resetSessionState()
+                        engine.activeCarId = car.id
+                        engine.activeRevisionNumber = draft.parent
+                        engine.activeDraft = draft
+                        engine.platform = car.family
+                        engine.hack5120 = car.hack5120
+                        engine.dynoProfile = VehicleDynoProfile.defaultFor(car.family)
+                        val defFile = resolveCarDefinitionFile(car, draft.parent)
+                        val baseBin = engine.store.revisionBin(car.id, draft.parent)
+                        if (defFile != null && draft.binFile.isFile) {
+                            loadDefinitionsAndBin(engine, defFile, draft.binFile, baseBin, car.family, car.hack5120)
+                        } else {
+                            engine.baseBinFile = baseBin
+                            engine.activeBinFile = draft.binFile
+                        }
+                    } else {
+                        engine.activeCarId = car.id
+                        engine.activeDraft = draft
+                        engine.standaloneDraftBin = null
+                        engine.baseBinFile = engine.store.revisionBin(car.id, draft.parent)
+                        engine.activeBinFile = draft.binFile
+                        reparseActiveBin(engine)
+                    }
                     okObj {
                         put("action", "create_draft")
                         put("mode", "project")
@@ -169,6 +195,9 @@ internal object AgentProjectService {
                         ?: throw IllegalArgumentException("Load an ECU BIN first via mxt_load_ecu or open a project car.")
                     val outFile = args.str("draft_path")?.let { File(it) }
                         ?: File(base.parentFile, "${base.nameWithoutExtension}.draft.bin")
+                    require(outFile.canonicalFile != base.canonicalFile) {
+                        "Refusing to create standalone draft at base BIN path '${base.absolutePath}'; choose a separate draft_path."
+                    }
                     outFile.parentFile?.mkdirs()
                     Files.copy(base.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
                     outFile.setWritable(true)
@@ -301,10 +330,16 @@ internal object AgentProjectService {
         val plat = args.str("platform")?.let { parsePlatform(it) } ?: inferPlatform(defFile, binFile)
         val is5120 = args.bool("hack_5120", default = false)
 
+        if (args.bool("create_draft", default = false)) {
+            val draftPath = args.str("draft_path")?.let { File(it) }
+                ?: File(binFile.parentFile, "${binFile.nameWithoutExtension}.draft.bin")
+            require(draftPath.canonicalFile != binFile.canonicalFile) {
+                "Refusing to create standalone draft at base BIN path '${binFile.absolutePath}'; choose a separate draft_path."
+            }
+        }
+
+        engine.resetSessionState()
         engine.activeCarId = null
-        engine.activeRevisionNumber = null
-        engine.activeDraft = null
-        engine.standaloneDraftBin = null
         engine.dynoProfile = VehicleDynoProfile.defaultFor(plat)
 
         loadDefinitionsAndBin(engine, defFile, binFile, binFile, plat, is5120)
@@ -312,6 +347,7 @@ internal object AgentProjectService {
         if (args.bool("create_draft", default = false)) {
             val draftPath = args.str("draft_path")?.let { File(it) }
                 ?: File(binFile.parentFile, "${binFile.nameWithoutExtension}.draft.bin")
+            draftPath.parentFile?.mkdirs()
             Files.copy(binFile.toPath(), draftPath.toPath(), StandardCopyOption.REPLACE_EXISTING)
             draftPath.setWritable(true)
             engine.standaloneDraftBin = draftPath

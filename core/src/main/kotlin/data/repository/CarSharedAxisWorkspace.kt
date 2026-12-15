@@ -290,7 +290,12 @@ class CarSharedAxisWorkspace(
         exportedKfldimx = null
     }
 
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
     override fun close() {
+        isClosed = true
         (binWriteGateway as? FileBinWriteGateway)?.removeWriteCommitListener(commitListener)
         scope.cancel()
     }

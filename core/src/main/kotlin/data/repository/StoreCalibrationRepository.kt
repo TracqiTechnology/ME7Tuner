@@ -212,14 +212,19 @@ class StoreCalibrationRepository(
             val dChanged = defKey != lastDefKey
             val bPathChanged = binKey.path != lastBinKey?.path
             val reparse = dChanged || binKey != lastBinKey
-            if (reparse && (dChanged || bPathChanged)) {
-                // #160 / #200: never show the previous BIN's or previous definition's maps while a new file is read.
-                cachedTables = emptyList()
-                cachedMapSource = null
-                cachedXdfSource = null
-                cachedBinParseError = null
+            if (reparse) {
                 if (dChanged) {
+                    // Invalidate cached definition key/results so A->B->A switches never reuse wiped empty defs or skip reparsing.
+                    lastDefKey = null
                     cachedDefs = ParsedDefs()
+                }
+                if (dChanged || bPathChanged) {
+                    // #160 / #200: never show the previous BIN's or previous definition's maps while a new file is read.
+                    lastBinKey = null
+                    cachedTables = emptyList()
+                    cachedMapSource = null
+                    cachedXdfSource = null
+                    cachedBinParseError = null
                 }
             }
             Triple(reparse, dChanged, bPathChanged)
@@ -262,7 +267,7 @@ class StoreCalibrationRepository(
                         lastBinKey = binKey
                         cachedTables = parsedTables
                         cachedMapSource = if (binErr == null && binFile != null && binFile.isFile && parsedTables.isNotEmpty()) binFile else null
-                        cachedXdfSource = if (binErr == null && parsedTables.isNotEmpty()) xdfFile else null
+                        cachedXdfSource = if (defs.xdfError == null && defs.xdfDefs.isNotEmpty()) xdfFile else null
                         cachedBinParseError = binErr
                         cachedReadCommit = writeCommit
                         buildSnapshotLocked(binFile, a2lFile, writeCommit)

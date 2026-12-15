@@ -6,11 +6,8 @@ import data.contract.Med17LogFileContract
 import data.model.EcuPlatform
 import data.parser.afrlog.AfrLogParser
 import data.parser.me7log.AlphaNLogParser
-import data.parser.me7log.ClosedLoopLogParser
-import data.parser.me7log.KfvpdksdLogParser
 import data.parser.me7log.LogLoadProgress
 import data.parser.me7log.Me7LogParser
-import data.parser.me7log.OpenLoopLogParser
 import data.parser.me7log.WdkugdnLogParser
 import data.parser.med17log.Med17LogParser
 import domain.math.map.Map3d
@@ -34,25 +31,21 @@ import ecu.api.EcuLogAdapter
 import ecu.api.EcuModule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Per-car [LogSessionRepository] implementation wrapping [Me7LogParser], [AfrLogParser],
- * and [Med17LogParser] with structured coroutine cancellation and generation guards.
+ * Per-car [LogSessionRepository] implementation wrapping stateless [Me7LogParser], [AfrLogParser],
+ * and [Med17LogParser] calls with structured coroutine cancellation and generation guards.
  *
- * Also mirrors legacy [ClosedLoopLogParser], [OpenLoopLogParser], and [AfrLogParser]
- * emissions so existing tests and tools that invoke them directly remain 100% compatible
- * during migration.
+ * Strictly isolated per `CarScope` — never collects or mutates global log-parser singletons.
  */
 class ParserLogSessionRepository(
     private val dispatchers: DispatcherProvider
@@ -78,34 +71,6 @@ class ParserLogSessionRepository(
 
     private val _kfvpdksdLogs = MutableStateFlow<Map<Me7LogFileContract.Header, List<Double>>?>(null)
     override val kfvpdksdLogs: StateFlow<Map<Me7LogFileContract.Header, List<Double>>?> = _kfvpdksdLogs.asStateFlow()
-
-    init {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            ClosedLoopLogParser.logs.collect { emitted ->
-                _closedLoopLogs.value = emitted
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            ClosedLoopLogParser.progress.collect { prog ->
-                _closedLoopProgress.value = prog
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            OpenLoopLogParser.logs.collect { emitted ->
-                _openLoopLogs.value = emitted
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            AfrLogParser.logs.collect { emitted ->
-                _externalAfrLogs.value = emitted
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            KfvpdksdLogParser.logs.collect { emitted ->
-                _kfvpdksdLogs.value = emitted
-            }
-        }
-    }
 
     override suspend fun loadClosedLoopFiles(
         files: List<File>,
@@ -153,7 +118,6 @@ class ParserLogSessionRepository(
         closedLoopGeneration.incrementAndGet()
         _closedLoopProgress.value = null
         _closedLoopLogs.value = emptyMap()
-        ClosedLoopLogParser.clear()
     }
 
     override suspend fun loadOpenLoopFile(file: File): OpenLoopLogOutcome {
@@ -186,7 +150,6 @@ class ParserLogSessionRepository(
     override fun clearOpenLoopLogs() {
         openLoopGeneration.incrementAndGet()
         _openLoopLogs.value = emptyMap()
-        OpenLoopLogParser.clear()
     }
 
     override suspend fun loadAfrFile(file: File): AfrLogOutcome {
@@ -218,7 +181,6 @@ class ParserLogSessionRepository(
     override fun clearAfrLogs() {
         afrGeneration.incrementAndGet()
         _externalAfrLogs.value = emptyMap()
-        AfrLogParser.clear()
     }
 
     override fun extractEmbeddedAfr(
@@ -319,7 +281,6 @@ class ParserLogSessionRepository(
     override fun clearKfvpdksdLogs() {
         kfvpdksdGeneration.incrementAndGet()
         _kfvpdksdLogs.value = null
-        KfvpdksdLogParser.clear()
     }
 
     override suspend fun analyzeKfzwKnockFiles(

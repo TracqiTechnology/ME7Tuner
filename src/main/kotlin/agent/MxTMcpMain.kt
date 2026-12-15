@@ -13,5 +13,7 @@ fun main(args: Array<String>) {
     System.setProperty("java.awt.headless", "true")
     val storePath = args.firstOrNull { it.startsWith("--store=") }?.substringAfter("=")
     val storeDir = if (!storePath.isNullOrBlank()) File(storePath) else ProjectStore.appDataDir()
-    MxTMcpServer.runProcessStdio(MxTAgentEngine(storeDir))
+    MxTAgentEngine(storeDir).use { engine ->
+        MxTMcpServer.runProcessStdio(engine)
+    }
 }

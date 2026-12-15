@@ -24,6 +24,8 @@ import domain.model.pfi.InjectionPressureContext
 import domain.model.pfi.PfiShareCalculator
 import domain.model.pfi.PressureCompensationMode
 import ecu.api.MapWriteTargetPolicy
+import ecu.api.MapWriteTargetPolicy.CalibrationMapFamily
+import ecu.registry.EcuModules
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -60,14 +62,25 @@ internal object AgentMed17Calibrators {
 
     private fun med17FuelTrim(engine: MxTAgentEngine, args: JsonObject, apply: Boolean, dryRun: Boolean): JsonObject {
         val logData = engine.ensureMed17LogMap(Med17LogParser.LogType.FUEL_TRIM)
-        val rkwTables = FuelTrimBulkApply.enumerateRkwTables(engine.mapList)
         val activeSwitch = FuelTrimAnalyzer.detectActiveMapSwitchDetailed(logData)
+        val policy = EcuModules.forPlatform(engine.platform).writeTargetPolicy
+        val rkwCatalog = policy.discoverTargets(CalibrationMapFamily.RKW_TRIM, engine.mapList)
+        val nativeWarning = policy.nativeWriteOverwriteWarning(CalibrationMapFamily.RKW_TRIM, engine.mapList)
 
         val fuelFilter = args.str("fuel_type")?.uppercase(Locale.ROOT)
-        val selectedRkw = rkwTables.filter { t ->
-            fuelFilter == null || t.metadata.fuelType.name.equals(fuelFilter, ignoreCase = true)
+        val mapSwitchArg = args.int("map_switch") ?: activeSwitch?.index
+        val ethanolArg = args.dbl("ethanol_pct") ?: when (fuelFilter) {
+            "ETHANOL" -> 85.0
+            "GASOLINE" -> 0.0
+            else -> null
         }
-        val refMap = selectedRkw.firstOrNull()?.map
+        val selectedRkw = policy.resolveActiveTargets(
+            family = CalibrationMapFamily.RKW_TRIM,
+            maps = engine.mapList,
+            mapSwitch = mapSwitchArg,
+            ethanolPercent = ethanolArg,
+        )
+        val refMap = selectedRkw.firstOrNull()?.second
         val rpmBins = refMap?.yAxis?.takeIf { it.size >= 2 }?.toDoubleArray() ?: FuelTrimAnalyzer.DEFAULT_RPM_BINS
         val loadBins = refMap?.xAxis?.takeIf { it.size >= 2 }?.toDoubleArray() ?: FuelTrimAnalyzer.DEFAULT_LOAD_BINS
 
@@ -98,8 +111,8 @@ internal object AgentMed17Calibrators {
         var writeRes: JsonObject? = null
         if ((apply || dryRun) && selectedRkw.isNotEmpty() && modifiedBins.isNotEmpty()) {
             val maxTables = args.int("max_tables") ?: selectedRkw.size
-            val writes = selectedRkw.take(maxTables).map { t ->
-                t.tableDefinition to FuelTrimBulkApply.applyCorrections(t.map, res.corrections, res.rpmBins, res.loadBins)
+            val writes = selectedRkw.take(maxTables).map { (def, map) ->
+                def to FuelTrimBulkApply.applyCorrections(map, res.corrections, res.rpmBins, res.loadBins)
             }
             writeRes = engine.commitMultiTableBatch(writes, dryRun = dryRun)
         }
@@ -108,8 +121,10 @@ internal object AgentMed17Calibrators {
             put("calculator", "med17.fuel_trim")
             put("include_wot_wideband", settings.includeWotWideband)
             put("detected_map_switch", activeSwitch?.index)
-            put("rkw_tables_found", rkwTables.size)
+            put("rkw_tables_found", rkwCatalog.nativeTables.size + rkwCatalog.totalSwitchSlots)
             put("rkw_tables_selected", selectedRkw.size)
+            putJsonArray("rkw_targets") { selectedRkw.forEach { (def, _) -> add(def.tableName) } }
+            nativeWarning?.let { put("native_overwrite_warning", it) }
             put("modified_bins_count", modifiedBins.size)
             put("modified_bins", JsonArray(modifiedBins.take(40)))
             put("warnings", JsonArray(res.warnings.map { JsonPrimitive(it) }))

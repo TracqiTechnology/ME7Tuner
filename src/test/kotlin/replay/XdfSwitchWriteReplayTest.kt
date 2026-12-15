@@ -88,6 +88,14 @@ class XdfSwitchWriteReplayTest : ReplayTestBase() {
                 try {
                     active.controller.switchDefinitionFile(xdf = real)
                     active.controller.setWorkingBin(second)
+                    assertTrue(
+                        active.tables.isEmpty(),
+                        "Switching XDF + BIN must clear previous XDF's tables immediately before new XDF parse completes"
+                    )
+                    assertTrue(
+                        active.calibration.state.value.tableDefinitions.isEmpty(),
+                        "Switching XDF must clear previous XDF's definitions immediately before new XDF parse completes"
+                    )
                     Thread.sleep(1_000)
 
                     val commitsBefore = active.binWriter.commitCount.value
@@ -104,6 +112,17 @@ class XdfSwitchWriteReplayTest : ReplayTestBase() {
                     assertNotNull(written, "no table of the 404E XDF could be written back unchanged")
                     assertEquals(commitsBefore + 1, active.binWriter.commitCount.value, "the write committed")
                     Thread.sleep(3_000)
+                    assertTrue(
+                        active.tables.isEmpty(),
+                        "Write commit during in-flight XDF switch must not re-publish previous XDF's tables"
+                    )
+
+                    mutex.unlock()
+                    held = false
+                    awaitUntil("the second BIN decoded with the new XDF") {
+                        TestCarFixture.sameFile(active.calibration.state.value.mapSource, second) &&
+                            active.tables.any { it.first == probe }
+                    }
 
                     val stale = published.filter { (source, list) ->
                         TestCarFixture.sameFile(source, second) && list.any { it.first == variantProbe }
@@ -113,13 +132,6 @@ class XdfSwitchWriteReplayTest : ReplayTestBase() {
                         "${stale.size} publications of ${second.name} after the write of '${written.tableName}' held the " +
                             "previous XDF's table '${probe.tableName}' (z ${variantProbe.zAxis.equation})"
                     )
-
-                    mutex.unlock()
-                    held = false
-                    awaitUntil("the second BIN decoded with the new XDF") {
-                        TestCarFixture.sameFile(active.calibration.state.value.mapSource, second) &&
-                            active.tables.any { it.first == probe }
-                    }
                 } finally {
                     if (held) mutex.unlock()
                     recorder.cancel()

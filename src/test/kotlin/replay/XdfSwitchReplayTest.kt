@@ -73,6 +73,14 @@ class XdfSwitchReplayTest : ReplayTestBase() {
                 // The switch: both definition and BIN updated on the open car.
                 active.controller.switchDefinitionFile(xdf = f.real)
                 active.controller.setWorkingBin(f.second)
+                assertTrue(
+                    active.tables.isEmpty(),
+                    "Switching XDF + BIN must clear previous XDF's tables immediately while new XDF parse is in flight"
+                )
+                assertTrue(
+                    active.calibration.state.value.tableDefinitions.isEmpty(),
+                    "Switching XDF must clear previous XDF's definitions immediately while new XDF parse is in flight"
+                )
                 Thread.sleep(OBSERVE_MS)
 
                 // The new XDF's parse finishes.

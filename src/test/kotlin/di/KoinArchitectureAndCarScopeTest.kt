@@ -288,11 +288,23 @@ class KoinArchitectureAndCarScopeTest {
                     med17Scope.get<DualInjectionViewModel> { parametersOf(med17Ctx) },
                 )
                 (me7Vms + med17Vms).forEach { it.close() }
+                val me7Axes = me7Session.sharedAxes as data.repository.CarSharedAxisWorkspace
+                val med17Axes = med17Session.sharedAxes as data.repository.CarSharedAxisWorkspace
+                val binGw = koin.get<domain.port.BinWriteGateway>() as data.adapter.FileBinWriteGateway
+                assertEquals(2, binGw.writeCommitListenerCount(), "Each active CarScope registers one shared-axis write listener")
+
                 me7Scope.close()
+                assertTrue(me7Axes.isClosed, "Closing me7Scope must close CarSharedAxisWorkspace")
+                assertEquals(1, binGw.writeCommitListenerCount(), "Closing me7Scope must detach its write listener")
+                assertFalse(med17Axes.isClosed, "Closing me7Scope must not close med17Scope's workspace")
+
                 med17Scope.close()
+                assertTrue(med17Axes.isClosed, "Closing med17Scope must close CarSharedAxisWorkspace")
+                assertEquals(0, binGw.writeCommitListenerCount(), "Closing all CarScopes must leave zero dangling write listeners")
             } finally {
                 koinApp.close()
             }
+            assertTrue(controller.isClosed, "Closing KoinApplication must run AppProjectController.close()")
         } finally {
             tmpDir.deleteRecursively()
         }
@@ -309,19 +321,46 @@ class KoinArchitectureAndCarScopeTest {
             )
 
         val uiForbidden = Regex(
-            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.csv\.WinOlsCsvParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
+            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.csv\.WinOlsCsvParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.writer\.EcuWriter|data\.generator\.A2lToXdfGenerator|data\.sniffer\.RamSnifferEngine|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
+            RegexOption.MULTILINE
+        )
+        val uiOnlyForbidden = Regex(
+            """^\s*import\s+data\.logger\.protocol\.JSerialCommProvider""",
             RegexOption.MULTILINE
         )
         val uiViolations = mutableListOf<String>()
         for (file in uiFiles) {
             assertTrue(file.isFile, "Expected UI/Main file ${file.path}")
-            for (match in uiForbidden.findAll(file.readText())) {
+            val text = file.readText()
+            for (match in uiForbidden.findAll(text)) {
                 uiViolations += "${file.path}: ${match.value.trim()}"
+            }
+            if (file.path.replace('\\', '/').startsWith("src/main/kotlin/ui/")) {
+                for (match in uiOnlyForbidden.findAll(text)) {
+                    uiViolations += "${file.path}: ${match.value.trim()}"
+                }
             }
         }
         assertTrue(
             uiViolations.isEmpty(),
             "All UI files and Main.kt must talk exclusively through Koin-injected domain ports:\n${uiViolations.joinToString("\n")}"
+        )
+
+        // 1b. domain/port must not depend on concrete parsers, writers, generators, sniffer engine, or RevisionLogStore.
+        val domainPortForbidden = Regex(
+            """^\s*import\s+(data\.parser\.a2l\.A2lParser|data\.writer\.EcuWriter|data\.generator\.A2lToXdfGenerator|data\.sniffer\.RamSnifferEngine|data\.logs\.RevisionLogStore)""",
+            RegexOption.MULTILINE
+        )
+        val domainPortViolations = File("core/src/main/kotlin/domain/port")
+            .walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .flatMap { file ->
+                domainPortForbidden.findAll(file.readText()).map { "${file.path}: ${it.value.trim()}" }.toList()
+            }
+            .toList()
+        assertTrue(
+            domainPortViolations.isEmpty(),
+            "domain/port interfaces must stay decoupled from concrete data-layer implementations:\n${domainPortViolations.joinToString("\n")}"
         )
 
         // 2. Only AppUiPreferences.kt may exist under core/src/main/kotlin/data/preferences.

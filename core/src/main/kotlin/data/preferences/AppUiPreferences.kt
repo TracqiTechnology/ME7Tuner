@@ -44,6 +44,7 @@ object PickerIds {
 class AppUiPreferences(
     private val node: Preferences = Preferences.userRoot().node("com/tracqi/mxt/ui"),
     private val legacyRoot: Preferences? = Preferences.userRoot().node("data/preferences"),
+    private val legacyUserRoot: Preferences? = runCatching { legacyRoot?.parent()?.parent() }.getOrNull(),
 ) : UiPreferencesStore {
 
     companion object {
@@ -97,25 +98,39 @@ class AppUiPreferences(
     }
 
     private fun readLegacyDirectory(pickerId: String): String {
-        val root = legacyRoot ?: return ""
+        val root = legacyRoot
+        val userRoot = legacyUserRoot
+        if (root == null && userRoot == null) return ""
         return runCatching {
             when (pickerId) {
                 PickerIds.BIN, PickerIds.XDF, PickerIds.GENERIC, PickerIds.AFR, PickerIds.OPEN_LOOP ->
-                    if (root.nodeExists("filechooser")) root.node("filechooser").get("last_directory", "") else ""
-                PickerIds.KP ->
-                    if (root.nodeExists("kp")) root.node("kp").get("kp_last_dir", "") else ""
-                PickerIds.WINOLS_CSV ->
-                    if (root.nodeExists("csv")) root.node("csv").get("winols_csv_last_dir", "") else ""
+                    if (root != null && root.nodeExists("filechooser")) root.node("filechooser").get("last_directory", "") else ""
+                PickerIds.KP -> {
+                    val dotted = if (userRoot != null && userRoot.nodeExists("data.preferences.kp.KpFileChooserPreferences")) {
+                        userRoot.node("data.preferences.kp.KpFileChooserPreferences").get("kp_last_dir", "")
+                    } else ""
+                    dotted.ifEmpty {
+                        if (root != null && root.nodeExists("kp")) root.node("kp").get("kp_last_dir", "") else ""
+                    }
+                }
+                PickerIds.WINOLS_CSV -> {
+                    val dotted = if (userRoot != null && userRoot.nodeExists("data.preferences.csv.WinOlsCsvFileChooserPreferences")) {
+                        userRoot.node("data.preferences.csv.WinOlsCsvFileChooserPreferences").get("winols_csv_last_dir", "")
+                    } else ""
+                    dotted.ifEmpty {
+                        if (root != null && root.nodeExists("csv")) root.node("csv").get("winols_csv_last_dir", "") else ""
+                    }
+                }
                 PickerIds.CLOSED_LOOP ->
-                    if (root.nodeExists("closedloopfueling")) root.node("closedloopfueling").get("last_directory_preference", "") else ""
+                    if (root != null && root.nodeExists("closedloopfueling")) root.node("closedloopfueling").get("last_directory_preference", "") else ""
                 PickerIds.KFVPDKSD ->
-                    if (root.nodeExists("kfvpdksd")) root.node("kfvpdksd").get("last_directory_preference", "") else ""
+                    if (root != null && root.nodeExists("kfvpdksd")) root.node("kfvpdksd").get("last_directory_preference", "") else ""
                 PickerIds.LDRPID ->
-                    if (root.nodeExists("ldrpid")) root.node("ldrpid").get("last_directory", "") else ""
+                    if (root != null && root.nodeExists("ldrpid")) root.node("ldrpid").get("last_directory", "") else ""
                 PickerIds.PLSOL ->
-                    if (root.nodeExists("plsol")) root.node("plsol").get("last_directory", "") else ""
+                    if (root != null && root.nodeExists("plsol")) root.node("plsol").get("last_directory", "") else ""
                 PickerIds.OPTIMIZER ->
-                    if (root.nodeExists("optimizer")) root.node("optimizer").get("optimizer_last_directory", "") else ""
+                    if (root != null && root.nodeExists("optimizer")) root.node("optimizer").get("optimizer_last_directory", "") else ""
                 else -> ""
             }
         }.getOrDefault("")

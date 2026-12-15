@@ -261,13 +261,26 @@ class CliContext(
                     etSpecs += args[++i]
                 }
                 tok.startsWith("--") -> {
-                    val key = normalizeKey(tok.removePrefix("--"))
-                    val next = args.getOrNull(i + 1)
-                    if (next != null && !next.startsWith("--")) {
-                        opts[key] = next
-                        i++
+                    val stripped = tok.removePrefix("--")
+                    val eq = stripped.indexOf('=')
+                    if (eq > 0) {
+                        opts[normalizeKey(stripped.substring(0, eq))] = stripped.substring(eq + 1)
                     } else {
-                        opts[key] = "true"
+                        val key = normalizeKey(stripped)
+                        val next = args.getOrNull(i + 1)
+                        if (key in BOOLEAN_FLAGS) {
+                            if (next != null && (next.equals("true", ignoreCase = true) || next.equals("false", ignoreCase = true))) {
+                                opts[key] = next
+                                i++
+                            } else {
+                                opts[key] = "true"
+                            }
+                        } else if (next != null && (!next.startsWith("--") || next.toDoubleOrNull() != null)) {
+                            opts[key] = next
+                            i++
+                        } else {
+                            opts[key] = "true"
+                        }
                     }
                 }
                 else -> paths += tok
@@ -298,13 +311,26 @@ class CliContext(
                 }
                 tok == "--et" && i + 1 < args.size -> etSpecs += args[++i]
                 tok.startsWith("--") -> {
-                    val key = normalizeKey(tok.removePrefix("--"))
-                    val next = args.getOrNull(i + 1)
-                    if (next != null && !next.startsWith("--")) {
-                        opts[key] = next
-                        i++
+                    val stripped = tok.removePrefix("--")
+                    val eq = stripped.indexOf('=')
+                    if (eq > 0) {
+                        opts[normalizeKey(stripped.substring(0, eq))] = stripped.substring(eq + 1)
                     } else {
-                        opts[key] = "true"
+                        val key = normalizeKey(stripped)
+                        val next = args.getOrNull(i + 1)
+                        if (key in BOOLEAN_FLAGS) {
+                            if (next != null && (next.equals("true", ignoreCase = true) || next.equals("false", ignoreCase = true))) {
+                                opts[key] = next
+                                i++
+                            } else {
+                                opts[key] = "true"
+                            }
+                        } else if (next != null && (!next.startsWith("--") || next.toDoubleOrNull() != null)) {
+                            opts[key] = next
+                            i++
+                        } else {
+                            opts[key] = "true"
+                        }
                     }
                 }
             }
@@ -562,7 +588,14 @@ class CliContext(
                 } else {
                     val key = normalizeKey(stripped)
                     val next = tokens.getOrNull(i + 1)
-                    if (next != null && (!next.startsWith("--") || next.toDoubleOrNull() != null)) {
+                    if (key in BOOLEAN_FLAGS) {
+                        if (next != null && (next.equals("true", ignoreCase = true) || next.equals("false", ignoreCase = true))) {
+                            opts[key] = next
+                            i++
+                        } else {
+                            opts[key] = "true"
+                        }
+                    } else if (next != null && (!next.startsWith("--") || next.toDoubleOrNull() != null)) {
                         opts[key] = next
                         i++
                     } else {
@@ -632,11 +665,50 @@ class CliContext(
     }
 
     companion object {
+        private val BOOLEAN_FLAGS = setOf(
+            "5120", "hack_5120", "draft", "create_draft", "no_values", "dry_run",
+            "apply", "apply_to_draft", "append", "curves", "include_curves",
+            "confirm_shared_axes", "confirm", "wideband", "wot_wideband",
+            "include_wot_wideband", "json", "help", "h", "open_draft", "load_logs",
+            "include_values", "afr", "replace",
+        )
+
         fun tokenize(line: String): Array<String> {
             val tokens = mutableListOf<String>()
-            val m = Pattern.compile("\"([^\"]*)\"|'([^']*)'|(\\S+)").matcher(line)
-            while (m.find()) {
-                tokens.add(m.group(1) ?: m.group(2) ?: m.group(3))
+            val cur = StringBuilder()
+            var quote: Char? = null
+            var inToken = false
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                when {
+                    quote != null -> {
+                        if (c == quote) {
+                            quote = null
+                        } else {
+                            cur.append(c)
+                        }
+                    }
+                    c == '"' || c == '\'' -> {
+                        quote = c
+                        inToken = true
+                    }
+                    c.isWhitespace() -> {
+                        if (inToken) {
+                            tokens += cur.toString()
+                            cur.setLength(0)
+                            inToken = false
+                        }
+                    }
+                    else -> {
+                        cur.append(c)
+                        inToken = true
+                    }
+                }
+                i++
+            }
+            if (inToken) {
+                tokens += cur.toString()
             }
             return tokens.toTypedArray()
         }
@@ -647,9 +719,10 @@ fun main(args: Array<String>) {
     Locale.setDefault(Locale.ENGLISH)
     val storeArg = args.firstOrNull { it.startsWith("--store=") }?.substringAfter("=")
     val storeDir = if (!storeArg.isNullOrBlank()) File(storeArg) else ProjectStore.appDataDir()
-    val remaining = args.filterNot { it.startsWith("--store=") }.toTypedArray()
+    val jsonGlobal = args.any { it == "--json" }
+    val remaining = args.filterNot { it.startsWith("--store=") || it == "--json" }.toTypedArray()
     MxTAgentEngine(storeRoot = storeDir).use { engine ->
-        val ctx = CliContext(engine = engine)
+        val ctx = CliContext(engine = engine, outputJson = jsonGlobal)
         if (remaining.isNotEmpty()) {
             ctx.dispatch(remaining)
         } else {
@@ -659,13 +732,20 @@ fun main(args: Array<String>) {
 }
 
 /**
- * Programmatic headless CLI entrypoint backed by an explicit [MxTAgentEngine] instance.
- * Creates an isolated [CliContext] per invocation with zero shared mutable state.
+ * Programmatic headless CLI entrypoint backed by an explicit [MxTAgentEngine] instance
+ * (or an isolated temporary engine honoring `--store=`).
  */
-fun runCli(args: Array<String>, engine: MxTAgentEngine = MxTAgentEngine()) {
+fun runCli(args: Array<String>, engine: MxTAgentEngine? = null) {
     Locale.setDefault(Locale.ENGLISH)
-    val ctx = CliContext(engine = engine)
-    if (args.isNotEmpty()) {
-        ctx.dispatch(args)
+    if (engine != null) {
+        val ctx = CliContext(engine = engine)
+        if (args.isNotEmpty()) ctx.dispatch(args)
+        return
+    }
+    val storeArg = args.firstOrNull { it.startsWith("--store=") }?.substringAfter("=")
+    val storeDir = if (!storeArg.isNullOrBlank()) File(storeArg) else ProjectStore.appDataDir()
+    MxTAgentEngine(storeRoot = storeDir).use { owned ->
+        val ctx = CliContext(engine = owned)
+        if (args.isNotEmpty()) ctx.dispatch(args)
     }
 }

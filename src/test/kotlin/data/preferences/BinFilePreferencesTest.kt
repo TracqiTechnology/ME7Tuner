@@ -296,24 +296,26 @@ class AppUiPreferencesLastDirectoryTest {
 
     @Test
     fun `lastDirectory falls back read-only to legacy preference nodes when new node is empty`() {
-        val uiNode = isolatedPrefsNode("ui_new")
-        val legacyRoot = isolatedPrefsNode("ui_legacy")
+        val testRoot = isolatedPrefsNode("ui_legacy_tree")
+        val uiNode = testRoot.node("com/tracqi/mxt/ui")
+        val legacyRoot = testRoot.node("data/preferences")
         try {
             legacyRoot.node("filechooser").put("last_directory", "/legacy/bin_xdf")
-            legacyRoot.node("kp").put("kp_last_dir", "/legacy/kp")
-            legacyRoot.flush()
+            testRoot.node("data.preferences.kp.KpFileChooserPreferences").put("kp_last_dir", "/legacy/kp")
+            testRoot.node("data.preferences.csv.WinOlsCsvFileChooserPreferences").put("winols_csv_last_dir", "/legacy/csv")
+            testRoot.flush()
 
             val prefs = AppUiPreferences(node = uiNode, legacyRoot = legacyRoot)
             assertEquals("/legacy/bin_xdf", prefs.lastDirectory(PickerIds.BIN))
             assertEquals("/legacy/bin_xdf", prefs.lastDirectory(PickerIds.XDF))
             assertEquals("/legacy/kp", prefs.lastDirectory(PickerIds.KP))
+            assertEquals("/legacy/csv", prefs.lastDirectory(PickerIds.WINOLS_CSV))
 
             prefs.setLastDirectory(PickerIds.BIN, "/new/bin")
             assertEquals("/new/bin", prefs.lastDirectory(PickerIds.BIN))
             assertEquals("/legacy/bin_xdf", legacyRoot.node("filechooser").get("last_directory", ""))
         } finally {
-            removeNodeQuietly(uiNode)
-            removeNodeQuietly(legacyRoot)
+            removeNodeQuietly(testRoot)
         }
     }
 }

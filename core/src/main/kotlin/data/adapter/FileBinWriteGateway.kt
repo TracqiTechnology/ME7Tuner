@@ -45,6 +45,8 @@ class FileBinWriteGateway(
         writeCommitListeners -= listener
     }
 
+    fun writeCommitListenerCount(): Int = writeCommitListeners.size
+
     private val _commitCount = MutableStateFlow(0L)
     override val commitCount: StateFlow<Long> = _commitCount.asStateFlow()
 
@@ -79,12 +81,12 @@ class FileBinWriteGateway(
         lockedReasonForFile(file)?.let { throw IllegalStateException(it) }
         val preLen = if (file.isFile) file.length() else 0L
         val preMod = if (file.isFile) file.lastModified() else 0L
-        BinWriter.writeBatch(file, writes, knownDefinitions = knownDefinitionsProvider())
+        val checksumStatus = BinWriter.writeBatch(file, writes, knownDefinitions = knownDefinitionsProvider())
         val postLen = if (file.isFile) file.length() else 0L
         val postMod = if (file.isFile) file.lastModified() else 0L
         val stamp = WriteCommitStamp(file.absoluteFile, preLen, preMod, postLen, postMod)
         writeCommitListeners.forEach { it(stamp) }
-        _lastChecksumStatus.value = BinWriter.lastChecksumStatus.value
+        _lastChecksumStatus.value = checksumStatus
         _commitCount.value = _commitCount.value + 1
         onCommitted(file)
     }

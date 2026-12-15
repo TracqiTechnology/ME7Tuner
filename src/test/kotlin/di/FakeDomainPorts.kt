@@ -47,6 +47,8 @@ import domain.model.simulator.plant.BinComparisonResult
 import domain.model.simulator.plant.ClosedLoopEngineSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
 import domain.model.simulator.plant.EnginePlantCalibrator
+import data.adapter.DefaultA2lToolsGateway
+import data.adapter.DefaultRamSnifferGateway
 import domain.port.A2lToolsGateway
 import domain.port.AfrLogOutcome
 import domain.port.AppProjectRepository
@@ -59,8 +61,6 @@ import domain.port.CarLogLibraryRepository
 import domain.port.CarSettingsRepository
 import domain.port.ClosedLoopFilterSettings
 import domain.port.ClosedLoopLogOutcome
-import domain.port.DefaultA2lToolsGateway
-import domain.port.DefaultRamSnifferGateway
 import domain.port.DispatcherProvider
 import domain.port.DualInjectionSettings
 import domain.port.FuelTrimLogOutcome

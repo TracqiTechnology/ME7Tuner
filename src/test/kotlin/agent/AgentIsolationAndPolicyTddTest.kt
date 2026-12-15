@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -163,20 +164,202 @@ class AgentIsolationAndPolicyTddTest {
         })
         assertTrue(res["ok"]!!.jsonPrimitive.boolean, "Expected ok=true, got $res")
 
-        val expectedLoad = EcuModules.forPlatform(EcuPlatform.MED17).physics.pressureToLoad(
-            pressureMbar = 2800.0,
-            params = EcuPhysicsModel.LoadPressureParams(
-                fupsrls = 0.115,
-                pbrintsMbar = 70.0,
-                useNativeMed17Model = true
-            )
-        )
+        // Independent hand derivation from MED17 Funktionsrahmen BGRLSOL Bild PSRS:
+        //   rl = (psrs_w - pbrints_w) * fupsrls_w = (2800.0 - 70.0) * 0.115 = 2730.0 * 0.115 = 313.95 %
+        // (distinct from ME7 kfurl=0.106 approximation ~296.8 %).
+        val expectedLoad = 313.95
         val actualLoad = res["max_map_load_pct"]!!.jsonPrimitive.double
         assertEquals(
             expectedLoad,
             actualLoad,
             0.05,
-            "MED17 KFMIOP must use EcuModule.physics.pressureToLoad with fupsrls/pbrints instead of hardcoded ME7 kfurl=0.106"
+            "MED17 KFMIOP must match hand-derived BGRLSOL rl = (2800 - 70) * 0.115 = 313.95%"
         )
+    }
+
+    @Test
+    fun `MED17 fuel_trim routes RKW writes through EcuModule writeTargetPolicy instead of raw native table`(@TempDir dir: File) {
+        val binFile = File(dir, "med17_rkw.bin").apply { writeBytes(ByteArray(0x4000)) }
+        val logCsv = File(dir, "ds1_trim.csv").apply {
+            writeText(
+                buildString {
+                    appendLine("Dyno Spectrum DS1,VIN123,404E,2026-01-01")
+                    appendLine("TIME,nmot_w,rl_w,fr_w,fra_w,wdkba,B_lr,lamsbg_w,lamsoni_w,MapSwitch,Ethanol")
+                    // 10 steady closed-loop samples with +10% STFT at 3000 rpm, 100% load, map switch 0, gasoline (E10)
+                    for (i in 0 until 10) {
+                        appendLine("${i * 0.1},3000.0,100.0,1.10,1.00,25.0,1,1.00,1.00,0,10.0")
+                    }
+                }
+            )
+        }
+        val engine = MxTAgentEngine(storeRoot = File(dir, "store"))
+        try {
+            engine.platform = EcuPlatform.MED17
+            engine.activeBinFile = binFile
+            engine.baseBinFile = binFile
+            engine.standaloneDraftBin = binFile
+            engine.loadedLogFiles.add(logCsv)
+
+            fun rkwTable(name: String, desc: String, addr: Int): Pair<TableDefinition, Map3d> {
+                val def = TableDefinition(
+                    tableName = name,
+                    tableDescription = desc,
+                    xAxis = AxisDefinition(id = "x", type = 0x02, address = addr - 0x40, indexCount = 4, sizeBits = 16, rowCount = 1, columnCount = 4, unit = "%", equation = "X * 0.1", varId = "X", axisValues = emptyList()),
+                    yAxis = AxisDefinition(id = "y", type = 0x02, address = addr - 0x20, indexCount = 4, sizeBits = 16, rowCount = 4, columnCount = 1, unit = "rpm", equation = "X * 1.0", varId = "X", axisValues = emptyList()),
+                    zAxis = AxisDefinition(id = "z", type = 0x02, address = addr, indexCount = 16, sizeBits = 16, rowCount = 4, columnCount = 4, unit = "-", equation = "X * 0.001", varId = "X", axisValues = emptyList())
+                )
+                val map = Map3d(
+                    xAxis = arrayOf(50.0, 100.0, 150.0, 200.0),
+                    yAxis = arrayOf(2000.0, 3000.0, 4500.0, 6000.0),
+                    zAxis = Array(4) { Array(4) { 1.0 } }
+                )
+                return def to map
+            }
+
+            val native = rkwTable(
+                "Rel fuel mass fac inj type corr HO1",
+                "InjSys_RelMCorHom1_MAP rl_w(%) vs nmot_w(1/min) = --",
+                0x1000
+            )
+            val gas0 = rkwTable(
+                "Rel fuel mass fac inj type corr HO1 Gasoline 0",
+                "InjSys_RelMCorHom1_MAP Gasoline 0 rl_w(%) vs nmot_w(1/min) = --",
+                0x1200
+            )
+            val gas1 = rkwTable(
+                "Rel fuel mass fac inj type corr HO1 Gasoline 1",
+                "InjSys_RelMCorHom1_MAP Gasoline 1 rl_w(%) vs nmot_w(1/min) = --",
+                0x1400
+            )
+            val eth0 = rkwTable(
+                "Rel fuel mass fac inj type corr HO1 Ethanol 0",
+                "InjSys_RelMCorHom1_MAP Ethanol 0 rl_w(%) vs nmot_w(1/min) = --",
+                0x1600
+            )
+            engine.tableDefs = listOf(native.first, gas0.first, gas1.first, eth0.first)
+            engine.mapList = listOf(native, gas0, gas1, eth0)
+
+            val res = engine.callTool("mxt_calibrate_med17", buildJsonObject {
+                put("calculator", "fuel_trim")
+                put("map_switch", 0)
+                put("ethanol_pct", 10.0)
+                put("dry_run", true)
+            })
+            assertTrue(res["ok"]!!.jsonPrimitive.boolean, "Expected ok=true, got $res")
+            val targets = res["rkw_targets"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
+            assertEquals(
+                listOf("Rel fuel mass fac inj type corr HO1 Gasoline 0"),
+                targets,
+                "MED17 fuel_trim must select only active DS1 slot via EcuModule.writeTargetPolicy, got: $res"
+            )
+            assertTrue(
+                res["native_overwrite_warning"]?.jsonPrimitive?.content?.contains("DS1") == true,
+                "Expected DS1 native overwrite warning in response: $res"
+            )
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun `open_car onto empty car and create_draft onto different car never leak previous car state`(@TempDir dir: File) {
+        val xdfA = File("example/me7/xdf/8D0907551M-20190711.xdf").copyTo(File(dir, "A.xdf"))
+        val binA = File("example/me7/bin/8D0907551M-0002.bin").copyTo(File(dir, "A.bin"))
+        val binB = File(dir, "B.bin").apply { writeBytes(ByteArray(64) { 22 }) }
+        val xdfB = File(dir, "B.xdf").apply {
+            writeText(
+                """
+                <XDFFORMAT version="1.60">
+                  <XDFTABLE uniqueid="0x1">
+                    <title>MAP_B_MED17</title>
+                    <description>MED17 test map</description>
+                    <XDFAXIS id="x" uniqueid="0x0"><EMBEDDEDDATA mmedaddress="0x08" mmedelementsizebits="8" mmedcolcount="2"/><indexcount>2</indexcount><units>%</units><MATH equation="X"><VAR id="X"/></MATH></XDFAXIS>
+                    <XDFAXIS id="y" uniqueid="0x0"><EMBEDDEDDATA mmedaddress="0x04" mmedelementsizebits="8" mmedrowcount="2"/><indexcount>2</indexcount><units>rpm</units><MATH equation="X"><VAR id="X"/></MATH></XDFAXIS>
+                    <XDFAXIS id="z"><EMBEDDEDDATA mmedaddress="0x10" mmedelementsizebits="8" mmedrowcount="2" mmedcolcount="2"/><units>%</units><MATH equation="X"><VAR id="X"/></MATH></XDFAXIS>
+                  </XDFTABLE>
+                </XDFFORMAT>
+                """.trimIndent()
+            )
+        }
+        val storeDir = File(dir, "store")
+        val store = data.project.ProjectStore(storeDir)
+        val cust = store.addCustomer("You")
+        val carA = store.createCar(cust.id, "Car A ME7", EcuPlatform.ME7, binA, data.project.CarDefinitions(xdf = xdfA.absolutePath), null, null)
+        val carEmpty = store.createCarWithoutBin(cust.id, "Car Empty MED17", EcuPlatform.MED17, null, data.project.CarDefinitions(), null, null)
+        val carB = store.createCar(cust.id, "Car B MED17", EcuPlatform.MED17, binB, data.project.CarDefinitions(xdf = xdfB.absolutePath), null, null)
+
+        val engine = MxTAgentEngine(storeRoot = storeDir)
+        try {
+            // 1. Open Car A (ME7) and attach fake AFR file + delta state.
+            val openA = engine.callTool("mxt_project", buildJsonObject {
+                put("action", "open_car")
+                put("car_id", carA.id)
+            })
+            assertTrue(openA["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(engine.mapList.isNotEmpty())
+            engine.loadedAfrFiles.add(File(dir, "fake_afr.csv"))
+
+            // 2. Open empty Car B -> must clear Car A's maps, BIN, defs, logs, AFR files, deltas!
+            val openEmpty = engine.callTool("mxt_project", buildJsonObject {
+                put("action", "open_car")
+                put("car_id", carEmpty.id)
+            })
+            assertTrue(openEmpty["ok"]!!.jsonPrimitive.boolean)
+            assertEquals(0, openEmpty["maps_loaded"]!!.jsonPrimitive.int, "Empty car must not inherit Car A's maps")
+            assertEquals(0, engine.mapList.size)
+            assertEquals(null, engine.activeBinFile)
+            assertEquals(null, engine.definitionFile)
+            assertTrue(engine.loadedAfrFiles.isEmpty(), "Empty car must not inherit Car A's AFR files")
+
+            // 3. Re-open Car A (ME7), then call create_draft targeting Car B (MED17)!
+            engine.callTool("mxt_project", buildJsonObject {
+                put("action", "open_car")
+                put("car_id", carA.id)
+            })
+            val draftB = engine.callTool("mxt_project", buildJsonObject {
+                put("action", "create_draft")
+                put("car_id", carB.id)
+            })
+            assertTrue(draftB["ok"]!!.jsonPrimitive.boolean, "Expected ok=true, got $draftB")
+            assertEquals(EcuPlatform.MED17, engine.platform, "create_draft on Car B must switch platform to MED17")
+            assertEquals("B.xdf", engine.definitionFile?.name, "create_draft on Car B must switch definition to B.xdf")
+            assertEquals(listOf("MAP_B_MED17"), engine.mapList.map { it.first.tableName }, "create_draft on Car B must parse Car B's maps, not Car A's ME7 maps")
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun `standalone load_ecu and create_draft refuse draft_path pointing at base BIN`(@TempDir dir: File) {
+        val xdf = File("example/me7/xdf/8D0907551M-20190711.xdf").copyTo(File(dir, "def.xdf"))
+        val origBin = File("example/me7/bin/8D0907551M-0002.bin").copyTo(File(dir, "orig.bin"))
+        val origBytes = origBin.readBytes()
+
+        val engine = MxTAgentEngine(storeRoot = File(dir, "store"))
+        try {
+            val badLoad = engine.callTool("mxt_load_ecu", buildJsonObject {
+                put("definition_path", xdf.absolutePath)
+                put("bin_path", origBin.absolutePath)
+                put("create_draft", true)
+                put("draft_path", origBin.absolutePath)
+            })
+            assertFalse(badLoad["ok"]!!.jsonPrimitive.boolean, "load_ecu must refuse draft_path == bin_path, got: $badLoad")
+
+            // Load cleanly without draft, then try create_draft pointing at origBin
+            val cleanLoad = engine.callTool("mxt_load_ecu", buildJsonObject {
+                put("definition_path", xdf.absolutePath)
+                put("bin_path", origBin.absolutePath)
+            })
+            assertTrue(cleanLoad["ok"]!!.jsonPrimitive.boolean)
+
+            val badDraft = engine.callTool("mxt_project", buildJsonObject {
+                put("action", "create_draft")
+                put("draft_path", origBin.absolutePath)
+            })
+            assertFalse(badDraft["ok"]!!.jsonPrimitive.boolean, "create_draft must refuse draft_path == base_bin, got: $badDraft")
+            assertTrue(origBin.isFile && origBin.readBytes().contentEquals(origBytes), "Base BIN must stay intact")
+        } finally {
+            engine.close()
+        }
     }
 }

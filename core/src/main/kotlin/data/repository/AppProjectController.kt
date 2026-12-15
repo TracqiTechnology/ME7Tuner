@@ -404,7 +404,16 @@ class AppProjectController(
     override fun clearKpFile() {
         val openId = _openCar.value?.id ?: return
         val updated = store.updateCar(openId) { c ->
-            c.copy(definitions = c.definitions.copy(kp = null).normalized())
+            val candidateDefs = c.definitions.copy(kp = null).normalized()
+            val existing = c.effectiveLibrary().firstOrNull { it.definitions.normalized() == candidateDefs }
+            if (existing != null) {
+                c.copy(
+                    definitions = existing.definitions,
+                    setup = c.setup.copy(maps = existing.maps, kfzwSwitchMaps = existing.kfzwSwitchMaps),
+                )
+            } else {
+                c.copy(definitions = candidateDefs)
+            }
         }
         if (_openCar.value?.id == openId) {
             _openCar.value = updated
@@ -414,7 +423,16 @@ class AppProjectController(
     override fun clearWinOlsCsvFile() {
         val openId = _openCar.value?.id ?: return
         val updated = store.updateCar(openId) { c ->
-            c.copy(definitions = c.definitions.copy(winOlsCsv = null).normalized())
+            val candidateDefs = c.definitions.copy(winOlsCsv = null).normalized()
+            val existing = c.effectiveLibrary().firstOrNull { it.definitions.normalized() == candidateDefs }
+            if (existing != null) {
+                c.copy(
+                    definitions = existing.definitions,
+                    setup = c.setup.copy(maps = existing.maps, kfzwSwitchMaps = existing.kfzwSwitchMaps),
+                )
+            } else {
+                c.copy(definitions = candidateDefs)
+            }
         }
         if (_openCar.value?.id == openId) {
             _openCar.value = updated
@@ -630,7 +648,12 @@ class AppProjectController(
         if (_openBinFlow.value.path != f.path) _openBinFlow.value = f
     }
 
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
     override fun close() {
+        isClosed = true
         scope.cancel()
         runCatching { draftService.close() }
         runCatching { draftProjects.close() }

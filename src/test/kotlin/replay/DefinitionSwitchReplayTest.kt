@@ -234,6 +234,14 @@ class DefinitionSwitchReplayTest : ReplayTestBase() {
             try {
                 switchDefinition(f, second)
                 f.controller.setWorkingBin(bin2)
+                assertTrue(
+                    f.tables.isEmpty(),
+                    "Switching definition + BIN must clear previous definition's tables immediately while new parse is in flight"
+                )
+                assertTrue(
+                    f.calibration.state.value.tableDefinitions.isEmpty(),
+                    "Switching definition must clear previous definitions immediately while new parse is in flight"
+                )
                 Thread.sleep(OBSERVE_MS)
             } finally {
                 mutex.unlock()

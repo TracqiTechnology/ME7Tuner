@@ -263,11 +263,58 @@ class ProfileCatalog(
             for ((k, v) in profile.med17LogHeaders) {
                 if (Med17LogFileContract.Header.entries.any { it.name == k }) baseMed17[k] = v
             }
+            val defaults = ConfigurationProfile()
             val pf = profile.primaryFueling
+            val mergedPrimary = pf.copy(
+                displacement = totalDisplacement(pf.displacement, pf.numCylinders),
+                e0Density = if (existing != null && pf.e0Density == defaults.primaryFueling.e0Density) existing.primaryFueling.e0Density else pf.e0Density,
+                e0Afr = if (existing != null && pf.e0Afr == defaults.primaryFueling.e0Afr) existing.primaryFueling.e0Afr else pf.e0Afr,
+                e100Density = if (existing != null && pf.e100Density == defaults.primaryFueling.e100Density) existing.primaryFueling.e100Density else pf.e100Density,
+                e100Afr = if (existing != null && pf.e100Afr == defaults.primaryFueling.e100Afr) existing.primaryFueling.e100Afr else pf.e100Afr,
+            )
+            val pl = profile.plsol
+            val mergedPlsol = pl.copy(
+                pbrints = if (existing != null && pl.pbrints == defaults.plsol.pbrints) existing.plsol.pbrints else pl.pbrints,
+            )
+            val cl = profile.closedLoopFueling
+            val mergedClosedLoop = cl.copy(
+                mlofsKgH = if (existing != null && cl.mlofsKgH == defaults.closedLoopFueling.mlofsKgH) existing.closedLoopFueling.mlofsKgH else cl.mlofsKgH,
+                useRobustEstimator = if (existing != null && cl.useRobustEstimator == defaults.closedLoopFueling.useRobustEstimator) existing.closedLoopFueling.useRobustEstimator else cl.useRobustEstimator,
+            )
+            val ol = profile.openLoopFueling
+            val mergedOpenLoop = ol.copy(
+                stoichAfr = if (existing != null && ol.stoichAfr == defaults.openLoopFueling.stoichAfr) existing.openLoopFueling.stoichAfr else ol.stoichAfr,
+                transportLagMs = if (existing != null && ol.transportLagMs == defaults.openLoopFueling.transportLagMs) existing.openLoopFueling.transportLagMs else ol.transportLagMs,
+                mlofsKgH = if (existing != null && ol.mlofsKgH == defaults.openLoopFueling.mlofsKgH) existing.openLoopFueling.mlofsKgH else ol.mlofsKgH,
+                widebandMe75Mode = if (existing != null && ol.widebandMe75Mode == defaults.openLoopFueling.widebandMe75Mode) existing.openLoopFueling.widebandMe75Mode else ol.widebandMe75Mode,
+                cleanBinning = if (existing != null && ol.cleanBinning == defaults.openLoopFueling.cleanBinning) existing.openLoopFueling.cleanBinning else ol.cleanBinning,
+                tvubDeadTimeMs = if (existing != null && ol.tvubDeadTimeMs == defaults.openLoopFueling.tvubDeadTimeMs) existing.openLoopFueling.tvubDeadTimeMs else ol.tvubDeadTimeMs,
+            )
+            val di = profile.dualInjection
+            val mergedDual = if (existing != null && di == defaults.dualInjection) {
+                existing.dualInjection
+            } else {
+                di.copy(
+                    portInjectorDeadTimeMs = if (existing != null && di.portInjectorDeadTimeMs == defaults.dualInjection.portInjectorDeadTimeMs) existing.dualInjection.portInjectorDeadTimeMs else di.portInjectorDeadTimeMs,
+                    directInjectorDeadTimeMs = if (existing != null && di.directInjectorDeadTimeMs == defaults.dualInjection.directInjectorDeadTimeMs) existing.dualInjection.directInjectorDeadTimeMs else di.directInjectorDeadTimeMs,
+                    krkateAlreadyPressureCompensated = if (existing != null && di.krkateAlreadyPressureCompensated == defaults.dualInjection.krkateAlreadyPressureCompensated) existing.dualInjection.krkateAlreadyPressureCompensated else di.krkateAlreadyPressureCompensated,
+                    referencePortDifferentialPressureBar = if (existing != null && di.referencePortDifferentialPressureBar == defaults.dualInjection.referencePortDifferentialPressureBar) existing.dualInjection.referencePortDifferentialPressureBar else di.referencePortDifferentialPressureBar,
+                    operatingManifoldPressureBarGauge = if (existing != null && di.operatingManifoldPressureBarGauge == defaults.dualInjection.operatingManifoldPressureBarGauge) existing.dualInjection.operatingManifoldPressureBarGauge else di.operatingManifoldPressureBarGauge,
+                    referenceDirectPressureBarAbsolute = if (existing != null && di.referenceDirectPressureBarAbsolute == defaults.dualInjection.referenceDirectPressureBarAbsolute) existing.dualInjection.referenceDirectPressureBarAbsolute else di.referenceDirectPressureBarAbsolute,
+                )
+            }
+            val mergedFuelTrim = if (existing != null && profile.fuelTrim == defaults.fuelTrim) existing.fuelTrim else profile.fuelTrim
+            val mergedOptimizer = if (existing != null && profile.optimizer == defaults.optimizer) existing.optimizer else profile.optimizer
             return profile.copy(
                 mapDefinitions = emptyMap(),
                 multiMapDefinitions = emptyMap(),
-                primaryFueling = pf.copy(displacement = totalDisplacement(pf.displacement, pf.numCylinders)),
+                primaryFueling = mergedPrimary,
+                plsol = mergedPlsol,
+                closedLoopFueling = mergedClosedLoop,
+                openLoopFueling = mergedOpenLoop,
+                dualInjection = mergedDual,
+                fuelTrim = mergedFuelTrim,
+                optimizer = mergedOptimizer,
                 logHeaders = baseMe7,
                 med17LogHeaders = baseMed17,
             )

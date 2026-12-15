@@ -197,7 +197,7 @@ fun main(args: Array<String>) {
             MenuBar {
                 Menu("File") {
                     Item("Open Bin...", enabled = carOpen) {
-                        val file = openWithExtension(windowChooser, "Open Bin File", "bin", uiPrefs.lastDirectory(PickerIds.BIN))
+                        val file = openWithExtension(windowChooser, "Open Bin File", "bin", workspaceRepo.lastBinDirectory())
                         if (file != null) {
                             workspaceRepo.selectBinFile(file)
                         }
@@ -205,7 +205,7 @@ fun main(args: Array<String>) {
                 }
                 Menu("XDF") {
                     Item("Select XDF...", enabled = carOpen) {
-                        val file = openWithExtension(windowChooser, "Select XDF File", "xdf", uiPrefs.lastDirectory(PickerIds.XDF))
+                        val file = openWithExtension(windowChooser, "Select XDF File", "xdf", workspaceRepo.lastXdfDirectory())
                         if (file != null) {
                             workspaceRepo.selectXdfFile(file)
                         }
@@ -213,7 +213,7 @@ fun main(args: Array<String>) {
                 }
                 Menu("WinOLS") {
                     Item("Open KP File...", enabled = carOpen) {
-                        val file = openWithExtension(windowChooser, "Open WinOLS KP File", "kp", uiPrefs.lastDirectory(PickerIds.KP))
+                        val file = openWithExtension(windowChooser, "Open WinOLS KP File", "kp", workspaceRepo.lastKpDirectory())
                         if (file != null) {
                             workspaceRepo.selectKpFile(file)
                         }
@@ -222,7 +222,7 @@ fun main(args: Array<String>) {
                         workspaceRepo.clearKpFile()
                     }
                     Item("Open WinOLS CSV Export...", enabled = carOpen) {
-                        val file = openWithExtension(windowChooser, "Open WinOLS CSV Export", "csv", uiPrefs.lastDirectory(PickerIds.WINOLS_CSV))
+                        val file = openWithExtension(windowChooser, "Open WinOLS CSV Export", "csv", workspaceRepo.lastCsvDirectory())
                         if (file != null) {
                             workspaceRepo.selectCsvFile(file)
                         }

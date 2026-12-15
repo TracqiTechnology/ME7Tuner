@@ -32,7 +32,8 @@ fun A2lToXdfScreen() {
     val a2lParseError  = calState.a2lParseError
 
     val isParsing = a2lFile.exists() && a2lFile.isFile &&
-        a2lSourceFile != null && a2lSourceFile != a2lFile
+        a2lParseError == null &&
+        (a2lSourceFile == null || a2lSourceFile.canonicalFile != a2lFile.canonicalFile)
     val tableDefs = if (isParsing) emptyList() else a2lDefs
 
     var statusMessage  by remember { mutableStateOf<StatusMessage?>(null) }

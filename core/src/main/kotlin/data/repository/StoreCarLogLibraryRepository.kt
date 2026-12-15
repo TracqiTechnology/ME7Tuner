@@ -6,34 +6,46 @@ import data.logs.RevisionLogStore
 import data.logs.StoredLog
 import data.project.Car
 import data.project.Revision
-import data.project.draft.DraftCar
-import data.project.draft.DraftService
 import domain.port.CarLogLibraryRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Pure store-backed [CarLogLibraryRepository] wrapping [RevisionLogStore], [DraftService], and
+ * Pure store-backed [CarLogLibraryRepository] wrapping [RevisionLogStore] and
  * instance-scoped tool log selections (replaces global `ProjectAccess` and `LogChoices`).
  */
 class StoreCarLogLibraryRepository(
     private val controller: AppProjectController,
-) : CarLogLibraryRepository {
+) : CarLogLibraryRepository, Closeable {
 
     private val logStore: RevisionLogStore get() = controller.logStore
-    private val draftService: DraftService get() = controller.draftService
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
     private val choices = ConcurrentHashMap<String, CarLogLibraryRepository.ToolLogChoice>()
     private val reloads = ConcurrentHashMap<String, Int>()
     private val choiceTick = AtomicLong(0L)
-    private val _changes = MutableStateFlow(0L)
+    private val _changes = MutableStateFlow(logStore.changes.value)
 
-    // Combine store changes + local choice/reload ticks via a clean observable counter
-    override val changes: StateFlow<Long> get() = _changes.asStateFlow()
+    override val changes: StateFlow<Long> = _changes.asStateFlow()
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            logStore.changes.collect { storeTick ->
+                _changes.value = storeTick + choiceTick.get()
+            }
+        }
+    }
 
     private fun key(carId: String, toolKey: String) = "$carId/$toolKey"
 
@@ -76,7 +88,7 @@ class StoreCarLogLibraryRepository(
 
     override fun bumpReload(carId: String, toolKey: String) {
         val k = key(carId, toolKey)
-        reloads[k] = (reloads[k] ?: 0) + 1
+        reloads.merge(k, 1, Int::plus)
         bump()
     }
 
@@ -84,5 +96,9 @@ class StoreCarLogLibraryRepository(
         choices.clear()
         reloads.clear()
         bump()
+    }
+
+    override fun close() {
+        scope.cancel()
     }
 }

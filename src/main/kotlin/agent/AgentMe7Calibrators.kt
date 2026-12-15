@@ -242,7 +242,9 @@ internal object AgentMe7Calibrators {
             referencePvdkHpa = refPvdk,
         )
 
-        val camColumn = Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.header
+        val camColumn = engine.activeCar()?.setup?.settings?.logHeaders
+            ?.get(Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.name)
+            ?: Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.defaultHeader
         val parsedLogs = if (engine.loadedLogFiles.isNotEmpty()) {
             WdkugdnLogParser.parse(engine.loadedLogFiles)
         } else null

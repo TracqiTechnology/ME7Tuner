@@ -19,9 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import data.parser.a2l.A2lParser
 import data.parser.a2l.EcuEntry
-import data.writer.EcuWriter
+import di.rememberA2lToolsGateway
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,6 +31,7 @@ import java.io.File
 fun A2lToEcuScreen() {
     val scope = rememberCoroutineScope()
     val fileChooser = LocalFileChooser.current
+    val a2lTools = rememberA2lToolsGateway()
 
     // State
     var a2lFile by remember { mutableStateOf<File?>(null) }
@@ -80,12 +80,8 @@ fun A2lToEcuScreen() {
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
                                 try {
-                                    val parseResult = A2lParser.parse(selectedFile)
-                                    val entries = A2lParser.buildEcuEntries(
-                                        parseResult.measurements,
-                                        parseResult.compuMethods
-                                    )
-                                    ParseSuccess(parseResult.compuMethods.size, parseResult.measurements.size, entries)
+                                    val built = a2lTools.parseA2lForEcu(selectedFile)
+                                    ParseSuccess(built.compuMethodCount, built.measurementCount, built.entries)
                                 } catch (e: Exception) {
                                     ParseFailure(e.message ?: "Unknown error")
                                 }
@@ -123,36 +119,23 @@ fun A2lToEcuScreen() {
 
                     if (picked != null) {
                         val ecuFile = picked
-                        val baseName = ecuFile.nameWithoutExtension
 
                         scope.launch {
                             withContext(Dispatchers.IO) {
                                 try {
-                                    EcuWriter.writeEcuFile(
-                                        ecuEntries, ecuFile,
+                                    val (cfgBasic, cfgLdrpid, counts) = a2lTools.writeEcuAndDefaultCfgs(
+                                        entries = ecuEntries,
+                                        ecuFile = ecuFile,
                                         partNumber = partNumber,
                                         swNumber = swNumber,
-                                        engineId = engineId
-                                    )
-
-                                    val ecuFilename = ecuFile.name
-                                    val cfgBasic = File(ecuFile.parentFile, "${baseName}_basic.cfg")
-                                    EcuWriter.writeCfgFile(
-                                        cfgBasic, ecuFilename, EcuWriter.BASIC_VARIABLES,
-                                        description = "Basic tuning log config"
-                                    )
-
-                                    val cfgLdrpid = File(ecuFile.parentFile, "${baseName}_ldrpid.cfg")
-                                    EcuWriter.writeCfgFile(
-                                        cfgLdrpid, ecuFilename, EcuWriter.LDRPID_VARIABLES,
-                                        description = "LDRPID/boost tuning log config"
+                                        engineId = engineId,
                                     )
 
                                     withContext(Dispatchers.Main) {
                                         statusMessages = statusMessages + listOf(
                                             StatusMessage("OK: Wrote ${ecuEntries.size} entries to ${ecuFile.name}", StatusLevel.OK),
-                                            StatusMessage("OK: Wrote ${cfgBasic.name} (${EcuWriter.BASIC_VARIABLES.size} vars)", StatusLevel.OK),
-                                            StatusMessage("OK: Wrote ${cfgLdrpid.name} (${EcuWriter.LDRPID_VARIABLES.size} vars)", StatusLevel.OK)
+                                            StatusMessage("OK: Wrote ${cfgBasic.name} (${counts.first} vars)", StatusLevel.OK),
+                                            StatusMessage("OK: Wrote ${cfgLdrpid.name} (${counts.second} vars)", StatusLevel.OK)
                                         )
                                     }
                                 } catch (e: Exception) {

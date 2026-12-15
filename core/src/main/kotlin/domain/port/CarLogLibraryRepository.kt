@@ -40,4 +40,9 @@ interface CarLogLibraryRepository {
     fun reloadCount(carId: String, toolKey: String): Int
     fun bumpReload(carId: String, toolKey: String)
     fun clearChoices()
+
+    companion object {
+        /** Sentinel revision number for logs saved on a car before its first BIN revision exists. */
+        const val UNASSIGNED_REVISION: Int = -1
+    }
 }

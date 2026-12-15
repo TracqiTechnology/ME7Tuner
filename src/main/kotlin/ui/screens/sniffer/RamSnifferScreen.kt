@@ -22,11 +22,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import data.model.EcuPlatform
-import data.sniffer.RamSnifferEngine
 import data.sniffer.SniffResult
 import data.sniffer.SnifferPhase
 import data.sniffer.SignatureDatabase
-import data.writer.EcuWriter
+import di.rememberRamSnifferGateway
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,7 +37,7 @@ import ui.theme.TqTheme
 fun RamSnifferScreen() {
     val fileChooser = LocalFileChooser.current
     val scope = rememberCoroutineScope()
-    val engine = remember { RamSnifferEngine() }
+    val engine = rememberRamSnifferGateway()
     val snifferState by engine.state.collectAsState()
 
     // Local UI state
@@ -443,20 +442,18 @@ fun RamSnifferScreen() {
                             scope.launch {
                                 withContext(Dispatchers.IO) {
                                     try {
-                                        val ecuEntries = engine.exportToEcuEntries(results.filter { it.confidence >= minConfidence }, db)
-                                        EcuWriter.writeEcuFile(
-                                            ecuEntries, ecuFile,
+                                        val (entryCount, cfgBasic) = engine.exportToEcuAndCfg(
+                                            results = results.filter { it.confidence >= minConfidence },
+                                            db = db,
+                                            ecuFile = ecuFile,
                                             partNumber = partNumber,
                                             swNumber = swNumber,
-                                            engineId = engineId
+                                            engineId = engineId,
                                         )
-                                        val baseName = ecuFile.nameWithoutExtension
-                                        val cfgBasic = File(ecuFile.parentFile, "${baseName}_basic.cfg")
-                                        EcuWriter.writeCfgFile(cfgBasic, ecuFile.name, EcuWriter.BASIC_VARIABLES, description = "Sniffed basic log config")
 
                                         withContext(Dispatchers.Main) {
                                             statusMessages = statusMessages + listOf(
-                                                StatusMessage("Wrote ${ecuEntries.size} entries to ${ecuFile.name}", StatusLevel.OK),
+                                                StatusMessage("Wrote $entryCount entries to ${ecuFile.name}", StatusLevel.OK),
                                                 StatusMessage("Wrote ${cfgBasic.name}", StatusLevel.OK)
                                             )
                                         }

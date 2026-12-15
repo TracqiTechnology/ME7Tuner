@@ -4,7 +4,6 @@ import data.logger.LogSession
 import data.logger.LoggerManager
 import data.logger.LoggerStatus
 import data.logs.ImportResult
-import data.logs.RevisionLogStore
 import data.project.Car
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -16,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
@@ -73,6 +74,8 @@ class RecordingCoordinator(
 
         @Volatile private var pendingTarget: Target? = null
         @Volatile private var lastRecording: LogSession? = null
+        @Volatile private var loggingStartedWhileSaving: Boolean = false
+        private val stateMutex = Mutex()
         internal var job: Job? = null
 
         /** Freezes the destination at Start: the revision on the car right now. */
@@ -84,49 +87,103 @@ class RecordingCoordinator(
         /** Saves the last recording again after a failed save, into the same revision. */
         fun retry() {
             val recording = lastRecording ?: return
-            if (_phase.value != Phase.IDLE) return
-            scope.launch { persist(recording) }
+            if (!_phase.compareAndSet(Phase.IDLE, Phase.SAVING)) return
+            scope.launch { persistAfterEnteringSaving(recording) }
         }
 
         internal suspend fun onStatus(status: LoggerStatus) {
-            if (status == LoggerStatus.LOGGING) {
-                if (_phase.value == Phase.IDLE) {
-                    _save.value = RecordingSaveStatus.None
-                    _target.value = pendingTarget ?: freeze(car)
-                    pendingTarget = null
-                    _phase.value = Phase.RECORDING
-                }
-            } else if (_phase.value == Phase.RECORDING) {
-                val recording = logger.session.value
-                if (recording != null && recording.sampleCount > 0) {
-                    lastRecording = recording
-                    persist(recording)
+            val recordingToSave: LogSession? = stateMutex.withLock {
+                if (status == LoggerStatus.LOGGING) {
+                    when (_phase.value) {
+                        Phase.IDLE -> {
+                            _save.value = RecordingSaveStatus.None
+                            _target.value = pendingTarget ?: freeze(car)
+                            pendingTarget = null
+                            _phase.value = Phase.RECORDING
+                        }
+                        Phase.SAVING -> {
+                            loggingStartedWhileSaving = true
+                        }
+                        Phase.RECORDING -> Unit
+                    }
+                    null
+                } else if (_phase.value == Phase.RECORDING) {
+                    val recording = logger.session.value
+                    if (recording != null && recording.sampleCount > 0) {
+                        lastRecording = recording
+                        _phase.value = Phase.SAVING
+                        recording
+                    } else {
+                        _phase.value = Phase.IDLE
+                        null
+                    }
                 } else {
-                    _phase.value = Phase.IDLE
+                    null
                 }
+            }
+            if (recordingToSave != null) {
+                persistAfterEnteringSaving(recordingToSave)
             }
         }
 
-        private suspend fun persist(recording: LogSession) {
-            val saving = _target.value
-            _phase.value = Phase.SAVING
-            _save.value = if (saving == null) {
-                RecordingSaveStatus.Failed(null, "no revision was on the car when the recording started")
-            } else {
-                val name = "mxt_log_" + Instant.ofEpochMilli(recording.startTime)
-                    .atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.ROOT)) + ".csv"
-                val result = withContext(dispatchers.io) {
-                    logs.saveRecording(saving.car, saving.revision, recording, name)
+        internal suspend fun ensureStoppedAndSaved() {
+            if (logger.status.value == LoggerStatus.LOGGING) {
+                onStatus(LoggerStatus.LOGGING)
+                logger.stopLogging()
+                // Drive the post-stop transition directly so a conflated CONNECTED->LOGGING->CONNECTED
+                // round-trip on StateFlow can never skip saving or leave phase wedged at RECORDING.
+                onStatus(logger.status.value)
+            }
+        }
+
+        private suspend fun persistAfterEnteringSaving(initialRecording: LogSession) {
+            var currentRecording: LogSession? = initialRecording
+            while (currentRecording != null) {
+                val saving = _target.value
+                val recording = currentRecording
+                val outcome = if (saving == null) {
+                    RecordingSaveStatus.Failed(null, "no revision was on the car when the recording started")
+                } else {
+                    val name = "mxt_log_" + Instant.ofEpochMilli(recording.startTime)
+                        .atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.ROOT)) + ".csv"
+                    val result = withContext(dispatchers.io) {
+                        logs.saveRecording(saving.car, saving.revision, recording, name)
+                    }
+                    when (result) {
+                        is ImportResult.Imported -> RecordingSaveStatus.Saved(saving.revision, result.log.name)
+                        is ImportResult.AlreadyIn -> RecordingSaveStatus.Saved(result.revision, result.log.name)
+                        is ImportResult.Refused -> RecordingSaveStatus.Failed(saving.revision, result.reason)
+                        is ImportResult.Failed -> RecordingSaveStatus.Failed(saving.revision, result.reason)
+                    }
                 }
-                when (result) {
-                    is ImportResult.Imported -> RecordingSaveStatus.Saved(saving.revision, result.log.name)
-                    is ImportResult.AlreadyIn -> RecordingSaveStatus.Saved(result.revision, result.log.name)
-                    is ImportResult.Refused -> RecordingSaveStatus.Failed(saving.revision, result.reason)
-                    is ImportResult.Failed -> RecordingSaveStatus.Failed(saving.revision, result.reason)
+                _save.value = outcome
+                currentRecording = stateMutex.withLock {
+                    val startedDuringSave = loggingStartedWhileSaving
+                    loggingStartedWhileSaving = false
+                    if (logger.status.value == LoggerStatus.LOGGING) {
+                        _save.value = RecordingSaveStatus.None
+                        _target.value = pendingTarget ?: freeze(car)
+                        pendingTarget = null
+                        _phase.value = Phase.RECORDING
+                        null
+                    } else if (startedDuringSave) {
+                        val nextRec = logger.session.value
+                        if (nextRec != null && nextRec !== recording && nextRec.sampleCount > 0) {
+                            _target.value = pendingTarget ?: freeze(car)
+                            pendingTarget = null
+                            lastRecording = nextRec
+                            nextRec
+                        } else {
+                            _phase.value = Phase.IDLE
+                            null
+                        }
+                    } else {
+                        _phase.value = Phase.IDLE
+                        null
+                    }
                 }
             }
-            _phase.value = Phase.IDLE
         }
 
         /** True while the logger records or the recording is being written. */
@@ -157,7 +214,7 @@ class RecordingCoordinator(
 
     private fun freeze(car: Car): Target? {
         val current = projects.openCar.value?.takeIf { it.id == car.id } ?: car
-        if (current.revisions.isEmpty()) return Target(current, RevisionLogStore.UNASSIGNED_REVISION)
+        if (current.revisions.isEmpty()) return Target(current, CarLogLibraryRepository.UNASSIGNED_REVISION)
         return logs.onTheCar(current)?.let { Target(current, it.number) }
     }
 
@@ -185,12 +242,7 @@ class RecordingCoordinator(
      */
     suspend fun stopAndSaveAll(): String? {
         for (watch in active()) {
-            if (watch.logger.status.value == LoggerStatus.LOGGING) {
-                if (watch.phase.value == Phase.IDLE) {
-                    watch.onStatus(LoggerStatus.LOGGING)
-                }
-                watch.logger.stopLogging()
-            }
+            watch.ensureStoppedAndSaved()
             val settled = withTimeoutOrNull(30_000) { watch.phase.first { it == Phase.IDLE } }
             if (settled == null) return "the recording did not finish writing"
             (watch.save.value as? RecordingSaveStatus.Failed)?.let { return it.reason }

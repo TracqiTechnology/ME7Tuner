@@ -133,7 +133,7 @@ object BinWriter {
         file: File,
         writes: List<Pair<TableDefinition, Map3d>>,
         knownDefinitions: List<TableDefinition>? = null,
-    ) {
+    ): ChecksumWriteStatus {
         require(writes.isNotEmpty()) { "At least one table is required for a BIN write" }
         require(file.exists() && file.isFile) { "BIN file does not exist: ${file.path}" }
 
@@ -148,6 +148,7 @@ object BinWriter {
         _lastChecksumStatus.value = checksumStatus
         _commitCount.update { it + 1 }
         writes.forEach { (tableDefinition, _) -> _writeEvents.tryEmit(tableDefinition) }
+        return checksumStatus
     }
 
     /**

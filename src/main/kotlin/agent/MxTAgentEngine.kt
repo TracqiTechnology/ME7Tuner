@@ -55,12 +55,10 @@ class MxTAgentEngine(
     internal val store: ProjectStore by lazy { ProjectStore(storeRoot) }
     internal val activeCarIdFlow = MutableStateFlow<String?>(null)
     internal val openBinFlow = MutableStateFlow(File(""))
-    internal val draftProjects: StoreBackedDraftProjects by lazy {
-        StoreBackedDraftProjects(store, activeCarIdFlow)
-    }
-    internal val draftService: DraftService by lazy {
-        DraftService(draftProjects, openBinFlow)
-    }
+    private val draftProjectsLazy = lazy { StoreBackedDraftProjects(store, activeCarIdFlow) }
+    internal val draftProjects: StoreBackedDraftProjects by draftProjectsLazy
+    private val draftServiceLazy = lazy { DraftService(draftProjects, openBinFlow) }
+    internal val draftService: DraftService by draftServiceLazy
     internal val logStore: RevisionLogStore by lazy { RevisionLogStore(store) }
     internal val binWriteGateway: BinWriteGateway by lazy {
         FileBinWriteGateway(
@@ -246,8 +244,28 @@ class MxTAgentEngine(
         return Med17LogParser().parseLogFiles(type, loadedLogFiles) { _, _ -> }
     }
 
+    internal fun resetSessionState() {
+        activeRevisionNumber = null
+        activeDraft = null
+        standaloneDraftBin = null
+        baseBinFile = null
+        activeBinFile = null
+        definitionFile = null
+        definitionFormat = null
+        tableDefs = emptyList()
+        mapList = emptyList()
+        loadedLogFiles.clear()
+        loadedAfrFiles.clear()
+        loadedLogTables = emptyList()
+        cachedMe7LogMap = null
+        cachedMed17LogMap = null
+        pendingProposals.clear()
+        latestDeltas.clear()
+        cachedPlant = null
+    }
+
     override fun close() {
-        runCatching { draftService.close() }
-        runCatching { draftProjects.close() }
+        if (draftServiceLazy.isInitialized()) runCatching { draftService.close() }
+        if (draftProjectsLazy.isInitialized()) runCatching { draftProjects.close() }
     }
 }

@@ -99,4 +99,99 @@ class MxTCliCommandsTest {
             engine.close()
         }
     }
+
+    @Test
+    fun `boolean flags before positional args never swallow file paths or map names`(@TempDir dir: File) {
+        val xdf = File("example/me7/xdf/8D0907551M-20190711.xdf").copyTo(File(dir, "def.xdf"))
+        val bin = File("example/me7/bin/8D0907551M-0002.bin").copyTo(File(dir, "stock.bin"))
+        val engine = MxTAgentEngine(storeRoot = File(dir, "store"))
+        try {
+            val loaded = json.parseToJsonElement(
+                capture(engine, "load-ecu", "--5120", "--draft", xdf.absolutePath, bin.absolutePath, "--json")
+            ).jsonObject
+            assertTrue(loaded["ok"]!!.jsonPrimitive.boolean, "load-ecu with leading --5120 --draft failed: $loaded")
+            assertTrue(loaded["hack_5120"]!!.jsonPrimitive.boolean)
+
+            val mapRes = json.parseToJsonElement(
+                capture(engine, "map", "--no-values", "KRKTE", "--json")
+            ).jsonObject
+            assertTrue(mapRes["ok"]!!.jsonPrimitive.boolean, "map --no-values KRKTE failed: $mapRes")
+
+            val writeRes = json.parseToJsonElement(
+                capture(engine, "write-map", "--dry-run", "KRKTE", "--scale", "1.0", "--json")
+            ).jsonObject
+            assertTrue(writeRes["ok"]!!.jsonPrimitive.boolean, "write-map --dry-run KRKTE failed: $writeRes")
+            assertTrue(writeRes["dry_run"]!!.jsonPrimitive.boolean)
+
+            val mapsRes = json.parseToJsonElement(capture(engine, "maps", "KFZW", "--limit", "5", "--json")).jsonObject
+            assertTrue(mapsRes["ok"]!!.jsonPrimitive.boolean)
+
+            val simRes = json.parseToJsonElement(capture(engine, "simulate", "static", "--rpm", "4500", "--load", "180", "--json")).jsonObject
+            assertTrue(simRes["ok"]!!.jsonPrimitive.boolean)
+
+            val toolRes = json.parseToJsonElement(capture(engine, "tool", "mxt_status", "{}", "--json")).jsonObject
+            assertTrue(toolRes["ok"]!!.jsonPrimitive.boolean)
+
+            val unkRes = json.parseToJsonElement(capture(engine, "totally-unknown-cmd", "--json")).jsonObject
+            assertFalse(unkRes["ok"]!!.jsonPrimitive.boolean)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun `tokenize preserves quoted spaces inside flag values, main --json enters REPL, and runCli honors --store=`(@TempDir dir: File) {
+        // 9D: tokenize --flag="quoted space"
+        val toks = CliContext.tokenize("""load-ecu --def="/tmp/my dir/a.xdf" '/tmp/b dir/c.bin'""")
+        assertEquals(
+            listOf("load-ecu", "--def=/tmp/my dir/a.xdf", "/tmp/b dir/c.bin"),
+            toks.toList(),
+            "tokenize must keep --flag=\"quoted space\" as one token without embedded quotes"
+        )
+
+        // 9C: runCli honors --store= without touching default ProjectStore.appDataDir()
+        val isolatedStore = File(dir, "custom-store")
+        val seededStore = data.project.ProjectStore(isolatedStore)
+        val seededCust = seededStore.addCustomer("CliTestOwner")
+        seededStore.createCarWithoutBin(
+            customerId = seededCust.id,
+            name = "CLI_STORE_MARKER_CAR",
+            family = data.model.EcuPlatform.ME7,
+            workingBin = null,
+            definitions = data.project.CarDefinitions(),
+            profileName = null,
+            partNumber = null,
+        )
+        val prevOut = System.out
+        val buf = ByteArrayOutputStream()
+        System.setOut(PrintStream(buf, true, StandardCharsets.UTF_8))
+        try {
+            runCli(arrayOf("--store=${isolatedStore.absolutePath}", "project", "list_cars", "--json"))
+        } finally {
+            System.setOut(prevOut)
+        }
+        val listOut = buf.toString(StandardCharsets.UTF_8).trim()
+        val listRes = json.parseToJsonElement(listOut).jsonObject
+        assertTrue(listRes["ok"]!!.jsonPrimitive.boolean)
+        assertTrue(
+            listOut.contains("CLI_STORE_MARKER_CAR"),
+            "runCli must read cars from the --store= directory instead of default appDataDir, got: $listOut"
+        )
+
+        // 9B: main --json enters REPL and processes stdin
+        val prevIn = System.`in`
+        val replBuf = ByteArrayOutputStream()
+        System.setIn("status\nquit\n".byteInputStream(StandardCharsets.UTF_8))
+        System.setOut(PrintStream(replBuf, true, StandardCharsets.UTF_8))
+        try {
+            main(arrayOf("--store=${isolatedStore.absolutePath}", "--json"))
+        } finally {
+            System.setIn(prevIn)
+            System.setOut(prevOut)
+        }
+        val replOut = replBuf.toString(StandardCharsets.UTF_8).trim()
+        assertTrue(replOut.isNotEmpty(), "main --json must enter REPL and process stdin lines instead of exiting immediately")
+        val replJson = json.parseToJsonElement(replOut).jsonObject
+        assertTrue(replJson["ok"]!!.jsonPrimitive.boolean)
+    }
 }

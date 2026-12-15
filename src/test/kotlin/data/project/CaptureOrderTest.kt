@@ -89,12 +89,12 @@ class CaptureOrderTest {
             }, "concurrent-setup-change").apply { isDaemon = true; start() }
 
             assertTrue(enteredStoreLock.await(10, TimeUnit.SECONDS), "worker started")
-            // Give the worker thread a moment to block on the store lock before returning `held`.
+            // Give the worker thread a moment to block on the store lock before committing a concurrent change.
             val deadline = System.currentTimeMillis() + 10_000
             while (worker!!.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) {
                 Thread.sleep(5)
             }
-            held
+            held.copy(vin = "WBSCONCURRENT0001")
         }
 
         assertTrue(workerDone.await(10, TimeUnit.SECONDS), "concurrent Setup change completed")
@@ -102,6 +102,16 @@ class CaptureOrderTest {
         assertEquals(newXdf.absolutePath, recordedXdf(), "the car record keeps the newer XDF")
         assertEquals(newXdf.absolutePath, controller.openCar.value?.definitions?.xdf, "openCar keeps the newer XDF")
         assertEquals(newXdf.absolutePath, onDiskXdf(), "car.json keeps the newer XDF")
+        assertEquals(
+            "WBSCONCURRENT0001",
+            store.cars.value.single { it.id == carId }.vin,
+            "switchDefinitionFile must build on the post-lock car record instead of clobbering concurrent VIN changes"
+        )
+        assertEquals(
+            "WBSCONCURRENT0001",
+            ProjectStore(File(root, "store")).cars.value.single { it.id == carId }.vin,
+            "car.json must retain the concurrent VIN change committed before switchDefinitionFile acquired the store lock"
+        )
     }
 
     @Test
