@@ -34,10 +34,11 @@ import androidx.compose.ui.unit.dp
 import data.model.EcuPlatform
 import data.model.StabilityLevel
 import data.project.Car
-import data.project.CurrentProject
+import di.rememberAppProjectRepository
+import di.rememberRecordingCoordinator
+import domain.port.RecordingCoordinator
 import ui.components.StabilityBadge
 import ui.screens.projects.Avatar
-import ui.screens.logger.RecordingGuard
 import ui.screens.projects.ProjectType
 import ui.screens.projects.TierChip
 import ui.screens.projects.projectColors
@@ -57,10 +58,11 @@ fun ProjectRail(
     modifier: Modifier = Modifier,
 ) {
     val c = projectColors()
-    val store by CurrentProject.store.collectAsState()
-    val customer by CurrentProject.customer.collectAsState()
-    val openCar by CurrentProject.car.collectAsState()
-    val allCars by store.cars.collectAsState()
+    val projectRepo = rememberAppProjectRepository()
+    val recordingCoordinator = rememberRecordingCoordinator()
+    val customer by projectRepo.openCustomer.collectAsState()
+    val openCar by projectRepo.openCar.collectAsState()
+    val allCars by projectRepo.cars.collectAsState()
     val cars = allCars.filter { it.customerId == customer?.id }
 
     Column(
@@ -102,10 +104,10 @@ fun ProjectRail(
             for (car in cars.filter { it.family == family }) {
                 RailCar(car, open = openCar?.id == car.id) {
                     val open = {
-                        CurrentProject.openCar(car.id)
+                        projectRepo.openCar(car.id)
                         navState.navigateToCar(CarSection.Revisions)
                     }
-                    if (openCar?.id == car.id) open() else RecordingGuard.request(RecordingGuard.Reason.SWITCH, open)
+                    if (openCar?.id == car.id) open() else recordingCoordinator.request(RecordingCoordinator.Reason.SWITCH, open)
                 }
                 if (openCar?.id == car.id) {
                     for (item in CarRailItem.entries) {

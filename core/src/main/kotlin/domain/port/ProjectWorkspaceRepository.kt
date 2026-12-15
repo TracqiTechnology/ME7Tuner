@@ -1,6 +1,7 @@
 package domain.port
 
 import data.contract.Me7LogFileContract
+import data.contract.Med17LogFileContract
 import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
 import data.profile.ConfigurationProfile
@@ -46,6 +47,7 @@ data class ProjectWorkspaceState(
     val binFile: File = File(""),
     val a2lFile: File = File(""),
     val kpFile: File = File(""),
+    val csvFile: File = File(""),
     val xdfParseError: String? = null,
     val a2lParseError: String? = null,
     val a2lCharacteristicCount: Int = 0,
@@ -57,13 +59,16 @@ data class ProjectWorkspaceState(
     val openDraft: WorkspaceOpenDraft? = null,
     val draftVersion: Long = 0L,
     val logHeaders: Map<Me7LogFileContract.Header, String> =
-        Me7LogFileContract.Header.entries.associateWith { it.defaultHeader }
+        Me7LogFileContract.Header.entries.associateWith { it.defaultHeader },
+    val med17LogHeaders: Map<Med17LogFileContract.Header, String> =
+        Med17LogFileContract.Header.entries.associateWith { it.defaultHeader }
 ) {
     val hasOpenCar: Boolean get() = openCarId != null
     val xdfLoaded: Boolean get() = xdfFile.exists() && xdfFile.isFile
     val binLoaded: Boolean get() = binFile.exists() && binFile.isFile
     val a2lLoaded: Boolean get() = a2lFile.exists() && a2lFile.isFile
     val kpLoaded: Boolean get() = kpFile.exists() && kpFile.isFile
+    val csvLoaded: Boolean get() = csvFile.exists() && csvFile.isFile
     val filesLoaded: Boolean get() = binLoaded && (xdfLoaded || a2lLoaded || kpLoaded)
 }
 
@@ -77,11 +82,15 @@ interface ProjectWorkspaceRepository {
     fun lastXdfDirectory(): String
     fun lastBinDirectory(): String
     fun lastKpDirectory(): String
+    fun lastCsvDirectory(): String = ""
 
     fun selectXdfFile(file: File)
     fun selectBinFile(file: File)
     fun selectA2lFile(file: File)
     fun selectKpFile(file: File)
+    fun selectCsvFile(file: File) {}
+    fun clearKpFile() {}
+    fun clearCsvFile() {}
 
     fun setVin(vin: String)
     fun setHack5120(enabled: Boolean)
@@ -105,4 +114,5 @@ interface ProjectWorkspaceRepository {
     fun saveProfileToFile(profile: ConfigurationProfile, file: File): Result<Unit>
 
     fun setLogHeader(header: Me7LogFileContract.Header, value: String)
+    fun setMed17LogHeader(header: Med17LogFileContract.Header, value: String) {}
 }

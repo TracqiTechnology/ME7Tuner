@@ -31,13 +31,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import data.model.EcuPlatform
 import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import data.project.Car
 import data.project.CarDefinitions
-import data.project.CurrentProject
 import data.project.Detection
-import data.project.EcuDetector
-import data.project.FoundDefinitions
+import di.rememberAppProjectRepository
+import di.rememberRecordingCoordinator
+import domain.port.RecordingCoordinator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ui.components.LocalFileChooser
@@ -60,10 +59,11 @@ internal fun fileSizeText(bytes: Long): String =
 fun NewCarScreen(navState: NavigationState) {
     val c = projectColors()
     val chooser = LocalFileChooser.current
-    val store by CurrentProject.store.collectAsState()
-    val customer by CurrentProject.customer.collectAsState()
-    val defaults by ProfileManager.defaultProfiles.collectAsState()
-    val users by ProfileManager.userProfiles.collectAsState()
+    val projectRepo = rememberAppProjectRepository()
+    val recordingCoordinator = rememberRecordingCoordinator()
+    val customer by projectRepo.openCustomer.collectAsState()
+    val defaults by projectRepo.defaultProfiles.collectAsState()
+    val users by projectRepo.userProfiles.collectAsState()
 
     var bin by remember { mutableStateOf<File?>(null) }
     var detection by remember { mutableStateOf<Detection?>(null) }
@@ -81,7 +81,7 @@ fun NewCarScreen(navState: NavigationState) {
     LaunchedEffect(bin) {
         val picked = bin ?: return@LaunchedEffect
         detection = null
-        val result = withContext(Dispatchers.Default) { EcuDetector.detect(picked, defaults + users) }
+        val result = withContext(Dispatchers.Default) { projectRepo.detectEcuForBin(picked) }
         detection = result
         family = result.family
         profileName = result.preselectedProfile?.name
@@ -288,7 +288,7 @@ fun NewCarScreen(navState: NavigationState) {
                         val picked = bin
                         try {
                             val car = if (picked != null) {
-                                store.createCar(
+                                projectRepo.createCar(
                                     customerId = owner.id, name = carName, family = chosenFamily, stockBin = picked,
                                     definitions = CarDefinitions(xdf = xdf?.absolutePath, kp = kp?.absolutePath, a2l = a2l?.absolutePath),
                                     profileName = if (noProfile) Car.NO_PROFILE else profileName,
@@ -296,7 +296,7 @@ fun NewCarScreen(navState: NavigationState) {
                                     workingBin = picked,
                                 )
                             } else {
-                                store.createCarWithoutBin(
+                                projectRepo.createCarWithoutBin(
                                     customerId = owner.id, name = carName, family = chosenFamily,
                                     workingBin = null,
                                     definitions = CarDefinitions(),
@@ -304,8 +304,8 @@ fun NewCarScreen(navState: NavigationState) {
                                     partNumber = null,
                                 )
                             }
-                            ui.screens.logger.RecordingGuard.request(ui.screens.logger.RecordingGuard.Reason.SWITCH) {
-                                CurrentProject.openCar(car.id)
+                            recordingCoordinator.request(RecordingCoordinator.Reason.SWITCH) {
+                                projectRepo.openCar(car.id)
                                 navState.navigateToCar(if (picked != null) CarSection.Revisions else CarSection.Logger)
                             }
                         } catch (e: Exception) {

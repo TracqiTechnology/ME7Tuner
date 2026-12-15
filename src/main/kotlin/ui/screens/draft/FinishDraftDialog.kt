@@ -24,13 +24,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import ecu.registry.EcuModules
-import data.project.CurrentProject
 import data.project.draft.DraftCar
 import data.project.draft.DraftRefused
 import data.project.draft.DraftRevision
 import data.project.draft.DraftState
-import data.project.draft.Drafts
-import domain.model.me7.Me7Checksum
+import di.rememberAppProjectRepository
+import di.rememberDraftRepository
 import ui.theme.TqTheme
 
 /**
@@ -45,10 +44,12 @@ fun FinishDraftDialog(
     onDismiss: () -> Unit,
     onChecksumFixed: () -> Unit = {},
 ) {
-    val openDraft = (Drafts.stateOf(car) as? DraftState.Open)?.draft
+    val draftRepo = rememberDraftRepository()
+    val projectRepo = rememberAppProjectRepository()
+    val openDraft = (draftRepo.stateOf(car) as? DraftState.Open)?.draft
     val number = openDraft?.number
     val title = if (number != null) "Finish R$number" else "Finish draft"
-    val openCar by CurrentProject.car.collectAsState()
+    val openCar by projectRepo.openCar.collectAsState()
     val projectCar = openCar?.takeIf { it.id == car.id }
     val isMe7 = projectCar?.family?.let { EcuModules.forPlatform(it).physics.supportsNativeChecksums }
         ?: (openDraft?.binFile?.isFile == true && openDraft.binFile.length().let { it == 524_288L || it == 1_048_576L })
@@ -59,7 +60,7 @@ fun FinishDraftDialog(
     val checksumReport = remember(openDraft?.binFile, isMe7, checksumTick) {
         val bin = openDraft?.binFile
         if (!isMe7 || bin == null || !bin.isFile) null
-        else runCatching { Me7Checksum.verifyFile(bin) }.getOrNull()
+        else draftRepo.verifyMe7Checksum(bin)
     }
 
     AlertDialog(
@@ -99,7 +100,7 @@ fun FinishDraftDialog(
                             OutlinedButton(
                                 onClick = {
                                     try {
-                                        Me7Checksum.fixFile(openDraft.binFile)
+                                        draftRepo.fixMe7Checksum(openDraft.binFile)
                                         checksumTick++
                                         onChecksumFixed()
                                     } catch (e: Exception) {
@@ -122,7 +123,7 @@ fun FinishDraftDialog(
                 modifier = Modifier.testTag("draft-finish-confirm"),
                 onClick = {
                     try {
-                        onFinished(Drafts.finish(car, name))
+                        onFinished(draftRepo.finish(car, name))
                     } catch (e: DraftRefused) {
                         error = e.reason
                     }

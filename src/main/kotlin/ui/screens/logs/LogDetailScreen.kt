@@ -31,10 +31,11 @@ import data.logs.LogVerdicts
 import data.logs.Tone
 import data.logs.Verdict
 import data.logs.LogOrigin
-import data.logs.ProjectAccess
 import data.logs.StoredLog
 import data.project.Car
-import data.project.CurrentProject
+import di.rememberAppProjectRepository
+import di.rememberCarLogLibrary
+import domain.port.CarLogLibraryRepository
 import java.io.File
 import ui.components.tq.Kicker
 import ui.components.tq.Plate
@@ -165,9 +166,9 @@ internal fun verdictColor(tone: Tone): androidx.compose.ui.graphics.Color = TqTh
 }
 
 /** The tools whose current log choice includes [log]. */
-internal fun usedBy(car: Car, log: StoredLog): List<Pair<LogTool, Int>> =
+internal fun usedBy(car: Car, log: StoredLog, logLibrary: CarLogLibraryRepository): List<Pair<LogTool, Int>> =
     LogTool.entries.filter { it.appliesTo(car.family) }.mapNotNull { tool ->
-        val resolved = resolveToolLogs(car, tool)
+        val resolved = resolveToolLogs(car, tool, logLibrary)
         if (resolved.logs.any { it.id == log.id }) tool to (resolved.logs.size - 1) else null
     }
 
@@ -175,10 +176,11 @@ internal fun usedBy(car: Car, log: StoredLog): List<Pair<LogTool, Int>> =
 @Composable
 fun LogDetailScreen(car: Car, logId: String, nav: NavigationState) {
     val c = projectColors()
-    val customer by CurrentProject.customer.collectAsState()
-    val store = ProjectAccess.logs()
-    val changes by store.changes.collectAsState()
-    val log = remember(car, logId, changes) { store.find(car.id, logId) }
+    val projectRepo = rememberAppProjectRepository()
+    val logLibrary = rememberCarLogLibrary()
+    val customer by projectRepo.openCustomer.collectAsState()
+    val changes by logLibrary.changes.collectAsState()
+    val log = remember(car, logId, changes) { logLibrary.find(car.id, logId) }
     var raw by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
@@ -226,7 +228,7 @@ fun LogDetailScreen(car: Car, logId: String, nav: NavigationState) {
                 }
             }
 
-            val used = remember(car, log, changes) { usedBy(car, log) }
+            val used = remember(car, log, changes) { usedBy(car, log, logLibrary) }
             Plate(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Used by", style = ProjectType.title(), color = c.text)

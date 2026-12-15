@@ -10,9 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import data.generator.A2lToXdfGenerator
-import data.parser.a2l.A2lCalibrationParser
-import data.preferences.a2l.A2lFilePreferences
+import di.rememberA2lToolsGateway
+import di.rememberCalibrationRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,15 +22,18 @@ import java.io.File
 fun A2lToXdfScreen() {
     val scope = rememberCoroutineScope()
     val fileChooser = LocalFileChooser.current
+    val calState by rememberCalibrationRepository().state.collectAsState()
+    val a2lTools = rememberA2lToolsGateway()
 
-    val a2lFile        by A2lFilePreferences.file.collectAsState()
-    val defsWithSource by A2lCalibrationParser.definitionsWithSource.collectAsState()
-    val charCount      by A2lCalibrationParser.characteristicCount.collectAsState()
-    val a2lParseError  by A2lCalibrationParser.parseError.collectAsState()
+    val a2lFile        = calState.a2lFile ?: File("")
+    val a2lSourceFile  = calState.a2lDefinitionsSourceFile
+    val a2lDefs        = calState.a2lDefinitions
+    val charCount      = calState.a2lCharacteristicCount
+    val a2lParseError  = calState.a2lParseError
 
     val isParsing = a2lFile.exists() && a2lFile.isFile &&
-        defsWithSource.file != null && defsWithSource.file != a2lFile
-    val tableDefs = if (isParsing) emptyList() else defsWithSource.definitions
+        a2lSourceFile != null && a2lSourceFile != a2lFile
+    val tableDefs = if (isParsing) emptyList() else a2lDefs
 
     var statusMessage  by remember { mutableStateOf<StatusMessage?>(null) }
     var isGenerating   by remember { mutableStateOf(false) }
@@ -157,7 +159,7 @@ fun A2lToXdfScreen() {
                     statusMessage = null
                     try {
                         val xdfContent = withContext(Dispatchers.Default) {
-                            A2lToXdfGenerator.generate(
+                            a2lTools.generateXdf(
                                 tableDefinitions = tableDefs,
                                 title = "MED9 — ${a2lFile.nameWithoutExtension}"
                             )

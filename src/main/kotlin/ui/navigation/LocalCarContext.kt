@@ -5,30 +5,29 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import data.preferences.platform.EcuPlatformPreference
+import data.model.EcuPlatform
 import data.project.CarContext
-import data.project.CurrentProject
+import di.rememberAppProjectRepository
 import ecu.api.EcuModule
 
 /**
  * Scoped [CarContext] provided by [MxTApp] for the currently open car.
  *
  * When a screen is composed standalone (e.g., in an isolated Compose UI unit test without
- * [MxTApp]), [currentCarContext] falls back reactively to [CurrentProject.car] and
- * [EcuPlatformPreference].
+ * [MxTApp]), [currentCarContext] falls back reactively to Koin's [domain.port.AppProjectRepository].
  */
 val LocalCarContext = compositionLocalOf<CarContext?> { null }
 
-/** Returns the active car-scoped [CarContext], preferring [LocalCarContext] over global fallbacks. */
+/** Returns the active car-scoped [CarContext], preferring [LocalCarContext] over repository fallbacks. */
 @Composable
 fun currentCarContext(): CarContext {
     LocalCarContext.current?.let { return it }
-    val car by CurrentProject.car.collectAsState()
-    // Outside MxTApp (standalone Compose screen tests), honor EcuPlatformPreference.platform
-    // directly while still subscribing to platformFlow for recomposition.
-    EcuPlatformPreference.platformFlow.collectAsState().value
-    val prefPlatform = EcuPlatformPreference.platform
-    return remember(car, prefPlatform) { CarContext.forPlatform(prefPlatform, car) }
+    val projectRepo = rememberAppProjectRepository()
+    val car by projectRepo.openCar.collectAsState()
+    val family by projectRepo.openEcuFamily.collectAsState()
+    return remember(car, family) {
+        CarContext.forPlatform(family ?: car?.family ?: EcuPlatform.ME7, car)
+    }
 }
 
 /** Convenience accessor for the active car's [EcuModule]. */

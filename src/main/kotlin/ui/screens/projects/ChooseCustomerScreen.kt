@@ -36,8 +36,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import data.project.Car
-import data.project.CurrentProject
 import data.project.Customer
+import di.rememberAppProjectRepository
+import di.rememberRecordingCoordinator
+import domain.port.RecordingCoordinator
 import ui.navigation.NavigationState
 import ui.navigation.familyOrder
 import java.io.File
@@ -58,11 +60,12 @@ internal fun customerMatches(customer: Customer, cars: List<Car>, query: String)
 @Composable
 fun ChooseCustomerScreen(navState: NavigationState) {
     val c = projectColors()
-    val store by CurrentProject.store.collectAsState()
-    val customers by store.customers.collectAsState()
-    val cars by store.cars.collectAsState()
-    val unreadable by store.unreadableCars.collectAsState()
-    val migrationError by CurrentProject.migrationError.collectAsState()
+    val projectRepo = rememberAppProjectRepository()
+    val recordingCoordinator = rememberRecordingCoordinator()
+    val customers by projectRepo.customers.collectAsState()
+    val cars by projectRepo.cars.collectAsState()
+    val unreadable by projectRepo.unreadableCars.collectAsState()
+    val migrationError by projectRepo.migrationError.collectAsState()
     var query by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
 
@@ -103,12 +106,12 @@ fun ChooseCustomerScreen(navState: NavigationState) {
                         if (index > 0) TqTableRowDivider()
                         CustomerRow(customer, cars.filter { it.customerId == customer.id }) {
                             val open = {
-                                CurrentProject.openCustomer(customer.id)
+                                projectRepo.openCustomer(customer.id)
                                 navState.navigateToCustomerHome()
                             }
                             // The customer already open keeps its car (and a recording on it): nothing to ask (#248).
-                            if (CurrentProject.customer.value?.id == customer.id) open()
-                            else ui.screens.logger.RecordingGuard.request(ui.screens.logger.RecordingGuard.Reason.SWITCH, open)
+                            if (projectRepo.openCustomer.value?.id == customer.id) open()
+                            else recordingCoordinator.request(RecordingCoordinator.Reason.SWITCH, open)
                         }
                     }
                 }
@@ -127,10 +130,10 @@ fun ChooseCustomerScreen(navState: NavigationState) {
     }
 
     if (adding) AddCustomerDialog(onDismiss = { adding = false }) { name, email ->
-        val customer = store.addCustomer(name, email)
+        val customer = projectRepo.addCustomer(name, email)
         adding = false
-        ui.screens.logger.RecordingGuard.request(ui.screens.logger.RecordingGuard.Reason.SWITCH) {
-            CurrentProject.openCustomer(customer.id)
+        recordingCoordinator.request(RecordingCoordinator.Reason.SWITCH) {
+            projectRepo.openCustomer(customer.id)
             navState.navigateToCustomerHome()
         }
     }

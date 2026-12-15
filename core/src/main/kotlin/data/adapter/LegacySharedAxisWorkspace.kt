@@ -3,6 +3,7 @@ package data.adapter
 import data.preferences.SharedAxisPreferences
 import data.preferences.WorkspaceResult
 import domain.math.map.Map3d
+import domain.model.ldrpid.LdrpidOptimizerBridge
 import domain.port.SharedAxisWorkspace
 import domain.port.SharedWorkspaceValue
 import kotlinx.coroutines.flow.Flow
@@ -41,4 +42,12 @@ class LegacySharedAxisWorkspace : SharedAxisWorkspace {
 
     override fun setKfmiopCalculatedMap(map: Map3d?) =
         SharedAxisPreferences.setKfmiopCalculatedMap(map)
+
+    override fun exportLdrpidKfldrl(map: Map3d) = LdrpidOptimizerBridge.exportKfldrl(map)
+    override fun exportLdrpidKfldimx(map: Map3d) = LdrpidOptimizerBridge.exportKfldimx(map)
+    override fun importLdrpidKfldrl(): Map3d? = LdrpidOptimizerBridge.importKfldrl()
+    override fun peekLdrpidKfldrl(): Map3d? = LdrpidOptimizerBridge.importKfldrl()
+    override fun importLdrpidKfldimx(): Map3d? = LdrpidOptimizerBridge.importKfldimx()
+    override fun peekLdrpidKfldimx(): Map3d? = LdrpidOptimizerBridge.importKfldimx()
+    override fun clearLdrpidTransfer() = LdrpidOptimizerBridge.clear()
 }

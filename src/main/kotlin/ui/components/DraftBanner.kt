@@ -29,20 +29,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ecu.registry.EcuModules
-import data.preferences.a2l.A2lFilePreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.xdf.XdfFilePreferences
 import data.project.Car
-import data.project.CurrentProject
 import data.project.DefinitionEntry
 import data.project.draft.Draft
 import data.project.draft.DraftCar
 import data.project.draft.DraftRefused
 import data.project.draft.DraftState
-import data.project.draft.Drafts
-import data.writer.BinWriter
-import domain.model.me7.Me7Checksum
+import di.rememberAppProjectRepository
+import di.rememberBinWriteGateway
+import di.rememberDraftRepository
+import di.rememberProjectWorkspace
+import domain.port.BinWriteGateway
+import domain.port.DraftRepository
 import ui.screens.draft.FinishDraftDialog
 import ui.screens.projects.PickDefinitionDialog
 import ui.screens.projects.definitionsFromFile
@@ -64,14 +62,19 @@ import java.io.File
  */
 @Composable
 fun DraftBanner(onViewRevision: ((Int) -> Unit)? = null, modifier: Modifier = Modifier) {
-    val car by Drafts.car.collectAsState()
-    val version by Drafts.version.collectAsState()
-    val bin by BinFilePreferences.file.collectAsState()
-    val xdf by XdfFilePreferences.file.collectAsState()
-    val kp by KpFilePreferences.file.collectAsState()
-    val a2l by A2lFilePreferences.file.collectAsState()
-    val openCar by CurrentProject.car.collectAsState()
-    val store by CurrentProject.store.collectAsState()
+    val draftRepo = rememberDraftRepository()
+    val projectRepo = rememberAppProjectRepository()
+    val workspaceRepo = rememberProjectWorkspace()
+    val binWriter = rememberBinWriteGateway()
+
+    val car by draftRepo.car.collectAsState()
+    val version by draftRepo.version.collectAsState()
+    val wsState by workspaceRepo.state.collectAsState()
+    val bin = wsState.binFile
+    val xdf = wsState.xdfFile
+    val kp = wsState.kpFile
+    val a2l = wsState.a2lFile
+    val openCar by projectRepo.openCar.collectAsState()
     val chooser = LocalFileChooser.current
     val currentCar = car ?: return
     val projectCar = openCar?.takeIf { it.id == currentCar.id }
@@ -79,7 +82,7 @@ fun DraftBanner(onViewRevision: ((Int) -> Unit)? = null, modifier: Modifier = Mo
     var showDefPicker by remember { mutableStateOf(false) }
 
     // Recomputed when the folder, the car's revisions or the open BIN change.
-    val state = remember(currentCar, version, bin) { Drafts.stateOf(currentCar) }
+    val state = remember(currentCar, version, bin) { draftRepo.stateOf(currentCar) }
     val open = (state as? DraftState.Open)?.draft
     val isOpenFile = open != null && sameBin(bin, open)
 
@@ -90,7 +93,7 @@ fun DraftBanner(onViewRevision: ((Int) -> Unit)? = null, modifier: Modifier = Mo
         if (projectCar == null) null
         else projectCar.revisions.firstOrNull { r ->
             bin.path.isNotEmpty() && runCatching {
-                bin.canonicalFile == store.revisionBin(projectCar.id, r.number).canonicalFile
+                bin.canonicalFile == projectRepo.revisionBin(projectCar.id, r.number).canonicalFile
             }.getOrDefault(false)
         }?.number
     }
@@ -111,6 +114,8 @@ fun DraftBanner(onViewRevision: ((Int) -> Unit)? = null, modifier: Modifier = Mo
         OpenDraftBar(
             car = currentCar,
             draft = open,
+            draftRepo = draftRepo,
+            binWriter = binWriter,
             isMe7 = isMe7,
             definitionLabel = activeDefName,
             onPickDefinition = onPickDef,
@@ -118,9 +123,10 @@ fun DraftBanner(onViewRevision: ((Int) -> Unit)? = null, modifier: Modifier = Mo
             modifier = modifier,
         )
     } else {
-        val target = Drafts.resolveWriteTarget()
+        val target = draftRepo.resolveWriteTarget()
         NoDraftBar(
             car = currentCar,
+            draftRepo = draftRepo,
             state = state,
             reason = (target as? data.project.draft.WriteTarget.Refused)?.reason,
             binaryLabel = activeBinLabel,
@@ -145,15 +151,15 @@ fun DraftBanner(onViewRevision: ((Int) -> Unit)? = null, modifier: Modifier = Mo
                     "Add definition file",
                     { n -> n.endsWith(".xdf", true) || n.endsWith(".kp", true) || n.endsWith(".a2l", true) }
                 ) ?: return@PickDefinitionDialog null
-                runCatching { store.addDefinition(projectCar.id, definitionsFromFile(picked)) }.getOrNull()
+                runCatching { projectRepo.addDefinition(projectCar.id, definitionsFromFile(picked)) }.getOrNull()
             },
             onSelect = { entry: DefinitionEntry ->
                 if (open != null && isOpenFile) {
-                    CurrentProject.selectActiveDefinition(entry.id)
+                    projectRepo.selectActiveDefinition(entry.id)
                 } else if (viewedRevNumber != null) {
-                    CurrentProject.selectRevisionDefinition(viewedRevNumber, entry.id)
+                    projectRepo.selectRevisionDefinition(viewedRevNumber, entry.id)
                 } else {
-                    CurrentProject.selectActiveDefinition(entry.id)
+                    projectRepo.selectActiveDefinition(entry.id)
                 }
                 showDefPicker = false
             },
@@ -176,6 +182,8 @@ private fun sameBin(a: File, draft: Draft): Boolean =
 private fun OpenDraftBar(
     car: DraftCar,
     draft: Draft,
+    draftRepo: DraftRepository,
+    binWriter: BinWriteGateway,
     isMe7: Boolean,
     definitionLabel: String?,
     onPickDefinition: (() -> Unit)?,
@@ -184,12 +192,12 @@ private fun OpenDraftBar(
 ) {
     var showFinish by remember { mutableStateOf(false) }
     var checksumTick by remember { mutableIntStateOf(0) }
-    val commitCount by BinWriter.commitCount.collectAsState()
+    val commitCount by binWriter.commitCount.collectAsState()
     val checksumReport = remember(draft.binFile, isMe7, commitCount, checksumTick) {
         if (!isMe7 || !draft.binFile.isFile) null
-        else runCatching { Me7Checksum.verifyFile(draft.binFile) }.getOrNull()
+        else draftRepo.verifyMe7Checksum(draft.binFile)
     }
-    val parentLogs = remember(car, draft.parent) { Drafts.parentLogs.logsOf(car, draft.parent) }
+    val parentLogs = remember(car, draft.parent) { draftRepo.parentLogsOf(car, draft.parent) }
     val summary = buildString {
         append("R${draft.number} DRAFT · From R${draft.parent}")
         if (parentLogs != null) {
@@ -268,7 +276,7 @@ private fun OpenDraftBar(
                 if (checksumReport.supported && !checksumReport.allValid) {
                     TextButton(
                         onClick = {
-                            runCatching { Me7Checksum.fixFile(draft.binFile) }
+                            runCatching { draftRepo.fixMe7Checksum(draft.binFile) }
                             checksumTick++
                         },
                         modifier = Modifier.height(BAR_ACTION_HEIGHT).testTag("draft-checksum-fix"),
@@ -301,6 +309,7 @@ private fun OpenDraftBar(
 @Composable
 private fun NoDraftBar(
     car: DraftCar,
+    draftRepo: DraftRepository,
     state: DraftState,
     reason: String?,
     binaryLabel: String?,
@@ -310,8 +319,8 @@ private fun NoDraftBar(
     version: Long,
 ) {
     var failure by remember { mutableStateOf<String?>(null) }
-    val base = remember(car, version) { Drafts.baseRevision(car) }
-    val markable = remember(car, version) { Drafts.markableRevision(car) }
+    val base = remember(car, version) { draftRepo.baseRevision(car) }
+    val markable = remember(car, version) { draftRepo.markableRevision(car) }
     DraftBarPlate(modifier = modifier.testTag("draft-bar")) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
@@ -366,15 +375,15 @@ private fun NoDraftBar(
             }
             if (markable != null) {
                 DraftSecondaryAction("Mark R${markable.number} flashed", "draft-mark-flashed") {
-                    failure = try { Drafts.markFlashed(car, markable.number); null } catch (e: DraftRefused) { e.reason }
+                    failure = try { draftRepo.markFlashed(car, markable.number); null } catch (e: DraftRefused) { e.reason }
                 }
             }
             when (state) {
                 is DraftState.Open ->
-                    DraftPrimaryAction("Continue R${state.draft.number}", "draft-continue") { failure = null; Drafts.open(car) }
+                    DraftPrimaryAction("Continue R${state.draft.number}", "draft-continue") { failure = null; draftRepo.open(car) }
                 DraftState.None, is DraftState.Lost -> if (base != null) {
                     DraftPrimaryAction("Create draft from R${base.number}", "draft-create") {
-                        failure = try { Drafts.create(car, base.number); null } catch (e: DraftRefused) { e.reason }
+                        failure = try { draftRepo.create(car, base.number); null } catch (e: DraftRefused) { e.reason }
                     }
                 }
                 is DraftState.Unreadable -> Unit

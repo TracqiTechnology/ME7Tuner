@@ -1,0 +1,241 @@
+package data.repository
+
+import data.contract.Me7LogFileContract
+import data.contract.Med17LogFileContract
+import data.model.EcuPlatform
+import data.parser.xdf.TableDefinition
+import data.preferences.PickerIds
+import data.preferences.UiPreferencesStore
+import data.profile.ConfigurationProfile
+import data.profile.MapDefinitionRef
+import data.profile.ProfileCatalog
+import data.project.Car
+import data.project.draft.DraftCar
+import data.project.draft.DraftState
+import domain.math.map.Map3d
+import domain.model.calibration.MapSlotResolver
+import domain.port.CalibrationMapSlot
+import domain.port.CalibrationRepository
+import domain.port.DraftRepository
+import domain.port.ProjectWorkspaceRepository
+import domain.port.ProjectWorkspaceState
+import domain.port.SetupMapSlotDescriptor
+import domain.port.WorkspaceOpenDraft
+import domain.port.WorkspaceRevisionBin
+import ecu.registry.EcuModules
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
+import java.io.Closeable
+import java.io.File
+
+/**
+ * Pure store-backed [ProjectWorkspaceRepository] projecting open-car files, revisions, drafts,
+ * profiles, setup map slots, and both ME7 & MED17 log headers directly from [AppProjectController],
+ * [CalibrationRepository], [DraftRepository], [ProfileCatalog], and [UiPreferencesStore].
+ */
+class StoreProjectWorkspaceRepository(
+    private val controller: AppProjectController,
+    private val calibration: StoreCalibrationRepository,
+    private val drafts: DraftRepository,
+    private val uiPrefs: UiPreferencesStore,
+) : ProjectWorkspaceRepository, Closeable {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val _state = MutableStateFlow(snapshotNow())
+    override val state: StateFlow<ProjectWorkspaceState> = _state.asStateFlow()
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            merge(
+                controller.openCar,
+                controller.cars,
+                controller.defaultProfiles,
+                controller.userProfiles,
+                controller.profileVersion,
+                calibration.state,
+                drafts.car,
+                drafts.version,
+            ).collect {
+                syncContractHeaders(controller.openCar.value)
+                _state.value = snapshotNow()
+            }
+        }
+    }
+
+    override fun lastXdfDirectory(): String = uiPrefs.lastDirectory(PickerIds.XDF)
+    override fun lastBinDirectory(): String = uiPrefs.lastDirectory(PickerIds.BIN)
+    override fun lastKpDirectory(): String = uiPrefs.lastDirectory(PickerIds.KP)
+    override fun lastCsvDirectory(): String = uiPrefs.lastDirectory(PickerIds.WINOLS_CSV)
+
+    override fun selectXdfFile(file: File) {
+        controller.switchDefinitionFile(xdf = file, clearMapsOnNew = true)
+        file.parent?.let { uiPrefs.setLastDirectory(PickerIds.XDF, it) }
+    }
+
+    override fun selectBinFile(file: File) {
+        controller.setWorkingBin(file)
+        file.parent?.let { uiPrefs.setLastDirectory(PickerIds.BIN, it) }
+    }
+
+    override fun selectA2lFile(file: File) {
+        controller.switchDefinitionFile(a2l = file, clearMapsOnNew = false)
+        file.parent?.let { uiPrefs.setLastDirectory(PickerIds.XDF, it) }
+    }
+
+    override fun selectKpFile(file: File) {
+        controller.switchDefinitionFile(kp = file, clearMapsOnNew = true)
+        file.parent?.let { uiPrefs.setLastDirectory(PickerIds.KP, it) }
+    }
+
+    override fun selectCsvFile(file: File) {
+        controller.switchDefinitionFile(winOlsCsv = file, clearMapsOnNew = false)
+        file.parent?.let { uiPrefs.setLastDirectory(PickerIds.WINOLS_CSV, it) }
+    }
+
+    override fun clearKpFile() = controller.clearKpFile()
+    override fun clearCsvFile() = controller.clearWinOlsCsvFile()
+
+    override fun setVin(vin: String) = controller.setVin(vin)
+    override fun setHack5120(enabled: Boolean) = controller.setHack5120(enabled)
+
+    override fun setupSlots(platform: EcuPlatform): List<SetupMapSlotDescriptor> =
+        EcuModules.forPlatform(platform).mapCatalog.setupSlots.map { slot ->
+            SetupMapSlotDescriptor(
+                slotId = slot.preference.id,
+                title = slot.title,
+                isKfzwPrimary = slot.preference.id == CalibrationMapSlot.KFZW.storageKey,
+                recommendedPredicate = slot.recommendedPredicate,
+            )
+        }
+
+    override fun selectedSetupMap(
+        slotId: String,
+        tables: List<Pair<TableDefinition, Map3d>>,
+    ): Pair<TableDefinition, Map3d>? = calibration.findMapByStorageKey(slotId, tables)
+
+    override fun selectSetupMap(slotId: String, definition: TableDefinition) {
+        calibration.selectMapByStorageKey(slotId, definition)
+    }
+
+    override fun configuredMapCount(tables: List<Pair<TableDefinition, Map3d>>): Int {
+        val car = controller.openCar.value ?: return 0
+        return car.setup.maps.values.count { assignment -> MapSlotResolver.resolve(assignment, tables) != null }
+    }
+
+    override fun resolveMapRef(
+        ref: MapDefinitionRef,
+        definitions: List<TableDefinition>,
+    ): TableDefinition? = ProfileCatalog.resolveMapRef(ref, definitions)
+
+    override fun applyProfileToCar(profile: ConfigurationProfile): String? =
+        controller.applyProfile(profile, calibration.state.value.tableDefinitions)
+
+    override fun autoApplyProfile(profile: ConfigurationProfile) {
+        controller.autoApplyProfile(profile, calibration.state.value.tableDefinitions)
+    }
+
+    override fun loadProfileFromFile(file: File): Result<ConfigurationProfile> =
+        controller.loadProfileFromFile(file)
+
+    override fun addUserProfile(profile: ConfigurationProfile) =
+        controller.addUserProfile(profile)
+
+    override fun exportCurrentProfile(name: String): ConfigurationProfile =
+        controller.exportOpenCarProfile(name, calibration.state.value.tables)
+
+    override fun saveProfileToFile(profile: ConfigurationProfile, file: File): Result<Unit> =
+        controller.saveProfileToFile(profile, file)
+
+    override fun setLogHeader(header: Me7LogFileContract.Header, value: String) {
+        header.header = value
+        controller.updateOpenCarSetup { setup ->
+            val base = setup.settings ?: ConfigurationProfile()
+            setup.copy(settings = base.copy(logHeaders = base.logHeaders + (header.name to value)))
+        }
+    }
+
+    override fun setMed17LogHeader(header: Med17LogFileContract.Header, value: String) {
+        header.header = value
+        controller.updateOpenCarSetup { setup ->
+            val base = setup.settings ?: ConfigurationProfile()
+            setup.copy(settings = base.copy(med17LogHeaders = base.med17LogHeaders + (header.name to value)))
+        }
+    }
+
+    override fun close() {
+        scope.cancel()
+    }
+
+    private fun syncContractHeaders(car: Car?) {
+        val settings = car?.setup?.settings
+        for (h in Me7LogFileContract.Header.entries) {
+            h.header = settings?.logHeaders?.get(h.name) ?: h.defaultHeader
+        }
+        for (h in Med17LogFileContract.Header.entries) {
+            h.header = settings?.med17LogHeaders?.get(h.name) ?: h.defaultHeader
+        }
+    }
+
+    private fun snapshotNow(): ProjectWorkspaceState {
+        val car = controller.openCar.value
+        val calState = calibration.state.value
+        val draftCar = car?.let { DraftCar(it.id, controller.carDir(it.id)) }
+        val openDraft = draftCar?.let { (drafts.stateOf(it) as? DraftState.Open)?.draft }
+        val revisions = if (car != null) {
+            car.revisions.sortedByDescending { it.number }.mapNotNull { rev ->
+                val f = controller.revisionBin(car.id, rev.number)
+                if (f.isFile) {
+                    WorkspaceRevisionBin(
+                        number = rev.number,
+                        name = rev.name,
+                        onTheCar = rev.onTheCar,
+                        file = f,
+                    )
+                } else null
+            }
+        } else emptyList()
+
+        val (unresolvedMaps, unresolvedSwitch) = car?.let { controller.profileCatalog.profileRefsFor(it) }
+            ?: (emptyMap<String, MapDefinitionRef>() to emptyList())
+
+        val settings = car?.setup?.settings
+        return ProjectWorkspaceState(
+            openCarId = car?.id,
+            openCarFamily = car?.family,
+            openCarVin = car?.vin,
+            openCarHack5120 = car?.hack5120 ?: false,
+            openCarProfileName = car?.profileName,
+            xdfFile = car?.definitions?.xdf?.let(::File) ?: File(""),
+            binFile = car?.workingBin?.let(::File) ?: File(""),
+            a2lFile = car?.definitions?.a2l?.let(::File) ?: File(""),
+            kpFile = car?.definitions?.kp?.let(::File) ?: File(""),
+            csvFile = car?.definitions?.winOlsCsv?.let(::File) ?: File(""),
+            xdfParseError = calState.xdfParseError,
+            a2lParseError = calState.a2lParseError,
+            a2lCharacteristicCount = calState.a2lCharacteristicCount,
+            defaultProfiles = controller.defaultProfiles.value,
+            userProfiles = controller.userProfiles.value,
+            unresolvedMapRefsBySlotId = unresolvedMaps,
+            unresolvedKfzwSwitchRefs = unresolvedSwitch,
+            revisions = revisions,
+            openDraft = openDraft?.let {
+                WorkspaceOpenDraft(number = it.number, parent = it.parent, binFile = it.binFile)
+            },
+            draftVersion = drafts.version.value,
+            logHeaders = Me7LogFileContract.Header.entries.associateWith { h ->
+                settings?.logHeaders?.get(h.name) ?: h.defaultHeader
+            },
+            med17LogHeaders = Med17LogFileContract.Header.entries.associateWith { h ->
+                settings?.med17LogHeaders?.get(h.name) ?: h.defaultHeader
+            },
+        )
+    }
+}

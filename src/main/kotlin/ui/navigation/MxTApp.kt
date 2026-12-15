@@ -6,14 +6,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.kp.KpHintParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
+import data.model.EcuPlatform
 import data.project.CarContext
-import data.project.CurrentProject
 import di.ProvideCarScope
+import di.rememberAppProjectRepository
+import di.rememberCalibrationRepository
+import di.rememberProjectWorkspace
 import ui.components.tq.ScreenGround
 import ui.theme.TqTheme
 import ui.screens.projects.ChooseCustomerScreen
@@ -22,67 +20,66 @@ import ui.screens.projects.NewCarScreen
 
 @Composable
 fun MxTApp(navState: NavigationState = remember { NavigationState() }) {
+    val projectRepo = rememberAppProjectRepository()
+    val workspaceRepo = rememberProjectWorkspace()
+    val calibrationRepo = rememberCalibrationRepository()
 
-    val xdfFile    by XdfFilePreferences.file.collectAsState()
-    val binFile    by BinFilePreferences.file.collectAsState()
-    val a2lDefs    by A2lCalibrationParser.tableDefinitions.collectAsState()
-    val kpDefs     by KpHintParser.definitions.collectAsState()
+    val wsState by workspaceRepo.state.collectAsState()
+    val calState by calibrationRepo.state.collectAsState()
 
-    val customer   by CurrentProject.customer.collectAsState()
-    val car        by CurrentProject.car.collectAsState()
-    val family     by CurrentProject.ecuFamily.collectAsState()
+    val customer by projectRepo.openCustomer.collectAsState()
+    val car by projectRepo.openCar.collectAsState()
+    val family by projectRepo.openEcuFamily.collectAsState()
 
     // The open car carries the ECU family; Calibration, Tools, Optimizer and Logger follow it.
     remember(family) { navState.syncEcuFamily(family) }
 
-    val binLoaded  = binFile.exists() && binFile.isFile
-    val xdfLoaded  = xdfFile.exists() && xdfFile.isFile
-    val a2lLoaded  = a2lDefs.isNotEmpty()
-    val kpLoaded   = kpDefs.isNotEmpty()
+    val binLoaded = wsState.binFile.exists() && wsState.binFile.isFile
+    val xdfLoaded = wsState.xdfFile.exists() && wsState.xdfFile.isFile
+    val a2lLoaded = calState.a2lDefinitions.isNotEmpty()
+    val kpLoaded = calState.kpDefinitions.isNotEmpty()
 
     // Calibration requires a BIN + at least one definition source (XDF, A2L or WinOLS KP)
     val isConfigured = binLoaded && (xdfLoaded || a2lLoaded || kpLoaded)
 
     navState.syncOpen(hasCustomer = customer != null, hasCar = car != null)
     val screen = navState.screen
-    EcuPlatformPreference.platformFlow.collectAsState().value
-    val prefPlatform = EcuPlatformPreference.platform
-    val appCarContext = remember(car, family, prefPlatform) {
-        car?.let { CarContext.forCar(it) } ?: CarContext.forPlatform(family ?: prefPlatform)
+    val appCarContext = remember(car, family) {
+        car?.let { CarContext.forCar(it) } ?: CarContext.forPlatform(family ?: EcuPlatform.ME7)
     }
 
     CompositionLocalProvider(
         LocalNavigationState provides navState,
         LocalCarContext provides appCarContext
     ) {
-    ui.screens.logger.RecordingGuardDialog()
-    ScreenGround(modifier = Modifier.fillMaxSize()) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (screen.hasRail) {
-                ProjectRail(navState = navState, screen = screen, isConfigured = isConfigured)
-                VerticalDivider(color = TqTheme.colors.line)
-            }
+        ui.screens.logger.RecordingGuardDialog()
+        ScreenGround(modifier = Modifier.fillMaxSize()) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (screen.hasRail) {
+                    ProjectRail(navState = navState, screen = screen, isConfigured = isConfigured)
+                    VerticalDivider(color = TqTheme.colors.line)
+                }
 
-            Box(modifier = Modifier.fillMaxSize().weight(1f)) {
-                when (screen) {
-                    AppScreen.ChooseCustomer -> ChooseCustomerScreen(navState)
-                    AppScreen.CustomerHome -> CustomerHomeScreen(navState)
-                    AppScreen.NewCar -> NewCarScreen(navState)
-                    is AppScreen.Car -> car?.let { activeCar ->
-                        key(activeCar.id) {
-                            val scopedCarContext = remember(activeCar) { CarContext.forCar(activeCar) }
-                            ProvideCarScope(
-                                carContext = scopedCarContext,
-                                scopeKey = "car-${activeCar.id}-${activeCar.hack5120}"
-                            ) {
-                                CarSectionContent(screen.section, activeCar, navState)
+                Box(modifier = Modifier.fillMaxSize().weight(1f)) {
+                    when (screen) {
+                        AppScreen.ChooseCustomer -> ChooseCustomerScreen(navState)
+                        AppScreen.CustomerHome -> CustomerHomeScreen(navState)
+                        AppScreen.NewCar -> NewCarScreen(navState)
+                        is AppScreen.Car -> car?.let { activeCar ->
+                            key(activeCar.id) {
+                                val scopedCarContext = remember(activeCar) { CarContext.forCar(activeCar) }
+                                ProvideCarScope(
+                                    carContext = scopedCarContext,
+                                    scopeKey = "car-${activeCar.id}-${activeCar.hack5120}"
+                                ) {
+                                    CarSectionContent(screen.section, activeCar, navState)
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
     }
 }
 

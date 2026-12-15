@@ -12,6 +12,7 @@ import data.logger.LoggerStatus
 import data.logger.uds.CanAdapterType
 import data.logger.uds.PcanEnvironmentStatus
 import data.logger.uds.UdsProbeResult
+import data.logs.ImportResult
 import data.logs.StoredLog
 import data.model.EcuPlatform
 import data.parser.afrlog.AfrLogParser
@@ -19,10 +20,20 @@ import data.parser.ecu.EcuFile
 import data.parser.me7log.LogLoadProgress
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
+import data.preferences.InMemoryUiPreferencesStore
+import data.preferences.UiPreferencesStore
 import data.profile.ConfigurationProfile
 import data.profile.MapDefinitionRef
 import data.project.Car
 import data.project.CarContext
+import data.project.CarDefinitions
+import data.project.CarSetup
+import data.project.Customer
+import data.project.DefinitionEntry
+import data.project.Detection
+import data.project.FoundDefinitions
+import data.project.Revision
+import data.project.UnreadableCar
 import data.project.draft.WriteTarget
 import data.writer.BinWriter
 import domain.math.map.Map3d
@@ -36,15 +47,20 @@ import domain.model.simulator.plant.BinComparisonResult
 import domain.model.simulator.plant.ClosedLoopEngineSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
 import domain.model.simulator.plant.EnginePlantCalibrator
+import domain.port.A2lToolsGateway
 import domain.port.AfrLogOutcome
+import domain.port.AppProjectRepository
 import domain.port.BinWriteGateway
 import domain.port.BinWriteOutcome
 import domain.port.CalibrationMapSlot
 import domain.port.CalibrationRepository
 import domain.port.CalibrationState
+import domain.port.CarLogLibraryRepository
 import domain.port.CarSettingsRepository
 import domain.port.ClosedLoopFilterSettings
 import domain.port.ClosedLoopLogOutcome
+import domain.port.DefaultA2lToolsGateway
+import domain.port.DefaultRamSnifferGateway
 import domain.port.DispatcherProvider
 import domain.port.DualInjectionSettings
 import domain.port.FuelTrimLogOutcome
@@ -62,6 +78,8 @@ import domain.port.PlsolSettings
 import domain.port.PrimaryFuelingSettings
 import domain.port.ProjectWorkspaceRepository
 import domain.port.ProjectWorkspaceState
+import domain.port.RamSnifferGateway
+import domain.port.RecordingCoordinator
 import domain.port.SetupMapSlotDescriptor
 import domain.port.SharedAxisWorkspace
 import domain.port.SharedWorkspaceValue
@@ -431,6 +449,17 @@ class FakeSharedAxisWorkspace : SharedAxisWorkspace {
     fun dropKfmiopCalculated(reason: String) {
         _kfmiopCalculatedMap.value = SharedWorkspaceValue.Dropped(reason)
     }
+
+    private var exportedKfldrl: Map3d? = null
+    private var exportedKfldimx: Map3d? = null
+
+    override fun exportLdrpidKfldrl(map: Map3d) { exportedKfldrl = Map3d(map) }
+    override fun exportLdrpidKfldimx(map: Map3d) { exportedKfldimx = Map3d(map) }
+    override fun importLdrpidKfldrl(): Map3d? = exportedKfldrl?.let { Map3d(it) }
+    override fun peekLdrpidKfldrl(): Map3d? = exportedKfldrl?.let { Map3d(it) }
+    override fun importLdrpidKfldimx(): Map3d? = exportedKfldimx?.let { Map3d(it) }
+    override fun peekLdrpidKfldimx(): Map3d? = exportedKfldimx?.let { Map3d(it) }
+    override fun clearLdrpidTransfer() { exportedKfldrl = null; exportedKfldimx = null }
 }
 
 /** Pure in-memory [LogSessionRepository] fake with optional suspend gate for race/cancellation tests. */
@@ -1045,6 +1074,93 @@ class FakeLoggerGateway(
     }
 }
 
+/** Minimal in-memory [AppProjectRepository] fake for isolated ViewModel/coordinator tests. */
+class FakeAppProjectRepository(initialCar: Car? = null) : AppProjectRepository {
+    private val _customers = MutableStateFlow<List<Customer>>(emptyList())
+    override val customers: StateFlow<List<Customer>> = _customers.asStateFlow()
+    private val _cars = MutableStateFlow<List<Car>>(listOfNotNull(initialCar))
+    override val cars: StateFlow<List<Car>> = _cars.asStateFlow()
+    private val _unreadable = MutableStateFlow<List<UnreadableCar>>(emptyList())
+    override val unreadableCars: StateFlow<List<UnreadableCar>> = _unreadable.asStateFlow()
+    private val _openCustomer = MutableStateFlow<Customer?>(null)
+    override val openCustomer: StateFlow<Customer?> = _openCustomer.asStateFlow()
+    private val _openCar = MutableStateFlow(initialCar)
+    override val openCar: StateFlow<Car?> = _openCar.asStateFlow()
+    private val _openEcuFamily = MutableStateFlow(initialCar?.family)
+    override val openEcuFamily: StateFlow<EcuPlatform?> = _openEcuFamily.asStateFlow()
+    private val _migrationError = MutableStateFlow<String?>(null)
+    override val migrationError: StateFlow<String?> = _migrationError.asStateFlow()
+    private val _defaultProfiles = MutableStateFlow<List<ConfigurationProfile>>(emptyList())
+    override val defaultProfiles: StateFlow<List<ConfigurationProfile>> = _defaultProfiles.asStateFlow()
+    private val _userProfiles = MutableStateFlow<List<ConfigurationProfile>>(emptyList())
+    override val userProfiles: StateFlow<List<ConfigurationProfile>> = _userProfiles.asStateFlow()
+
+    override fun addCustomer(name: String, email: String?): Customer = Customer("c-${name.hashCode()}", name, email, createdAt = "2026-01-01T00:00:00Z")
+    override fun openCustomer(id: String) {}
+    override fun closeCustomer() { _openCustomer.value = null }
+    override fun createCar(customerId: String, name: String, family: EcuPlatform, stockBin: File, definitions: CarDefinitions, profileName: String?, partNumber: String?, workingBin: File, r0Name: String, setup: CarSetup): Car =
+        Car("car-${name.hashCode()}", customerId, name, family, createdAt = "2026-01-01T00:00:00Z")
+    override fun createCarWithoutBin(customerId: String, name: String, family: EcuPlatform, workingBin: String?, definitions: CarDefinitions, profileName: String?, partNumber: String?, setup: CarSetup): Car =
+        Car("car-${name.hashCode()}", customerId, name, family, createdAt = "2026-01-01T00:00:00Z")
+    override fun openCar(id: String) { _openCar.value = _cars.value.firstOrNull { it.id == id } }
+    override fun closeCar() { _openCar.value = null }
+    override fun openRevision(revisionNumber: Int) {}
+    override fun markRevisionOnTheCar(revisionNumber: Int) {}
+    override fun importRevision(carId: String, bin: File, name: String, flashedOn: java.time.LocalDate?, onTheCar: Boolean, parent: Int?, definitionId: String?): Revision =
+        Revision(0, name, binFileName = bin.name, sourceFileName = bin.name, createdAt = "2026-01-01T00:00:00Z")
+    override fun addDefinition(carId: String, definitions: CarDefinitions): DefinitionEntry = DefinitionEntry("def-1", "def", definitions)
+    override fun selectRevisionDefinition(revisionNumber: Int, definitionId: String) {}
+    override fun selectActiveDefinition(definitionId: String) {}
+    override fun switchDefinitionFile(xdf: File?, kp: File?, a2l: File?, winOlsCsv: File?, clearMapsOnNew: Boolean) {}
+    override fun clearKpFile() {}
+    override fun clearWinOlsCsvFile() {}
+    override fun setWorkingBin(file: File) {}
+    override fun setVin(raw: String?) {}
+    override fun setHack5120(enabled: Boolean) {}
+    override fun setProfileName(name: String?) {}
+    override fun applyProfile(profile: ConfigurationProfile, tableDefinitions: List<TableDefinition>): String? = null
+    override fun addUserProfile(profile: ConfigurationProfile) {}
+    override fun loadProfileFromFile(file: File): Result<ConfigurationProfile> = Result.failure(UnsupportedOperationException())
+    override fun saveProfileToFile(profile: ConfigurationProfile, file: File): Result<Unit> = Result.success(Unit)
+    override fun exportOpenCarProfile(name: String, tables: List<Pair<TableDefinition, Map3d>>): ConfigurationProfile =
+        ConfigurationProfile(name = name, ecuPlatform = (openEcuFamily.value ?: EcuPlatform.ME7).name)
+    override fun detectEcuForBin(bin: File): Detection =
+        Detection(emptyList(), emptyList(), null, FoundDefinitions(emptyList(), emptyList(), emptyList()), emptyList())
+    override fun revisionBin(carId: String, revisionNumber: Int): File = File("")
+    override fun carDir(carId: String): File = File("")
+    override fun resetActiveWorkspace() {}
+}
+
+/** Minimal in-memory [CarLogLibraryRepository] fake for isolated tests. */
+class FakeCarLogLibraryRepository : CarLogLibraryRepository {
+    private val _changes = MutableStateFlow(0L)
+    override val changes: StateFlow<Long> = _changes.asStateFlow()
+    private val choices = mutableMapOf<String, CarLogLibraryRepository.ToolLogChoice>()
+    private val reloads = mutableMapOf<String, Int>()
+
+    override fun listCar(car: Car): Map<Int, List<StoredLog>> = emptyMap()
+    override fun list(carId: String, revision: Int): List<StoredLog> = emptyList()
+    override fun count(carId: String, revision: Int): Int = 0
+    override fun find(carId: String, logId: String): StoredLog? = null
+    override fun import(car: Car, revision: Int, files: List<File>): List<ImportResult> = emptyList()
+    override fun saveRecording(car: Car, revision: Int, session: LogSession, fileName: String): ImportResult =
+        ImportResult.Failed(fileName, "fake")
+    override fun onTheCar(car: Car): Revision? = car.revisions.firstOrNull { it.onTheCar }
+    override fun defaultRevision(car: Car): Revision? = onTheCar(car) ?: car.latestRevision
+    override fun getChoice(carId: String, toolKey: String): CarLogLibraryRepository.ToolLogChoice? = choices["$carId/$toolKey"]
+    override fun setChoice(carId: String, toolKey: String, choice: CarLogLibraryRepository.ToolLogChoice) {
+        choices["$carId/$toolKey"] = choice; _changes.value += 1
+    }
+    override fun resetChoice(carId: String, toolKey: String) {
+        choices.remove("$carId/$toolKey"); _changes.value += 1
+    }
+    override fun reloadCount(carId: String, toolKey: String): Int = reloads["$carId/$toolKey"] ?: 0
+    override fun bumpReload(carId: String, toolKey: String) {
+        reloads["$carId/$toolKey"] = reloadCount(carId, toolKey) + 1; _changes.value += 1
+    }
+    override fun clearChoices() { choices.clear(); reloads.clear(); _changes.value += 1 }
+}
+
 /** Builds an isolated Koin module wiring pure in-memory fakes for fast, zero-IO ViewModel tests. */
 fun fakeMxTModule(
     dispatchers: DispatcherProvider,
@@ -1056,9 +1172,20 @@ fun fakeMxTModule(
     simulator: FakeSimulationGateway = FakeSimulationGateway(),
     plotter: FakeLogPlotterRepository = FakeLogPlotterRepository(),
     loggerGateway: FakeLoggerGateway = FakeLoggerGateway(),
+    projects: AppProjectRepository = FakeAppProjectRepository(),
+    logLibrary: CarLogLibraryRepository = FakeCarLogLibraryRepository(),
+    uiPreferences: UiPreferencesStore = InMemoryUiPreferencesStore(),
     logsFactory: () -> FakeLogSessionRepository = { FakeLogSessionRepository() }
 ): Module = module {
     single<DispatcherProvider> { dispatchers }
+    single<UiPreferencesStore> { uiPreferences }
+    single<AppProjectRepository> { projects }
+    single<CarLogLibraryRepository> { logLibrary }
+    single<RecordingCoordinator> {
+        RecordingCoordinator(projects = get(), logs = get(), dispatchers = get())
+    }
+    single<A2lToolsGateway> { DefaultA2lToolsGateway() }
+    single<RamSnifferGateway> { DefaultRamSnifferGateway() }
     single<CalibrationRepository> { calibration }
     single<BinWriteGateway> { binWriter }
     single<CarSettingsRepository> { settings }
@@ -1146,7 +1273,10 @@ fun fakeMxTModule(
             LogPlotterViewModel(session = get { parametersOf(carContext) })
         }
         factory { (carContext: CarContext) ->
-            LoggerViewModel(session = get { parametersOf(carContext) })
+            LoggerViewModel(
+                session = get { parametersOf(carContext) },
+                recordingCoordinator = get()
+            )
         }
     }
 }

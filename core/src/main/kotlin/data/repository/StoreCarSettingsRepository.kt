@@ -1,0 +1,416 @@
+package data.repository
+
+import data.contract.Me7LogFileContract
+import data.profile.ClosedLoopFuelingConfig
+import data.profile.ConfigurationProfile
+import data.profile.DualInjectionConfig
+import data.profile.FuelTrimConfig
+import data.profile.KfmiopConfig
+import data.profile.OpenLoopFuelingConfig
+import data.profile.OptimizerConfig
+import data.profile.PlsolConfig
+import data.profile.PrimaryFuelingConfig
+import data.project.Car
+import domain.model.fueltrim.FuelTrimSettings
+import domain.port.CarSettingsRepository
+import domain.port.ClosedLoopFilterSettings
+import domain.port.DualInjectionSettings
+import domain.port.KfmiopSettings
+import domain.port.OpenLoopFilterSettings
+import domain.port.OptimizerSettings
+import domain.port.PlsolModelSettings
+import domain.port.PlsolSettings
+import domain.port.PrimaryFuelingSettings
+import domain.port.WdkugdnLogHeaders
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import java.io.Closeable
+
+/**
+ * Pure store-backed [CarSettingsRepository] persisting every per-car calibration setting
+ * synchronously into `Car.setup.settings` and `Car.hack5120` in [ProjectStore] (`car.json`).
+ *
+ * Zero `java.util.prefs` access — two cars can never leak numeric calibration settings across
+ * car switches or restarts.
+ */
+class StoreCarSettingsRepository(
+    private val controller: AppProjectController,
+    private val pinnedCarId: String? = null,
+) : CarSettingsRepository, Closeable {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    private fun currentCar(): Car? = if (pinnedCarId != null) {
+        controller.cars.value.firstOrNull { it.id == pinnedCarId }
+    } else {
+        controller.openCar.value
+    }
+
+    private fun currentProfile(): ConfigurationProfile =
+        currentCar()?.setup?.settings ?: ConfigurationProfile()
+
+    private val _profileVersion = MutableStateFlow(controller.profileVersion.value)
+    override val profileVersion: StateFlow<Int> = _profileVersion.asStateFlow()
+
+    private val _hack5120 = MutableStateFlow(currentCar()?.hack5120 ?: false)
+    override val hack5120: StateFlow<Boolean> = _hack5120.asStateFlow()
+
+    private val _wdkugdnLogHeaders = MutableStateFlow(readWdkugdnHeaders(currentProfile()))
+    override val wdkugdnLogHeaders: StateFlow<WdkugdnLogHeaders> = _wdkugdnLogHeaders.asStateFlow()
+
+    private val _closedLoopSettings = MutableStateFlow(readClosedLoop(currentProfile()))
+    override val closedLoopSettings: StateFlow<ClosedLoopFilterSettings> = _closedLoopSettings.asStateFlow()
+
+    private val _openLoopSettings = MutableStateFlow(readOpenLoop(currentProfile()))
+    override val openLoopSettings: StateFlow<OpenLoopFilterSettings> = _openLoopSettings.asStateFlow()
+
+    private val _fuelTrimSettings = MutableStateFlow(readFuelTrim(currentProfile()))
+    override val fuelTrimSettings: StateFlow<FuelTrimSettings> = _fuelTrimSettings.asStateFlow()
+
+    private val _kfmiopSettings = MutableStateFlow(readKfmiop(currentProfile()))
+    override val kfmiopSettings: StateFlow<KfmiopSettings> = _kfmiopSettings.asStateFlow()
+
+    private val _plsolModelSettings = MutableStateFlow(readPlsolModel(currentProfile()))
+    override val plsolModelSettings: StateFlow<PlsolModelSettings> = _plsolModelSettings.asStateFlow()
+
+    private val _plsolSettings = MutableStateFlow(readPlsol(currentProfile()))
+    override val plsolSettings: StateFlow<PlsolSettings> = _plsolSettings.asStateFlow()
+
+    private val _primaryFuelingSettings = MutableStateFlow(readPrimaryFueling(currentProfile()))
+    override val primaryFuelingSettings: StateFlow<PrimaryFuelingSettings> = _primaryFuelingSettings.asStateFlow()
+
+    private val _dualInjectionSettings = MutableStateFlow(readDualInjection(currentProfile()))
+    override val dualInjectionSettings: StateFlow<DualInjectionSettings> = _dualInjectionSettings.asStateFlow()
+
+    private val _optimizerSettings = MutableStateFlow(readOptimizer(currentProfile()))
+    override val optimizerSettings: StateFlow<OptimizerSettings> = _optimizerSettings.asStateFlow()
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            combine(controller.openCar, controller.cars, controller.profileVersion) { openCar, allCars, pVer ->
+                val target = if (pinnedCarId != null) allCars.firstOrNull { it.id == pinnedCarId } else openCar
+                target to pVer
+            }.collect { (car, pVer) ->
+                _profileVersion.value = pVer
+                refreshFromCar(car)
+            }
+        }
+    }
+
+    private fun refreshFromCar(car: Car?) {
+        val profile = car?.setup?.settings ?: ConfigurationProfile()
+        _hack5120.value = car?.hack5120 ?: false
+        _wdkugdnLogHeaders.value = readWdkugdnHeaders(profile)
+        _closedLoopSettings.value = readClosedLoop(profile)
+        _openLoopSettings.value = readOpenLoop(profile)
+        _fuelTrimSettings.value = readFuelTrim(profile)
+        _kfmiopSettings.value = readKfmiop(profile)
+        _plsolModelSettings.value = readPlsolModel(profile)
+        _plsolSettings.value = readPlsol(profile)
+        _primaryFuelingSettings.value = readPrimaryFueling(profile)
+        _dualInjectionSettings.value = readDualInjection(profile)
+        _optimizerSettings.value = readOptimizer(profile)
+    }
+
+    private fun mutateSettings(transform: (ConfigurationProfile) -> ConfigurationProfile) {
+        val car = currentCar() ?: return
+        controller.updateCarSetup(car.id) { setup ->
+            val base = setup.settings ?: ConfigurationProfile(name = car.name, ecuPlatform = car.family.name)
+            setup.copy(settings = transform(base))
+        }
+    }
+
+    override fun loadClosedLoopSettings(): ClosedLoopFilterSettings = readClosedLoop(currentProfile())
+    override fun saveClosedLoopSettings(settings: ClosedLoopFilterSettings) {
+        mutateSettings { p ->
+            p.copy(
+                closedLoopFueling = ClosedLoopFuelingConfig(
+                    minThrottleAngle = settings.minThrottleAngle,
+                    minRpm = settings.minRpm,
+                    maxDerivative = settings.maxDerivative,
+                    mlofsKgH = settings.mlofsKgH,
+                    useRobustEstimator = settings.useRobustEstimator,
+                )
+            )
+        }
+        _closedLoopSettings.value = settings
+    }
+
+    override fun loadOpenLoopSettings(): OpenLoopFilterSettings = readOpenLoop(currentProfile())
+    override fun saveOpenLoopSettings(settings: OpenLoopFilterSettings) {
+        mutateSettings { p ->
+            p.copy(
+                openLoopFueling = OpenLoopFuelingConfig(
+                    minThrottleAngle = settings.minThrottleAngle,
+                    minRpm = settings.minRpm,
+                    minMe7Points = settings.minMe7Points,
+                    minAfrPoints = settings.minAfrPoints,
+                    maxAfr = settings.maxAfr,
+                    fuelInjectorSize = settings.fuelInjectorSize,
+                    gasolineGramsPerCcm = settings.gasolineGramsPerCubicCentimeter,
+                    numFuelInjectors = settings.numFuelInjectors,
+                    stoichAfr = settings.stoichAfr,
+                    transportLagMs = settings.transportLagMs,
+                    mlofsKgH = settings.mlofsKgH,
+                    widebandMe75Mode = settings.widebandMe75Mode,
+                    cleanBinning = settings.cleanBinning,
+                    tvubDeadTimeMs = settings.tvubDeadTimeMs,
+                )
+            )
+        }
+        _openLoopSettings.value = settings
+    }
+
+    override fun loadFuelTrimSettings(): FuelTrimSettings = readFuelTrim(currentProfile())
+    override fun saveFuelTrimSettings(settings: FuelTrimSettings) {
+        mutateSettings { p ->
+            p.copy(
+                fuelTrim = FuelTrimConfig(
+                    trimThresholdPercent = settings.trimThresholdPercent,
+                    minimumSamples = settings.minimumSamples,
+                    outlierTolerancePercent = settings.outlierTolerancePercent,
+                    maximumRpmChangePerSecond = settings.maximumRpmChangePerSecond,
+                    requireClosedLoopWhenAvailable = settings.requireClosedLoopWhenAvailable,
+                    maximumLambdaDeviation = settings.maximumLambdaDeviation,
+                    includeWotWideband = settings.includeWotWideband,
+                )
+            )
+        }
+        _fuelTrimSettings.value = settings
+    }
+
+    override fun loadKfmiopSettings(): KfmiopSettings = readKfmiop(currentProfile())
+    override fun saveKfmiopSettings(settings: KfmiopSettings) {
+        mutateSettings { p ->
+            p.copy(
+                kfmiop = KfmiopConfig(
+                    maxMapPressure = settings.maxMapPressure,
+                    maxBoostPressure = settings.maxBoostPressure,
+                )
+            )
+        }
+        _kfmiopSettings.value = settings
+    }
+
+    override fun loadPlsolModelSettings(): PlsolModelSettings = readPlsolModel(currentProfile())
+    override fun savePlsolModelSettings(settings: PlsolModelSettings) {
+        mutateSettings { p ->
+            p.copy(plsol = p.plsol.copy(kfurl = settings.kfurl, pbrints = settings.pbrints))
+        }
+        _plsolModelSettings.value = settings
+        _plsolSettings.value = _plsolSettings.value.copy(kfurl = settings.kfurl, pbrints = settings.pbrints)
+    }
+
+    override fun loadPlsolSettings(): PlsolSettings = readPlsol(currentProfile())
+    override fun savePlsolSettings(settings: PlsolSettings) {
+        mutateSettings { p ->
+            p.copy(
+                plsol = PlsolConfig(
+                    barometricPressure = settings.barometricPressure,
+                    intakeAirTemperature = settings.intakeAirTemperature,
+                    kfurl = settings.kfurl,
+                    pbrints = settings.pbrints,
+                    displacement = settings.displacement,
+                    rpm = settings.rpm,
+                )
+            )
+        }
+        _plsolSettings.value = settings
+        _plsolModelSettings.value = PlsolModelSettings(kfurl = settings.kfurl, pbrints = settings.pbrints)
+    }
+
+    override fun loadPrimaryFuelingSettings(): PrimaryFuelingSettings = readPrimaryFueling(currentProfile())
+    override fun savePrimaryFuelingSettings(settings: PrimaryFuelingSettings) {
+        mutateSettings { p ->
+            p.copy(
+                primaryFueling = PrimaryFuelingConfig(
+                    airDensity = settings.airDensity,
+                    displacement = settings.displacement,
+                    numCylinders = settings.numCylinders,
+                    stoichiometricAfr = settings.stoichiometricAfr,
+                    gasolineGramsPerCcm = settings.gasolineGramsPerCubicCentimeter,
+                    fuelInjectorSize = settings.fuelInjectorSize,
+                    e0Density = settings.e0Density,
+                    e0Afr = settings.e0Afr,
+                    e100Density = settings.e100Density,
+                    e100Afr = settings.e100Afr,
+                )
+            )
+        }
+        _primaryFuelingSettings.value = settings
+    }
+
+    override fun loadDualInjectionSettings(): DualInjectionSettings = readDualInjection(currentProfile())
+    override fun saveDualInjectionSettings(settings: DualInjectionSettings) {
+        mutateSettings { p ->
+            p.copy(
+                dualInjection = DualInjectionConfig(
+                    portInjectorFlowRateCcMin = settings.portInjectorFlowRateCcMin,
+                    portInjectorFuelPressureBar = settings.portInjectorFuelPressureBar,
+                    portInjectorDeadTimeMs = settings.portInjectorDeadTimeMs,
+                    directInjectorFlowRateCcMin = settings.directInjectorFlowRateCcMin,
+                    directInjectorFuelPressureBar = settings.directInjectorFuelPressureBar,
+                    directInjectorDeadTimeMs = settings.directInjectorDeadTimeMs,
+                    portSharePercentDefault = settings.portSharePercentDefault,
+                    krkateAlreadyPressureCompensated = settings.krkateAlreadyPressureCompensated,
+                    referencePortDifferentialPressureBar = settings.referencePortDifferentialPressureBar,
+                    operatingManifoldPressureBarGauge = settings.operatingManifoldPressureBarGauge,
+                    referenceDirectPressureBarAbsolute = settings.referenceDirectPressureBarAbsolute,
+                    numPortInjectors = settings.numPortInjectors,
+                    numDirectInjectors = settings.numDirectInjectors,
+                )
+            )
+        }
+        _dualInjectionSettings.value = settings
+    }
+
+    override fun loadOptimizerSettings(): OptimizerSettings = readOptimizer(currentProfile())
+    override fun saveOptimizerSettings(settings: OptimizerSettings) {
+        mutateSettings { p ->
+            p.copy(
+                optimizer = OptimizerConfig(
+                    mapToleranceMbar = settings.mapToleranceMbar,
+                    ldrxnTarget = settings.ldrxnTarget,
+                    kfldimxOverheadPercent = settings.kfldimxOverheadPercent,
+                    minThrottleAngle = settings.minThrottleAngle,
+                    kfurl = settings.kfurl,
+                )
+            )
+        }
+        _optimizerSettings.value = settings
+    }
+
+    override fun setHack5120(enabled: Boolean) {
+        val car = currentCar() ?: return
+        controller.store.setHack5120(car.id, enabled)
+        _hack5120.value = enabled
+    }
+
+    override fun loadWdkugdnLogHeaders(): WdkugdnLogHeaders = readWdkugdnHeaders(currentProfile())
+
+    override fun close() {
+        scope.cancel()
+    }
+
+    private companion object {
+        fun readClosedLoop(p: ConfigurationProfile) = p.closedLoopFueling.let {
+            ClosedLoopFilterSettings(
+                minThrottleAngle = it.minThrottleAngle,
+                minRpm = it.minRpm,
+                maxDerivative = it.maxDerivative,
+                mlofsKgH = it.mlofsKgH,
+                useRobustEstimator = it.useRobustEstimator,
+            )
+        }
+
+        fun readOpenLoop(p: ConfigurationProfile) = p.openLoopFueling.let {
+            OpenLoopFilterSettings(
+                minThrottleAngle = it.minThrottleAngle,
+                minRpm = it.minRpm,
+                minMe7Points = it.minMe7Points,
+                minAfrPoints = it.minAfrPoints,
+                maxAfr = it.maxAfr,
+                fuelInjectorSize = it.fuelInjectorSize,
+                gasolineGramsPerCubicCentimeter = it.gasolineGramsPerCcm,
+                numFuelInjectors = it.numFuelInjectors,
+                stoichAfr = it.stoichAfr,
+                transportLagMs = it.transportLagMs,
+                mlofsKgH = it.mlofsKgH,
+                widebandMe75Mode = it.widebandMe75Mode,
+                cleanBinning = it.cleanBinning,
+                tvubDeadTimeMs = it.tvubDeadTimeMs,
+            )
+        }
+
+        fun readFuelTrim(p: ConfigurationProfile) = p.fuelTrim.let {
+            FuelTrimSettings(
+                trimThresholdPercent = it.trimThresholdPercent,
+                minimumSamples = it.minimumSamples,
+                outlierTolerancePercent = it.outlierTolerancePercent,
+                maximumRpmChangePerSecond = it.maximumRpmChangePerSecond,
+                requireClosedLoopWhenAvailable = it.requireClosedLoopWhenAvailable,
+                maximumLambdaDeviation = it.maximumLambdaDeviation,
+                includeWotWideband = it.includeWotWideband,
+            )
+        }
+
+        fun readKfmiop(p: ConfigurationProfile) = p.kfmiop.let {
+            KfmiopSettings(maxMapPressure = it.maxMapPressure, maxBoostPressure = it.maxBoostPressure)
+        }
+
+        fun readPlsolModel(p: ConfigurationProfile) = p.plsol.let {
+            PlsolModelSettings(kfurl = it.kfurl, pbrints = it.pbrints)
+        }
+
+        fun readPlsol(p: ConfigurationProfile) = p.plsol.let {
+            PlsolSettings(
+                barometricPressure = it.barometricPressure,
+                intakeAirTemperature = it.intakeAirTemperature,
+                kfurl = it.kfurl,
+                pbrints = it.pbrints,
+                displacement = it.displacement,
+                rpm = it.rpm,
+            )
+        }
+
+        fun readPrimaryFueling(p: ConfigurationProfile) = p.primaryFueling.let {
+            PrimaryFuelingSettings(
+                airDensity = it.airDensity,
+                displacement = it.displacement,
+                numCylinders = it.numCylinders,
+                stoichiometricAfr = it.stoichiometricAfr,
+                gasolineGramsPerCubicCentimeter = it.gasolineGramsPerCcm,
+                fuelInjectorSize = it.fuelInjectorSize,
+                e0Density = it.e0Density,
+                e0Afr = it.e0Afr,
+                e100Density = it.e100Density,
+                e100Afr = it.e100Afr,
+            )
+        }
+
+        fun readDualInjection(p: ConfigurationProfile) = p.dualInjection.let {
+            DualInjectionSettings(
+                portInjectorFlowRateCcMin = it.portInjectorFlowRateCcMin,
+                portInjectorFuelPressureBar = it.portInjectorFuelPressureBar,
+                portInjectorDeadTimeMs = it.portInjectorDeadTimeMs,
+                directInjectorFlowRateCcMin = it.directInjectorFlowRateCcMin,
+                directInjectorFuelPressureBar = it.directInjectorFuelPressureBar,
+                directInjectorDeadTimeMs = it.directInjectorDeadTimeMs,
+                portSharePercentDefault = it.portSharePercentDefault,
+                krkateAlreadyPressureCompensated = it.krkateAlreadyPressureCompensated,
+                referencePortDifferentialPressureBar = it.referencePortDifferentialPressureBar,
+                operatingManifoldPressureBarGauge = it.operatingManifoldPressureBarGauge,
+                referenceDirectPressureBarAbsolute = it.referenceDirectPressureBarAbsolute,
+                numPortInjectors = it.numPortInjectors,
+                numDirectInjectors = it.numDirectInjectors,
+            )
+        }
+
+        fun readOptimizer(p: ConfigurationProfile) = p.optimizer.let {
+            OptimizerSettings(
+                mapToleranceMbar = it.mapToleranceMbar,
+                ldrxnTarget = it.ldrxnTarget,
+                kfldimxOverheadPercent = it.kfldimxOverheadPercent,
+                minThrottleAngle = it.minThrottleAngle,
+                kfurl = it.kfurl,
+            )
+        }
+
+        fun readWdkugdnHeaders(p: ConfigurationProfile) = WdkugdnLogHeaders(
+            intakeCamAngle = p.logHeaders[Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.name]
+                ?: Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.defaultHeader,
+            rpm = p.logHeaders[Me7LogFileContract.Header.RPM_COLUMN_HEADER.name]
+                ?: Me7LogFileContract.Header.RPM_COLUMN_HEADER.defaultHeader,
+            throttleAngle = p.logHeaders[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.name]
+                ?: Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.defaultHeader,
+        )
+    }
+}

@@ -23,12 +23,12 @@ import data.logger.LogSample
 import data.logger.LogVariable
 import data.logger.LoggerStatus
 import data.logs.LogPulls
-import data.logs.ProjectAccess
 import data.logs.RevisionLogStore
 import data.logs.Tone
 import data.model.EcuPlatform
-import data.preferences.optimizer.OptimizerPreferences
+import di.rememberCarLogLibrary
 import domain.model.optimizer.PullSegmenter
+import domain.port.RecordingSaveStatus
 import data.parser.ecu.EcuFile
 import data.project.Car
 import ui.components.ChartSeries
@@ -45,11 +45,7 @@ import ui.screens.projects.projectColors
 import ui.theme.TqTheme
 
 /** What happened to the last recording: nothing yet, saved into a revision, or not saved. */
-sealed interface RecordingSave {
-    data object None : RecordingSave
-    data class Saved(val revision: Int, val fileName: String) : RecordingSave
-    data class Failed(val revision: Int?, val reason: String) : RecordingSave
-}
+typealias RecordingSave = RecordingSaveStatus
 
 /** The channels the Logger's tiles and boost chart read, by the names ME7Logger gives them. */
 internal object LoggerChannels {
@@ -105,23 +101,25 @@ fun LoggerRevisionPanel(
     pullSamples: List<LogSample>,
     /** The revision the running recording is frozen to; null while nothing records. */
     recordingTarget: Int?,
+    minThrottleAngle: Double = 80.0,
     onRetry: () -> Unit,
     onPlotSaved: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val c = projectColors()
+    val logLibrary = rememberCarLogLibrary()
     // A recording goes to the revision that was on the car when it started; before that, to the one on the car now.
     // A car with no BIN revisions yet records directly into its car-level logs folder (UNASSIGNED_REVISION).
     val isUnassigned = recordingTarget == RevisionLogStore.UNASSIGNED_REVISION ||
         (recordingTarget == null && car.revisions.isEmpty())
     val revision = if (isUnassigned) null else {
-        recordingTarget?.let { n -> car.revisions.firstOrNull { it.number == n } } ?: ProjectAccess.onTheCar(car)
+        recordingTarget?.let { n -> car.revisions.firstOrNull { it.number == n } } ?: logLibrary.onTheCar(car)
     }
-    val changes by ProjectAccess.logs().changes.collectAsState()
+    val changes by logLibrary.changes.collectAsState()
     val count = remember(car, revision, isUnassigned, changes) {
         when {
-            isUnassigned -> ProjectAccess.logs().count(car.id, RevisionLogStore.UNASSIGNED_REVISION)
-            revision != null -> ProjectAccess.logs().count(car.id, revision.number)
+            isUnassigned -> logLibrary.count(car.id, RevisionLogStore.UNASSIGNED_REVISION)
+            revision != null -> logLibrary.count(car.id, revision.number)
             else -> 0
         }
     }
@@ -148,13 +146,13 @@ fun LoggerRevisionPanel(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val (kind, text) = when {
                     status == LoggerStatus.LOGGING -> StatusKind.Recording to "Recording"
-                    save is RecordingSave.Failed -> StatusKind.Bad to
+                    save is RecordingSaveStatus.Failed -> StatusKind.Bad to
                         if (save.revision == null || save.revision == RevisionLogStore.UNASSIGNED_REVISION) {
                             "Couldn't save the recording: ${save.reason}"
                         } else {
                             "Couldn't save to R${save.revision}: ${save.reason}"
                         }
-                    save is RecordingSave.Saved -> StatusKind.Ok to
+                    save is RecordingSaveStatus.Saved -> StatusKind.Ok to
                         if (save.revision == RevisionLogStore.UNASSIGNED_REVISION) {
                             "Saved as ${save.fileName}"
                         } else {
@@ -167,10 +165,10 @@ fun LoggerRevisionPanel(
                 }
                 StatusDot(kind)
                 Text(text, style = ProjectType.body(), color = c.text, modifier = Modifier.testTag("logger-state"))
-                if (save is RecordingSave.Failed && status != LoggerStatus.LOGGING) {
+                if (save is RecordingSaveStatus.Failed && status != LoggerStatus.LOGGING) {
                     TqOutlineButton("Retry", onRetry, modifier = Modifier.testTag("logger-retry-save"))
                 }
-                if (save is RecordingSave.Saved && status != LoggerStatus.LOGGING && onPlotSaved != null) {
+                if (save is RecordingSaveStatus.Saved && status != LoggerStatus.LOGGING && onPlotSaved != null) {
                     val logId = if (save.revision == RevisionLogStore.UNASSIGNED_REVISION) {
                         "logs/${save.fileName}"
                     } else {
@@ -195,7 +193,7 @@ fun LoggerRevisionPanel(
                     KnockTile(variables, latest)
                 }
                 BoostChart(variables, recent)
-                PullsList(variables, pullSamples)
+                PullsList(variables, pullSamples, minThrottleAngle)
             }
         }
     }
@@ -235,9 +233,8 @@ private fun EcuLine(car: Car, ecu: EcuFile?) {
 
 /** "2 good pulls" and the pulls behind it, by the Optimizer's WOT filter and pull rule. */
 @Composable
-private fun PullsList(variables: List<LogVariable>, samples: List<LogSample>) {
+private fun PullsList(variables: List<LogVariable>, samples: List<LogSample>, minThrottle: Double) {
     val c = projectColors()
-    val minThrottle = OptimizerPreferences.minThrottleAngle
     val result = remember(variables, samples.size, samples.lastOrNull()?.timestamp, minThrottle) { LogPulls.of(variables, samples, minThrottle) }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         when (result) {

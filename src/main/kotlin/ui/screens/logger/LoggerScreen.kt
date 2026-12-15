@@ -49,6 +49,9 @@ import data.logger.uds.UdsProbeResult
 import data.model.EcuPlatform
 import data.parser.ecu.EcuFile
 import di.rememberLoggerViewModel
+import di.rememberRecordingCoordinator
+import domain.port.RecordingCoordinator
+import domain.port.RecordingSaveStatus
 import ui.components.ChartSeries
 import ui.components.LineChart
 import ui.components.LocalFileChooser
@@ -59,23 +62,6 @@ import java.text.DecimalFormat
 
 /** Replaces the logger a screen creates (the replay sessions provide a [MockLoggerProcess] here). */
 val LocalLoggerManager = staticCompositionLocalOf<LoggerManager?> { null }
-
-/**
- * The logger of each open car, kept for as long as the app runs so that leaving the Logger screen during a
- * recording does not drop the connection: the screen takes the car's logger of the chosen mode back.
- */
-internal object LoggerHolder {
-    private val managers = mutableMapOf<String, LoggerManager>()
-
-    @Synchronized
-    fun get(key: String, create: () -> LoggerManager): LoggerManager = managers.getOrPut(key, create)
-
-    @Synchronized
-    fun all(): List<LoggerManager> = managers.values.toList()
-
-    @Synchronized
-    fun clear() = managers.clear()
-}
 
 @Composable
 fun LoggerScreen(
@@ -103,14 +89,15 @@ fun LoggerScreen(
     // Focus for keyboard events
     val focusRequester = remember { FocusRequester() }
 
-    // Recordings are saved by the app-level LoggerRecorder, which keeps watching this logger when the screen is gone.
-    val watch = remember(modeLogger, car?.id) {
-        if (car != null && modeLogger != null) LoggerRecorder.watch(modeLogger, car) else null
+    // Recordings are saved by the app-scoped RecordingCoordinator, which keeps watching this logger when the screen is gone.
+    val coordinator = rememberRecordingCoordinator()
+    val watch = remember(coordinator, modeLogger, car?.id) {
+        if (car != null && modeLogger != null) coordinator.watch(modeLogger, car) else null
     }
     car?.let { watch?.car = it }
-    val saveState by (watch?.save ?: remember { kotlinx.coroutines.flow.MutableStateFlow<RecordingSave>(RecordingSave.None) }).collectAsState()
-    val recordingPhase by (watch?.phase ?: remember { kotlinx.coroutines.flow.MutableStateFlow(LoggerRecorder.Phase.IDLE) }).collectAsState()
-    val frozenTarget by (watch?.target ?: remember { kotlinx.coroutines.flow.MutableStateFlow<LoggerRecorder.Target?>(null) }).collectAsState()
+    val saveState by (watch?.save ?: remember { kotlinx.coroutines.flow.MutableStateFlow<RecordingSaveStatus>(RecordingSaveStatus.None) }).collectAsState()
+    val recordingPhase by (watch?.phase ?: remember { kotlinx.coroutines.flow.MutableStateFlow(RecordingCoordinator.Phase.IDLE) }).collectAsState()
+    val frozenTarget by (watch?.target ?: remember { kotlinx.coroutines.flow.MutableStateFlow<RecordingCoordinator.Target?>(null) }).collectAsState()
 
     // Request focus on first composition for keyboard events
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -135,7 +122,8 @@ fun LoggerScreen(
                 car = openCar, status = loggerStatus, variables = variables, latest = latestSample,
                 recent = recentSamples, save = saveState, ecu = state.parsedEcuFile,
                 pullSamples = pullSamples,
-                recordingTarget = if (recordingPhase == LoggerRecorder.Phase.IDLE) null else frozenTarget?.revision,
+                recordingTarget = if (recordingPhase == RecordingCoordinator.Phase.IDLE) null else frozenTarget?.revision,
+                minThrottleAngle = state.minThrottleAngle,
                 onRetry = { watch?.retry() },
                 onPlotSaved = onOpenPlotter,
             )

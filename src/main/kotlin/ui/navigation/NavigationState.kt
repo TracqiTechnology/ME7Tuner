@@ -5,8 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import data.model.EcuPlatform
 import data.model.StabilityLevel
-import data.preferences.platform.EcuPlatformPreference
-import data.project.CurrentProject
 
 /**
  * The rail's items for an open car, in rail order. A [CarSection] says which one it highlights, so a
@@ -73,15 +71,20 @@ sealed interface AppScreen {
     val hasRail: Boolean get() = this is CustomerHome || this is Car
 }
 
-class NavigationState {
+class NavigationState(
+    initialEcuPlatform: EcuPlatform? = null,
+    initialCustomerOpen: Boolean = false,
+    initialCarOpen: Boolean = false,
+) {
     /** The screen the user navigated to; null follows the open customer / car. */
     private var requested by mutableStateOf<AppScreen?>(null)
     private val history = ArrayDeque<AppScreen?>()
 
-    private var customerOpen by mutableStateOf(CurrentProject.customer.value != null)
-    private var carOpen by mutableStateOf(CurrentProject.car.value != null)
+    private var customerOpen by mutableStateOf(initialCustomerOpen)
+    private var carOpen by mutableStateOf(initialCarOpen)
+    private var familySynced = initialEcuPlatform != null
 
-    /** Kept in step with what [CurrentProject] has open by the app shell. */
+    /** Kept in step with what the app project repository has open by the app shell. */
     fun syncOpen(hasCustomer: Boolean, hasCar: Boolean) {
         customerOpen = hasCustomer
         carOpen = hasCar
@@ -130,9 +133,9 @@ class NavigationState {
 
     /**
      * The open car's ECU family (ME7 only as the fallback where a screen needs a value and no car
-     * is open). Kept in step with [CurrentProject.ecuFamily] by the app shell.
+     * is open). Kept in step with the open car's family by the app shell.
      */
-    var ecuPlatform by mutableStateOf(CurrentProject.ecuFamily.value ?: EcuPlatformPreference.platform)
+    var ecuPlatform by mutableStateOf(initialEcuPlatform ?: EcuPlatform.ME7)
         private set
 
     var calibrationTab by mutableStateOf(CalibrationTab.FUELING)
@@ -189,9 +192,14 @@ class NavigationState {
 
     /** Follows the open car's family; null (no car open) leaves the last value. */
     fun syncEcuFamily(family: EcuPlatform?) {
-        if (family == null || family == ecuPlatform) return
+        if (family == null) return
+        val wasSynced = familySynced
+        familySynced = true
+        if (family == ecuPlatform) return
         ecuPlatform = family
-        // A tab that exists on every platform
-        calibrationTab = CalibrationTab.FUELING
+        // A tab that exists on every platform (reset only when switching between cars of different families)
+        if (wasSynced) {
+            calibrationTab = CalibrationTab.FUELING
+        }
     }
 }

@@ -1,7 +1,16 @@
 package di
 
 import data.model.EcuPlatform
+import data.preferences.InMemoryUiPreferencesStore
 import data.project.CarContext
+import data.project.ProjectStore
+import data.repository.AppProjectController
+import domain.port.A2lToolsGateway
+import domain.port.AppProjectRepository
+import domain.port.CarLogLibraryRepository
+import domain.port.DraftRepository
+import domain.port.RamSnifferGateway
+import domain.port.RecordingCoordinator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.isActive
@@ -216,70 +225,97 @@ class KoinArchitectureAndCarScopeTest {
     }
 
     @Test
-    fun `migrated screens and ViewModels have zero direct legacy singleton imports`() {
-        val migratedFiles = listOf(
-            File("src/main/kotlin/ui/screens/closedloop/ClosedLoopViewModel.kt"),
-            File("src/main/kotlin/ui/screens/closedloop/ClosedLoopScreen.kt"),
-            File("src/main/kotlin/ui/screens/openloop/OpenLoopViewModel.kt"),
-            File("src/main/kotlin/ui/screens/openloop/OpenLoopScreen.kt"),
-            File("src/main/kotlin/ui/screens/fueltrim/FuelTrimViewModel.kt"),
-            File("src/main/kotlin/ui/screens/fueltrim/FuelTrimScreen.kt"),
-            File("src/main/kotlin/ui/screens/kfmiop/KfmiopViewModel.kt"),
-            File("src/main/kotlin/ui/screens/kfmiop/KfmiopScreen.kt"),
-            File("src/main/kotlin/ui/screens/kfmirl/KfmirlViewModel.kt"),
-            File("src/main/kotlin/ui/screens/kfmirl/KfmirlScreen.kt"),
-            File("src/main/kotlin/ui/screens/kfzwop/KfzwopViewModel.kt"),
-            File("src/main/kotlin/ui/screens/kfzwop/KfzwopScreen.kt"),
-            File("src/main/kotlin/ui/screens/mlhfm/MlhfmViewModel.kt"),
-            File("src/main/kotlin/ui/screens/mlhfm/MlhfmScreen.kt"),
-            File("src/main/kotlin/ui/screens/plsol/PlsolViewModel.kt"),
-            File("src/main/kotlin/ui/screens/plsol/PlsolScreen.kt"),
-            File("src/main/kotlin/ui/screens/kfvpdksd/KfvpdksdViewModel.kt"),
-            File("src/main/kotlin/ui/screens/kfvpdksd/KfvpdksdScreen.kt"),
-            File("src/main/kotlin/ui/screens/kfzw/KfzwViewModel.kt"),
-            File("src/main/kotlin/ui/screens/kfzw/KfzwScreen.kt"),
-            File("src/main/kotlin/ui/screens/krkte/KrkteViewModel.kt"),
-            File("src/main/kotlin/ui/screens/krkte/KrkteScreen.kt"),
-            File("src/main/kotlin/ui/screens/fueling/FuelingViewModel.kt"),
-            File("src/main/kotlin/ui/screens/fueling/FuelingScreen.kt"),
-            File("src/main/kotlin/ui/screens/dualinjection/DualInjectionViewModel.kt"),
-            File("src/main/kotlin/ui/screens/dualinjection/DualInjectionScreen.kt"),
-            File("src/main/kotlin/ui/screens/me7maps/Me7ProtectionViewModel.kt"),
-            File("src/main/kotlin/ui/screens/me7maps/Me7ProtectionScreen.kt"),
-            File("src/main/kotlin/ui/screens/wdkugdn/WdkugdnViewModel.kt"),
-            File("src/main/kotlin/ui/screens/wdkugdn/WdkugdnScreen.kt"),
-            File("src/main/kotlin/ui/screens/ldrpid/LdrpidViewModel.kt"),
-            File("src/main/kotlin/ui/screens/ldrpid/LdrpidScreen.kt"),
-            File("src/main/kotlin/ui/screens/configuration/ConfigurationViewModel.kt"),
-            File("src/main/kotlin/ui/screens/configuration/ConfigurationScreen.kt"),
-            File("src/main/kotlin/ui/screens/simulator/SimulatorViewModel.kt"),
-            File("src/main/kotlin/ui/screens/simulator/SimulatorScreen.kt"),
-            File("src/main/kotlin/ui/screens/optimizer/OptimizerViewModel.kt"),
-            File("src/main/kotlin/ui/screens/optimizer/OptimizerScreen.kt"),
-            File("src/main/kotlin/ui/screens/optimizer/SignalChainView.kt"),
-            File("src/main/kotlin/ui/screens/plotter/LogPlotterViewModel.kt"),
-            File("src/main/kotlin/ui/screens/plotter/LogPlotterScreen.kt"),
-            File("src/main/kotlin/ui/screens/plotter/ChannelPickerControls.kt"),
-            File("src/main/kotlin/ui/screens/plotter/LogPlotterSidebars.kt"),
-            File("src/main/kotlin/ui/screens/logger/LoggerViewModel.kt"),
-            File("src/main/kotlin/ui/screens/logger/LoggerScreen.kt"),
-            File("src/main/kotlin/ui/components/PidGainOptimizationCard.kt"),
-            File("src/main/kotlin/ui/components/SharedAxisConfirmationText.kt")
+    fun `pure store-backed Koin module resolves all app ports, isolated CarScopes, and all 21 ViewModels`() {
+        val tmpDir = kotlin.io.path.createTempDirectory("mxt-store-koin").toFile()
+        try {
+            val controller = AppProjectController(ProjectStore(tmpDir))
+            val koinApp = MxTKoin.createApplication(
+                listOf(
+                    mxTStoreAppModule(
+                        controller = controller,
+                        uiPreferences = InMemoryUiPreferencesStore(),
+                    )
+                )
+            )
+            try {
+                val koin = koinApp.koin
+                assertTrue(koin.get<AppProjectRepository>() === controller)
+                koin.get<DraftRepository>()
+                koin.get<CarLogLibraryRepository>()
+                koin.get<RecordingCoordinator>()
+                koin.get<A2lToolsGateway>()
+                koin.get<RamSnifferGateway>()
+
+                val me7Ctx = CarContext.forPlatform(EcuPlatform.ME7)
+                val med17Ctx = CarContext.forPlatform(EcuPlatform.MED17)
+                val (me7Scope, me7Session) = MxTKoin.openCarScope(koin, me7Ctx, keyPrefix = "store-me7")
+                val (med17Scope, med17Session) = MxTKoin.openCarScope(koin, med17Ctx, keyPrefix = "store-med17")
+
+                assertNotSame(me7Session, med17Session)
+                assertNotSame(me7Session.sharedAxes, med17Session.sharedAxes, "Each CarScope gets an isolated CarSharedAxisWorkspace")
+
+                val me7Vms = listOf(
+                    me7Scope.get<ClosedLoopViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<OpenLoopViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<KfmiopViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<KfmirlViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<KfzwopViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<MlhfmViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<PlsolViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<KfvpdksdViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<KfzwViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<KrkteViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<FuelingViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<Me7ProtectionViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<WdkugdnViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<LdrpidViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<ConfigurationViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<SimulatorViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<OptimizerViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<LogPlotterViewModel> { parametersOf(me7Ctx) },
+                    me7Scope.get<LoggerViewModel> { parametersOf(me7Ctx) },
+                )
+                val med17Vms = listOf(
+                    med17Scope.get<FuelTrimViewModel> { parametersOf(med17Ctx) },
+                    med17Scope.get<DualInjectionViewModel> { parametersOf(med17Ctx) },
+                )
+                (me7Vms + med17Vms).forEach { it.close() }
+                me7Scope.close()
+                med17Scope.close()
+            } finally {
+                koinApp.close()
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `all UI files and Main have zero direct legacy singleton imports`() {
+        val temporaryTestShims = setOf(
+            // Deleted in Slice B6 once remaining legacy tests migrate off these shims
+            "src/main/kotlin/ui/components/SharedAxisConfirmation.kt",
         )
+        val uiFiles = File("src/main/kotlin/ui")
+            .walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .filterNot { it.path.replace('\\', '/') in temporaryTestShims }
+            .toList() + File("src/main/kotlin/Main.kt")
+
         val forbidden = Regex(
-            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.writer\.EcuWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|data\.logger\.protocol\.JSerialCommProvider|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
+            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.csv\.WinOlsCsvParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
             RegexOption.MULTILINE
         )
         val violations = mutableListOf<String>()
-        for (file in migratedFiles) {
-            assertTrue(file.isFile, "Expected migrated file ${file.path}")
+        for (file in uiFiles) {
+            assertTrue(file.isFile, "Expected UI/Main file ${file.path}")
             for (match in forbidden.findAll(file.readText())) {
                 violations += "${file.path}: ${match.value.trim()}"
             }
         }
         assertTrue(
             violations.isEmpty(),
-            "Migrated screens/ViewModels must talk exclusively through domain ports:\n${violations.joinToString("\n")}"
+            "All UI files and Main.kt must talk exclusively through Koin-injected domain ports:\n${violations.joinToString("\n")}"
         )
     }
 }

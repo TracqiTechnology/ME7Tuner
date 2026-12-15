@@ -33,14 +33,14 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import data.logs.ProjectAccess
 import data.logs.RevisionLogStore
-import data.preferences.bin.BinFilePreferences
 import data.project.Car
 import data.project.CarDefinitions
-import data.project.CurrentProject
 import data.project.DefinitionEntry
 import data.project.Revision
+import di.rememberAppProjectRepository
+import di.rememberCarLogLibrary
+import di.rememberProjectWorkspace
 import ui.components.LocalFileChooser
 import ui.navigation.CarSection
 import ui.navigation.NavigationState
@@ -86,24 +86,26 @@ private val COL_CAR_ACTION = 188.dp
 fun RevisionsScreen(navState: NavigationState) {
     val c = projectColors()
     val chooser = LocalFileChooser.current
-    val store by CurrentProject.store.collectAsState()
-    val customer by CurrentProject.customer.collectAsState()
-    val openCar by CurrentProject.car.collectAsState()
+    val projectRepo = rememberAppProjectRepository()
+    val workspaceRepo = rememberProjectWorkspace()
+    val logLibrary = rememberCarLogLibrary()
+    val customer by projectRepo.openCustomer.collectAsState()
+    val openCar by projectRepo.openCar.collectAsState()
     val car = openCar ?: return
-    val openBin by BinFilePreferences.file.collectAsState()
+    val wsState by workspaceRepo.state.collectAsState()
+    val openBin = wsState.binFile
     var importing by remember { mutableStateOf<File?>(null) }
     var pickingDefForRev by remember { mutableStateOf<Revision?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    val logStore = ProjectAccess.logs()
-    val logChanges by logStore.changes.collectAsState()
-    val logCounts = remember(car, logChanges) { car.revisions.associate { it.number to logStore.count(car.id, it.number) } }
-    val unassignedLogCount = remember(car, logChanges) { logStore.count(car.id, RevisionLogStore.UNASSIGNED_REVISION) }
+    val logChanges by logLibrary.changes.collectAsState()
+    val logCounts = remember(car, logChanges) { car.revisions.associate { it.number to logLibrary.count(car.id, it.number) } }
+    val unassignedLogCount = remember(car, logChanges) { logLibrary.count(car.id, RevisionLogStore.UNASSIGNED_REVISION) }
 
     val library = remember(car) { car.effectiveLibrary() }
     val activeRevNumber = remember(car, openBin) {
         car.activeRevision ?: car.revisions.firstOrNull { rev ->
-            val revBin = store.revisionBin(car.id, rev.number)
+            val revBin = projectRepo.revisionBin(car.id, rev.number)
             openBin.path.isNotEmpty() && runCatching { openBin.canonicalFile == revBin.canonicalFile }.getOrDefault(false)
         }?.number
     }
@@ -117,7 +119,7 @@ fun RevisionsScreen(navState: NavigationState) {
     fun addDefinitionFromChooser(): DefinitionEntry? {
         val picked = chooser.open("Add definition file", ::isDefinitionFileName) ?: return null
         return runCatching {
-            store.addDefinition(car.id, definitionsFromFile(picked))
+            projectRepo.addDefinition(car.id, definitionsFromFile(picked))
         }.onFailure {
             error = "Could not add ${picked.name}: ${it.message}"
         }.getOrNull()
@@ -232,12 +234,12 @@ fun RevisionsScreen(navState: NavigationState) {
                                 onPickDefinition = { pickingDefForRev = revision },
                                 onLogs = { navState.openCarSection(CarSection.RevisionLogs(revision.number)) },
                                 onOpen = {
-                                    runCatching { CurrentProject.openRevision(revision.number) }
+                                    runCatching { projectRepo.openRevision(revision.number) }
                                         .onFailure { error = "Could not open R${revision.number}: ${it.message}" }
                                         .onSuccess { error = null }
                                 },
                                 onMark = {
-                                    runCatching { CurrentProject.markRevisionOnTheCar(revision.number) }
+                                    runCatching { projectRepo.markRevisionOnTheCar(revision.number) }
                                         .onFailure { error = "Could not mark R${revision.number}: ${it.message}" }
                                         .onSuccess { error = null }
                                 },
@@ -274,12 +276,12 @@ fun RevisionsScreen(navState: NavigationState) {
             onDismiss = { importing = null },
         ) { name, flashed, onTheCar, defId ->
             try {
-                val created = store.importRevision(
+                val created = projectRepo.importRevision(
                     carId = car.id, bin = file, name = name, flashedOn = flashed, onTheCar = onTheCar,
                     definitionId = defId,
                 )
                 if (onTheCar) {
-                    CurrentProject.markRevisionOnTheCar(created.number)
+                    projectRepo.markRevisionOnTheCar(created.number)
                 }
                 error = null
                 importing = null
@@ -297,7 +299,7 @@ fun RevisionsScreen(navState: NavigationState) {
             selectedId = car.definitionFor(rev.number)?.id,
             onAddDefinition = ::addDefinitionFromChooser,
             onSelect = { entry ->
-                runCatching { CurrentProject.selectRevisionDefinition(rev.number, entry.id) }
+                runCatching { projectRepo.selectRevisionDefinition(rev.number, entry.id) }
                     .onFailure { error = "Could not set definition for R${rev.number}: ${it.message}" }
                     .onSuccess { error = null }
                 pickingDefForRev = null

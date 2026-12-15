@@ -37,7 +37,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.koin.core.parameter.parametersOf
-import ui.screens.logger.LoggerHolder
+import domain.port.RecordingCoordinator
 import ui.screens.logger.LoggerViewModel
 import ui.screens.plotter.LogPlotterViewModel
 import ui.screens.plotter.PlotMode
@@ -514,8 +514,7 @@ class Wave5ViewModelTest {
     }
 
     @Test
-    fun `LoggerViewModel stops standalone owned logger on close but preserves car-owned LoggerHolder logger`() = runTest {
-        LoggerHolder.clear()
+    fun `LoggerViewModel stops standalone owned logger on close but preserves car-owned RecordingCoordinator logger`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val gateway = FakeLoggerGateway(initialCar = null)
 
@@ -525,6 +524,7 @@ class Wave5ViewModelTest {
         try {
             val ctx = CarContext.forPlatform(EcuPlatform.ME7)
             val (scope, _) = MxTKoin.openCarScope(koinApp.koin, ctx, "logger-ownership-test")
+            val coordinator = koinApp.koin.get<RecordingCoordinator>()
             try {
                 // 1. Standalone (no car, no injected): close() MUST stop the created logger
                 val standaloneVm = scope.get<LoggerViewModel> { parametersOf(ctx) }
@@ -535,7 +535,7 @@ class Wave5ViewModelTest {
                 advanceUntilIdle()
                 assertEquals(1, standaloneMgr.stopCount, "Standalone owned logger must be stopped on ViewModel close")
 
-                // 2. Car-owned (LoggerHolder): close() MUST NOT stop the logger so background recording continues
+                // 2. Car-owned (RecordingCoordinator): close() MUST NOT stop the logger so background recording continues
                 val car = testCar(id = "car-persistent")
                 gateway.setOpenCar(car)
                 val carVm1 = scope.get<LoggerViewModel> { parametersOf(ctx) }
@@ -544,17 +544,17 @@ class Wave5ViewModelTest {
                 val carMgr = gateway.createdLoggers.last().third
                 carVm1.close()
                 advanceUntilIdle()
-                assertEquals(0, carMgr.stopCount, "Car-owned LoggerHolder logger must stay alive after screen close")
+                assertEquals(0, carMgr.stopCount, "Car-owned RecordingCoordinator logger must stay alive after screen close")
 
                 // Re-opening LoggerScreen for the same car reuses the exact same LoggerManager
                 val carVm2 = scope.get<LoggerViewModel> { parametersOf(ctx) }
                 carVm2.bindContext(EcuPlatform.ME7, injectedLogger = null)
                 advanceUntilIdle()
-                assertSame(carMgr, carVm2.uiState.value.modeLogger, "Re-opening screen reattaches to car's LoggerHolder instance")
+                assertSame(carMgr, carVm2.uiState.value.modeLogger, "Re-opening screen reattaches to car's RecordingCoordinator instance")
                 carVm2.close()
             } finally {
                 scope.close()
-                LoggerHolder.clear()
+                coordinator.reset()
             }
         } finally {
             koinApp.close()

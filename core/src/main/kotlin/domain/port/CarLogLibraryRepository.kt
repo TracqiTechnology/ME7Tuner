@@ -1,0 +1,43 @@
+package domain.port
+
+import data.logger.LogSession
+import data.logs.ImportResult
+import data.logs.StoredLog
+import data.project.Car
+import data.project.Revision
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
+
+/**
+ * App-scoped domain port for stored car/revision logs, default revision resolution, and
+ * per-car/per-tool log selections.
+ *
+ * Replaces `ProjectAccess` and `LogChoices` global singletons.
+ */
+interface CarLogLibraryRepository {
+    val changes: StateFlow<Long>
+
+    fun listCar(car: Car): Map<Int, List<StoredLog>>
+    fun list(carId: String, revision: Int): List<StoredLog>
+    fun count(carId: String, revision: Int): Int
+    fun find(carId: String, logId: String): StoredLog?
+
+    fun import(car: Car, revision: Int, files: List<File>): List<ImportResult>
+    fun saveRecording(car: Car, revision: Int, session: LogSession, fileName: String): ImportResult
+
+    /** The revision marked on the car, or `null` when none is marked. */
+    fun onTheCar(car: Car): Revision?
+
+    /** The revision tools read logs from by default: parent of an open draft, else on-the-car, else latest. */
+    fun defaultRevision(car: Car): Revision?
+
+    // Per-session user log selection overrides (carId + toolKey)
+    data class ToolLogChoice(val defaultRevision: Int, val ids: Set<String>)
+
+    fun getChoice(carId: String, toolKey: String): ToolLogChoice?
+    fun setChoice(carId: String, toolKey: String, choice: ToolLogChoice)
+    fun resetChoice(carId: String, toolKey: String)
+    fun reloadCount(carId: String, toolKey: String): Int
+    fun bumpReload(carId: String, toolKey: String)
+    fun clearChoices()
+}

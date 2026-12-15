@@ -7,12 +7,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import ui.components.DraftBanner
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.kp.KpHintParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.xdf.XdfFilePreferences
 import data.project.Car
+import di.rememberCalibrationRepository
+import di.rememberProjectWorkspace
+import ui.components.DraftBanner
 import ui.screens.configuration.AutoApplyProfile
 import ui.screens.configuration.ConfigurationScreen
 import ui.screens.logger.LoggerScreen
@@ -29,12 +27,11 @@ import ui.screens.simulator.SimulatorScreen
  */
 @Composable
 fun CarSectionContent(section: CarSection, car: Car, nav: NavigationState) {
-    val xdfFile by XdfFilePreferences.file.collectAsState()
-    val binFile by BinFilePreferences.file.collectAsState()
-    val a2lDefs by A2lCalibrationParser.tableDefinitions.collectAsState()
-    val kpDefs by KpHintParser.definitions.collectAsState()
+    val wsState by rememberProjectWorkspace().state.collectAsState()
+    val calState by rememberCalibrationRepository().state.collectAsState()
     // Calibration and the Optimizer need a BIN and at least one definition source (XDF, A2L or WinOLS KP)
-    val isConfigured = binFile.isFile && (xdfFile.isFile || a2lDefs.isNotEmpty() || kpDefs.isNotEmpty())
+    val isConfigured = wsState.binFile.isFile &&
+        (wsState.xdfFile.isFile || calState.a2lDefinitions.isNotEmpty() || calState.kpDefinitions.isNotEmpty())
 
     when (section) {
         CarSection.Revisions -> RevisionsScreen(nav)

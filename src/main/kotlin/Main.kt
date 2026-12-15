@@ -6,29 +6,21 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import data.logger.protocol.JSerialCommProvider
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.bin.BinParser
-import data.parser.bin.EquationEvaluator
-import data.parser.csv.WinOlsCsvParser
-import data.parser.kp.KpHintParser
-import data.parser.xdf.XdfParser
-import data.preferences.MapPreferenceManager
-import data.preferences.bin.BinFilePreferences
-import data.preferences.csv.WinOlsCsvFileChooserPreferences
-import data.preferences.csv.WinOlsCsvFilePreferences
-import data.preferences.disclaimer.AlphaBetaDisclaimerPreferences
-import data.preferences.eula.EulaPreferences
-import data.preferences.filechooser.BinFileChooserPreferences
-import data.preferences.filechooser.XdfFileChooserPreferences
-import data.preferences.kp.KpFileChooserPreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.logheaderdefinition.LogHeaderPreference
-import data.preferences.xdf.XdfFilePreferences
-import data.profile.ProfileManager
-import data.project.CurrentProject
-import data.project.ProjectStore
 import data.diagnostics.DiagnosticCollector
+import data.logger.protocol.JSerialCommProvider
+import data.parser.bin.EquationEvaluator
+import data.preferences.AppUiPreferences
+import data.preferences.PickerIds
+import data.preferences.UiPreferencesStore
+import data.project.ProjectStore
+import data.repository.AppProjectController
+import di.LocalMxTKoin
+import di.MxTKoin
+import di.mxTStoreAppModule
+import domain.port.AppProjectRepository
+import domain.port.CalibrationRepository
+import domain.port.ProjectWorkspaceRepository
+import domain.port.RecordingCoordinator
 import ui.components.AlphaBetaDisclaimer
 import ui.components.AwtFileChooser
 import ui.components.EulaDialog
@@ -71,20 +63,15 @@ fun main(args: Array<String>) {
         runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
     }
 
-    // Initialize data layer flows
-    XdfParser.init()
-    A2lCalibrationParser.init()
-    BinParser.init()
-    KpHintParser.init()
-    WinOlsCsvParser.init()
-    LogHeaderPreference.loadHeaders()
-
-    // The project store: migrate today's preferences on the first start, then apply the last open
-    // car's record to the preferences before any screen reads them (the car wins).
-    CurrentProject.startup(ProjectStore.atDefaultLocation())
+    // Boot the pure store-backed project controller + Koin application container.
+    val store = ProjectStore.atDefaultLocation()
+    val controller = AppProjectController(store)
+    val uiPrefs: UiPreferencesStore = AppUiPreferences()
+    controller.startup()
 
     if (smokeTest) {
         val summary = runPackagedSmokeCheck()
+        controller.close()
         if (!smokeOut.isNullOrBlank()) {
             File(smokeOut).apply { parentFile?.mkdirs(); writeText(summary + "\n") }
         }
@@ -92,15 +79,27 @@ fun main(args: Array<String>) {
         exitProcess(0)
     }
 
+    val koinApp = MxTKoin.createApplication(
+        modules = listOf(mxTStoreAppModule(controller = controller, uiPreferences = uiPrefs))
+    )
+    val appKoin = koinApp.koin
+    val projectRepo: AppProjectRepository = appKoin.get()
+    val workspaceRepo: ProjectWorkspaceRepository = appKoin.get()
+    val calibrationRepo: CalibrationRepository = appKoin.get()
+    val recordingCoordinator: RecordingCoordinator = appKoin.get()
+
     application {
         @Suppress("DEPRECATION")
         val appIcon = painterResource("icons/icon.png")
-        var eulaAccepted by remember { mutableStateOf(EulaPreferences.accepted) }
+        var eulaAccepted by remember { mutableStateOf(uiPrefs.eulaAccepted) }
 
         if (!eulaAccepted) {
             val eulaSize = remember { WindowSizing.initialSize(800, 700) }
             Window(
-                onCloseRequest = ::exitApplication,
+                onCloseRequest = {
+                    koinApp.close()
+                    exitApplication()
+                },
                 title = "TracQi MxT — License Agreement",
                 icon = appIcon,
                 state = rememberWindowState(
@@ -111,22 +110,28 @@ fun main(args: Array<String>) {
                 MxTTheme {
                     EulaDialog(
                         onAccept = {
-                            EulaPreferences.accepted = true
+                            uiPrefs.eulaAccepted = true
                             eulaAccepted = true
                         },
-                        onDecline = ::exitApplication,
+                        onDecline = {
+                            koinApp.close()
+                            exitApplication()
+                        },
                     )
                 }
             }
             return@application
         }
 
-        var disclaimerAccepted by remember { mutableStateOf(AlphaBetaDisclaimerPreferences.accepted) }
+        var disclaimerAccepted by remember { mutableStateOf(uiPrefs.disclaimerAccepted) }
 
         if (!disclaimerAccepted) {
             val disclaimerSize = remember { WindowSizing.initialSize(800, 700) }
             Window(
-                onCloseRequest = ::exitApplication,
+                onCloseRequest = {
+                    koinApp.close()
+                    exitApplication()
+                },
                 title = "TracQi MxT — Feature Stability",
                 icon = appIcon,
                 state = rememberWindowState(
@@ -137,11 +142,11 @@ fun main(args: Array<String>) {
                 MxTTheme {
                     AlphaBetaDisclaimer(
                         onAccept = {
-                            AlphaBetaDisclaimerPreferences.accepted = true
+                            uiPrefs.disclaimerAccepted = true
                             disclaimerAccepted = true
                         },
                         onStickToME7 = {
-                            AlphaBetaDisclaimerPreferences.accepted = true
+                            uiPrefs.disclaimerAccepted = true
                             disclaimerAccepted = true
                         },
                     )
@@ -150,12 +155,13 @@ fun main(args: Array<String>) {
             return@application
         }
 
-        val binFile by BinFilePreferences.file.collectAsState()
-        val xdfFile by XdfFilePreferences.file.collectAsState()
-        val kpFile by KpFilePreferences.file.collectAsState()
-        val csvFile by WinOlsCsvFilePreferences.file.collectAsState()
-        val customer by CurrentProject.customer.collectAsState()
-        val car by CurrentProject.car.collectAsState()
+        val wsState by workspaceRepo.state.collectAsState()
+        val binFile = wsState.binFile
+        val xdfFile = wsState.xdfFile
+        val kpFile = wsState.kpFile
+        val csvFile = wsState.csvFile
+        val customer by projectRepo.openCustomer.collectAsState()
+        val car by projectRepo.openCar.collectAsState()
         val carOpen = car != null
 
         val title = remember(binFile, xdfFile, kpFile, csvFile, customer, car) {
@@ -174,9 +180,9 @@ fun main(args: Array<String>) {
         Window(
             onCloseRequest = {
                 // A recording is stopped and saved first, and every logger connection is closed.
-                ui.screens.logger.RecordingGuard.request(ui.screens.logger.RecordingGuard.Reason.QUIT) {
-                    // The car's record is the durable copy: persist the open car before the app exits.
-                    CurrentProject.captureNow()
+                recordingCoordinator.request(RecordingCoordinator.Reason.QUIT) {
+                    projectRepo.flushOnExit()
+                    koinApp.close()
                     exitApplication()
                 }
             },
@@ -191,53 +197,50 @@ fun main(args: Array<String>) {
             MenuBar {
                 Menu("File") {
                     Item("Open Bin...", enabled = carOpen) {
-                        val file = openWithExtension(windowChooser, "Open Bin File", "bin", BinFileChooserPreferences.lastDirectory)
+                        val file = openWithExtension(windowChooser, "Open Bin File", "bin", uiPrefs.lastDirectory(PickerIds.BIN))
                         if (file != null) {
-                            BinFilePreferences.setFile(file)
-                            BinFileChooserPreferences.lastDirectory = file.parent
+                            workspaceRepo.selectBinFile(file)
                         }
                     }
                 }
                 Menu("XDF") {
                     Item("Select XDF...", enabled = carOpen) {
-                        val file = openWithExtension(windowChooser, "Select XDF File", "xdf", XdfFileChooserPreferences.lastDirectory)
+                        val file = openWithExtension(windowChooser, "Select XDF File", "xdf", uiPrefs.lastDirectory(PickerIds.XDF))
                         if (file != null) {
-                            MapPreferenceManager.clear()
-                            XdfFilePreferences.setFile(file)
-                            XdfFileChooserPreferences.lastDirectory = file.parent
+                            workspaceRepo.selectXdfFile(file)
                         }
                     }
                 }
                 Menu("WinOLS") {
                     Item("Open KP File...", enabled = carOpen) {
-                        val file = openWithExtension(windowChooser, "Open WinOLS KP File", "kp", KpFileChooserPreferences.lastDirectory)
+                        val file = openWithExtension(windowChooser, "Open WinOLS KP File", "kp", uiPrefs.lastDirectory(PickerIds.KP))
                         if (file != null) {
-                            KpFilePreferences.setFile(file)
-                            KpFileChooserPreferences.lastDirectory = file.parent
+                            workspaceRepo.selectKpFile(file)
                         }
                     }
                     Item("Clear KP File", enabled = carOpen) {
-                        KpFilePreferences.clear()
+                        workspaceRepo.clearKpFile()
                     }
                     Item("Open WinOLS CSV Export...", enabled = carOpen) {
-                        val file = openWithExtension(windowChooser, "Open WinOLS CSV Export", "csv", WinOlsCsvFileChooserPreferences.lastDirectory)
+                        val file = openWithExtension(windowChooser, "Open WinOLS CSV Export", "csv", uiPrefs.lastDirectory(PickerIds.WINOLS_CSV))
                         if (file != null) {
-                            WinOlsCsvFilePreferences.setFile(file)
-                            WinOlsCsvFileChooserPreferences.lastDirectory = file.parent
+                            workspaceRepo.selectCsvFile(file)
                         }
                     }
                     Item("Clear CSV Export", enabled = carOpen) {
-                        WinOlsCsvFilePreferences.clear()
+                        workspaceRepo.clearCsvFile()
                     }
                 }
                 Menu("Profiles") {
                     Item("Load Profile...", enabled = carOpen) {
                         val file = openWithExtension(windowChooser, "Load Profile", "mxtprofile.json", "")
                         if (file != null) {
-                            runCatching {
-                                val profile = ProfileManager.loadFromFile(file)
+                            projectRepo.loadProfileFromFile(file).onSuccess { profile ->
                                 // A profile of another ECU family is refused: the car carries its ECU.
-                                if (CurrentProject.applyProfile(profile) == null) ProfileManager.addUserProfile(profile)
+                                val defs = calibrationRepo.state.value.tableDefinitions
+                                if (projectRepo.applyProfile(profile, defs) == null) {
+                                    projectRepo.addUserProfile(profile)
+                                }
                             }
                         }
                     }
@@ -254,8 +257,8 @@ fun main(args: Array<String>) {
                                 val target = windowChooser.save("Save Profile", "$safeName.mxtprofile.json")
                                 if (target != null) {
                                     runCatching {
-                                        val profile = ProfileManager.exportCurrentProfile(name)
-                                        ProfileManager.saveToFile(profile, target)
+                                        val profile = projectRepo.exportOpenCarProfile(name, calibrationRepo.state.value.tables)
+                                        projectRepo.saveProfileToFile(profile, target)
                                     }
                                 }
                             }
@@ -264,14 +267,8 @@ fun main(args: Array<String>) {
                 }
                 Menu("Preferences") {
                     Item("Reset Preferences") {
-                        MapPreferenceManager.clear()
-                        LogHeaderPreference.loadHeaders()
-                        XdfFilePreferences.clear()
-                        BinFilePreferences.clear()
-                        XdfFileChooserPreferences.clear()
-                        BinFileChooserPreferences.clear()
-                        KpFilePreferences.clear()
-                        KpFileChooserPreferences.clear()
+                        projectRepo.resetActiveWorkspace()
+                        uiPrefs.clearLastDirectories()
                     }
                 }
                 Menu("Help") {
@@ -289,7 +286,10 @@ fun main(args: Array<String>) {
             }
 
             MxTTheme {
-                CompositionLocalProvider(LocalFileChooser provides windowChooser) {
+                CompositionLocalProvider(
+                    LocalMxTKoin provides appKoin,
+                    LocalFileChooser provides windowChooser,
+                ) {
                     MxTApp()
                 }
             }

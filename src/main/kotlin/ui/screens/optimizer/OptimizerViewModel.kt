@@ -7,7 +7,6 @@ import data.writer.ReportExporter
 import data.writer.XdfPatchWriter
 import domain.math.map.Map3d
 import domain.model.ldrpid.KfldimxAxisConflict
-import domain.model.ldrpid.LdrpidOptimizerBridge
 import domain.model.ldrpid.kfldimxAxisConflicts
 import domain.model.ldrpid.scaledKfldimx
 import domain.model.optimizer.KfurlSolver
@@ -299,7 +298,7 @@ class OptimizerViewModel(
     }
 
     fun importKfldrlFromLdrpid() {
-        val imported = LdrpidOptimizerBridge.importKfldrl()
+        val imported = session.sharedAxes.importLdrpidKfldrl()
         synchronized(stateLock) {
             _uiState.update { it.copy(importedKfldrl = imported) }
         }

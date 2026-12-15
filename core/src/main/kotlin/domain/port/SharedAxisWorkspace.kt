@@ -6,9 +6,6 @@ import kotlinx.coroutines.flow.Flow
 /**
  * Pure domain representation of a cross-screen shared workspace value (e.g. a calculated
  * KFMIOP map offered to KFMIRL without an intervening BIN write/reload).
- *
- * Mapped at the data adapter boundary from legacy `SharedAxisPreferences` / `WorkspaceResult`
- * so domain and presentation layers remain decoupled from persistence internals.
  */
 sealed interface SharedWorkspaceValue<out T> {
     data class Available<T>(val value: T) : SharedWorkspaceValue<T>
@@ -17,8 +14,9 @@ sealed interface SharedWorkspaceValue<out T> {
 }
 
 /**
- * Domain port for cross-screen axis and calculated-map synchronization
- * (`KFMIOP` ↔ `KFMIRL`, `KFMIOP` → `KFZW`/`KFZWOP`).
+ * Car-scoped domain port for cross-screen axis, calculated-map, and LDRPID -> Optimizer
+ * transfer synchronization (`KFMIOP` <-> `KFMIRL`, `KFMIOP` -> `KFZW`/`KFZWOP`,
+ * `LDRPID` -> `Optimizer`).
  */
 interface SharedAxisWorkspace {
     val kfmiopEditedYAxis: Flow<Array<Double>?>
@@ -30,4 +28,13 @@ interface SharedAxisWorkspace {
     fun setKfmirlEditedYAxis(axis: Array<Double>?)
     fun setKfmiopEditedXAxis(axis: Array<Double>?)
     fun setKfmiopCalculatedMap(map: Map3d?)
+
+    /** Stage calculated LDRPID KFLDRL / KFLDIMX maps for one-shot import in the Optimizer. */
+    fun exportLdrpidKfldrl(map: Map3d) {}
+    fun exportLdrpidKfldimx(map: Map3d) {}
+    fun importLdrpidKfldrl(): Map3d? = null
+    fun peekLdrpidKfldrl(): Map3d? = null
+    fun importLdrpidKfldimx(): Map3d? = null
+    fun peekLdrpidKfldimx(): Map3d? = null
+    fun clearLdrpidTransfer() {}
 }

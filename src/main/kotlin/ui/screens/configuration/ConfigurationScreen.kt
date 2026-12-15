@@ -50,6 +50,8 @@ fun ConfigurationScreen(
     trailingContent: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val vm = rememberConfigurationViewModel()
+    val activeFamily = ui.navigation.currentCarContext().family
+    remember(activeFamily) { navState.syncEcuFamily(activeFamily) }
     val platform = navState.ecuPlatform
     if (vm.uiState.value.platform != platform) {
         vm.setPlatform(platform)
@@ -310,6 +312,8 @@ internal fun AutoApplyProfile(navState: NavigationState, onlyWhenRecorded: Boole
     val workspace = rememberProjectWorkspace()
     val calState by calibration.state.collectAsState()
     val wsState by workspace.state.collectAsState()
+    val activeFamily = ui.navigation.currentCarContext().family
+    remember(activeFamily) { navState.syncEcuFamily(activeFamily) }
     val platform = navState.ecuPlatform
     val profileName = wsState.openCarProfileName
 

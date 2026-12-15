@@ -6,7 +6,6 @@ import data.project.draft.WriteTarget
 import domain.math.map.Map3d
 import domain.model.ldrpid.KfldimxAxisConflict
 import domain.model.ldrpid.LdrpidCalculator
-import domain.model.ldrpid.LdrpidOptimizerBridge
 import domain.model.ldrpid.kfldimxAxisConflicts
 import domain.model.ldrpid.scaledKfldimx
 import domain.model.me7.Hack5120Mode
@@ -261,8 +260,8 @@ class LdrpidViewModel(
 
     fun exportToOptimizer() {
         val s = _uiState.value
-        s.kfldrlMap?.let { LdrpidOptimizerBridge.exportKfldrl(it) }
-        s.kfldimxMap?.let { LdrpidOptimizerBridge.exportKfldimx(it) }
+        s.kfldrlMap?.let { session.sharedAxes.exportLdrpidKfldrl(it) }
+        s.kfldimxMap?.let { session.sharedAxes.exportLdrpidKfldimx(it) }
     }
 
     fun writePidGainsBatch(writes: List<Pair<TableDefinition, Map3d>>): BinWriteOutcome {

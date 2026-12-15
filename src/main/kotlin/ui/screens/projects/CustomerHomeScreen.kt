@@ -27,7 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import data.project.Car
-import data.project.CurrentProject
+import di.rememberAppProjectRepository
+import di.rememberRecordingCoordinator
+import domain.port.RecordingCoordinator
 import ui.navigation.CarSection
 import ui.navigation.NavigationState
 import ui.navigation.familyOrder
@@ -55,9 +57,10 @@ internal fun metaLine(car: Car): String {
 @Composable
 fun CustomerHomeScreen(navState: NavigationState) {
     val c = projectColors()
-    val store by CurrentProject.store.collectAsState()
-    val customer by CurrentProject.customer.collectAsState()
-    val allCars by store.cars.collectAsState()
+    val projectRepo = rememberAppProjectRepository()
+    val recordingCoordinator = rememberRecordingCoordinator()
+    val customer by projectRepo.openCustomer.collectAsState()
+    val allCars by projectRepo.cars.collectAsState()
     val cars = allCars.filter { it.customerId == customer?.id }
 
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
@@ -89,10 +92,10 @@ fun CustomerHomeScreen(navState: NavigationState) {
                 )
                 CarGrid(cars.filter { it.family == family }) { car ->
                     val open = {
-                        CurrentProject.openCar(car.id)
+                        projectRepo.openCar(car.id)
                         navState.navigateToCar(CarSection.Revisions)
                     }
-                    if (CurrentProject.car.value?.id == car.id) open() else ui.screens.logger.RecordingGuard.request(ui.screens.logger.RecordingGuard.Reason.SWITCH, open)
+                    if (projectRepo.openCar.value?.id == car.id) open() else recordingCoordinator.request(RecordingCoordinator.Reason.SWITCH, open)
                 }
             }
         }

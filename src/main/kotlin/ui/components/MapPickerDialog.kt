@@ -15,9 +15,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import data.parser.csv.WinOlsCsvParser
-import data.parser.kp.KpHintParser
 import data.parser.xdf.TableDefinition
+import di.rememberCalibrationRepository
 import domain.model.fueltrim.RkwTableMetadata
 import ui.theme.TqTheme
 
@@ -39,10 +38,11 @@ fun MapPickerDialog(
     // Optional: provides a subtitle string for a table (e.g. rk_w metadata display label)
     subtitleProvider: ((TableDefinition) -> String?)? = null
 ) {
-    // Observe KP hints, KP definitions, and CSV definitions.
-    val kpHints by KpHintParser.hints.collectAsState()
-    val kpDefinitions by KpHintParser.definitions.collectAsState()
-    val csvDefinitions by WinOlsCsvParser.definitions.collectAsState()
+    // Observe KP hints, KP definitions, and CSV definitions via CalibrationRepository.
+    val calState by rememberCalibrationRepository().state.collectAsState()
+    val kpHints = calState.kpHints
+    val kpDefinitions = calState.kpDefinitions
+    val csvDefinitions = calState.csvDefinitions
 
     // Find the KP hint (if any) that matches the map we're looking for.
     val kpHint = remember(initialFilter, kpHints) {

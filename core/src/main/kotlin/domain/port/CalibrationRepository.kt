@@ -1,5 +1,8 @@
 package domain.port
 
+import data.parser.csv.WinOlsCsvMapDefinition
+import data.parser.kp.KpMapDefinition
+import data.parser.kp.KpMapHint
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
 import kotlinx.coroutines.flow.StateFlow
@@ -7,36 +10,58 @@ import java.io.File
 
 /**
  * Logical calibration map slots resolved through [CalibrationRepository] rather than
- * touching global `*Preferences` singletons directly from presentation or domain code.
+ * touching global `*Preferences` singletons directly from presentation, domain, or `:ecu-*` code.
+ *
+ * Each enum entry carries its exact persisted [storageKey] in `Car.setup.maps` (`car.json`) so
+ * existing user project records remain 100% compatible after removing legacy `MapPreference` objects.
  */
-enum class CalibrationMapSlot {
-    MLHFM,
-    RKW,
-    KFMIOP,
-    KFMIRL,
-    KFZWOP,
-    KFZW,
-    KFVPDKSD,
-    KRKTE,
-    KRKTE_PFI,
-    KRKTE_GDI,
-    TVUB_PFI,
-    WDKUGDN,
-    KFWDKMSN,
-    KFURL,
-    KFPRG,
-    KFPBRK,
-    KFPBRKNW,
-    KFLDRL,
-    KFLDIMX,
-    KFLDRQ0,
-    KFLDRQ1,
-    KFLDRQ2
+enum class CalibrationMapSlot(
+    val storageKey: String,
+    val profileKeys: List<String> = emptyList()
+) {
+    MLHFM("mlhfm_title_preference", listOf("MLHFM")),
+    RKW("rkw_title_preference", listOf("RKW")),
+    KFMIOP("kfmiop_title_preference", listOf("KFMIOP")),
+    KFMIRL("kfmirl_title_preference", listOf("KFMIRL")),
+    KFZWOP("kfzwop_title_preference", listOf("KFZWOP")),
+    KFZW("kfzw_title_preference", listOf("KFZW")),
+    KFVPDKSD("kfvpdksd_title_preference", listOf("KFVPDKSD")),
+    KRKTE("krkte_title_preference", listOf("KRKTE", "KRKATE")),
+    KRKTE_PFI("krkte_pfi_title_preference", listOf("KRKTE_PFI")),
+    KRKTE_GDI("krkte_gdi_title_preference", listOf("KRKTE_GDI")),
+    TVUB_PFI("tvub_pfi_title_preference", listOf("TVUB_PFI")),
+    WDKUGDN("wdkugdn_title_preference", listOf("WDKUGDN")),
+    KFWDKMSN("kfwdkmsn_title_preference", listOf("KFWDKMSN")),
+    KFURL("kfurl_title_preference", listOf("KFURL")),
+    KFPRG("kfprg_title_preference", listOf("KFPRG")),
+    KFPBRK("kfpbrk_title_preference", listOf("KFPBRK")),
+    KFPBRKNW("kfpbrknw_title_preference", listOf("KFPBRKNW")),
+    KFLDRL("kfldrl_title_preference", listOf("KFLDRL")),
+    KFLDIMX("kfldimx_title_preference", listOf("KFLDIMX")),
+    KFLDHBN("kfldhbn_title_preference", listOf("KFLDHBN")),
+    KFLDIOPU("kfldiopu_title_preference", listOf("KFLDIOPU")),
+    KFFWTBR("kffwtbr_title_preference", listOf("KFFWTBR", "KFWTBR")),
+    KFLDRQ0("kfldrq0_title_preference", listOf("KFLDRQ0")),
+    KFLDRQ1("kfldrq1_title_preference", listOf("KFLDRQ1")),
+    KFLDRQ2("kfldrq2_title_preference", listOf("KFLDRQ2"));
+
+    companion object {
+        private val byStorageKey: Map<String, CalibrationMapSlot> = entries.associateBy { it.storageKey }
+        private val byProfileKey: Map<String, CalibrationMapSlot> = buildMap {
+            for (slot in CalibrationMapSlot.entries) {
+                for (pk in slot.profileKeys) put(pk, slot)
+            }
+        }
+
+        fun fromStorageKey(key: String): CalibrationMapSlot? = byStorageKey[key]
+        fun fromProfileKey(key: String): CalibrationMapSlot? = byProfileKey[key]
+        val recognizedProfileKeys: Set<String> get() = byProfileKey.keys
+    }
 }
 
 /**
- * Immutable snapshot of the open car's loaded calibration tables, definitions, BIN file, and
- * parse/write commit counters.
+ * Immutable snapshot of the open car's loaded calibration tables, definitions, BIN file,
+ * secondary definition hints (KP / WinOLS CSV / A2L), and parse/write commit counters.
  */
 data class CalibrationState(
     val tables: List<Pair<TableDefinition, Map3d>> = emptyList(),
@@ -46,7 +71,16 @@ data class CalibrationState(
     val readCommit: Long = 0L,
     val writeCommit: Long = 0L,
     val mapSelectionVersion: Int = 0,
-    val switchMapsVersion: Int = 0
+    val switchMapsVersion: Int = 0,
+    val kpHints: List<KpMapHint> = emptyList(),
+    val kpDefinitions: List<KpMapDefinition> = emptyList(),
+    val csvDefinitions: List<WinOlsCsvMapDefinition> = emptyList(),
+    val a2lDefinitions: List<TableDefinition> = emptyList(),
+    val a2lCharacteristicCount: Int = 0,
+    val a2lFile: File? = null,
+    val a2lDefinitionsSourceFile: File? = null,
+    val a2lParseError: String? = null,
+    val xdfParseError: String? = null,
 ) {
     val binLoaded: Boolean get() = binFile != null && binFile.exists() && binFile.isFile
     val isReading: Boolean get() = binLoaded && mapSource != binFile
@@ -55,7 +89,7 @@ data class CalibrationState(
 
 /**
  * Domain port for reading parsed calibration tables, map-slot assignments, and historical
- * revision BIN slices. Implementations live in `data/adapter/` (or in-memory fakes in tests).
+ * revision BIN slices. Implementations live in `data/repository/` (or in-memory fakes in tests).
  */
 interface CalibrationRepository {
     val state: StateFlow<CalibrationState>

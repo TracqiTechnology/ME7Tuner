@@ -19,8 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateMap
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -35,11 +33,13 @@ import data.model.EcuPlatform
 import ecu.api.EcuLogAdapter.LogConsumer
 import ecu.registry.EcuModules
 import ui.navigation.CalibrationTab
-import data.logs.ProjectAccess
 import data.logs.StoredLog
 import data.logs.summary
 import data.project.Car
-import data.project.CurrentProject
+import di.MxTKoin
+import di.rememberAppProjectRepository
+import di.rememberCarLogLibrary
+import domain.port.CarLogLibraryRepository
 import ui.components.LocalFileChooser
 import ui.components.tq.TqOutlineButton
 import ui.components.tq.TqPrimaryButton
@@ -51,25 +51,25 @@ import ui.screens.projects.projectColors
 import java.io.File
 
 /**
- * Which logs each tool of each car reads, for this run of the app. A tool reads every log of the default
- * revision (see [ProjectAccess.defaultRevision]) of the kinds it understands until the user changes the
- * choice; a choice is dropped when the default revision it was made against is no longer the default.
+ * Temporary test-compatibility shim delegating to the default Koin [CarLogLibraryRepository].
+ * Production UI reads [CarLogLibraryRepository] via [rememberCarLogLibrary]. Deleted in Slice B6.
  */
 internal object LogChoices {
     data class Choice(val defaultRevision: Int, val ids: Set<String>)
 
-    private val choices: SnapshotStateMap<String, Choice> = mutableStateMapOf()
-    private fun key(carId: String, tool: String) = "$carId/$tool"
+    private fun repo(): CarLogLibraryRepository = MxTKoin.defaultKoin.get()
 
-    private val reloads: SnapshotStateMap<String, Int> = mutableStateMapOf()
+    fun reloadCount(carId: String, tool: String): Int = repo().reloadCount(carId, tool)
+    fun reload(carId: String, tool: String) = repo().bumpReload(carId, tool)
 
-    fun reloadCount(carId: String, tool: String): Int = reloads[key(carId, tool)] ?: 0
-    fun reload(carId: String, tool: String) { reloads[key(carId, tool)] = reloadCount(carId, tool) + 1 }
+    fun get(carId: String, tool: String): Choice? =
+        repo().getChoice(carId, tool)?.let { Choice(it.defaultRevision, it.ids) }
 
-    fun get(carId: String, tool: String): Choice? = choices[key(carId, tool)]
-    fun set(carId: String, tool: String, choice: Choice) { choices[key(carId, tool)] = choice }
-    fun reset(carId: String, tool: String) { choices.remove(key(carId, tool)) }
-    fun clear() { choices.clear(); reloads.clear() }
+    fun set(carId: String, tool: String, choice: Choice) =
+        repo().setChoice(carId, tool, CarLogLibraryRepository.ToolLogChoice(choice.defaultRevision, choice.ids))
+
+    fun reset(carId: String, tool: String) = repo().resetChoice(carId, tool)
+    fun clear() = repo().clearChoices()
 }
 
 /** The logs a tool reads right now: "3 logs from R0". */
@@ -94,8 +94,9 @@ class ToolLogs internal constructor(
     internal val unread: List<StoredLog> = emptyList(),
     /** The logs of the default revision this tool reads by kind but that name another ECU than the car's: not read unless ticked. */
     internal val otherEcu: List<StoredLog> = emptyList(),
+    private val onReload: () -> Unit = { LogChoices.reload(car.id, tool) },
 ) {
-    fun reload() = LogChoices.reload(car.id, tool)
+    fun reload() = onReload()
 
     val files: List<File> get() = logs.map { it.file }
 
@@ -185,12 +186,15 @@ enum class LogTool(
 }
 
 /** What [tool] of [car] reads now, outside composition (the same rule [rememberToolLogs] uses). */
-fun resolveToolLogs(car: Car, tool: LogTool): ToolLogs {
-    val store = ProjectAccess.logs()
+fun resolveToolLogs(
+    car: Car,
+    tool: LogTool,
+    logLibrary: CarLogLibraryRepository = MxTKoin.defaultKoin.get(),
+): ToolLogs {
     val kinds = tool.kinds(car.family)
-    val default = ProjectAccess.defaultRevision(car)?.number
-    val choice = LogChoices.get(car.id, tool.key)?.takeIf { it.defaultRevision == default }
-    val all = store.listCar(car).mapValues { (_, v) -> v.filter { it.facts.kind in kinds } }
+    val default = logLibrary.defaultRevision(car)?.number
+    val choice = logLibrary.getChoice(car.id, tool.key)?.takeIf { it.defaultRevision == default }
+    val all = logLibrary.listCar(car).mapValues { (_, v) -> v.filter { it.facts.kind in kinds } }
     // A log that names another ECU than the car's is the car's, but no tool reads it until the user ticks it.
     val ofThisEcu = default?.let { all[it] }.orEmpty().filterNot { LogVerdicts.otherEcu(car, it.facts) }
     val selected = when {
@@ -204,22 +208,38 @@ fun resolveToolLogs(car: Car, tool: LogTool): ToolLogs {
         .filter { it == tool || (tool.calibrationTab() != null && it.calibrationTab() == tool.calibrationTab()) }
         .filter { it.appliesTo(car.family) }
         .flatMapTo(HashSet()) { it.kinds(car.family) }
-    val unread = default?.let { rev -> store.list(car.id, rev).filter { it.facts.kind !in screenKinds } }.orEmpty()
-    return ToolLogs(car, tool.key, kinds, default, selected, all, customised = choice != null, single = tool.single,
-        reloads = LogChoices.reloadCount(car.id, tool.key), toolLabel = tool.label, unread = unread, otherEcu = otherEcu)
+    val unread = default?.let { rev -> logLibrary.list(car.id, rev).filter { it.facts.kind !in screenKinds } }.orEmpty()
+    return ToolLogs(
+        car = car,
+        tool = tool.key,
+        kinds = kinds,
+        defaultRevision = default,
+        logs = selected,
+        available = all,
+        customised = choice != null,
+        single = tool.single,
+        reloads = logLibrary.reloadCount(car.id, tool.key),
+        toolLabel = tool.label,
+        unread = unread,
+        otherEcu = otherEcu,
+        onReload = { logLibrary.bumpReload(car.id, tool.key) },
+    )
 }
 
 /** [rememberToolLogs] for [tool] with the kinds it reads for the open car's family. */
 @Composable
 fun rememberToolLogs(tool: LogTool): ToolLogs? {
-    val car by CurrentProject.car.collectAsState()
+    val projectRepo = rememberAppProjectRepository()
+    val logLibrary = rememberCarLogLibrary()
+    val car by projectRepo.openCar.collectAsState()
     val current = car ?: return null
-    val store = ProjectAccess.logs()
-    val changes by store.changes.collectAsState()
-    val choice = LogChoices.get(current.id, tool.key)
-    val default = ProjectAccess.defaultRevision(current)?.number
-    val reloads = LogChoices.reloadCount(current.id, tool.key)
-    return remember(current, changes, choice, default, tool, reloads) { resolveToolLogs(current, tool) }
+    val changes by logLibrary.changes.collectAsState()
+    val choice = logLibrary.getChoice(current.id, tool.key)
+    val default = logLibrary.defaultRevision(current)?.number
+    val reloads = logLibrary.reloadCount(current.id, tool.key)
+    return remember(current, changes, choice, default, tool, reloads, logLibrary) {
+        resolveToolLogs(current, tool, logLibrary)
+    }
 }
 
 /**
@@ -229,6 +249,7 @@ fun rememberToolLogs(tool: LogTool): ToolLogs? {
 @Composable
 fun ToolLogsBar(logs: ToolLogs, modifier: Modifier = Modifier, facts: String? = null) {
     val c = projectColors()
+    val logLibrary = rememberCarLogLibrary()
     var changing by remember { mutableStateOf(false) }
     val chooser = LocalFileChooser.current
     val nav = LocalNavigationState.current
@@ -257,7 +278,7 @@ fun ToolLogsBar(logs: ToolLogs, modifier: Modifier = Modifier, facts: String? = 
                     {
                         val picked = chooser.openMultiple("Import logs into R$revision")
                         if (picked.isNotEmpty()) {
-                            val results = importInto(logs, revision, picked)
+                            val results = importInto(logs, revision, picked, logLibrary)
                             importMessages = results.map { it.summary(revision) }
                         }
                     },
@@ -286,12 +307,17 @@ fun ToolLogsBar(logs: ToolLogs, modifier: Modifier = Modifier, facts: String? = 
  * new ones to the pick, except other-ECU logs (the default set leaves those out too). A single-log tool's pick is left
  * as it is: a second id would leave the tool reading none.
  */
-internal fun importInto(logs: ToolLogs, revision: Int, files: List<File>): List<ImportResult> {
-    val results = ProjectAccess.logs().import(logs.car, revision, files)
-    val choice = LogChoices.get(logs.car.id, logs.tool)
+internal fun importInto(
+    logs: ToolLogs,
+    revision: Int,
+    files: List<File>,
+    logLibrary: CarLogLibraryRepository = MxTKoin.defaultKoin.get(),
+): List<ImportResult> {
+    val results = logLibrary.import(logs.car, revision, files)
+    val choice = logLibrary.getChoice(logs.car.id, logs.tool)
     if (choice != null && !logs.single) {
         val added = results.filterIsInstance<ImportResult.Imported>().filterNot { LogVerdicts.otherEcu(logs.car, it.log.facts) }.map { it.log.id }
-        LogChoices.set(logs.car.id, logs.tool, choice.copy(ids = choice.ids + added))
+        logLibrary.setChoice(logs.car.id, logs.tool, choice.copy(ids = choice.ids + added))
     }
     return results
 }
@@ -301,14 +327,14 @@ internal fun ChangeLogsDialog(logs: ToolLogs, onDismiss: () -> Unit) {
     val c = projectColors()
     val nav = LocalNavigationState.current
     val chooser = LocalFileChooser.current
+    val logLibrary = rememberCarLogLibrary()
     var picked by remember { mutableStateOf(logs.logs.map { it.id }.toSet()) }
     var messages by remember { mutableStateOf<List<String>>(emptyList()) }
-    val store = ProjectAccess.logs()
-    val changes by store.changes.collectAsState()
+    val changes by logLibrary.changes.collectAsState()
     val car = logs.car
     // Re-read after an import made inside the dialog.
     val listing = remember(changes) {
-        store.listCar(car).mapValues { (_, v) -> v.filter { it.facts.kind in logs.kinds } }
+        logLibrary.listCar(car).mapValues { (_, v) -> v.filter { it.facts.kind in logs.kinds } }
     }
 
     AlertDialog(
@@ -329,7 +355,7 @@ internal fun ChangeLogsDialog(logs: ToolLogs, onDismiss: () -> Unit) {
                         LinkText("Import logs into R${rev.number}…", {
                             val files = chooser.openMultiple("Import logs into R${rev.number}")
                             if (files.isNotEmpty()) {
-                                val results = store.import(car, rev.number, files)
+                                val results = logLibrary.import(car, rev.number, files)
                                 messages = results.map { it.summary(rev.number) }
                                 if (!logs.single) {
                                     picked = picked + results.filterIsInstance<ImportResult.Imported>()
@@ -388,14 +414,14 @@ internal fun ChangeLogsDialog(logs: ToolLogs, onDismiss: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (logs.customised) {
                     TqOutlineButton("Use R${logs.defaultRevision}'s logs", {
-                        LogChoices.reset(car.id, logs.tool)
+                        logLibrary.resetChoice(car.id, logs.tool)
                         onDismiss()
                     }, modifier = Modifier.testTag("change-logs-reset"))
                 }
                 // A tool with no log keeps the results of the logs it read: at least one log has to be ticked.
                 TqPrimaryButton("Apply", {
                     val default = logs.defaultRevision
-                    if (default != null) LogChoices.set(car.id, logs.tool, LogChoices.Choice(default, picked))
+                    if (default != null) logLibrary.setChoice(car.id, logs.tool, CarLogLibraryRepository.ToolLogChoice(default, picked))
                     onDismiss()
                 }, modifier = Modifier.testTag("change-logs-apply"), enabled = picked.isNotEmpty())
             }

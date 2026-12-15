@@ -22,11 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import data.logs.ImportResult
-import data.logs.ProjectAccess
 import data.logs.RevisionLogStore
 import data.logs.summary
 import data.project.Car
+import di.rememberCarLogLibrary
 import ui.components.LocalFileChooser
 import ui.components.tq.Plate
 import ui.components.tq.TqOutlineButton
@@ -42,10 +41,10 @@ import ui.screens.projects.projectColors
 fun RevisionLogsScreen(car: Car, revision: Int, nav: NavigationState) {
     val c = projectColors()
     val chooser = LocalFileChooser.current
-    val store = ProjectAccess.logs()
-    val changes by store.changes.collectAsState()
+    val logLibrary = rememberCarLogLibrary()
+    val changes by logLibrary.changes.collectAsState()
     var messages by remember { mutableStateOf<List<String>>(emptyList()) }
-    val logs = remember(car, revision, changes) { store.list(car.id, revision) }
+    val logs = remember(car, revision, changes) { logLibrary.list(car.id, revision) }
     val rev = car.revisions.firstOrNull { it.number == revision }
     val isUnassigned = revision == RevisionLogStore.UNASSIGNED_REVISION
     val revLabel = RevisionLogStore.revisionLabel(revision)
@@ -77,7 +76,7 @@ fun RevisionLogsScreen(car: Car, revision: Int, nav: NavigationState) {
                         TqOutlineButton("Import logs into $revLabel…", onClick = {
                             val files = chooser.openMultiple("Import logs into $revLabel")
                             if (files.isNotEmpty()) {
-                                messages = store.import(car, revision, files).map { it.summary(revision) }
+                                messages = logLibrary.import(car, revision, files).map { it.summary(revision) }
                             }
                         }, modifier = Modifier.testTag("revision-logs-import"))
                     }

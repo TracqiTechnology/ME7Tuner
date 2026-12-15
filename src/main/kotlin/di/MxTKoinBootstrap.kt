@@ -6,9 +6,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import data.project.CarContext
+import domain.port.A2lToolsGateway
+import domain.port.AppProjectRepository
 import domain.port.BinWriteGateway
 import domain.port.CalibrationRepository
+import domain.port.CarLogLibraryRepository
+import domain.port.DraftRepository
 import domain.port.ProjectWorkspaceRepository
+import domain.port.RamSnifferGateway
+import domain.port.RecordingCoordinator
 import domain.session.CarSession
 import org.koin.core.Koin
 import org.koin.core.KoinApplication
@@ -246,6 +252,42 @@ fun rememberCalibrationRepository(): CalibrationRepository {
 @Composable
 fun rememberBinWriteGateway(): BinWriteGateway {
     LocalCarSession.current?.binWriter?.let { return it }
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}
+
+@Composable
+fun rememberAppProjectRepository(): AppProjectRepository {
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}
+
+@Composable
+fun rememberDraftRepository(): DraftRepository {
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}
+
+@Composable
+fun rememberCarLogLibrary(): CarLogLibraryRepository {
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}
+
+@Composable
+fun rememberRecordingCoordinator(): RecordingCoordinator {
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}
+
+@Composable
+fun rememberA2lToolsGateway(): A2lToolsGateway {
+    val koin = LocalMxTKoin.current
+    return remember(koin) { koin.get() }
+}
+
+@Composable
+fun rememberRamSnifferGateway(): RamSnifferGateway {
     val koin = LocalMxTKoin.current
     return remember(koin) { koin.get() }
 }

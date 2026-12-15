@@ -19,6 +19,7 @@ import data.logger.uds.UdsProbeResult
 import data.model.EcuPlatform
 import data.parser.ecu.EcuFile
 import data.project.Car
+import domain.port.RecordingCoordinator
 import domain.session.CarSession
 import ecu.registry.EcuModules
 import kotlinx.coroutines.CancellationException
@@ -105,7 +106,8 @@ data class LoggerUiState(
     val isProbing: Boolean = false,
     val parsedEcuFile: EcuFile? = null,
     val selectedVariableNames: Set<String> = emptySet(),
-    val selectedStandardDidNames: Set<String> = StandardUdsDids.DEFAULTS.map { it.name }.toSet()
+    val selectedStandardDidNames: Set<String> = StandardUdsDids.DEFAULTS.map { it.name }.toSet(),
+    val minThrottleAngle: Double = 80.0
 ) {
     val variables: List<LogVariable>
         get() = openedLogVariables ?: loggerVariables
@@ -115,7 +117,8 @@ data class LoggerUiState(
  * Presentation ViewModel for [LoggerScreen], bound to [CarSession] via Koin DI.
  */
 class LoggerViewModel(
-    private val session: CarSession
+    private val session: CarSession,
+    private val recordingCoordinator: RecordingCoordinator? = null
 ) : Closeable {
 
     private val vmScope = CoroutineScope(SupervisorJob(session.scope.coroutineContext[Job]) + session.dispatchers.main)
@@ -134,7 +137,8 @@ class LoggerViewModel(
             loggerMode = initialModes.first(),
             canAdapterType = initialAdapter,
             openCar = initialCar,
-            canStartLogging = session.loggerGateway.canStartLogging(initialCar)
+            canStartLogging = session.loggerGateway.canStartLogging(initialCar),
+            minThrottleAngle = session.settings.optimizerSettings.value.minThrottleAngle
         )
     )
     val uiState: StateFlow<LoggerUiState> = _uiState.asStateFlow()
@@ -165,6 +169,11 @@ class LoggerViewModel(
         vmScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.loggerGateway.openCar.collect { car ->
                 onOpenCarChanged(car)
+            }
+        }
+        vmScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            session.settings.optimizerSettings.collect { settings ->
+                _uiState.update { it.copy(minThrottleAngle = settings.minThrottleAngle) }
             }
         }
     }
@@ -294,9 +303,11 @@ class LoggerViewModel(
         val stale = ownedStandaloneModeLogger
         val created = injected ?: run {
             val create = { session.loggerGateway.createLogger(mode, adapterType) }
-            if (carId != null) LoggerHolder.get("$carId/$mode/$adapterType", create) else create()
+            if (carId != null && recordingCoordinator != null) {
+                recordingCoordinator.getOrCreateLogger("$carId/$mode/$adapterType", create)
+            } else create()
         }
-        val isStandalone = carId == null && injected == null
+        val isStandalone = (carId == null || recordingCoordinator == null) && injected == null
 
         currentModeLoggerKey = key
         modeLoggerRef = created
