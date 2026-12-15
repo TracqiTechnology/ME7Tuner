@@ -49,6 +49,13 @@ kotlin {
     jvmToolchain(17)
 }
 
+val screenshotsSourceSet = sourceSets.create("screenshots") {
+    compileClasspath += sourceSets["main"].output + configurations["compileClasspath"]
+    runtimeClasspath += output + compileClasspath + configurations["runtimeClasspath"]
+}
+
+kotlin.target.compilations["screenshots"].associateWith(kotlin.target.compilations["main"])
+
 @Suppress("DEPRECATION")
 dependencies {
     // Core domain/data/SPI + isolated ECU plug-ins loaded via ServiceLoader.
@@ -423,7 +430,7 @@ tasks.register("releaseCheck") {
 tasks.register<JavaExec>("screenshots") {
     dependsOn(installPrivateTestData)
     mainClass.set("ScreenshotHarnessKt")
-    classpath = sourceSets["main"].runtimeClasspath
+    classpath = screenshotsSourceSet.runtimeClasspath
     workingDir = projectDir
     systemProperty("mxt.appDataDir", layout.buildDirectory.dir("screenshot-app-data").get().asFile.absolutePath)
     // -Pscreenshots.out=<dir> and -Pscreenshots.theme=dark|light; defaults write the

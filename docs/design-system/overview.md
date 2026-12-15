@@ -11,7 +11,7 @@ directory describe them.
 | Chart series colours | `src/main/kotlin/ui/theme/ChartColors.kt` |
 | Components (`ui.components.tq`) | `src/main/kotlin/ui/components/tq/` |
 | Bundled fonts and their OFL texts | `src/main/resources/fonts/` |
-| Reference composition of every component | `ComponentGallery` in `src/main/kotlin/ScreenshotHarness.kt` (captured to `documentation/images/components/`) |
+| Reference composition of every component | `ComponentGallery` in `src/screenshots/kotlin/ScreenshotHarness.kt` (captured to `documentation/images/components/`) |
 
 ## How the theme is applied
 

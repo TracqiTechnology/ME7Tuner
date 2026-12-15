@@ -10,7 +10,7 @@ MxT is a multi-module Gradle project (`settings.gradle.kts`: root desktop/CLI/MC
 |---|---|---|
 | `:core` | Pure JVM (zero Compose, zero Koin) | `domain/port/*` interfaces, `domain/session/CarSession`, `domain/math/*`, `domain/model/*` calculators, `ecu/api/*` SPI & `ecu/registry/EcuModules`, stateless `data/parser/*`, `data/writer/BinWriter`, `data/project/ProjectStore`, `data/project/draft/DraftService`, `data/profile/ProfileCatalog`, `data/repository/AppProjectController` & `Store*` repositories, `data/adapter/*`, `data/logger/*`, `data/sniffer/*`, `data/preferences/AppUiPreferences` |
 | `:ecu-me7`, `:ecu-med17`, `:ecu-med9`, `:ecu-motronic` | `:core` only | Family-specific `EcuModule` implementations (`physics`, `mapCatalog`, `logs`, `optimizer`, `simulator`, `workflow`, `writeTargetPolicy`) registered via `META-INF/services/ecu.api.EcuModule` |
-| root (`MxT`) | `:core` compile-time; `:ecu-*` runtime-only | `di/` (Koin `mxTStoreAppModule`, `MxTKoin`, Compose scope helpers), `ui/` (ViewModels + Compose screens + `components/tq`), `agent/` (`MxTAgentEngine`, MCP server & 14 tools), `cli/` (`MxTCli` + `CliContext`), `Main.kt`, `ScreenshotHarness.kt`, PCAN-Basic JNI wrapper (`src/main/java/peak/can/basic/`) |
+| root (`MxT`) | `:core` compile-time; `:ecu-*` runtime-only | `di/` (Koin `mxTStoreAppModule`, `MxTKoin`, Compose scope helpers), `ui/` (ViewModels + Compose screens + `components/tq`), `agent/` (`MxTAgentEngine`, MCP server & 14 tools), `cli/` (`MxTCli` + `CliContext`), `Main.kt`, PCAN-Basic JNI wrapper (`src/main/java/peak/can/basic/`); `src/screenshots/kotlin/ScreenshotHarness.kt` lives in a dedicated `screenshots` source set excluded from packaged JARs/installers |
 
 ## Data Loop and State Ownership
 
@@ -57,4 +57,4 @@ Screens interact strictly via `LoggerGateway` and `RecordingCoordinator` (which 
 | `Main.kt` | Creates `ProjectStore` + `AppProjectController`, starts Koin with `mxTStoreAppModule`, runs `LegacyPreferencesMigration` on first start, then launches Compose Desktop (`MxTApp`) |
 | `agent/MxTMcpMain.kt` | `./gradlew mcp`: stdio JSON-RPC 2.0 MCP server backed by an isolated `MxTAgentEngine` |
 | `cli/MxTCli.kt` | `./gradlew cli` / `bin/mxtcli`: one-shot & REPL CLI over `CliContext` + `MxTAgentEngine` |
-| `ScreenshotHarness.kt` | `./gradlew screenshots`: renders `MxTApp` into `ImageComposeScene` over a throwaway `ProjectStore` |
+| `src/screenshots/kotlin/ScreenshotHarness.kt` | `./gradlew screenshots`: renders `MxTApp` into `ImageComposeScene` over a throwaway `ProjectStore` (excluded from production builds) |

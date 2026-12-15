@@ -11,7 +11,7 @@ a document; change the app or the harness and regenerate.
 ```
 
 The `screenshots` task is registered in `build.gradle.kts` (`tasks.register<JavaExec>("screenshots")`). It runs
-`ScreenshotHarnessKt` (`src/main/kotlin/ScreenshotHarness.kt`), which renders the real app headlessly
+`ScreenshotHarnessKt` (`src/screenshots/kotlin/ScreenshotHarness.kt`), which renders the real app headlessly
 through Compose Desktop's `ImageComposeScene`.
 
 | Flag | Default | Effect |
@@ -55,7 +55,7 @@ The harness does not produce `documentation/images/charts/` (written by `scripts
 
 ### Adding a capture
 
-In `src/main/kotlin/ScreenshotHarness.kt`:
+In `src/screenshots/kotlin/ScreenshotHarness.kt`:
 
 1. If the screen needs a new map preference, add `autoSelectMap(XxxPreferences, "MAP_NAME")` to the setup for
    its platform (the ME7 block is near the top of `main`; the MED17 block follows the `404E` load).
@@ -116,7 +116,7 @@ When auditing the documentation against the current app:
 
 | File | Role |
 |---|---|
-| `src/main/kotlin/ScreenshotHarness.kt` | Headless screenshot generator |
+| `src/screenshots/kotlin/ScreenshotHarness.kt` | Headless screenshot generator |
 | `src/main/kotlin/ui/navigation/CalibrationTab.kt` | Authoritative calibration tab list and platform assignments |
 | `src/main/kotlin/ui/navigation/ToolsTab.kt` | Authoritative tools tab list and platform assignments |
 | `src/main/kotlin/data/model/EcuPlatform.kt` | Platforms, display names and stability tiers |

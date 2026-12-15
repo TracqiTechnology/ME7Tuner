@@ -204,4 +204,138 @@ class MxTCliCommandsTest {
         val replJson = json.parseToJsonElement(replOut).jsonObject
         assertTrue(replJson["ok"]!!.jsonPrimitive.boolean)
     }
+
+    @Test
+    fun `project, draft, logs, aggregate, calibrate-me7, optimize, checksum fix, and export subcommands work end-to-end`(@TempDir dir: File) {
+        val xdf = File("example/me7/xdf/8D0907551M-20190711.xdf").copyTo(File(dir, "def.xdf"))
+        val bin = File("example/me7/bin/8D0907551M-0002.bin").copyTo(File(dir, "stock.bin"))
+        val me7Log = File("example/me7/logs/me7/log_typical_20180722_131032.csv").copyTo(File(dir, "pull1.csv"))
+        val dynoLog = File("example/me7/logs/me7/log_typical_20200825_141742.csv").copyTo(File(dir, "dyno1.csv"))
+
+        val storeDir = File(dir, "store")
+        val seededStore = data.project.ProjectStore(storeDir)
+        val cust = seededStore.addCustomer("CliOwner")
+        val car = seededStore.createCar(
+            customerId = cust.id,
+            name = "B5 S4",
+            family = data.model.EcuPlatform.ME7,
+            stockBin = bin,
+            definitions = data.project.CarDefinitions(xdf = xdf.absolutePath),
+            profileName = null,
+            partNumber = null,
+        )
+
+        val engine = MxTAgentEngine(storeRoot = storeDir)
+        try {
+            // project open_car + draft create / diff / discard / create / finish
+            val opened = json.parseToJsonElement(
+                capture(engine, "project", "open_car", "--car_id", car.id, "--json")
+            ).jsonObject
+            assertTrue(opened["ok"]!!.jsonPrimitive.boolean, "project open_car failed: $opened")
+
+            val created1 = json.parseToJsonElement(capture(engine, "draft", "create", "--from", "0", "--json")).jsonObject
+            assertTrue(created1["ok"]!!.jsonPrimitive.boolean, "draft create failed: $created1")
+
+            val diff1 = json.parseToJsonElement(capture(engine, "draft", "diff", "--json")).jsonObject
+            assertTrue(diff1["ok"]!!.jsonPrimitive.boolean, "draft diff failed: $diff1")
+
+            val discarded = json.parseToJsonElement(capture(engine, "draft", "discard", "--json")).jsonObject
+            assertTrue(discarded["ok"]!!.jsonPrimitive.boolean, "draft discard failed: $discarded")
+
+            val created2 = json.parseToJsonElement(capture(engine, "draft", "create", "--json")).jsonObject
+            assertTrue(created2["ok"]!!.jsonPrimitive.boolean, "second draft create failed: $created2")
+
+            // logs load / list / channels
+            val logsLoaded = json.parseToJsonElement(
+                capture(engine, "logs", "load", me7Log.absolutePath, "--json")
+            ).jsonObject
+            assertTrue(logsLoaded["ok"]!!.jsonPrimitive.boolean, "logs load failed: $logsLoaded")
+
+            val logsList = json.parseToJsonElement(capture(engine, "logs", "list", "--json")).jsonObject
+            assertTrue(logsList["ok"]!!.jsonPrimitive.boolean, "logs list failed: $logsList")
+
+            val logsChans = json.parseToJsonElement(capture(engine, "logs", "channels", "nmot", "--json")).jsonObject
+            assertTrue(logsChans["ok"]!!.jsonPrimitive.boolean, "logs channels failed: $logsChans")
+
+            // calibrate-me7 krkte & kfmiop dry-run + export xdf_patch
+            val krkteRes = json.parseToJsonElement(
+                capture(
+                    engine, "calibrate-me7", "krkte",
+                    "--displacement", "2700", "--cylinders", "6", "--injector", "550", "--dry-run", "--json"
+                )
+            ).jsonObject
+            assertTrue(krkteRes["ok"]!!.jsonPrimitive.boolean, "calibrate-me7 krkte failed: $krkteRes")
+
+            // optimize --dry-run + export xdf_patch (xdf_patch exports optimizer deltas)
+            val optRes = json.parseToJsonElement(
+                capture(engine, "optimize", "--dry-run", "--json")
+            ).jsonObject
+            assertTrue(optRes["ok"]!!.jsonPrimitive.boolean, "optimize failed: $optRes")
+
+            val xdfPatchOut = File(dir, "patch.xdf")
+            val xdfExport = json.parseToJsonElement(
+                capture(engine, "export", "xdf_patch", xdfPatchOut.absolutePath, "--json")
+            ).jsonObject
+            assertTrue(xdfExport["ok"]!!.jsonPrimitive.boolean, "export xdf_patch failed: $xdfExport")
+            assertTrue(xdfPatchOut.isFile && xdfPatchOut.length() > 20)
+
+            // dyno + export dyno_csv
+            val dynoOut = File(dir, "dyno.csv")
+            val dynoRes = json.parseToJsonElement(
+                capture(engine, "dyno", dynoLog.absolutePath, "--json")
+            ).jsonObject
+            assertTrue(dynoRes["ok"]!!.jsonPrimitive.boolean, "dyno failed: $dynoRes")
+
+            val dynoExport = json.parseToJsonElement(
+                capture(engine, "export", "dyno_csv", dynoOut.absolutePath, "--json")
+            ).jsonObject
+            assertTrue(dynoExport["ok"]!!.jsonPrimitive.boolean, "export dyno_csv failed: $dynoExport")
+            assertTrue(dynoOut.isFile && dynoOut.length() > 20)
+
+            // aggregate --set
+            val aggRes = json.parseToJsonElement(
+                capture(
+                    engine, "aggregate",
+                    "--set", "SetA=${dynoLog.absolutePath}",
+                    "--set", "SetB=${me7Log.absolutePath}",
+                    "--bins", "--json"
+                )
+            ).jsonObject
+            assertTrue(aggRes["ok"]!!.jsonPrimitive.boolean, "aggregate failed: $aggRes")
+
+            // calibrate-med17 routes through mxt_calibrate_med17 (clean structured error on ME7 car without crashing)
+            val med17Res = json.parseToJsonElement(
+                capture(engine, "calibrate-med17", "krkte_dual", "--displacement", "2500", "--cylinders", "5", "--json")
+            ).jsonObject
+            assertTrue(med17Res.containsKey("ok"), "calibrate-med17 must return structured JSON envelope: $med17Res")
+
+            // checksum fix on a copy with flipped calibration byte
+            val dirtyBin = bin.copyTo(File(dir, "dirty.bin"), overwrite = true)
+            val bytes = dirtyBin.readBytes()
+            bytes[0x12000] = (bytes[0x12000].toInt() xor 0x01).toByte()
+            dirtyBin.writeBytes(bytes)
+            val fixedBin = File(dir, "fixed.bin")
+            val fixRes = json.parseToJsonElement(
+                capture(engine, "checksum", "fix", dirtyBin.absolutePath, fixedBin.absolutePath, "--json")
+            ).jsonObject
+            assertTrue(fixRes["ok"]!!.jsonPrimitive.boolean, "checksum fix failed: $fixRes")
+            assertTrue(fixedBin.isFile && fixedBin.length() == dirtyBin.length())
+            val verifyFixed = json.parseToJsonElement(
+                capture(engine, "checksum", "verify", fixedBin.absolutePath, "--json")
+            ).jsonObject
+            assertTrue(verifyFixed["ok"]!!.jsonPrimitive.boolean && verifyFixed["all_valid"]!!.jsonPrimitive.boolean)
+
+            // draft finish after applying a small KRKTE change
+            val writeApplied = json.parseToJsonElement(
+                capture(engine, "write-map", "KRKTE", "--scale", "1.01", "--json")
+            ).jsonObject
+            assertTrue(writeApplied["ok"]!!.jsonPrimitive.boolean, "write-map apply failed: $writeApplied")
+            val finished = json.parseToJsonElement(
+                capture(engine, "draft", "finish", "R1 CLI Test", "--json")
+            ).jsonObject
+            assertTrue(finished["ok"]!!.jsonPrimitive.boolean, "draft finish failed: $finished")
+        } finally {
+            engine.close()
+        }
+    }
 }

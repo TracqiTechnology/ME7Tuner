@@ -448,8 +448,9 @@ class KoinArchitectureAndCarScopeTest {
             "core/src/main/kotlin/data/parser/me7log/ClosedLoopLogParser.kt",
             "core/src/main/kotlin/data/parser/me7log/OpenLoopLogParser.kt",
             "core/src/main/kotlin/data/parser/me7log/KfvpdksdLogParser.kt",
+            "src/main/kotlin/ScreenshotHarness.kt",
         )) {
-            assertFalse(File(deleted).exists(), "Dead global log parser singleton must stay deleted: $deleted")
+            assertFalse(File(deleted).exists(), "Retired/non-production file must not exist under src/main: $deleted")
         }
         val coordinatorCodeLines = File("core/src/main/kotlin/domain/port/RecordingCoordinator.kt")
             .readLines()
