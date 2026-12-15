@@ -59,10 +59,10 @@ class StoreCarLogLibraryRepository(
     override fun find(carId: String, logId: String): StoredLog? = logStore.find(carId, logId)
 
     override fun import(car: Car, revision: Int, files: List<File>): List<ImportResult> =
-        logStore.import(car, revision, files).also { bump() }
+        logStore.import(car, revision, files)
 
     override fun saveRecording(car: Car, revision: Int, session: LogSession, fileName: String): ImportResult =
-        logStore.saveRecording(car, revision, session, fileName).also { bump() }
+        logStore.saveRecording(car, revision, session, fileName)
 
     override fun onTheCar(car: Car): Revision? =
         car.revisions.firstOrNull { it.onTheCar }
