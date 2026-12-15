@@ -12,20 +12,17 @@ import data.preferences.AppUiPreferences
 import data.preferences.UiPreferencesStore
 import data.project.ProjectStore
 import data.repository.AppProjectController
-import data.repository.StoreLoggerGateway
 import di.LocalMxTKoin
 import di.MxTKoin
 import di.SwingDispatcherProvider
 import di.mxTStoreAppModule
 import domain.port.AppProjectRepository
 import domain.port.CalibrationRepository
+import domain.port.DispatcherProvider
 import domain.port.LoggerGateway
 import domain.port.ProjectWorkspaceRepository
 import domain.port.RecordingCoordinator
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import ui.components.AlphaBetaDisclaimer
 import ui.components.AwtFileChooser
@@ -96,20 +93,14 @@ fun main(args: Array<String>) {
     val calibrationRepo: CalibrationRepository = appKoin.get()
     val recordingCoordinator: RecordingCoordinator = appKoin.get()
 
-    application {
-        val exitTriggered = remember { AtomicBoolean(false) }
-        val exitScope = remember { CoroutineScope(SupervisorJob() + SwingDispatcherProvider.io) }
-        fun closeAndExit() {
-            if (!exitTriggered.compareAndSet(false, true)) return
-            exitScope.launch {
-                runCatching { projectRepo.flushOnExit() }
-                runCatching { koinApp.close() }
-                withContext(SwingDispatcherProvider.main) {
-                    exitScope.cancel()
-                    exitApplication()
-                }
-            }
-        }
+    val shutdown = AppShutdownCoordinator(
+        dispatchers = SwingDispatcherProvider,
+        flushOnExit = { projectRepo.flushOnExit() },
+        closeKoin = { koinApp.close() },
+    )
+
+    application(exitProcessOnExit = false) {
+        fun closeAndExit() = shutdown.requestUiExit { exitApplication() }
 
         @Suppress("DEPRECATION")
         val appIcon = painterResource("icons/icon.png")
@@ -315,6 +306,44 @@ fun main(args: Array<String>) {
             }
         }
     }
+    // Compose windows and CarScope DisposableEffects are now fully disposed; flush store and close
+    // Koin off the Swing EDT before terminating the JVM.
+    shutdown.completeOffMainBlocking()
+    exitProcess(0)
+}
+
+/**
+ * Coordinates two-phase desktop shutdown without blocking the Swing EDT or closing Koin while
+ * Compose windows remain live:
+ * 1. [requestUiExit] deduplicates quit triggers and asks Compose to exit while Koin is still open
+ *    so all `DisposableEffect`s and `CarScope`s tear down cleanly on EDT.
+ * 2. [completeOffMain] / [completeOffMainBlocking] runs after `application(exitProcessOnExit = false)`
+ *    returns, flushing `ProjectStore` and closing Koin on [DispatcherProvider.io].
+ */
+internal class AppShutdownCoordinator(
+    private val dispatchers: DispatcherProvider,
+    private val flushOnExit: () -> Unit,
+    private val closeKoin: () -> Unit,
+) {
+    private val uiExitRequested = AtomicBoolean(false)
+    private val teardownCompleted = AtomicBoolean(false)
+
+    fun requestUiExit(exitApplication: () -> Unit) {
+        if (!uiExitRequested.compareAndSet(false, true)) return
+        exitApplication()
+    }
+
+    suspend fun completeOffMain() {
+        if (!teardownCompleted.compareAndSet(false, true)) return
+        withContext(dispatchers.io) {
+            runCatching { flushOnExit() }
+            runCatching { closeKoin() }
+        }
+    }
+
+    fun completeOffMainBlocking() {
+        runBlocking { completeOffMain() }
+    }
 }
 
 private fun openWithExtension(
@@ -333,17 +362,16 @@ private fun openWithExtension(
  * GraalVM Truffle JS `--add-opens`, ProjectStore appDataDir resolution, WindowSizing, serial
  * library availability, and Windows wildcard filter inference.
  */
-internal fun runPackagedSmokeCheck(loggerGateway: LoggerGateway? = null): String {
+internal fun runPackagedSmokeCheck(loggerGateway: LoggerGateway): String {
     val jsResult = EquationEvaluator.evaluate(16.0, "Math.sqrt(X) * 2.5")
     check(abs(jsResult - 10.0) < 1e-9) { "GraalJS smoke check failed: expected 10.0, got $jsResult" }
     val size = WindowSizing.initialSize(1480, 1080)
     check(size.width.value >= 320f && size.height.value >= 240f) { "WindowSizing smoke check failed: $size" }
-    val serialAvailable = loggerGateway?.isSerialLibraryAvailable() ?: StoreLoggerGateway.isSerialLibraryAvailableStatic()
-    check(serialAvailable) { "jSerialComm library unavailable in packaged runtime" }
+    check(loggerGateway.isSerialLibraryAvailable()) { "jSerialComm library unavailable in packaged runtime" }
     val jnaPtr = com.sun.jna.Native.malloc(16L)
     check(jnaPtr != 0L) { "JNA native dispatch library failed to initialize in packaged runtime" }
     com.sun.jna.Native.free(jnaPtr)
-    val pcanEnv = loggerGateway?.inspectPcanEnvironment() ?: StoreLoggerGateway.inspectPcanEnvironmentStatic()
+    val pcanEnv = loggerGateway.inspectPcanEnvironment()
     val mask = AwtFileChooser.inferWindowsWildcardFilter { it.endsWith(".bin", ignoreCase = true) }
     check(mask == "*.bin") { "Windows filter mask smoke check failed: $mask" }
     val appData = ProjectStore.appDataDir()

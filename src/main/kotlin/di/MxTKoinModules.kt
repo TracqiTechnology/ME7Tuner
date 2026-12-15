@@ -3,6 +3,7 @@ package di
 import data.adapter.DefaultA2lToolsGateway
 import data.adapter.DefaultCalibrationExportGateway
 import data.adapter.DefaultRamSnifferGateway
+import data.adapter.FileBinWriteGateway
 import data.adapter.ParserLogSessionRepository
 import data.adapter.PlantSimulationGateway
 import data.contract.LogHeaderConfig
@@ -11,6 +12,7 @@ import data.preferences.UiPreferencesStore
 import data.project.CarContext
 import data.repository.AppProjectController
 import data.repository.CarSharedAxisWorkspace
+import data.repository.PinnedBinWriteGateway
 import data.repository.PinnedCalibrationRepositoryView
 import data.repository.StoreCalibrationRepository
 import data.repository.StoreCarLogLibraryRepository
@@ -237,10 +239,19 @@ fun mxTStoreAppModule(
                 rootWorkspace
             }
         } onClose { (it as? StoreProjectWorkspaceRepository)?.takeIf { r -> r.isCarPinned }?.close() }
+        scoped<BinWriteGateway> { (carContext: CarContext) ->
+            val rootWriter = getKoin().get<BinWriteGateway>()
+            val carId = carContext.carId
+            if (rootWriter is FileBinWriteGateway && carId != null) {
+                PinnedBinWriteGateway(rootWriter, get(), carId)
+            } else {
+                rootWriter
+            }
+        }
         scoped<SharedAxisWorkspace> { (carContext: CarContext) ->
             CarSharedAxisWorkspace(
                 calibration = get { parametersOf(carContext) },
-                binWriteGateway = get(),
+                binWriteGateway = get { parametersOf(carContext) },
                 platform = carContext.family,
             )
         } onClose { (it as? CarSharedAxisWorkspace)?.close() }
@@ -258,7 +269,7 @@ fun mxTStoreAppModule(
             CarSession(
                 context = carContext,
                 calibration = get { parametersOf(carContext) },
-                binWriter = get(),
+                binWriter = get { parametersOf(carContext) },
                 settings = get { parametersOf(carContext) },
                 logs = get { parametersOf(carContext) },
                 sharedAxes = get { parametersOf(carContext) },

@@ -377,7 +377,18 @@ class AppProjectController(
         clearMapsOnNew: Boolean,
     ) {
         val openId = _openCar.value?.id ?: return
-        val updated = store.updateCar(openId) { c ->
+        switchDefinitionFileForCar(openId, xdf, kp, a2l, winOlsCsv, clearMapsOnNew)
+    }
+
+    fun switchDefinitionFileForCar(
+        carId: String,
+        xdf: File? = null,
+        kp: File? = null,
+        a2l: File? = null,
+        winOlsCsv: File? = null,
+        clearMapsOnNew: Boolean = false,
+    ) {
+        val updated = store.updateCar(carId) { c ->
             val candidateDefs = c.definitions.copy(
                 xdf = xdf?.absolutePath ?: c.definitions.xdf,
                 kp = kp?.absolutePath ?: c.definitions.kp,
@@ -400,14 +411,18 @@ class AppProjectController(
                 buildCarWithNewDefinition(c, candidateDefs, nextSetup)
             }
         }
-        if (_openCar.value?.id == openId) {
+        if (_openCar.value?.id == carId) {
             _openCar.value = updated
         }
     }
 
     override fun clearKpFile() {
         val openId = _openCar.value?.id ?: return
-        val updated = store.updateCar(openId) { c ->
+        clearKpFileForCar(openId)
+    }
+
+    fun clearKpFileForCar(carId: String) {
+        val updated = store.updateCar(carId) { c ->
             val candidateDefs = c.definitions.copy(kp = null).normalized()
             val existing = c.effectiveLibrary().firstOrNull { it.definitions.normalized() == candidateDefs }
             if (existing != null) {
@@ -419,14 +434,18 @@ class AppProjectController(
                 c.copy(definitions = candidateDefs)
             }
         }
-        if (_openCar.value?.id == openId) {
+        if (_openCar.value?.id == carId) {
             _openCar.value = updated
         }
     }
 
     override fun clearWinOlsCsvFile() {
         val openId = _openCar.value?.id ?: return
-        val updated = store.updateCar(openId) { c ->
+        clearWinOlsCsvFileForCar(openId)
+    }
+
+    fun clearWinOlsCsvFileForCar(carId: String) {
+        val updated = store.updateCar(carId) { c ->
             val candidateDefs = c.definitions.copy(winOlsCsv = null).normalized()
             val existing = c.effectiveLibrary().firstOrNull { it.definitions.normalized() == candidateDefs }
             if (existing != null) {
@@ -438,29 +457,41 @@ class AppProjectController(
                 c.copy(definitions = candidateDefs)
             }
         }
-        if (_openCar.value?.id == openId) {
+        if (_openCar.value?.id == carId) {
             _openCar.value = updated
         }
     }
 
     override fun setWorkingBin(file: File) {
         val openId = _openCar.value?.id ?: return
-        val updated = store.updateCar(openId) { it.copy(workingBin = file.absolutePath) }
-        if (_openCar.value?.id == openId) {
+        setWorkingBinForCar(openId, file)
+    }
+
+    fun setWorkingBinForCar(carId: String, file: File) {
+        val updated = store.updateCar(carId) { it.copy(workingBin = file.absolutePath) }
+        if (_openCar.value?.id == carId) {
             _openCar.value = updated
             syncOpenBinFromCar(updated)
+            _binSelectVersion.update { it + 1 }
         }
-        _binSelectVersion.update { it + 1 }
     }
 
     override fun setVin(raw: String?) {
         val open = _openCar.value ?: return
-        store.setVin(open.id, raw)
+        setVinForCar(open.id, raw)
+    }
+
+    fun setVinForCar(carId: String, raw: String?) {
+        store.setVin(carId, raw)
     }
 
     override fun setHack5120(enabled: Boolean) {
         val open = _openCar.value ?: return
-        store.setHack5120(open.id, enabled)
+        setHack5120ForCar(open.id, enabled)
+    }
+
+    fun setHack5120ForCar(carId: String, enabled: Boolean) {
+        store.setHack5120(carId, enabled)
     }
 
     override fun setProfileName(name: String?) {
@@ -473,17 +504,31 @@ class AppProjectController(
         tableDefinitions: List<TableDefinition>,
     ): String? {
         val open = _openCar.value ?: return null
+        return applyProfileForCar(open.id, profile, tableDefinitions)
+    }
+
+    fun applyProfileForCar(
+        carId: String,
+        profile: ConfigurationProfile,
+        tableDefinitions: List<TableDefinition>,
+    ): String? {
+        val car = store.cars.value.firstOrNull { it.id == carId } ?: return null
         val profileFamily = EcuPlatform.entries.firstOrNull { it.name == profile.ecuPlatform }
-        if (profileFamily != null && profileFamily != open.family) {
-            return "This profile is for ${profileFamily.shortName}; this car is ${open.family.shortName}"
+        if (profileFamily != null && profileFamily != car.family) {
+            return "This profile is for ${profileFamily.shortName}; this car is ${car.family.shortName}"
         }
-        applyProfileToCar(open.id, profile, tableDefinitions, recordProfileName = true)
+        applyProfileToCar(car.id, profile, tableDefinitions, recordProfileName = true)
         return null
     }
 
     fun autoApplyProfile(profile: ConfigurationProfile, tableDefinitions: List<TableDefinition>) {
         val open = _openCar.value ?: return
-        applyProfileToCar(open.id, profile, tableDefinitions, recordProfileName = false)
+        autoApplyProfileForCar(open.id, profile, tableDefinitions)
+    }
+
+    fun autoApplyProfileForCar(carId: String, profile: ConfigurationProfile, tableDefinitions: List<TableDefinition>) {
+        if (store.cars.value.none { it.id == carId }) return
+        applyProfileToCar(carId, profile, tableDefinitions, recordProfileName = false)
     }
 
     /** Atomically updates the open car's [CarSetup] (and matching definition library entry) in [ProjectStore]. */
@@ -523,6 +568,16 @@ class AppProjectController(
         val open = _openCar.value
             ?: return ConfigurationProfile(name = name)
         return ProfileCatalog.exportCarProfile(open, name, tables)
+    }
+
+    fun exportCarProfile(
+        carId: String,
+        name: String,
+        tables: List<Pair<TableDefinition, Map3d>>,
+    ): ConfigurationProfile {
+        val car = store.cars.value.firstOrNull { it.id == carId }
+            ?: return ConfigurationProfile(name = name)
+        return ProfileCatalog.exportCarProfile(car, name, tables)
     }
 
     override fun detectEcuForBin(bin: File): Detection =

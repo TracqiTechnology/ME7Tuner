@@ -1,8 +1,14 @@
 package platform
 
+import data.logger.uds.PcanEnvironmentStatus
 import data.logger.uds.PcanTransport
 import data.logs.RevisionLogStore
 import data.project.ProjectStore
+import data.repository.StoreLoggerGateway
+import di.FakeAppProjectRepository
+import di.FakeCarLogLibraryRepository
+import di.FakeLoggerGateway
+import domain.port.LoggerGateway
 import org.junit.jupiter.api.io.TempDir
 import runPackagedSmokeCheck
 import ui.components.AwtFileChooser
@@ -231,9 +237,40 @@ class WindowsSupportTest {
     }
 
     @Test
-    fun `runPackagedSmokeCheck verifies GraalJS WindowSizing jSerialComm and filter mask`() {
-        val summary = runPackagedSmokeCheck()
+    fun `runPackagedSmokeCheck verifies GraalJS WindowSizing jSerialComm and filter mask through injected LoggerGateway`() {
+        val realGateway = StoreLoggerGateway(FakeAppProjectRepository(), FakeCarLogLibraryRepository())
+        val summary = runPackagedSmokeCheck(realGateway)
         assertTrue(summary.startsWith("MXT_SMOKE_TEST_OK"), "Unexpected smoke check summary: $summary")
+
+        // Verify injected LoggerGateway port is actually invoked (no hidden static fallback).
+        var serialChecks = 0
+        var pcanChecks = 0
+        val fakeGateway = object : LoggerGateway by FakeLoggerGateway() {
+            override fun isSerialLibraryAvailable(): Boolean {
+                serialChecks++
+                return true
+            }
+            override fun inspectPcanEnvironment(): PcanEnvironmentStatus {
+                pcanChecks++
+                return PcanEnvironmentStatus(
+                    driverLoaded = true,
+                    libraryName = "fake-pcan",
+                    channels = emptyList(),
+                    hintMessage = "",
+                )
+            }
+        }
+        val fakeSummary = runPackagedSmokeCheck(fakeGateway)
+        assertEquals(1, serialChecks)
+        assertEquals(1, pcanChecks)
+        assertTrue("pcanDriver=true" in fakeSummary, fakeSummary)
+
+        val failingGateway = object : LoggerGateway by FakeLoggerGateway() {
+            override fun isSerialLibraryAvailable(): Boolean = false
+        }
+        assertFailsWith<IllegalStateException> {
+            runPackagedSmokeCheck(failingGateway)
+        }
     }
 
     // ── MSI version monotonicity (mirrors build.gradle.kts) ───────────────

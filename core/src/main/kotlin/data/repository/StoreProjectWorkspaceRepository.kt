@@ -90,36 +90,57 @@ class StoreProjectWorkspaceRepository(
     override fun lastKpDirectory(): String = uiPrefs.lastDirectory(PickerIds.KP)
     override fun lastCsvDirectory(): String = uiPrefs.lastDirectory(PickerIds.WINOLS_CSV)
 
+    private fun targetCarId(): String? = pinnedCarId ?: controller.openCar.value?.id
+
     override fun selectXdfFile(file: File) {
-        controller.switchDefinitionFile(xdf = file, clearMapsOnNew = true)
+        val carId = targetCarId() ?: return
+        controller.switchDefinitionFileForCar(carId, xdf = file, clearMapsOnNew = true)
         file.parent?.let { uiPrefs.setLastDirectory(PickerIds.XDF, it) }
     }
 
     override fun selectBinFile(file: File) {
-        controller.setWorkingBin(file)
+        val carId = targetCarId() ?: return
+        controller.setWorkingBinForCar(carId, file)
         file.parent?.let { uiPrefs.setLastDirectory(PickerIds.BIN, it) }
     }
 
     override fun selectA2lFile(file: File) {
-        controller.switchDefinitionFile(a2l = file, clearMapsOnNew = false)
+        val carId = targetCarId() ?: return
+        controller.switchDefinitionFileForCar(carId, a2l = file, clearMapsOnNew = false)
         file.parent?.let { uiPrefs.setLastDirectory(PickerIds.XDF, it) }
     }
 
     override fun selectKpFile(file: File) {
-        controller.switchDefinitionFile(kp = file, clearMapsOnNew = true)
+        val carId = targetCarId() ?: return
+        controller.switchDefinitionFileForCar(carId, kp = file, clearMapsOnNew = true)
         file.parent?.let { uiPrefs.setLastDirectory(PickerIds.KP, it) }
     }
 
     override fun selectCsvFile(file: File) {
-        controller.switchDefinitionFile(winOlsCsv = file, clearMapsOnNew = false)
+        val carId = targetCarId() ?: return
+        controller.switchDefinitionFileForCar(carId, winOlsCsv = file, clearMapsOnNew = false)
         file.parent?.let { uiPrefs.setLastDirectory(PickerIds.WINOLS_CSV, it) }
     }
 
-    override fun clearKpFile() = controller.clearKpFile()
-    override fun clearCsvFile() = controller.clearWinOlsCsvFile()
+    override fun clearKpFile() {
+        val carId = targetCarId() ?: return
+        controller.clearKpFileForCar(carId)
+    }
 
-    override fun setVin(vin: String) = controller.setVin(vin)
-    override fun setHack5120(enabled: Boolean) = controller.setHack5120(enabled)
+    override fun clearCsvFile() {
+        val carId = targetCarId() ?: return
+        controller.clearWinOlsCsvFileForCar(carId)
+    }
+
+    override fun setVin(vin: String) {
+        val carId = targetCarId() ?: return
+        controller.setVinForCar(carId, vin)
+    }
+
+    override fun setHack5120(enabled: Boolean) {
+        val carId = targetCarId() ?: return
+        controller.setHack5120ForCar(carId, enabled)
+    }
 
     override fun setupSlots(platform: EcuPlatform): List<SetupMapSlotDescriptor> =
         EcuModules.forPlatform(platform).mapCatalog.setupSlots.map { slot ->
@@ -150,11 +171,14 @@ class StoreProjectWorkspaceRepository(
         definitions: List<TableDefinition>,
     ): TableDefinition? = ProfileCatalog.resolveMapRef(ref, definitions)
 
-    override fun applyProfileToCar(profile: ConfigurationProfile): String? =
-        controller.applyProfile(profile, calibration.state.value.tableDefinitions)
+    override fun applyProfileToCar(profile: ConfigurationProfile): String? {
+        val carId = targetCarId() ?: return null
+        return controller.applyProfileForCar(carId, profile, calibration.state.value.tableDefinitions)
+    }
 
     override fun autoApplyProfile(profile: ConfigurationProfile) {
-        controller.autoApplyProfile(profile, calibration.state.value.tableDefinitions)
+        val carId = targetCarId() ?: return
+        controller.autoApplyProfileForCar(carId, profile, calibration.state.value.tableDefinitions)
     }
 
     override fun loadProfileFromFile(file: File): Result<ConfigurationProfile> =
@@ -163,8 +187,10 @@ class StoreProjectWorkspaceRepository(
     override fun addUserProfile(profile: ConfigurationProfile) =
         controller.addUserProfile(profile)
 
-    override fun exportCurrentProfile(name: String): ConfigurationProfile =
-        controller.exportOpenCarProfile(name, calibration.state.value.tables)
+    override fun exportCurrentProfile(name: String): ConfigurationProfile {
+        val carId = targetCarId() ?: return ConfigurationProfile(name = name)
+        return controller.exportCarProfile(carId, name, calibration.state.value.tables)
+    }
 
     override fun saveProfileToFile(profile: ConfigurationProfile, file: File): Result<Unit> =
         controller.saveProfileToFile(profile, file)

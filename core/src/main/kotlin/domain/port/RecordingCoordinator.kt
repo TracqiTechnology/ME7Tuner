@@ -252,9 +252,13 @@ class RecordingCoordinator(
     }
 
     /** Disconnects every logger this coordinator started so native ports / ME7Logger.exe do not outlive it. */
-    suspend fun disconnectAll() {
+    suspend fun disconnectAll(skipBusy: Boolean = false) {
         val loggers = synchronized(this) { watches.keys.toList() + managers.values.toList() }
         for (logger in loggers.distinct()) {
+            if (skipBusy) {
+                val watch = synchronized(this) { watches[logger] }
+                if (watch != null && watch.busy) continue
+            }
             runCatching { withTimeoutOrNull(5_000) { logger.disconnect() } }
         }
     }
@@ -275,11 +279,31 @@ class RecordingCoordinator(
                 if (!quitInProgress.compareAndSet(false, true)) return
                 scope.launch {
                     try {
-                        disconnectAll()
+                        // Save any recording started while another logger was disconnecting,
+                        // and keep quitInProgress held until action() finishes on dispatchers.main.
+                        var attempts = 0
+                        while (attempts < 3) {
+                            attempts++
+                            if (active().isNotEmpty()) {
+                                val failure = stopAndSaveAll()
+                                if (failure != null) {
+                                    _error.value = failure
+                                    _pending.value = Pending(reason, action)
+                                    return@launch
+                                }
+                            }
+                            disconnectAll(skipBusy = true)
+                            if (active().isEmpty()) break
+                        }
+                        if (active().isNotEmpty()) {
+                            _error.value = "a recording started during shutdown"
+                            _pending.value = Pending(reason, action)
+                            return@launch
+                        }
+                        withContext(dispatchers.main) { action() }
                     } finally {
                         quitInProgress.set(false)
                     }
-                    withContext(dispatchers.main) { action() }
                 }
             } else {
                 action()

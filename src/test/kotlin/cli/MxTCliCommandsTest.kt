@@ -235,6 +235,8 @@ class MxTCliCommandsTest {
 
             val created1 = json.parseToJsonElement(capture(engine, "draft", "create", "--from", "0", "--json")).jsonObject
             assertTrue(created1["ok"]!!.jsonPrimitive.boolean, "draft create failed: $created1")
+            assertEquals("1", created1["draft_number"]?.jsonPrimitive?.content ?: created1["number"]?.jsonPrimitive?.content, "$created1")
+            assertEquals("0", created1["parent"]?.jsonPrimitive?.content ?: created1["parent_revision"]?.jsonPrimitive?.content, "$created1")
 
             val diff1 = json.parseToJsonElement(capture(engine, "draft", "diff", "--json")).jsonObject
             assertTrue(diff1["ok"]!!.jsonPrimitive.boolean, "draft diff failed: $diff1")
@@ -256,8 +258,9 @@ class MxTCliCommandsTest {
 
             val logsChans = json.parseToJsonElement(capture(engine, "logs", "channels", "nmot", "--json")).jsonObject
             assertTrue(logsChans["ok"]!!.jsonPrimitive.boolean, "logs channels failed: $logsChans")
+            assertTrue("nmot" in logsChans.toString(), "Expected filtered nmot channel in output: $logsChans")
 
-            // calibrate-me7 krkte & kfmiop dry-run + export xdf_patch
+            // calibrate-me7 krkte dry-run verifies --displacement & --injector CLI flag translation (550cc != default 349cc)
             val krkteRes = json.parseToJsonElement(
                 capture(
                     engine, "calibrate-me7", "krkte",
@@ -265,6 +268,9 @@ class MxTCliCommandsTest {
                 )
             ).jsonObject
             assertTrue(krkteRes["ok"]!!.jsonPrimitive.boolean, "calibrate-me7 krkte failed: $krkteRes")
+            val krkteVal = krkteRes["krkte"]?.jsonPrimitive?.content?.toDoubleOrNull()
+                ?: krkteRes["calculated_krkte"]?.jsonPrimitive?.content?.toDoubleOrNull()
+            assertTrue(krkteVal != null && krkteVal in 0.055..0.080, "Expected 550cc KRKTE (~0.064), got $krkteRes")
 
             // optimize --dry-run + export xdf_patch (xdf_patch exports optimizer deltas)
             val optRes = json.parseToJsonElement(
@@ -277,7 +283,7 @@ class MxTCliCommandsTest {
                 capture(engine, "export", "xdf_patch", xdfPatchOut.absolutePath, "--json")
             ).jsonObject
             assertTrue(xdfExport["ok"]!!.jsonPrimitive.boolean, "export xdf_patch failed: $xdfExport")
-            assertTrue(xdfPatchOut.isFile && xdfPatchOut.length() > 20)
+            assertTrue(xdfPatchOut.isFile && "<XDFFORMAT" in xdfPatchOut.readText())
 
             // dyno + export dyno_csv
             val dynoOut = File(dir, "dyno.csv")
@@ -290,9 +296,10 @@ class MxTCliCommandsTest {
                 capture(engine, "export", "dyno_csv", dynoOut.absolutePath, "--json")
             ).jsonObject
             assertTrue(dynoExport["ok"]!!.jsonPrimitive.boolean, "export dyno_csv failed: $dynoExport")
-            assertTrue(dynoOut.isFile && dynoOut.length() > 20)
+            val dynoCsvText = dynoOut.readText()
+            assertTrue(dynoOut.isFile && "RPM" in dynoCsvText.uppercase(), dynoCsvText)
 
-            // aggregate --set
+            // aggregate --set with --bins verifies include_rpm_bins flag translation
             val aggRes = json.parseToJsonElement(
                 capture(
                     engine, "aggregate",
@@ -302,12 +309,14 @@ class MxTCliCommandsTest {
                 )
             ).jsonObject
             assertTrue(aggRes["ok"]!!.jsonPrimitive.boolean, "aggregate failed: $aggRes")
+            assertTrue("rpm_bins" in aggRes.toString() || "bins" in aggRes.toString(), "Expected RPM bins in aggregate output: $aggRes")
 
-            // calibrate-med17 routes through mxt_calibrate_med17 (clean structured error on ME7 car without crashing)
+            // calibrate-med17 routes through mxt_calibrate_med17 with a valid MED17 calculator (plsol)
             val med17Res = json.parseToJsonElement(
-                capture(engine, "calibrate-med17", "krkte_dual", "--displacement", "2500", "--cylinders", "5", "--json")
+                capture(engine, "calibrate-med17", "plsol", "--json")
             ).jsonObject
-            assertTrue(med17Res.containsKey("ok"), "calibrate-med17 must return structured JSON envelope: $med17Res")
+            assertTrue(med17Res["ok"]!!.jsonPrimitive.boolean, "calibrate-med17 plsol failed: $med17Res")
+            assertTrue("points" in med17Res || "curve" in med17Res || "load" in med17Res.toString(), "Unexpected calibrate-med17 payload: $med17Res")
 
             // checksum fix on a copy with flipped calibration byte
             val dirtyBin = bin.copyTo(File(dir, "dirty.bin"), overwrite = true)
@@ -334,6 +343,7 @@ class MxTCliCommandsTest {
                 capture(engine, "draft", "finish", "R1 CLI Test", "--json")
             ).jsonObject
             assertTrue(finished["ok"]!!.jsonPrimitive.boolean, "draft finish failed: $finished")
+            assertTrue("R1 CLI Test" in finished.toString(), "Multi-word draft finish name must be preserved: $finished")
         } finally {
             engine.close()
         }

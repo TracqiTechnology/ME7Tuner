@@ -92,8 +92,16 @@ class StoreCalibrationRepository(
     private val selectionTick = AtomicInteger(0)
     private val switchTick = AtomicInteger(0)
 
+    internal data class AttributedCalibrationState(
+        val carId: String?,
+        val state: CalibrationState,
+    )
+
     private val _state = MutableStateFlow(CalibrationState())
     override val state: StateFlow<CalibrationState> = _state.asStateFlow()
+
+    private val _attributedState = MutableStateFlow(AttributedCalibrationState(null, CalibrationState()))
+    internal val attributedState: StateFlow<AttributedCalibrationState> = _attributedState.asStateFlow()
 
     private val _mapSource = MutableStateFlow<File?>(null)
     val mapSourceFlow: StateFlow<File?> = _mapSource.asStateFlow()
@@ -169,10 +177,12 @@ class StoreCalibrationRepository(
                 lastSwitchSnapshot = null
             }
             if (!closed) {
-                emitSnapshot(CalibrationState(writeCommit = writeCommit, readCommit = writeCommit))
+                emitSnapshot(null, CalibrationState(writeCommit = writeCommit, readCommit = writeCommit))
             }
             return
         }
+
+        val activeCarId = car.id
 
         val mapsChanged = car.setup.maps != lastMapsSnapshot
         val switchChanged = car.setup.kfzwSwitchMaps != lastSwitchSnapshot
@@ -231,12 +241,12 @@ class StoreCalibrationRepository(
         }
 
         if (!needsReparse) {
-            publishState(binFile, a2lFile, writeCommit)
+            publishState(activeCarId, binFile, a2lFile, writeCommit)
             return
         }
 
         // Publish immediate transition state (so `isReading` / `isRereadPending` accurately reflect in-flight IO)
-        publishState(binFile, a2lFile, writeCommit)
+        publishState(activeCarId, binFile, a2lFile, writeCommit)
 
         val generation = parseGeneration.incrementAndGet()
         val runParse: () -> Unit = {
@@ -274,7 +284,7 @@ class StoreCalibrationRepository(
                     }
                 }
                 if (snapshot != null && !closed && generation == parseGeneration.get()) {
-                    emitSnapshot(snapshot)
+                    emitSnapshot(activeCarId, snapshot)
                 }
             }
         }
@@ -375,21 +385,22 @@ class StoreCalibrationRepository(
             binParseError = cachedBinParseError,
         )
 
-    private fun emitSnapshot(snapshot: CalibrationState) {
+    private fun emitSnapshot(carId: String?, snapshot: CalibrationState) {
         _mapSource.value = snapshot.mapSource
         _xdfSource.value = snapshot.xdfSource
         _parseError.value = snapshot.binParseError
         _state.value = snapshot
+        _attributedState.value = AttributedCalibrationState(carId, snapshot)
     }
 
-    private fun publishState(binFile: File?, a2lFile: File?, writeCommit: Long) {
+    private fun publishState(carId: String?, binFile: File?, a2lFile: File?, writeCommit: Long) {
         if (closed) return
         val snapshot = synchronized(parseLock) {
             if (closed) return
             buildSnapshotLocked(binFile, a2lFile, writeCommit)
         }
         if (!closed) {
-            emitSnapshot(snapshot)
+            emitSnapshot(carId, snapshot)
         }
     }
 
@@ -477,15 +488,6 @@ class StoreCalibrationRepository(
             runBlocking { runCatching { scopeJob.cancelAndJoin() } }
         }
     }
-
-    /** Non-blocking cancellation for UI threads when waiting on disk I/O is handled elsewhere. */
-    fun cancelAsync() {
-        closed = true
-        parseGeneration.incrementAndGet()
-        observeScope.cancel()
-        synchronized(parseLock) { parseJob = null }
-        scope.cancel()
-    }
 }
 
 /**
@@ -504,7 +506,7 @@ class PinnedCalibrationRepositoryView(
 ) : CalibrationRepository, Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-    private val _state = MutableStateFlow(snapshotIfMatching())
+    private val _state = MutableStateFlow(stateForPinnedCar(delegate.attributedState.value))
     override val state: StateFlow<CalibrationState> = _state.asStateFlow()
 
     @Volatile
@@ -513,14 +515,14 @@ class PinnedCalibrationRepositoryView(
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            combine(controller.openCar, delegate.state) { open, calState ->
-                if (open?.id == carId) calState else CalibrationState()
-            }.collect { _state.value = it }
+            delegate.attributedState.collect { attributed ->
+                _state.value = stateForPinnedCar(attributed)
+            }
         }
     }
 
-    private fun snapshotIfMatching(): CalibrationState =
-        if (controller.openCar.value?.id == carId) delegate.state.value else CalibrationState()
+    private fun stateForPinnedCar(attributed: StoreCalibrationRepository.AttributedCalibrationState): CalibrationState =
+        if (attributed.carId == carId) attributed.state else CalibrationState()
 
     private fun pinnedCar(): Car? = controller.cars.value.firstOrNull { it.id == carId }
 

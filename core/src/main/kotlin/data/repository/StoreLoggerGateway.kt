@@ -113,10 +113,4 @@ class StoreLoggerGateway(
     override fun exportCsv(session: LogSession, outputFile: File) {
         CsvExporter.export(session, outputFile)
     }
-
-    companion object {
-        /** Headless hardware availability checks for packaged smoke checks without opening a car store. */
-        fun isSerialLibraryAvailableStatic(): Boolean = JSerialCommProvider.isAvailable()
-        fun inspectPcanEnvironmentStatic(): PcanEnvironmentStatus = PcanTransport.inspectEnvironment()
-    }
 }
