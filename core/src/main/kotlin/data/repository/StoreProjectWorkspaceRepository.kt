@@ -49,6 +49,7 @@ class StoreProjectWorkspaceRepository(
 ) : ProjectWorkspaceRepository, Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val refreshLock = Any()
     private val _state = MutableStateFlow(snapshotNow())
     override val state: StateFlow<ProjectWorkspaceState> = _state.asStateFlow()
 
@@ -64,9 +65,15 @@ class StoreProjectWorkspaceRepository(
                 drafts.car,
                 drafts.version,
             ).collect {
-                syncContractHeaders(controller.openCar.value)
-                _state.value = snapshotNow()
+                refreshNow()
             }
+        }
+    }
+
+    private fun refreshNow() {
+        synchronized(refreshLock) {
+            syncContractHeaders(controller.openCar.value)
+            _state.value = snapshotNow()
         }
     }
 
@@ -159,7 +166,10 @@ class StoreProjectWorkspaceRepository(
             val base = setup.settings ?: ConfigurationProfile()
             setup.copy(settings = base.copy(logHeaders = base.logHeaders + (header.name to value)))
         }
-        header.header = value
+        synchronized(refreshLock) {
+            header.header = value
+            _state.value = snapshotNow()
+        }
     }
 
     override fun setMed17LogHeader(header: Med17LogFileContract.Header, value: String) {
@@ -167,12 +177,17 @@ class StoreProjectWorkspaceRepository(
             val base = setup.settings ?: ConfigurationProfile()
             setup.copy(settings = base.copy(med17LogHeaders = base.med17LogHeaders + (header.name to value)))
         }
-        header.header = value
+        synchronized(refreshLock) {
+            header.header = value
+            _state.value = snapshotNow()
+        }
     }
 
     override fun close() {
         scope.cancel()
-        syncContractHeaders(null)
+        synchronized(refreshLock) {
+            syncContractHeaders(null)
+        }
     }
 
     private fun syncContractHeaders(car: Car?) {
