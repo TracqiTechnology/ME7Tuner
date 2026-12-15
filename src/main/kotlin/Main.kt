@@ -99,8 +99,9 @@ fun main(args: Array<String>) {
         closeKoin = { koinApp.close() },
     )
 
-    application(exitProcessOnExit = false) {
-        fun closeAndExit() = shutdown.requestUiExit { exitApplication() }
+    try {
+        application(exitProcessOnExit = false) {
+            fun closeAndExit() = shutdown.requestUiExit { exitApplication() }
 
         @Suppress("DEPRECATION")
         val appIcon = painterResource("icons/icon.png")
@@ -305,10 +306,12 @@ fun main(args: Array<String>) {
                 }
             }
         }
+        }
+    } finally {
+        // Compose windows and CarScope DisposableEffects are now fully disposed; flush store and close
+        // Koin off the Swing EDT before terminating the JVM.
+        shutdown.completeOffMainBlocking()
     }
-    // Compose windows and CarScope DisposableEffects are now fully disposed; flush store and close
-    // Koin off the Swing EDT before terminating the JVM.
-    shutdown.completeOffMainBlocking()
     exitProcess(0)
 }
 

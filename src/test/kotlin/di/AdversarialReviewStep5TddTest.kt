@@ -193,6 +193,11 @@ class AdversarialReviewStep5TddTest {
             val vmA = activeVm.get()
             assertEquals("car_a.bin", vmA.uiState.value.binFile.name)
 
+            // Same-car mutation (VIN update) MUST keep the standalone ViewModel alive instead of recreating it!
+            fixture.store.setVin(carA.id, "WAUZZZ8D01A999999")
+            waitForIdle()
+            assertEquals(vmA, activeVm.get(), "Same-car store mutation must not destroy standalone ViewModel")
+
             // Switch to Car B (same ME7 platform and hack5120 = false).
             fixture.controller.openCar(carB.id)
             waitForIdle()
@@ -224,15 +229,24 @@ class AdversarialReviewStep5TddTest {
                 val defA = sessionA.calibration.state.value.tables.single().first
                 val newMap = Map3d(arrayOf(1.0, 2.0), arrayOf(1.0, 2.0), arrayOf(arrayOf(99.0, 99.0), arrayOf(99.0, 99.0)))
 
+                // Verify PinnedBinWriteGateway forwards WriteCommitObservable listeners to delegate.
+                val commitObservable = assertIs<data.adapter.WriteCommitObservable>(sessionA.binWriter)
+                assertTrue(commitObservable.writeCommitListenerCount() >= 1, "CarSharedAxisWorkspace listener must register through PinnedBinWriteGateway")
+
                 // Switch to Car B and open a writable draft on Car B.
                 fixture.controller.openCar(carB.id)
                 val draftB = fixture.controller.draftService.create(DraftCar(carB.id, fixture.controller.carDir(carB.id)), fromParent = 0)
                 val bytesBefore = draftB.binFile.readBytes()
 
-                // Stale Car A gateway MUST refuse rather than write into Car B's draft!
+                // Stale Car A gateway MUST refuse writeTargetFlow, resolveWriteTarget, writeToDraft, and writeBatchToFile!
+                assertIs<WriteTarget.Refused>(sessionA.binWriter.writeTargetFlow.value)
                 assertIs<WriteTarget.Refused>(sessionA.binWriter.resolveWriteTarget())
                 val outcome = sessionA.binWriter.writeToDraft(defA, newMap)
                 assertIs<BinWriteOutcome.Error>(outcome, "Stale Car A binWriter must refuse write after switch to Car B")
+                val fileWriteErr = runCatching {
+                    sessionA.binWriter.writeBatchToFile(draftB.binFile, listOf(defA to newMap))
+                }.exceptionOrNull()
+                assertIs<IllegalStateException>(fileWriteErr, "Stale Car A binWriter must refuse writeBatchToFile after switch")
                 assertTrue(bytesBefore.contentEquals(draftB.binFile.readBytes()), "Car A binWriter mutated Car B's draft BIN!")
             } finally {
                 if (!scopeA.closed) scopeA.close()
@@ -329,9 +343,22 @@ class AdversarialReviewStep5TddTest {
             val logger1 = ControllableLogger()
             val logger2 = ControllableLogger()
             logger2.allowDisconnect.complete(Unit)
+            val car1 = data.project.Car(id = "car-1", customerId = "cust-1", name = "Car 1", family = EcuPlatform.ME7, createdAt = "2026-01-01T00:00:00Z")
             val car2 = data.project.Car(id = "car-2", customerId = "cust-1", name = "Car 2", family = EcuPlatform.ME7, createdAt = "2026-01-01T00:00:00Z")
+
+            // Direct check: disconnectAll(skipBusy = true) must skip a busy watched logger instead of disconnecting it.
+            val busyOnlyLogger = ControllableLogger()
+            busyOnlyLogger.allowDisconnect.complete(Unit)
+            coordinator.watch(busyOnlyLogger, car = car2)
+            busyOnlyLogger.beginRecordingWithSample()
+            runBlocking { coordinator.disconnectAll(skipBusy = true) }
+            assertEquals(0, busyOnlyLogger.disconnectCalls.get(), "disconnectAll(skipBusy = true) must not disconnect a recording logger")
+            coordinator.reset()
+
             coordinator.getOrCreateLogger("car-1") { logger1 }
             coordinator.getOrCreateLogger("car-2") { logger2 }
+            // Watch logger1 FIRST so disconnectAll(skipBusy = true) blocks on logger1 before inspecting logger2!
+            coordinator.watch(logger1, car = car1)
             coordinator.watch(logger2, car = car2)
 
             // Block the main thread briefly AFTER disconnect finishes so we can test a second QUIT arriving

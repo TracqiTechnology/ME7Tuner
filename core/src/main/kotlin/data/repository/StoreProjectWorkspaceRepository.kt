@@ -90,7 +90,7 @@ class StoreProjectWorkspaceRepository(
     override fun lastKpDirectory(): String = uiPrefs.lastDirectory(PickerIds.KP)
     override fun lastCsvDirectory(): String = uiPrefs.lastDirectory(PickerIds.WINOLS_CSV)
 
-    private fun targetCarId(): String? = pinnedCarId ?: controller.openCar.value?.id
+    private fun targetCarId(): String? = currentCar()?.id
 
     override fun selectXdfFile(file: File) {
         val carId = targetCarId() ?: return

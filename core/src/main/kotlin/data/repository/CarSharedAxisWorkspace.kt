@@ -1,6 +1,7 @@
 package data.repository
 
 import data.adapter.FileBinWriteGateway
+import data.adapter.WriteCommitObservable
 import data.model.EcuPlatform
 import domain.math.map.Map3d
 import domain.port.BinWriteGateway
@@ -99,7 +100,7 @@ class CarSharedAxisWorkspace(
 
     init {
         lastObservedBinPath = activeBinFile()?.path
-        (binWriteGateway as? FileBinWriteGateway)?.addWriteCommitListener(commitListener)
+        (binWriteGateway as? WriteCommitObservable)?.addWriteCommitListener(commitListener)
         if (calibration != null) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 calibration.state.collect { state ->
@@ -296,7 +297,7 @@ class CarSharedAxisWorkspace(
 
     override fun close() {
         isClosed = true
-        (binWriteGateway as? FileBinWriteGateway)?.removeWriteCommitListener(commitListener)
+        (binWriteGateway as? WriteCommitObservable)?.removeWriteCommitListener(commitListener)
         scope.cancel()
     }
 }

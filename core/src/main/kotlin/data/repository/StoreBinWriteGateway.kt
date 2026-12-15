@@ -1,6 +1,7 @@
 package data.repository
 
 import data.adapter.FileBinWriteGateway
+import data.adapter.WriteCommitObservable
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.project.draft.DraftService
@@ -9,7 +10,17 @@ import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.port.BinWriteGateway
 import domain.port.BinWriteOutcome
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import java.io.Closeable
 import java.io.File
 
 /**
@@ -29,35 +40,73 @@ fun createStoreBinWriteGateway(
 
 /**
  * Per-`CarScope` [BinWriteGateway] pinned to [carId] so a retained ViewModel or session from a
- * previously open car refuses draft writes after a car switch instead of mutating the newly open
- * car's draft BIN.
+ * previously open car refuses draft and file writes after a car switch instead of mutating the
+ * newly open car's draft BIN, while forwarding [WriteCommitObservable] listeners to [delegate]
+ * so [CarSharedAxisWorkspace] recognizes MxT's own draft commits.
  */
 class PinnedBinWriteGateway(
     private val delegate: BinWriteGateway,
     private val controller: AppProjectController,
     private val carId: String,
-) : BinWriteGateway {
+) : BinWriteGateway, WriteCommitObservable, Closeable {
 
-    override val writeTargetFlow: StateFlow<WriteTarget> get() = delegate.writeTargetFlow
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val _writeTargetFlow = MutableStateFlow(filterTarget(controller.openCar.value?.id, delegate.writeTargetFlow.value))
+    override val writeTargetFlow: StateFlow<WriteTarget> = _writeTargetFlow.asStateFlow()
+
     override val commitCount: StateFlow<Long> get() = delegate.commitCount
     override val lastChecksumStatus: StateFlow<BinWriter.ChecksumWriteStatus?> get() = delegate.lastChecksumStatus
 
-    private fun refuseIfInactiveCar(): WriteTarget.Refused? =
-        if (controller.openCar.value?.id == carId) null
-        else WriteTarget.Refused("Active car changed — reopen this car before writing")
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            combine(controller.openCar, delegate.writeTargetFlow) { open, target ->
+                filterTarget(open?.id, target)
+            }.collect { _writeTargetFlow.value = it }
+        }
+    }
+
+    private fun inactiveReason(): WriteTarget.Refused =
+        WriteTarget.Refused("Active car changed — reopen this car before writing")
+
+    private fun filterTarget(openCarId: String?, target: WriteTarget): WriteTarget {
+        if (openCarId != carId) return inactiveReason()
+        if (target is WriteTarget.ToDraft && target.draft.carId != carId) return inactiveReason()
+        return target
+    }
 
     override fun resolveWriteTarget(): WriteTarget =
-        refuseIfInactiveCar() ?: delegate.resolveWriteTarget()
+        filterTarget(controller.openCar.value?.id, delegate.resolveWriteTarget())
 
     override fun writeToDraft(definition: TableDefinition, values: Map3d): BinWriteOutcome =
-        refuseIfInactiveCar()?.let { BinWriteOutcome.Error(it.reason) }
-            ?: delegate.writeToDraft(definition, values)
+        when (val target = resolveWriteTarget()) {
+            is WriteTarget.Refused -> BinWriteOutcome.Error(target.reason)
+            is WriteTarget.ToDraft -> try {
+                writeBatchToFile(target.draft.binFile, listOf(definition to values))
+                BinWriteOutcome.Success
+            } catch (e: Exception) {
+                BinWriteOutcome.Error(e.message ?: e.javaClass.simpleName)
+            }
+        }
 
     override fun writeBatchToDraft(writes: List<Pair<TableDefinition, Map3d>>): BinWriteOutcome =
-        refuseIfInactiveCar()?.let { BinWriteOutcome.Error(it.reason) }
-            ?: delegate.writeBatchToDraft(writes)
+        when (val target = resolveWriteTarget()) {
+            is WriteTarget.Refused -> BinWriteOutcome.Error(target.reason)
+            is WriteTarget.ToDraft -> try {
+                writeBatchToFile(target.draft.binFile, writes)
+                BinWriteOutcome.Success
+            } catch (e: Exception) {
+                BinWriteOutcome.Error(e.message ?: e.javaClass.simpleName)
+            }
+        }
 
     override fun writeBatchToFile(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
+        if (controller.openCar.value?.id != carId) {
+            throw IllegalStateException(inactiveReason().reason)
+        }
         delegate.writeBatchToFile(file, writes)
     }
 
@@ -76,4 +125,20 @@ class PinnedBinWriteGateway(
 
     override fun storedValue(axis: AxisDefinition, value: Double): Double =
         delegate.storedValue(axis, value)
+
+    override fun addWriteCommitListener(listener: (FileBinWriteGateway.WriteCommitStamp) -> Unit) {
+        (delegate as? WriteCommitObservable)?.addWriteCommitListener(listener)
+    }
+
+    override fun removeWriteCommitListener(listener: (FileBinWriteGateway.WriteCommitStamp) -> Unit) {
+        (delegate as? WriteCommitObservable)?.removeWriteCommitListener(listener)
+    }
+
+    override fun writeCommitListenerCount(): Int =
+        (delegate as? WriteCommitObservable)?.writeCommitListenerCount() ?: 0
+
+    override fun close() {
+        isClosed = true
+        scope.cancel()
+    }
 }

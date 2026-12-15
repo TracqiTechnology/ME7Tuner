@@ -247,7 +247,7 @@ fun mxTStoreAppModule(
             } else {
                 rootWriter
             }
-        }
+        } onClose { (it as? PinnedBinWriteGateway)?.close() }
         scoped<SharedAxisWorkspace> { (carContext: CarContext) ->
             CarSharedAxisWorkspace(
                 calibration = get { parametersOf(carContext) },

@@ -14,6 +14,17 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
+ * Optional write-commit listener hook implemented by [FileBinWriteGateway] and delegating wrappers
+ * (such as `PinnedBinWriteGateway`) so `CarSharedAxisWorkspace` distinguishes MxT's own draft
+ * writes from external edits.
+ */
+interface WriteCommitObservable {
+    fun addWriteCommitListener(listener: (FileBinWriteGateway.WriteCommitStamp) -> Unit)
+    fun removeWriteCommitListener(listener: (FileBinWriteGateway.WriteCommitStamp) -> Unit)
+    fun writeCommitListenerCount(): Int
+}
+
+/**
  * Standalone, instance-scoped [BinWriteGateway] implementation with zero dependency on global
  * `Drafts` or `CurrentProject`. Used by headless `MxTAgentEngine` / CLI sessions and as the base
  * for store-backed `CarScope` write gateways.
@@ -24,7 +35,7 @@ class FileBinWriteGateway(
     private val lockedReasonForFile: (File) -> String? = { null },
     private val knownDefinitionsProvider: () -> List<TableDefinition> = { emptyList() },
     private val onCommitted: (File) -> Unit = {},
-) : BinWriteGateway {
+) : BinWriteGateway, WriteCommitObservable {
 
     /** Pre/post file freshness stamp captured synchronously around each committed BIN write. */
     data class WriteCommitStamp(
@@ -37,15 +48,15 @@ class FileBinWriteGateway(
 
     private val writeCommitListeners = CopyOnWriteArrayList<(WriteCommitStamp) -> Unit>()
 
-    fun addWriteCommitListener(listener: (WriteCommitStamp) -> Unit) {
+    override fun addWriteCommitListener(listener: (WriteCommitStamp) -> Unit) {
         writeCommitListeners += listener
     }
 
-    fun removeWriteCommitListener(listener: (WriteCommitStamp) -> Unit) {
+    override fun removeWriteCommitListener(listener: (WriteCommitStamp) -> Unit) {
         writeCommitListeners -= listener
     }
 
-    fun writeCommitListenerCount(): Int = writeCommitListeners.size
+    override fun writeCommitListenerCount(): Int = writeCommitListeners.size
 
     private val _commitCount = MutableStateFlow(0L)
     override val commitCount: StateFlow<Long> = _commitCount.asStateFlow()

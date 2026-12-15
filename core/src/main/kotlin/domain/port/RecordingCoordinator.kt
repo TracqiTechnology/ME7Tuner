@@ -274,6 +274,8 @@ class RecordingCoordinator(
      * invokes [action] on [DispatcherProvider.main].
      */
     fun request(reason: Reason, action: () -> Unit) {
+        // Ignore re-entrant quit or switch requests while async QUIT teardown is already running.
+        if (quitInProgress.get()) return
         if (active().isEmpty()) {
             if (reason == Reason.QUIT && hasLoggers()) {
                 if (!quitInProgress.compareAndSet(false, true)) return
@@ -296,7 +298,8 @@ class RecordingCoordinator(
                             if (active().isEmpty()) break
                         }
                         if (active().isNotEmpty()) {
-                            _error.value = "a recording started during shutdown"
+                            // Keep error null so RecordingGuardDialog still offers "Stop and save".
+                            _error.value = null
                             _pending.value = Pending(reason, action)
                             return@launch
                         }

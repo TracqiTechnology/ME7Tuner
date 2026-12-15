@@ -78,6 +78,7 @@ object MxTKoin {
                 session.close()
                 (session.logs as? Closeable)?.close()
                 (session.sharedAxes as? Closeable)?.close()
+                (session.binWriter as? data.repository.PinnedBinWriteGateway)?.close()
                 (session.calibration as? data.repository.PinnedCalibrationRepositoryView)?.close()
                 (session.settings as? data.repository.StoreCarSettingsRepository)?.takeIf { it.isCarPinned }?.close()
                 (session.workspace as? data.repository.StoreProjectWorkspaceRepository)?.takeIf { it.isCarPinned }?.close()
@@ -136,7 +137,7 @@ internal inline fun <reified VM : Closeable> rememberCarScopedViewModel(standalo
     val koin = LocalMxTKoin.current
     val activeScope = LocalCarScope.current
     val carContext = currentCarContext()
-    val ownedScope = remember(koin, activeScope, carContext) {
+    val ownedScope = remember(koin, activeScope, carContext.carId, carContext.family, carContext.hack5120) {
         if (activeScope != null) null
         else MxTKoin.openCarScope(koin, carContext, keyPrefix = standalonePrefix).first
     }

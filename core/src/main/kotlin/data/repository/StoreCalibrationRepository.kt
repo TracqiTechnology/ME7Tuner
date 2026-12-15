@@ -115,8 +115,10 @@ class StoreCalibrationRepository(
     @Volatile
     private var closed: Boolean = false
     private val parseLock = Any()
+    private val emitLock = Any()
     val parseMutex: Mutex = Mutex()
     private val parseGeneration = AtomicInteger(0)
+    private var lastCarId: String? = null
     private var lastDefKey: DefKey? = null
     private var cachedDefs: ParsedDefs = ParsedDefs()
     private var lastBinKey: BinKey? = null
@@ -161,10 +163,11 @@ class StoreCalibrationRepository(
     private fun onCarOrCommitChanged(car: Car?, writeCommit: Long, binSelectVersion: Long) {
         if (closed) return
         if (car == null) {
-            parseGeneration.incrementAndGet()
-            synchronized(parseLock) {
+            val gen = synchronized(parseLock) {
+                val nextGen = parseGeneration.incrementAndGet()
                 parseJob?.cancel()
                 parseJob = null
+                lastCarId = null
                 lastDefKey = null
                 cachedDefs = ParsedDefs()
                 lastBinKey = null
@@ -175,10 +178,9 @@ class StoreCalibrationRepository(
                 cachedReadCommit = writeCommit
                 lastMapsSnapshot = null
                 lastSwitchSnapshot = null
+                nextGen
             }
-            if (!closed) {
-                emitSnapshot(null, CalibrationState(writeCommit = writeCommit, readCommit = writeCommit))
-            }
+            emitIfCurrent(gen, null, CalibrationState(writeCommit = writeCommit, readCommit = writeCommit))
             return
         }
 
@@ -218,10 +220,20 @@ class StoreCalibrationRepository(
             selectVersion = binSelectVersion,
         )
 
-        val (needsReparse, defChanged, binPathChanged) = synchronized(parseLock) {
+        data class TransitionPlan(
+            val needsReparse: Boolean,
+            val defChanged: Boolean,
+            val generation: Int,
+            val immediateSnapshot: CalibrationState,
+        )
+
+        val plan = synchronized(parseLock) {
+            val carChanged = activeCarId != lastCarId
             val dChanged = defKey != lastDefKey
             val bPathChanged = binKey.path != lastBinKey?.path
             val reparse = dChanged || binKey != lastBinKey
+            val gen = if (reparse || carChanged) parseGeneration.incrementAndGet() else parseGeneration.get()
+            lastCarId = activeCarId
             if (reparse) {
                 if (dChanged) {
                     // Invalidate cached definition key/results so A->B->A switches never reuse wiped empty defs or skip reparsing.
@@ -237,18 +249,20 @@ class StoreCalibrationRepository(
                     cachedBinParseError = null
                 }
             }
-            Triple(reparse, dChanged, bPathChanged)
+            TransitionPlan(
+                needsReparse = reparse,
+                defChanged = dChanged,
+                generation = gen,
+                immediateSnapshot = buildSnapshotLocked(binFile, a2lFile, writeCommit),
+            )
         }
 
-        if (!needsReparse) {
-            publishState(activeCarId, binFile, a2lFile, writeCommit)
-            return
-        }
+        // Publish immediate transition state (or updated metadata/selection state) strictly ordered by generation.
+        emitIfCurrent(plan.generation, activeCarId, plan.immediateSnapshot)
+        if (!plan.needsReparse) return
 
-        // Publish immediate transition state (so `isReading` / `isRereadPending` accurately reflect in-flight IO)
-        publishState(activeCarId, binFile, a2lFile, writeCommit)
-
-        val generation = parseGeneration.incrementAndGet()
+        val generation = plan.generation
+        val defChanged = plan.defChanged
         val runParse: () -> Unit = {
             if (!closed && generation == parseGeneration.get()) {
                 val defs = synchronized(parseLock) {
@@ -283,8 +297,8 @@ class StoreCalibrationRepository(
                         buildSnapshotLocked(binFile, a2lFile, writeCommit)
                     }
                 }
-                if (snapshot != null && !closed && generation == parseGeneration.get()) {
-                    emitSnapshot(activeCarId, snapshot)
+                if (snapshot != null) {
+                    emitIfCurrent(generation, activeCarId, snapshot)
                 }
             }
         }
@@ -385,22 +399,14 @@ class StoreCalibrationRepository(
             binParseError = cachedBinParseError,
         )
 
-    private fun emitSnapshot(carId: String?, snapshot: CalibrationState) {
-        _mapSource.value = snapshot.mapSource
-        _xdfSource.value = snapshot.xdfSource
-        _parseError.value = snapshot.binParseError
-        _state.value = snapshot
-        _attributedState.value = AttributedCalibrationState(carId, snapshot)
-    }
-
-    private fun publishState(carId: String?, binFile: File?, a2lFile: File?, writeCommit: Long) {
-        if (closed) return
-        val snapshot = synchronized(parseLock) {
-            if (closed) return
-            buildSnapshotLocked(binFile, a2lFile, writeCommit)
-        }
-        if (!closed) {
-            emitSnapshot(carId, snapshot)
+    private fun emitIfCurrent(generation: Int, carId: String?, snapshot: CalibrationState) {
+        synchronized(emitLock) {
+            if (closed || generation != parseGeneration.get()) return
+            _mapSource.value = snapshot.mapSource
+            _xdfSource.value = snapshot.xdfSource
+            _parseError.value = snapshot.binParseError
+            _state.value = snapshot
+            _attributedState.value = AttributedCalibrationState(carId, snapshot)
         }
     }
 
@@ -478,8 +484,10 @@ class StoreCalibrationRepository(
         controller.revisionBin(carId, revisionNumber)
 
     override fun close() {
-        closed = true
-        parseGeneration.incrementAndGet()
+        synchronized(emitLock) {
+            closed = true
+            parseGeneration.incrementAndGet()
+        }
         observeScope.cancel()
         synchronized(parseLock) { parseJob = null }
         val scopeJob = scope.coroutineContext[Job]
