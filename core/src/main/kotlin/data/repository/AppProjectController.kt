@@ -32,6 +32,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.Closeable
 import java.io.File
@@ -51,7 +52,6 @@ class AppProjectController(
     val profileCatalog: ProfileCatalog = ProfileCatalog(),
 ) : AppProjectRepository, Closeable {
 
-    private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
     private val _openCustomer = MutableStateFlow<Customer?>(null)
@@ -119,7 +119,7 @@ class AppProjectController(
      * Runs one-time v1/v2 `java.util.prefs` migration (read-only via [LegacyPreferencesMigration])
      * into [store], then opens the last active car cleanly.
      */
-    fun startup(legacyPrefsRoot: Preferences = Preferences.userRoot()): Unit = synchronized(lock) {
+    fun startup(legacyPrefsRoot: Preferences = Preferences.userRoot()) {
         _openCar.value = null
         _activeCarId.value = null
         _openEcuFamily.value = null
@@ -193,7 +193,7 @@ class AppProjectController(
 
     override fun addCustomer(name: String, email: String?): Customer = store.addCustomer(name, email)
 
-    override fun openCustomer(id: String): Unit = synchronized(lock) {
+    override fun openCustomer(id: String) {
         val customer = store.customers.value.firstOrNull { it.id == id } ?: return
         val open = _openCar.value
         if (open != null && open.customerId != id) closeCar()
@@ -201,7 +201,7 @@ class AppProjectController(
         store.lastCustomerId = id
     }
 
-    override fun closeCustomer(): Unit = synchronized(lock) {
+    override fun closeCustomer() {
         closeCar()
         _openCustomer.value = null
     }
@@ -250,8 +250,25 @@ class AppProjectController(
         setup = setup,
     )
 
-    override fun openCar(id: String): Unit = synchronized(lock) {
-        val car = store.cars.value.firstOrNull { it.id == id } ?: throw NoSuchElementException("No car $id")
+    override fun openCar(id: String) {
+        val loaded = store.cars.value.firstOrNull { it.id == id } ?: throw NoSuchElementException("No car $id")
+        val pf = loaded.setup.settings?.primaryFueling
+        val normalizedDisp = pf?.let { ProfileCatalog.totalDisplacement(it.displacement, it.numCylinders) }
+        val car = if (pf != null && normalizedDisp != null && normalizedDisp != pf.displacement) {
+            store.updateCar(loaded.id) { current ->
+                val curSettings = current.setup.settings ?: return@updateCar current
+                val curPf = curSettings.primaryFueling
+                val fixed = ProfileCatalog.totalDisplacement(curPf.displacement, curPf.numCylinders)
+                if (fixed == curPf.displacement) current
+                else current.copy(
+                    setup = current.setup.copy(
+                        settings = curSettings.copy(primaryFueling = curPf.copy(displacement = fixed))
+                    )
+                )
+            }
+        } else {
+            loaded
+        }
         _openCustomer.value = store.customers.value.firstOrNull { it.id == car.customerId }
         _openCar.value = car
         _activeCarId.value = car.id
@@ -261,7 +278,7 @@ class AppProjectController(
         store.lastCarId = car.id
     }
 
-    override fun closeCar(): Unit = synchronized(lock) {
+    override fun closeCar() {
         if (_openCar.value == null) return
         _openCar.value = null
         _activeCarId.value = null
@@ -270,20 +287,19 @@ class AppProjectController(
         store.lastCarId = null
     }
 
-    override fun openRevision(revisionNumber: Int): Unit = synchronized(lock) {
-        val open = _openCar.value ?: return
-        val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
-        require(current.revisions.any { it.number == revisionNumber }) { "No revision R$revisionNumber" }
-        val revBin = store.revisionBin(current.id, revisionNumber)
-        val entry = current.definitionFor(revisionNumber)
-        val nextDefs = entry?.definitions ?: current.definitions
-        val defsChanged = entry != null && nextDefs.normalized() != current.definitions.normalized()
-        val nextSetup = if (defsChanged) {
-            current.setup.copy(maps = entry!!.maps, kfzwSwitchMaps = entry.kfzwSwitchMaps)
-        } else {
-            current.setup
-        }
-        val updated = store.updateCar(current.id) { c ->
+    override fun openRevision(revisionNumber: Int) {
+        val openId = _openCar.value?.id ?: return
+        val revBin = store.revisionBin(openId, revisionNumber)
+        val updated = store.updateCar(openId) { c ->
+            require(c.revisions.any { it.number == revisionNumber }) { "No revision R$revisionNumber" }
+            val entry = c.definitionFor(revisionNumber)
+            val nextDefs = entry?.definitions ?: c.definitions
+            val defsChanged = entry != null && nextDefs.normalized() != c.definitions.normalized()
+            val nextSetup = if (defsChanged) {
+                c.setup.copy(maps = entry!!.maps, kfzwSwitchMaps = entry.kfzwSwitchMaps)
+            } else {
+                c.setup
+            }
             c.copy(
                 activeRevision = revisionNumber,
                 workingBin = revBin.absolutePath,
@@ -291,11 +307,13 @@ class AppProjectController(
                 setup = nextSetup,
             )
         }
-        _openCar.value = updated
-        syncOpenBinFromCar(updated)
+        if (_openCar.value?.id == openId) {
+            _openCar.value = updated
+            syncOpenBinFromCar(updated)
+        }
     }
 
-    override fun markRevisionOnTheCar(revisionNumber: Int): Unit = synchronized(lock) {
+    override fun markRevisionOnTheCar(revisionNumber: Int) {
         val open = _openCar.value ?: return
         store.setOnTheCar(open.id, revisionNumber)
         val hasOpenDraft = draftService.draftOf(DraftCar(open.id, store.carDir(open.id))) != null
@@ -325,7 +343,7 @@ class AppProjectController(
     override fun addDefinition(carId: String, definitions: CarDefinitions): DefinitionEntry =
         store.addDefinition(carId, definitions)
 
-    override fun selectRevisionDefinition(revisionNumber: Int, definitionId: String): Unit = synchronized(lock) {
+    override fun selectRevisionDefinition(revisionNumber: Int, definitionId: String) {
         val open = _openCar.value ?: return
         store.setRevisionDefinition(open.id, revisionNumber, definitionId)
         val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
@@ -338,15 +356,15 @@ class AppProjectController(
                 (current.activeRevision == null && current.resolvedActiveRevision()?.number == revisionNumber)))
         if (isViewingRevision) {
             val entry = current.definitionFor(revisionNumber) ?: return
-            applyDefinitionEntryLocked(current, entry)
+            applyDefinitionEntry(current.id, entry)
         }
     }
 
-    override fun selectActiveDefinition(definitionId: String): Unit = synchronized(lock) {
+    override fun selectActiveDefinition(definitionId: String) {
         val open = _openCar.value ?: return
         val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
         val entry = current.effectiveLibrary().firstOrNull { it.id == definitionId } ?: return
-        applyDefinitionEntryLocked(current, entry)
+        applyDefinitionEntry(current.id, entry)
     }
 
     override fun switchDefinitionFile(
@@ -355,60 +373,70 @@ class AppProjectController(
         a2l: File?,
         winOlsCsv: File?,
         clearMapsOnNew: Boolean,
-    ): Unit = synchronized(lock) {
-        val open = _openCar.value ?: return
-        val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
-        val candidateDefs = current.definitions.copy(
-            xdf = xdf?.absolutePath ?: current.definitions.xdf,
-            kp = kp?.absolutePath ?: current.definitions.kp,
-            a2l = a2l?.absolutePath ?: current.definitions.a2l,
-            winOlsCsv = winOlsCsv?.absolutePath ?: current.definitions.winOlsCsv,
-        ).normalized()
-        val existing = current.effectiveLibrary().firstOrNull { it.definitions.normalized() == candidateDefs }
-        if (existing != null) {
-            applyDefinitionEntryLocked(current, existing)
-            return
+    ) {
+        val openId = _openCar.value?.id ?: return
+        val updated = store.updateCar(openId) { c ->
+            val candidateDefs = c.definitions.copy(
+                xdf = xdf?.absolutePath ?: c.definitions.xdf,
+                kp = kp?.absolutePath ?: c.definitions.kp,
+                a2l = a2l?.absolutePath ?: c.definitions.a2l,
+                winOlsCsv = winOlsCsv?.absolutePath ?: c.definitions.winOlsCsv,
+            ).normalized()
+            val existing = c.effectiveLibrary().firstOrNull { it.definitions.normalized() == candidateDefs }
+            if (existing != null) {
+                if (existing.definitions.normalized() == c.definitions.normalized()) c
+                else c.copy(
+                    definitions = existing.definitions,
+                    setup = c.setup.copy(maps = existing.maps, kfzwSwitchMaps = existing.kfzwSwitchMaps),
+                )
+            } else {
+                val nextSetup = if (clearMapsOnNew) {
+                    c.setup.copy(maps = emptyMap(), kfzwSwitchMaps = emptyList())
+                } else {
+                    c.setup
+                }
+                buildCarWithNewDefinition(c, candidateDefs, nextSetup)
+            }
         }
-        val nextSetup = if (clearMapsOnNew) {
-            current.setup.copy(maps = emptyMap(), kfzwSwitchMaps = emptyList())
-        } else {
-            current.setup
+        if (_openCar.value?.id == openId) {
+            _openCar.value = updated
         }
-        updateOpenCarDefinitionsLocked(current, candidateDefs, nextSetup)
     }
 
-    override fun clearKpFile(): Unit = synchronized(lock) {
-        val open = _openCar.value ?: return
-        val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
-        val nextDefs = current.definitions.copy(kp = null).normalized()
-        store.updateCar(current.id) { it.copy(definitions = nextDefs) }
+    override fun clearKpFile() {
+        val openId = _openCar.value?.id ?: return
+        store.updateCar(openId) { c ->
+            c.copy(definitions = c.definitions.copy(kp = null).normalized())
+        }
     }
 
-    override fun clearWinOlsCsvFile(): Unit = synchronized(lock) {
-        val open = _openCar.value ?: return
-        val current = store.cars.value.firstOrNull { it.id == open.id } ?: return
-        val nextDefs = current.definitions.copy(winOlsCsv = null).normalized()
-        store.updateCar(current.id) { it.copy(definitions = nextDefs) }
+    override fun clearWinOlsCsvFile() {
+        val openId = _openCar.value?.id ?: return
+        store.updateCar(openId) { c ->
+            c.copy(definitions = c.definitions.copy(winOlsCsv = null).normalized())
+        }
     }
 
-    override fun setWorkingBin(file: File): Unit = synchronized(lock) {
-        val open = _openCar.value ?: return
-        val updated = store.updateCar(open.id) { it.copy(workingBin = file.absolutePath) }
-        _openCar.value = updated
-        syncOpenBinFromCar(updated)
+    override fun setWorkingBin(file: File) {
+        val openId = _openCar.value?.id ?: return
+        val updated = store.updateCar(openId) { it.copy(workingBin = file.absolutePath) }
+        if (_openCar.value?.id == openId) {
+            _openCar.value = updated
+            syncOpenBinFromCar(updated)
+        }
     }
 
-    override fun setVin(raw: String?): Unit = synchronized(lock) {
+    override fun setVin(raw: String?) {
         val open = _openCar.value ?: return
         store.setVin(open.id, raw)
     }
 
-    override fun setHack5120(enabled: Boolean): Unit = synchronized(lock) {
+    override fun setHack5120(enabled: Boolean) {
         val open = _openCar.value ?: return
         store.setHack5120(open.id, enabled)
     }
 
-    override fun setProfileName(name: String?): Unit = synchronized(lock) {
+    override fun setProfileName(name: String?) {
         val open = _openCar.value ?: return
         store.updateCar(open.id) { it.copy(profileName = name) }
     }
@@ -416,28 +444,28 @@ class AppProjectController(
     override fun applyProfile(
         profile: ConfigurationProfile,
         tableDefinitions: List<TableDefinition>,
-    ): String? = synchronized(lock) {
+    ): String? {
         val open = _openCar.value ?: return null
         val profileFamily = EcuPlatform.entries.firstOrNull { it.name == profile.ecuPlatform }
         if (profileFamily != null && profileFamily != open.family) {
             return "This profile is for ${profileFamily.shortName}; this car is ${open.family.shortName}"
         }
-        applyProfileToCarLocked(open.id, profile, tableDefinitions, recordProfileName = true)
-        null
+        applyProfileToCar(open.id, profile, tableDefinitions, recordProfileName = true)
+        return null
     }
 
-    fun autoApplyProfile(profile: ConfigurationProfile, tableDefinitions: List<TableDefinition>): Unit = synchronized(lock) {
+    fun autoApplyProfile(profile: ConfigurationProfile, tableDefinitions: List<TableDefinition>) {
         val open = _openCar.value ?: return
-        applyProfileToCarLocked(open.id, profile, tableDefinitions, recordProfileName = false)
+        applyProfileToCar(open.id, profile, tableDefinitions, recordProfileName = false)
     }
 
     /** Atomically updates the open car's [CarSetup] (and matching definition library entry) in [ProjectStore]. */
-    fun updateOpenCarSetup(transform: (CarSetup) -> CarSetup): Car? = synchronized(lock) {
-        val open = _openCar.value ?: return null
-        updateCarSetup(open.id, transform)
+    fun updateOpenCarSetup(transform: (CarSetup) -> CarSetup): Car? {
+        val openId = _openCar.value?.id ?: return null
+        return updateCarSetup(openId, transform)
     }
 
-    fun updateCarSetup(carId: String, transform: (CarSetup) -> CarSetup): Car = synchronized(lock) {
+    fun updateCarSetup(carId: String, transform: (CarSetup) -> CarSetup): Car =
         store.updateCar(carId) { current ->
             val nextSetup = transform(current.setup)
             val normDefs = current.definitions.normalized()
@@ -450,7 +478,6 @@ class AppProjectController(
             } else current.definitionLibrary
             current.copy(setup = nextSetup, definitionLibrary = updatedLib)
         }
-    }
 
     override fun addUserProfile(profile: ConfigurationProfile) {
         profileCatalog.addUserProfile(profile)
@@ -479,20 +506,22 @@ class AppProjectController(
 
     override fun carDir(carId: String): File = store.carDir(carId)
 
-    override fun resetActiveWorkspace(): Unit = synchronized(lock) {
-        val open = _openCar.value ?: return
-        val updated = store.updateCar(open.id) { c ->
+    override fun resetActiveWorkspace() {
+        val openId = _openCar.value?.id ?: return
+        val updated = store.updateCar(openId) { c ->
             c.copy(
                 workingBin = null,
                 definitions = CarDefinitions(),
                 setup = c.setup.copy(maps = emptyMap(), kfzwSwitchMaps = emptyList()),
             )
         }
-        _openCar.value = updated
-        syncOpenBinFromCar(updated)
+        if (_openCar.value?.id == openId) {
+            _openCar.value = updated
+            syncOpenBinFromCar(updated)
+        }
     }
 
-    private fun applyProfileToCarLocked(
+    private fun applyProfileToCar(
         carId: String,
         profile: ConfigurationProfile,
         tableDefinitions: List<TableDefinition>,
@@ -523,22 +552,24 @@ class AppProjectController(
                 definitionLibrary = updatedLib,
             )
         }
-        _profileVersion.value = _profileVersion.value + 1
+        _profileVersion.update { it + 1 }
     }
 
-    private fun applyDefinitionEntryLocked(current: Car, entry: DefinitionEntry) {
+    private fun applyDefinitionEntry(carId: String, entry: DefinitionEntry) {
         val nextDefs = entry.definitions
-        if (nextDefs.normalized() == current.definitions.normalized()) return
-        val updated = store.updateCar(current.id) { c ->
-            c.copy(
+        val updated = store.updateCar(carId) { c ->
+            if (nextDefs.normalized() == c.definitions.normalized()) c
+            else c.copy(
                 definitions = nextDefs,
                 setup = c.setup.copy(maps = entry.maps, kfzwSwitchMaps = entry.kfzwSwitchMaps),
             )
         }
-        _openCar.value = updated
+        if (_openCar.value?.id == carId) {
+            _openCar.value = updated
+        }
     }
 
-    private fun updateOpenCarDefinitionsLocked(current: Car, normDefs: CarDefinitions, nextSetup: CarSetup) {
+    private fun buildCarWithNewDefinition(current: Car, normDefs: CarDefinitions, nextSetup: CarSetup): Car {
         val base = current.definitionLibrary.ifEmpty {
             if (current.definitions.hasDefinitionSource) {
                 listOf(
@@ -570,15 +601,12 @@ class AppProjectController(
             current.revisions.map { r -> if (r.number == viewedRev) r.copy(definitionId = nextEntry.id) else r }
         } else current.revisions
 
-        val updated = store.updateCar(current.id) { c ->
-            c.copy(
-                definitions = normDefs,
-                setup = nextSetup,
-                definitionLibrary = updatedLib,
-                revisions = updatedRevs,
-            )
-        }
-        _openCar.value = updated
+        return current.copy(
+            definitions = normDefs,
+            setup = nextSetup,
+            definitionLibrary = updatedLib,
+            revisions = updatedRevs,
+        )
     }
 
     private fun isWorkingBinForRevision(car: Car, revisionNumber: Int): Boolean {

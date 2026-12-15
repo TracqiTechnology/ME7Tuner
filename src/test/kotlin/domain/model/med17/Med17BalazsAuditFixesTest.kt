@@ -5,9 +5,9 @@ import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.med17log.Med17LogAdapter
 import data.parser.med17log.Med17LogParser
+import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.kfzw.KfzwSwitchMapPreferences
-import data.profile.ProfileManager
+import data.profile.ProfileCatalog
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimSettings
@@ -20,6 +20,8 @@ import domain.model.plsol.Plsol
 import domain.model.presets.InjectorPresets
 import domain.model.rlsol.Rlsol
 import domain.model.simulator.PidSimulator
+import ecu.api.MapWriteTargetPolicy
+import ecu.registry.EcuModules
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import support.PrivateTestData
@@ -222,19 +224,30 @@ class Med17BalazsAuditFixesTest {
         assertTrue(abs(fups[0] - 0.1042) < 1e-6 && abs(fups[1] - 0.1038) < 1e-6)
     }
 
+    private fun discoverDs1MainSwitchMaps(mapList: List<Pair<TableDefinition, Map3d>>): List<TableDefinition> {
+        val catalog = EcuModules.forPlatform(EcuPlatform.MED17).writeTargetPolicy.discoverTargets(
+            MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN,
+            mapList
+        )
+        val combined = catalog.gasolineSlots.map { Triple(it.mapSwitchIndex, 0, it.definition) } +
+            catalog.ethanolSlots.map { Triple(it.mapSwitchIndex, 1, it.definition) }
+        return combined.sortedWith(compareBy<Triple<Int, Int, TableDefinition>> { it.first }.thenBy { it.second })
+            .map { it.third }
+    }
+
     @Test
     @RequiresPrivateTestData
     fun `DS1 MAIN KFZW switch map auto-discovery finds all 20 maps on 404E and DNWA maps on 404H`() {
         val (_, defs404e) = XdfParser.parseToList(FileInputStream(PrivateTestData.file("example/med17/404E/404E_normal.xdf")))
         val maps404e = BinParser.parseToList(FileInputStream(PrivateTestData.file("example/med17/404E/MED17_1_62_STOCK.bin")), defs404e)
-        val discovered404e = KfzwSwitchMapPreferences.enumerateDs1MainSwitchMaps(maps404e)
+        val discovered404e = discoverDs1MainSwitchMaps(maps404e)
         assertEquals(20, discovered404e.size, "404E must auto-discover all 20 DS1 MAIN KFZW switch maps (Gas/Eth 0..9)")
         assertTrue(discovered404e.first().tableName.endsWith("Gasoline 0"))
         assertTrue(discovered404e.last().tableName.endsWith("Ethanol 9"))
 
         val (_, defs404h) = XdfParser.parseToList(FileInputStream(PrivateTestData.file("example/med17/404H/404H_normal.xdf")))
         val maps404h = BinParser.parseToList(FileInputStream(PrivateTestData.file("example/med17/404H/MED17_1_62_STOCK.bin")), defs404h)
-        val discovered404h = KfzwSwitchMapPreferences.enumerateDs1MainSwitchMaps(maps404h)
+        val discovered404h = discoverDs1MainSwitchMaps(maps404h)
         assertEquals(20, discovered404h.size, "404H DNWA must auto-discover all 20 GDI+-PFI MAIN switch maps")
     }
 
@@ -498,7 +511,7 @@ class Med17BalazsAuditFixesTest {
     @Test
     @RequiresPrivateTestData
     fun `dedicated DNWA profile resolves 100 percent of core maps including KFZW and 20 KFZW_SWITCH on 404H and 404L`() {
-        val profiles = ProfileManager.loadBundledProfiles()
+        val profiles = ProfileCatalog.loadBundledProfiles()
         val dnwa = profiles.firstOrNull { it.name.contains("DNWA") }
         assertNotNull(dnwa, "Bundled DNWA profile must load from profiles/index.txt")
         assertEquals(1333.0, dnwa.dualInjection.directInjectorFlowRateCcMin)
@@ -509,10 +522,10 @@ class Med17BalazsAuditFixesTest {
             val (_, defs) = XdfParser.parseToList(FileInputStream(PrivateTestData.file(xdfPath)))
             for (key in listOf("KFMIOP", "KFMIRL", "KFZWOP", "KFZW", "KFLDRL", "KFLDIMX", "KFLDRQ0", "KFLDRQ1", "KFLDRQ2", "RKW", "KRKTE_PFI", "KRKTE_GDI")) {
                 val ref = dnwa.mapDefinitions[key] ?: error("Missing $key in DNWA profile")
-                val resolved = ProfileManager.resolveMapRef(ref, defs)
+                val resolved = ProfileCatalog.resolveMapRef(ref, defs)
                 assertNotNull(resolved, "DNWA profile must resolve $key on $xdfPath")
             }
-            val switchResolved = dnwa.multiMapDefinitions["KFZW_SWITCH"]!!.mapNotNull { ProfileManager.resolveMapRef(it, defs) }
+            val switchResolved = dnwa.multiMapDefinitions["KFZW_SWITCH"]!!.mapNotNull { ProfileCatalog.resolveMapRef(it, defs) }
             assertEquals(20, switchResolved.size, "DNWA profile must resolve all 20 KFZW_SWITCH maps on $xdfPath")
         }
     }

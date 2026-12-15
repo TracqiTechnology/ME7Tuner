@@ -7,7 +7,6 @@ import domain.math.map.Map3d
 import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertFailsWith
@@ -29,7 +28,6 @@ import kotlin.test.assertTrue
 class BinWriterPartialOverlapViewTest {
 
     private val tmpFiles = mutableListOf<File>()
-    private lateinit var savedMapList: List<Pair<TableDefinition, Map3d>>
 
     private fun axis(id: String, address: Int, count: Int, sizeBits: Int, rows: Int = 1, cols: Int = count) =
         AxisDefinition(
@@ -60,14 +58,8 @@ class BinWriterPartialOverlapViewTest {
     private fun withLastX(map: Map3d, last: Double) =
         Map3d(map.xAxis.copyOf().also { it[it.lastIndex] = last }, map.yAxis.copyOf(), map.zAxis)
 
-    @BeforeTest
-    fun saveState() {
-        savedMapList = BinParser.mapList.value
-    }
-
     @AfterTest
-    fun restoreState() {
-        BinParser.setMapListForTesting(savedMapList)
+    fun tearDown() {
         tmpFiles.forEach { it.delete() }
     }
 
@@ -76,9 +68,8 @@ class BinWriterPartialOverlapViewTest {
         val file = bin()
         val defs = listOf(ldeView, q2, kfldimx)
         val maps = parsed(file, defs)
-        BinParser.setMapListForTesting(maps)
 
-        BinWriter.write(file, kfldimx, withLastX(maps[2].second, 100.0))
+        BinWriter.write(file, kfldimx, withLastX(maps[2].second, 100.0), knownDefinitions = defs)
 
         val after = parsed(file, defs)
         assertTrue(after[2].second.xAxis.last() == 100.0, "KFLDIMX x must be written")
@@ -92,11 +83,10 @@ class BinWriterPartialOverlapViewTest {
         val other = TableDefinition("Other", "", axis("x", 0x50, 4, 16), null, axis("z", 0xE0, 0, 8, rows = 1, cols = 4))
         val defs = listOf(ldeView, q2, kfldimx, other)
         val maps = parsed(file, defs)
-        BinParser.setMapListForTesting(maps)
         val before = file.readBytes()
 
         val e = assertFailsWith<IllegalArgumentException> {
-            BinWriter.write(file, kfldimx, withLastX(maps[2].second, 100.0))
+            BinWriter.write(file, kfldimx, withLastX(maps[2].second, 100.0), knownDefinitions = defs)
         }
         assertTrue(e.message!!.contains("'Other'") && e.message!!.contains("partial overlaps"), "got: ${e.message}")
         assertContentEquals(before, file.readBytes(), "a refused write leaves the BIN byte-identical")
@@ -120,8 +110,8 @@ class BinWriterPartialOverlapViewTest {
         val w = TableDefinition("W", "", axis("x", 0x40, 4, 16), null, axis("z", 0x80, 0, 16, rows = 1, cols = 4))
         val l = TableDefinition("L", "", axis("x", 0x40, 8, 16), null, axis("z", 0xA0, 0, 16, rows = 1, cols = 8))
         val view = TableDefinition("PID rpm view", "", null, null, axis("z", 0x40, 0, 8, rows = 8, cols = 8))
-        val maps = parsed(file, listOf(w, l, view))
-        BinParser.setMapListForTesting(maps)
+        val defs = listOf(w, l, view)
+        val maps = parsed(file, defs)
 
         val shortAxis = Map3d(arrayOf(100.0, 200.0, 300.0, 400.0), emptyArray(), maps[0].second.zAxis)
         val longAxis = Map3d(
@@ -130,7 +120,7 @@ class BinWriterPartialOverlapViewTest {
         val before = file.readBytes()
 
         val e = assertFailsWith<IllegalArgumentException> {
-            BinWriter.writeBatch(file, listOf(w to shortAxis, l to longAxis))
+            BinWriter.writeBatch(file, listOf(w to shortAxis, l to longAxis), knownDefinitions = defs)
         }
         assertTrue(e !is SharedAxisWriteRefusedException, "a partial overlap has no confirm path")
         assertTrue(

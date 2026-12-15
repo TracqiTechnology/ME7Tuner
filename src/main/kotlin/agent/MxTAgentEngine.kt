@@ -67,6 +67,7 @@ class MxTAgentEngine(
             writeTargetFlow = draftService.writeTarget,
             resolveTarget = { draftService.resolveWriteTarget() },
             lockedReasonForFile = { file -> draftService.lockedReason(file) },
+            knownDefinitionsProvider = { mapList.map { it.first } },
         )
     }
 

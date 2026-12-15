@@ -1,18 +1,12 @@
 package data.writer
 
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
-import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
 import domain.math.map.Map3d
 import java.io.File
 import java.io.FileInputStream
-import kotlin.math.abs
 import kotlin.test.*
-import support.GlobalTestStateSnapshot
 
 /**
  * Tests for BinWriter behavior at data type boundaries.
@@ -31,32 +25,23 @@ class BinWriterOverflowTest {
         private val BIN_FILE = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin")
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
     private lateinit var tableDefs: List<TableDefinition>
     private lateinit var allMaps: List<Pair<TableDefinition, Map3d>>
     private lateinit var tempBinFile: File
 
     @BeforeTest
     fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-
         val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_FILE))
         tableDefs = defs
         allMaps = BinParser.parseToList(FileInputStream(BIN_FILE), tableDefs)
 
-        XdfParser.setTableDefinitionsForTesting(tableDefs)
-        BinParser.setMapListForTesting(allMaps)
-
         tempBinFile = File.createTempFile("me7_overflow_", ".bin")
         BIN_FILE.copyTo(tempBinFile, overwrite = true)
-        BinFilePreferences.setFile(tempBinFile)
     }
 
     @AfterTest
     fun tearDown() {
         if (::tempBinFile.isInitialized) tempBinFile.delete()
-        if (::globalState.isInitialized) globalState.restore()
     }
 
     private fun findDef(keyword: String): Pair<TableDefinition, Map3d>? =

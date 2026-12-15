@@ -8,25 +8,16 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.runComposeUiTest
 import data.contract.Me7LogFileContract
+import data.logs.ImportResult
 import data.model.EcuPlatform
 import data.parser.bin.BinParser
-import data.parser.xdf.AxisDefinition
-import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.MapPreferenceManager
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ProfileManager
+import data.profile.ProfileCatalog
 import data.project.CarContext
 import data.project.CarDefinitions
-import data.project.CurrentProject
 import data.project.ProjectStore
 import data.project.draft.Draft
-import data.project.draft.Drafts
 import data.project.draft.WriteTarget
-import support.GlobalTestStateSnapshot
 import di.FakeBinWriteGateway
 import di.FakeCalibrationRepository
 import di.FakeCarSettingsRepository
@@ -35,6 +26,7 @@ import di.TestDispatcherProvider
 import di.fakeMxTModule
 import di.fakeTableDef
 import domain.math.map.Map3d
+import domain.model.simulator.plant.EcuCalibrationSnapshot
 import domain.port.CalibrationMapSlot
 import domain.port.CalibrationState
 import domain.port.KfmiopSettings
@@ -48,7 +40,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -57,7 +48,7 @@ import kotlinx.serialization.json.putJsonObject
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.koin.core.parameter.parametersOf
-import replay.CarLogs
+import support.TestCarFixture
 import ui.screens.kfmiop.KfmiopViewModel
 import java.io.File
 import java.io.FileInputStream
@@ -73,7 +64,7 @@ import kotlin.test.assertTrue
  * 2. Motronic LDRPID must block ME7 mbar boost writes onto ms/rev KFLDS/LDSMXN tables.
  * 3. MED9 Optimizer (core pipeline + Agent MCP) must normalize transposed (x=RPM, y=Load)
  *    KFMIOP on input and denormalize back to (x=RPM, y=Load) on BIN write.
- * 4. MED9 profile's KFLDHBN key must bind to a real MapPreference (never silently dropped).
+ * 4. MED9 profile's KFLDHBN key must bind to a real CalibrationMapSlot (never silently dropped).
  */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTestApi::class)
 class EcuSafetySeamsTest {
@@ -154,114 +145,101 @@ class EcuSafetySeamsTest {
     fun `Motronic LDRPID shows unsupported banner and disables writes onto ms-per-rev KFLDS and LDSMXN`(
         @TempDir tmp: File
     ) = runComposeUiTest {
-        val snapshot = GlobalTestStateSnapshot.capture()
-        try {
-            val xdf = File(tmp, "motronic_ldr.xdf").apply {
-                writeText(
-                    """
-                    <XDFFORMAT version="1.60">
-                      <XDFTABLE uniqueid="0x1">
-                        <title>KFLDS</title>
-                        <description>Kennfeld LDR-Sollwert</description>
-                        <XDFAXIS id="x">
-                          <EMBEDDEDDATA mmedaddress="0x0010" mmedelementsizebits="8" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
-                          <units>%</units><indexcount>2</indexcount><MATH equation="X"><VAR id="X" /></MATH>
-                        </XDFAXIS>
-                        <XDFAXIS id="y">
-                          <EMBEDDEDDATA mmedaddress="0x0020" mmedelementsizebits="8" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
-                          <units>1/min</units><indexcount>2</indexcount><MATH equation="X*40"><VAR id="X" /></MATH>
-                        </XDFAXIS>
-                        <XDFAXIS id="z">
-                          <EMBEDDEDDATA mmedaddress="0x0030" mmedelementsizebits="8" mmedrowcount="2" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
-                          <units>ms/rev</units><MATH equation="X*0.05"><VAR id="X" /></MATH>
-                        </XDFAXIS>
-                      </XDFTABLE>
-                      <XDFTABLE uniqueid="0x2">
-                        <title>LDSMXN</title>
-                        <description>LDR-Sollwertbegrenzung</description>
-                        <XDFAXIS id="x">
-                          <EMBEDDEDDATA mmedaddress="0x0040" mmedelementsizebits="8" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
-                          <units>ms/rev</units><indexcount>2</indexcount><MATH equation="X*0.1"><VAR id="X" /></MATH>
-                        </XDFAXIS>
-                        <XDFAXIS id="y">
-                          <EMBEDDEDDATA mmedaddress="0x0050" mmedelementsizebits="8" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
-                          <units>1/min</units><indexcount>2</indexcount><MATH equation="X*40"><VAR id="X" /></MATH>
-                        </XDFAXIS>
-                        <XDFAXIS id="z">
-                          <EMBEDDEDDATA mmedaddress="0x0060" mmedelementsizebits="8" mmedrowcount="2" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
-                          <units>ms/rev</units><MATH equation="X*0.05"><VAR id="X" /></MATH>
-                        </XDFAXIS>
-                      </XDFTABLE>
-                    </XDFFORMAT>
-                    """.trimIndent()
-                )
-            }
-            val binBytes = ByteArray(256).apply {
-                this[0x10] = 30.toByte(); this[0x11] = 80.toByte()
-                this[0x20] = 50.toByte(); this[0x21] = 100.toByte() // 2000, 4000 rpm
-                this[0x30] = 100.toByte(); this[0x31] = 140.toByte(); this[0x32] = 120.toByte(); this[0x33] = 160.toByte()
-                this[0x40] = 50.toByte(); this[0x41] = 100.toByte()
-                this[0x50] = 50.toByte(); this[0x51] = 100.toByte()
-                this[0x60] = 100.toByte(); this[0x61] = 140.toByte(); this[0x62] = 120.toByte(); this[0x63] = 160.toByte()
-            }
-            val bin = File(tmp, "agu.bin").apply { writeBytes(binBytes) }
-
-            val logCsv = File(tmp, "wot.csv").apply {
-                writeText(
-                    buildString {
-                        appendLine("Log started at: 01.01.2026 12:00:00")
-                        appendLine("TIME,nmot,wdkba,pvdks_w,pus_w,ldtvm,gangi,pssol_w,rl_w,rlsol_w")
-                        appendLine("sec,rpm,%,mbar,mbar,%,gear,mbar,%,%")
-                        for (i in 0 until 15) {
-                            appendLine("${i * 0.1},2000,99.5,1400,1000,30,3,1800,120,140")
-                            appendLine("${i * 0.1 + 0.05},2000,99.5,2100,1000,80,3,2200,160,180")
-                            appendLine("${i * 0.1 + 0.06},4000,99.5,1500,1000,30,3,1800,125,145")
-                            appendLine("${i * 0.1 + 0.08},4000,99.5,2300,1000,80,3,2300,175,190")
-                        }
-                    }
-                )
-            }
-
-            CurrentProject.resetForTesting()
-            EcuPlatformPreference.platform = EcuPlatform.MOTRONIC
-            val (_, defs) = XdfParser.parseToList(FileInputStream(xdf))
-            val maps = BinParser.parseToList(FileInputStream(bin), defs)
-            val kfldrlDef = maps.first { it.first.tableName == "KFLDS" }.first
-            val kfldimxDef = maps.first { it.first.tableName == "LDSMXN" }.first
-
-            val store = ProjectStore(File(tmp, "store"))
-            CurrentProject.useStore(store)
-            val customer = store.addCustomer("Tester")
-            val car = store.createCar(
-                customer.id,
-                "1.8T AGU",
-                EcuPlatform.MOTRONIC,
-                bin,
-                CarDefinitions(xdf = xdf.absolutePath),
-                null,
-                null
+        val xdf = File(tmp, "motronic_ldr.xdf").apply {
+            writeText(
+                """
+                <XDFFORMAT version="1.60">
+                  <XDFTABLE uniqueid="0x1">
+                    <title>KFLDS</title>
+                    <description>Kennfeld LDR-Sollwert</description>
+                    <XDFAXIS id="x">
+                      <EMBEDDEDDATA mmedaddress="0x0010" mmedelementsizebits="8" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
+                      <units>%</units><indexcount>2</indexcount><MATH equation="X"><VAR id="X" /></MATH>
+                    </XDFAXIS>
+                    <XDFAXIS id="y">
+                      <EMBEDDEDDATA mmedaddress="0x0020" mmedelementsizebits="8" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
+                      <units>1/min</units><indexcount>2</indexcount><MATH equation="X*40"><VAR id="X" /></MATH>
+                    </XDFAXIS>
+                    <XDFAXIS id="z">
+                      <EMBEDDEDDATA mmedaddress="0x0030" mmedelementsizebits="8" mmedrowcount="2" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
+                      <units>ms/rev</units><MATH equation="X*0.05"><VAR id="X" /></MATH>
+                    </XDFAXIS>
+                  </XDFTABLE>
+                  <XDFTABLE uniqueid="0x2">
+                    <title>LDSMXN</title>
+                    <description>LDR-Sollwertbegrenzung</description>
+                    <XDFAXIS id="x">
+                      <EMBEDDEDDATA mmedaddress="0x0040" mmedelementsizebits="8" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
+                      <units>ms/rev</units><indexcount>2</indexcount><MATH equation="X*0.1"><VAR id="X" /></MATH>
+                    </XDFAXIS>
+                    <XDFAXIS id="y">
+                      <EMBEDDEDDATA mmedaddress="0x0050" mmedelementsizebits="8" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
+                      <units>1/min</units><indexcount>2</indexcount><MATH equation="X*40"><VAR id="X" /></MATH>
+                    </XDFAXIS>
+                    <XDFAXIS id="z">
+                      <EMBEDDEDDATA mmedaddress="0x0060" mmedelementsizebits="8" mmedrowcount="2" mmedcolcount="2" mmedmajorstridebits="0" mmedminorstridebits="0" />
+                      <units>ms/rev</units><MATH equation="X*0.05"><VAR id="X" /></MATH>
+                    </XDFAXIS>
+                  </XDFTABLE>
+                </XDFFORMAT>
+                """.trimIndent()
             )
-            CurrentProject.openCustomer(customer.id)
-            CurrentProject.openCar(car.id)
-            val draft = Drafts.create(data.project.draft.DraftCar(car.id, store.carDir(car.id)))
-            CarLogs.open(listOf(logCsv), family = EcuPlatform.MOTRONIC)
-            XdfParser.setTableDefinitionsForTesting(defs)
-            BinParser.setMapListForTesting(BinParser.parseToList(FileInputStream(draft.binFile), defs))
-            BinFilePreferences.setFile(draft.binFile)
-            KfldrlPreferences.setSelectedMap(kfldrlDef)
-            KfldimxPreferences.setSelectedMap(kfldimxDef)
+        }
+        val binBytes = ByteArray(256).apply {
+            this[0x10] = 30.toByte(); this[0x11] = 80.toByte()
+            this[0x20] = 50.toByte(); this[0x21] = 100.toByte() // 2000, 4000 rpm
+            this[0x30] = 100.toByte(); this[0x31] = 140.toByte(); this[0x32] = 120.toByte(); this[0x33] = 160.toByte()
+            this[0x40] = 50.toByte(); this[0x41] = 100.toByte()
+            this[0x50] = 50.toByte(); this[0x51] = 100.toByte()
+            this[0x60] = 100.toByte(); this[0x61] = 140.toByte(); this[0x62] = 120.toByte(); this[0x63] = 160.toByte()
+        }
+        val bin = File(tmp, "agu.bin").apply { writeBytes(binBytes) }
+
+        val logCsv = File(tmp, "wot.csv").apply {
+            writeText(
+                buildString {
+                    appendLine("Log started at: 01.01.2026 12:00:00")
+                    appendLine("TIME,nmot,wdkba,pvdks_w,pus_w,ldtvm,gangi,pssol_w,rl_w,rlsol_w")
+                    appendLine("sec,rpm,%,mbar,mbar,%,gear,mbar,%,%")
+                    for (i in 0 until 15) {
+                        appendLine("${i * 0.1},2000,99.5,1400,1000,30,3,1800,120,140")
+                        appendLine("${i * 0.1 + 0.05},2000,99.5,2100,1000,80,3,2200,160,180")
+                        appendLine("${i * 0.1 + 0.06},4000,99.5,1500,1000,30,3,1800,125,145")
+                        appendLine("${i * 0.1 + 0.08},4000,99.5,2300,1000,80,3,2300,175,190")
+                    }
+                }
+            )
+        }
+
+        TestCarFixture.unconfined(root = File(tmp, "store"), deleteRootOnClose = false).use { fixture ->
+            val opened = fixture.openCar(
+                family = EcuPlatform.MOTRONIC,
+                bin = bin,
+                xdf = xdf,
+                carName = "1.8T AGU",
+                customerName = "Tester",
+                openDraft = true,
+                awaitParse = true,
+            )
+            val rev = fixture.logLibrary.defaultRevision(opened.car)!!.number
+            val imported = fixture.logLibrary.import(opened.car, rev, listOf(logCsv))
+            assertTrue(imported.all { it is ImportResult.Imported }, "Expected WOT log import to succeed: $imported")
+
+            val kfldrlDef = fixture.defs.first { it.tableName == "KFLDS" }
+            val kfldimxDef = fixture.defs.first { it.tableName == "LDSMXN" }
+            fixture.selectMap(CalibrationMapSlot.KFLDRL, kfldrlDef)
+            fixture.selectMap(CalibrationMapSlot.KFLDIMX, kfldimxDef)
 
             setContent {
-                ui.screens.ldrpid.LdrpidScreen()
+                fixture.ProvideKoin {
+                    ui.screens.ldrpid.LdrpidScreen()
+                }
             }
             waitForIdle()
 
             onNodeWithTag("ldrpid-platform-unsupported").assertExists()
             onNodeWithText("Write KFLDRL to R1").assertIsNotEnabled()
             onNodeWithText("Write KFLDIMX to R1").assertIsNotEnabled()
-        } finally {
-            CurrentProject.resetForTesting()
-            snapshot.restore()
         }
     }
 
@@ -460,42 +438,47 @@ class EcuSafetySeamsTest {
     // ── Seam #6: MED9 KFLDHBN profile key must bind, not silently drop ───
 
     @Test
-    fun `MED9 profile KFLDHBN binds to a MapPreference and is never silently dropped`() {
-        val snapshot = GlobalTestStateSnapshot.capture()
+    fun `MED9 profile KFLDHBN binds to a CalibrationMapSlot and is never silently dropped`(@TempDir tmp: File) {
         val xdf = File("example/med9/1K090711S.xdf")
         val bin = File("example/med9/MED9_STOCK.bin")
-        try {
-            val (_, defs) = XdfParser.parseToList(FileInputStream(xdf))
-            val maps = BinParser.parseToList(FileInputStream(bin), defs)
-            XdfParser.setTableDefinitionsForTesting(defs)
-            BinParser.setMapListForTesting(maps)
-            val med9Profile = ProfileManager.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.MED9.name }
+        TestCarFixture.unconfined(root = File(tmp, "med9-store"), deleteRootOnClose = false).use { fixture ->
+            fixture.openCar(family = EcuPlatform.MED9, bin = bin, xdf = xdf, awaitParse = false)
+            fixture.awaitTables()
+            val med9Profile = ProfileCatalog.loadBundledProfiles().first { it.ecuPlatform == EcuPlatform.MED9.name }
             assertTrue("KFLDHBN" in med9Profile.mapDefinitions, "Expected KFLDHBN in MED9 bundled profile")
 
-            ProfileManager.applyProfile(med9Profile)
+            val refusal = fixture.applyProfile(med9Profile)
+            assertTrue(refusal == null, "Expected MED9 profile to apply cleanly, got refusal=$refusal")
 
-            val selectedNames = MapPreferenceManager.all()
-                .mapNotNull { it.getSelectedMap()?.first?.tableName }
+            val selectedNames = CalibrationMapSlot.entries
+                .mapNotNull { slot -> fixture.findMap(slot)?.first?.tableName }
             assertTrue(
                 selectedNames.any { it.contains("KFLDHBN", ignoreCase = true) },
-                "ProfileManager must resolve MED9 KFLDHBN into a MapPreference instead of silently skipping it; resolved=$selectedNames"
+                "ProfileCatalog / AppProjectController must resolve MED9 KFLDHBN into CalibrationMapSlot.KFLDHBN instead of silently skipping it; resolved=$selectedNames"
             )
-        } finally {
-            snapshot.restore()
+            assertNotNull(fixture.findMap(CalibrationMapSlot.KFLDHBN), "KFLDHBN slot must resolve")
+            val snapshot = EcuCalibrationSnapshot.fromMapList(
+                mapList = fixture.tables,
+                platform = EcuPlatform.MED9,
+                label = "MED9",
+                profile = med9Profile,
+                selectedMaps = fixture.calibration.selectedMapAssignments()
+            )
+            assertNotNull(snapshot.kfldhbn, "EcuCalibrationSnapshot must resolve MED9 KFLDHBN")
         }
     }
 
     @Test
-    fun `every bundled profile mapDefinitions key is recognized by ProfileManager with zero silent drops`() {
-        val profiles = ProfileManager.defaultProfiles.value
+    fun `every bundled profile mapDefinitions key is recognized by ProfileCatalog with zero silent drops`() {
+        val profiles = ProfileCatalog.loadBundledProfiles()
         assertTrue(profiles.isNotEmpty(), "Expected bundled profiles to be loaded")
         val unknownByProfile = profiles.mapNotNull { profile ->
-            val unknown = ProfileManager.unrecognizedMapKeys(profile)
+            val unknown = ProfileCatalog.unrecognizedMapKeys(profile)
             if (unknown.isEmpty()) null else "${profile.name}: $unknown"
         }
         assertTrue(
             unknownByProfile.isEmpty(),
-            "Bundled profiles contain mapDefinitions keys silently ignored by ProfileManager:\n${unknownByProfile.joinToString("\n")}"
+            "Bundled profiles contain mapDefinitions keys silently ignored by ProfileCatalog:\n${unknownByProfile.joinToString("\n")}"
         )
     }
 }

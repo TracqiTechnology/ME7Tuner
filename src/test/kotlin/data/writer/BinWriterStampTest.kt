@@ -1,17 +1,14 @@
 package data.writer
 
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
-import data.preferences.SharedAxisPreferences
-import data.preferences.WorkspaceResult
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.platform.EcuPlatformPreference
+import data.repository.CarSharedAxisWorkspace
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
+import domain.port.SharedWorkspaceValue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import support.TestCarFixture
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -19,64 +16,82 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
-import support.GlobalTestStateSnapshot
 
 /**
- * Bug #13: BinWriter.writeBatch must advance the shared workspace stamps
+ * Bug #13: FileBinWriteGateway.writeBatchToFile must advance the shared workspace stamps
  * synchronously after a committed write, and must NOT advance them when the
  * batch fails validation (nothing was committed).
  */
 class BinWriterStampTest {
 
-    private lateinit var snapshot: GlobalTestStateSnapshot
+    private lateinit var fixture: TestCarFixture
+    private lateinit var workspace: CarSharedAxisWorkspace
     private lateinit var bin: File
-    private val tmpFiles = mutableListOf<File>()
-
-    private val zAddr = 0x100
-
-    private fun table(name: String = "KFMIOP"): TableDefinition {
-        val x = AxisDefinition("${name}_x", 0, 0x40, 2, 16, 1, 2, "%", "X", "X", emptyList())
-        val y = AxisDefinition("${name}_y", 0, 0x60, 2, 16, 1, 2, "1/min", "X", "X", emptyList())
-        val z = AxisDefinition(name, 0, zAddr, 4, 16, 2, 2, "%", "X", "X", emptyList())
-        return TableDefinition(name, "test table", x, y, z)
-    }
+    private lateinit var kfmiopDef: TableDefinition
 
     private fun map(): Map3d = Map3d(
         arrayOf(10.0, 20.0), arrayOf(1000.0, 2000.0),
         arrayOf(arrayOf(1.0, 2.0), arrayOf(3.0, 4.0))
     )
 
-    private fun calculated(): WorkspaceResult<Map3d> =
-        runBlocking { SharedAxisPreferences.kfmiopCalculatedMap.first() }
+    private fun calculated(): SharedWorkspaceValue<Map3d> =
+        runBlocking { workspace.kfmiopCalculatedMap.first() }
 
     @BeforeTest
     fun setUp() {
-        snapshot = GlobalTestStateSnapshot.capture()
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-        bin = File.createTempFile("binwriter_stamp_", ".bin").also { tmpFiles.add(it) }
-        bin.writeBytes(ByteArray(0x200))
-        BinParser.setMapListForTesting(listOf(table() to map()))
-        BinFilePreferences.setFile(bin)
-        KfmiopPreferences.setSelectedMap(table())
+        fixture = TestCarFixture.unconfined()
+        val sourceBin = File(fixture.root, "source.bin").also { it.writeBytes(ByteArray(0x200)) }
+        val xdfFile = File(fixture.root, "stamp_test.xdf")
+        XdfGenerator(
+            title = "StampTest",
+            defaultSizeBits = 16,
+            defaultLsbFirst = false,
+        ).apply {
+            addTable(
+                name = "KFMIOP",
+                description = "test table",
+                xAxis = AxisSpec(address = 0x40, count = 2, sizeBits = 16, lsbFirst = false, unit = "%", equation = "X"),
+                yAxis = AxisSpec(address = 0x60, count = 2, sizeBits = 16, lsbFirst = false, unit = "1/min", equation = "X"),
+                zAxis = AxisSpec(address = 0x100, count = 4, sizeBits = 16, lsbFirst = false, unit = "%", equation = "X", rowCount = 2, colCount = 2),
+            )
+        }.writeTo(xdfFile)
+
+        val opened = fixture.openCar(
+            family = EcuPlatform.ME7,
+            bin = sourceBin,
+            xdf = xdfFile,
+            openDraft = true,
+            awaitParse = true,
+        )
+        bin = requireNotNull(opened.draft?.binFile) { "Expected draft BIN to be open" }
+        kfmiopDef = fixture.defs.single { it.tableName == "KFMIOP" }
+        fixture.selectMap(CalibrationMapSlot.KFMIOP, kfmiopDef)
+        workspace = CarSharedAxisWorkspace(
+            calibration = fixture.calibration,
+            binWriteGateway = fixture.binWriter,
+            platform = EcuPlatform.ME7,
+        )
     }
 
     @AfterTest
     fun tearDown() {
-        tmpFiles.forEach { it.delete() }
-        snapshot.restore()
+        workspace.close()
+        fixture.close()
     }
 
     @Test
     fun `a value captured before writeBatch survives the committed write`() {
-        SharedAxisPreferences.setKfmiopCalculatedMap(map())
+        workspace.setKfmiopCalculatedMap(map())
         // Force a visibly different post-write timestamp even on coarse filesystems.
         bin.setLastModified(bin.lastModified() - 10_000)
-        SharedAxisPreferences.setKfmiopCalculatedMap(map())
+        val preModified = bin.lastModified()
+        workspace.setKfmiopCalculatedMap(map())
 
-        BinWriter.writeBatch(bin, listOf(table() to map()))
+        fixture.binWriter.writeBatchToFile(bin, listOf(kfmiopDef to map()))
+        assertEquals(true, bin.lastModified() != preModified, "precondition: committed write must advance BIN mtime")
 
         val result = calculated()
-        assertIs<WorkspaceResult.Available<Map3d>>(
+        assertIs<SharedWorkspaceValue.Available<Map3d>>(
             result, "calculated KFMIOP must survive MxT's own writeBatch commit"
         )
         assertEquals(1.0, result.value.zAxis[0][0])
@@ -84,13 +99,13 @@ class BinWriterStampTest {
 
     @Test
     fun `a failed batch does not advance stamps`() {
-        SharedAxisPreferences.setKfmiopCalculatedMap(map())
+        workspace.setKfmiopCalculatedMap(map())
         val badMap = Map3d(arrayOf(10.0, 20.0), arrayOf(1000.0, 2000.0), arrayOf(arrayOf(1.0)))
         assertFailsWith<IllegalArgumentException> {
-            BinWriter.writeBatch(bin, listOf(table() to badMap))
+            fixture.binWriter.writeBatchToFile(bin, listOf(kfmiopDef to badMap))
         }
         // Nothing was committed: the stored value must still be consumable as-is.
-        assertIs<WorkspaceResult.Available<Map3d>>(
+        assertIs<SharedWorkspaceValue.Available<Map3d>>(
             calculated(), "a refused batch must leave the workspace untouched"
         )
     }

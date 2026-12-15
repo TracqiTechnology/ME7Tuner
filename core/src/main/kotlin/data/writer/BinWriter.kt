@@ -78,8 +78,13 @@ object BinWriter {
      */
     fun isBinWriteSupported(): Boolean = true
 
-    fun write(file: File, tableDefinition: TableDefinition, map: Map3d) {
-        writeBatch(file, listOf(tableDefinition to map))
+    fun write(
+        file: File,
+        tableDefinition: TableDefinition,
+        map: Map3d,
+        knownDefinitions: List<TableDefinition>? = null,
+    ) {
+        writeBatch(file, listOf(tableDefinition to map), knownDefinitions = knownDefinitions)
     }
 
     /**
@@ -126,7 +131,11 @@ object BinWriter {
      * one staged BIN before the original file is replaced once. If any table is
      * invalid, no table in the batch is committed.
      */
-    fun writeBatch(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
+    fun writeBatch(
+        file: File,
+        writes: List<Pair<TableDefinition, Map3d>>,
+        knownDefinitions: List<TableDefinition>? = null,
+    ) {
         require(writes.isNotEmpty()) { "At least one table is required for a BIN write" }
         // R0 and finished revisions never change: refuse before anything is read or staged.
         Drafts.lockedReason(file)?.let { reason ->
@@ -137,7 +146,12 @@ object BinWriter {
         // Bug #13: capture the pre-write stamp so a successful commit can advance
         // workspace values derived from these exact BIN bytes.
         val preStamp = SharedAxisPreferences.WorkspaceStamp(file.length(), file.lastModified())
-        val (staged, checksumStatus) = stageBatchWithChecksum(file, writes, applyChecksums = autoUpdateChecksums)
+        val (staged, checksumStatus) = stageBatchWithChecksum(
+            file = file,
+            writes = writes,
+            applyChecksums = autoUpdateChecksums,
+            knownDefinitions = knownDefinitions,
+        )
 
         replaceAtomically(file, staged)
         _lastChecksumStatus.value = checksumStatus
@@ -156,8 +170,17 @@ object BinWriter {
      * except that a locked file ([Drafts.lockedReason]) is only [writeBatch]'s to refuse. Lets a caller tell, before
      * the user confirms, whether the writer will accept [writes] (#217).
      */
-    fun checkBatch(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
-        stageBatchWithChecksum(file, writes, applyChecksums = false)
+    fun checkBatch(
+        file: File,
+        writes: List<Pair<TableDefinition, Map3d>>,
+        knownDefinitions: List<TableDefinition>? = null,
+    ) {
+        stageBatchWithChecksum(
+            file = file,
+            writes = writes,
+            applyChecksums = false,
+            knownDefinitions = knownDefinitions,
+        )
     }
 
     /** The BIN image [writes] produce on [file], once every check on it has passed. Reads [file]; writes nothing. */
@@ -165,6 +188,7 @@ object BinWriter {
         file: File,
         writes: List<Pair<TableDefinition, Map3d>>,
         applyChecksums: Boolean,
+        knownDefinitions: List<TableDefinition>? = null,
     ): Pair<ByteArray, ChecksumWriteStatus> {
         require(writes.isNotEmpty()) { "At least one table is required for a BIN write" }
         require(file.exists() && file.isFile) { "BIN file does not exist: ${file.path}" }
@@ -185,8 +209,9 @@ object BinWriter {
             regions += prepared.map { WriteRegion(tableDefinition, it.axis, it.bytes, it.isZData) }
         }
 
-        validatePartialOverlaps(writes, regions, original)
-        validateSharedAxes(writes, regions, original)
+        val resolvedKnownDefinitions = knownDefinitions ?: BinParser.mapList.value.map { it.first }
+        validatePartialOverlaps(writes, regions, original, resolvedKnownDefinitions)
+        validateSharedAxes(writes, regions, original, resolvedKnownDefinitions)
 
         val staged = original.copyOf()
         val appliedRegions = mutableListOf<WriteRegion>()
@@ -380,9 +405,9 @@ object BinWriter {
     private fun validatePartialOverlaps(
         writes: List<Pair<TableDefinition, Map3d>>,
         regions: List<WriteRegion>,
-        original: ByteArray
+        original: ByteArray,
+        knownDefinitions: List<TableDefinition>,
     ) {
-        val knownDefinitions = BinParser.mapList.value.map { it.first }
         if (knownDefinitions.isEmpty()) return
         val knownKeys = knownDefinitions.map { it.tableName to it.zAxis.address }.toSet()
         val batchKeys = writes.map { it.first.tableName to it.first.zAxis.address }.toSet()
@@ -443,9 +468,9 @@ object BinWriter {
     private fun validateSharedAxes(
         writes: List<Pair<TableDefinition, Map3d>>,
         regions: List<WriteRegion>,
-        original: ByteArray
+        original: ByteArray,
+        knownDefinitions: List<TableDefinition>,
     ) {
-        val knownDefinitions = BinParser.mapList.value.map { it.first }
         if (knownDefinitions.isEmpty()) return
         for (region in regions) {
             if (region.isZData || region.axis.id == "z") continue

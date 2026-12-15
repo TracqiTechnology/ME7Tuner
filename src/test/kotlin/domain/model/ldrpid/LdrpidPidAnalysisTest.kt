@@ -1,5 +1,6 @@
 package domain.model.ldrpid
 
+import data.repository.CarSharedAxisWorkspace
 import domain.math.map.Map3d
 import domain.model.optimizer.OptimizerCalculator.WotLogEntry
 import domain.model.simulator.PidSimulator
@@ -8,7 +9,7 @@ import kotlin.test.*
 
 /**
  * Tests for PID analysis integration with LDRPID screen and the
- * [LdrpidOptimizerBridge] cross-screen data transfer.
+ * [CarSharedAxisWorkspace] cross-screen data transfer.
  */
 class LdrpidPidAnalysisTest {
 
@@ -128,36 +129,42 @@ class LdrpidPidAnalysisTest {
 
     @Test
     fun `bridge export and import round-trips KFLDRL`() {
-        LdrpidOptimizerBridge.clear()
+        CarSharedAxisWorkspace().use { workspace ->
+            workspace.clearLdrpidTransfer()
 
-        val kfldrl = buildKfldrlMap()
-        LdrpidOptimizerBridge.exportKfldrl(kfldrl)
+            val kfldrl = buildKfldrlMap()
+            workspace.exportLdrpidKfldrl(kfldrl)
 
-        val imported = LdrpidOptimizerBridge.importKfldrl()
-        assertNotNull(imported, "Should return exported map")
-        assertEquals(kfldrl, imported, "Imported map should equal exported map")
+            val imported = workspace.importLdrpidKfldrl()
+            assertNotNull(imported, "Should return exported map")
+            assertEquals(kfldrl, imported, "Imported map should equal exported map")
+        }
     }
 
     @Test
     fun `bridge export and import round-trips KFLDIMX`() {
-        LdrpidOptimizerBridge.clear()
+        CarSharedAxisWorkspace().use { workspace ->
+            workspace.clearLdrpidTransfer()
 
-        val kfldimx = buildKfldimxMap()
-        LdrpidOptimizerBridge.exportKfldimx(kfldimx)
+            val kfldimx = buildKfldimxMap()
+            workspace.exportLdrpidKfldimx(kfldimx)
 
-        val imported = LdrpidOptimizerBridge.importKfldimx()
-        assertNotNull(imported, "Should return exported map")
-        assertEquals(kfldimx, imported, "Imported map should equal exported map")
+            val imported = workspace.importLdrpidKfldimx()
+            assertNotNull(imported, "Should return exported map")
+            assertEquals(kfldimx, imported, "Imported map should equal exported map")
+        }
     }
 
     // ── 4. Bridge import returns null when nothing exported ─────────
 
     @Test
     fun `bridge import returns null when nothing exported`() {
-        LdrpidOptimizerBridge.clear()
+        CarSharedAxisWorkspace().use { workspace ->
+            workspace.clearLdrpidTransfer()
 
-        assertNull(LdrpidOptimizerBridge.importKfldrl(), "Should return null when no KFLDRL exported")
-        assertNull(LdrpidOptimizerBridge.importKfldimx(), "Should return null when no KFLDIMX exported")
+            assertNull(workspace.importLdrpidKfldrl(), "Should return null when no KFLDRL exported")
+            assertNull(workspace.importLdrpidKfldimx(), "Should return null when no KFLDIMX exported")
+        }
     }
 
     // ── 5. PID analysis available when KFLDRL present ───────────────
@@ -212,20 +219,22 @@ class LdrpidPidAnalysisTest {
 
     @Test
     fun `bridge overwrites previous export with newer data`() {
-        LdrpidOptimizerBridge.clear()
+        CarSharedAxisWorkspace().use { workspace ->
+            workspace.clearLdrpidTransfer()
 
-        val first = buildKfldrlMap()
-        LdrpidOptimizerBridge.exportKfldrl(first)
+            val first = buildKfldrlMap()
+            workspace.exportLdrpidKfldrl(first)
 
-        // Export a different map
-        val xAxis = arrayOf(10.0, 30.0, 50.0, 70.0, 90.0)
-        val yAxis = arrayOf(1500.0, 2500.0, 3500.0, 4500.0)
-        val z = Array(yAxis.size) { Array(xAxis.size) { 42.0 } }
-        val second = Map3d(xAxis, yAxis, z)
-        LdrpidOptimizerBridge.exportKfldrl(second)
+            // Export a different map
+            val xAxis = arrayOf(10.0, 30.0, 50.0, 70.0, 90.0)
+            val yAxis = arrayOf(1500.0, 2500.0, 3500.0, 4500.0)
+            val z = Array(yAxis.size) { Array(xAxis.size) { 42.0 } }
+            val second = Map3d(xAxis, yAxis, z)
+            workspace.exportLdrpidKfldrl(second)
 
-        val imported = LdrpidOptimizerBridge.importKfldrl()
-        assertNotNull(imported)
-        assertEquals(second, imported, "Should return the most recent export")
+            val imported = workspace.importLdrpidKfldrl()
+            assertNotNull(imported)
+            assertEquals(second, imported, "Should return the most recent export")
+        }
     }
 }

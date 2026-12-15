@@ -1,18 +1,21 @@
 package data.preferences
 
+import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
+import data.project.MapAssignment
 import domain.math.map.Map3d
+import domain.model.calibration.MapSlotResolver
+import domain.port.CalibrationMapSlot
+import replay.ReplayFixtures
+import support.TestCarFixture
 import java.io.FileInputStream
 import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
-import replay.ReplayFixtures
-import support.GlobalTestStateSnapshot
 
 /**
  * Review finding profile-before-bin: a selection that names one of the 2019 551M XDF's
@@ -26,20 +29,23 @@ import support.GlobalTestStateSnapshot
  * Since #132 (InlineLayout, AXIS_FROM_ALTERNATE) the parse itself gives the 16-bit entry
  * the 8-bit load axis on a BIN without the 16-bit patch (the count byte 0x0C at 0x100FE
  * matches; 0x10032 has no count word). On the stock BIN the slot then reads the 8-bit
- * KFZW's storage whichever same-titled entry carries it. The [liveVariant] fallback
- * itself is exercised with the 16-bit entry as the XDF defines it ([unpatched16Bit]).
+ * KFZW's storage whichever same-titled entry carries it. The [MapSlotResolver.liveVariant]
+ * fallback itself is exercised with the 16-bit entry as the XDF defines it ([unpatched16Bit]).
  */
 class MapPreferenceLiveVariantTest {
 
     private val xdf2019 = ReplayFixtures.file("example/me7/xdf/8D0907551M-20190711.xdf")
     private val binStock = ReplayFixtures.file("example/me7/bin/8D0907551M-0002.bin")
     private val bin16 = ReplayFixtures.file("example/me7/bin/8D0907551M-0002 (16Bit KFZW).bin")
+    private val fixtures = mutableListOf<TestCarFixture>()
 
-    private lateinit var state: GlobalTestStateSnapshot
-    private val slot = MapPreference("live_variant_test_title", "live_variant_test_description", "live_variant_test_unit")
+    private fun newFixture(): TestCarFixture = TestCarFixture.unconfined().also { fixtures += it }
 
-    @BeforeTest fun setUp() { state = GlobalTestStateSnapshot.capture() }
-    @AfterTest fun tearDown() { slot.clear(); state.restore() }
+    @AfterTest
+    fun tearDown() {
+        fixtures.forEach { it.close() }
+        fixtures.clear()
+    }
 
     private fun parse(bin: java.io.File, extra: List<TableDefinition> = emptyList()): List<Pair<TableDefinition, Map3d>> {
         ReplayFixtures.require(xdf2019)
@@ -50,6 +56,9 @@ class MapPreferenceLiveVariantTest {
 
     private fun List<Pair<TableDefinition, Map3d>>.kfzw(description: String) =
         first { it.first.tableName == "KFZW" && it.first.tableDescription == description }
+
+    private fun TableDefinition.asAssignment(): MapAssignment =
+        MapAssignment(title = tableName, description = tableDescription, unit = zAxis.unit)
 
     /**
      * The 2019 XDF's 16-bit KFZW as the XDF defines it (load axis @0x10032), read from
@@ -68,13 +77,26 @@ class MapPreferenceLiveVariantTest {
 
     @Test
     fun `16-bit KFZW named on the stock BIN shows the 8-bit KFZW`() {
-        val maps = parse(binStock)
-        BinParser.setMapListForTesting(maps)
-        slot.setSelectedMap(maps.kfzw("Ignition angle map, 16 bit load").first)
-        val shown = assertNotNull(slot.getSelectedMap())
+        ReplayFixtures.require(xdf2019)
+        ReplayFixtures.require(binStock)
+        val fixture = newFixture()
+        fixture.openCar(family = EcuPlatform.ME7, bin = binStock, xdf = xdf2019, awaitParse = false)
+        val maps = fixture.awaitTables()
+        val sixteenDef = maps.kfzw("Ignition angle map, 16 bit load").first
+        val eightBit = maps.kfzw("Ignition angle map").first
+
+        // Direct pure MapSlotResolver check
+        val resolved = assertNotNull(MapSlotResolver.resolve(sixteenDef.asAssignment(), maps))
+        assertEquals("KFZW", resolved.first.tableName)
+        assertEquals(eightBit.zAxis.address, resolved.first.zAxis.address)
+        assertEquals(0x100FF, resolved.first.xAxis?.address)
+        assertEquals(axis8Bit, resolved.second.xAxis.toList())
+
+        // StoreCalibrationRepository.findMap end-to-end check
+        fixture.selectMap(CalibrationMapSlot.KFZW, sixteenDef)
+        val shown = assertNotNull(fixture.storeCalibration.findMap(CalibrationMapSlot.KFZW))
         // Changed for #132: the slot must read the 8-bit KFZW's storage (z and the load
         // axis @0x100FF), not which same-titled entry carries it.
-        val eightBit = maps.kfzw("Ignition angle map").first
         assertEquals("KFZW", shown.first.tableName)
         assertEquals(eightBit.zAxis.address, shown.first.zAxis.address)
         assertEquals(0x100FF, shown.first.xAxis?.address)
@@ -88,19 +110,37 @@ class MapPreferenceLiveVariantTest {
         val maps = parsed.map {
             if (it.first.tableName == "KFZW" && it.first.tableDescription == "Ignition angle map, 16 bit load") sixteen else it
         }
-        BinParser.setMapListForTesting(maps)
-        slot.setSelectedMap(sixteen.first)
-        val shown = assertNotNull(slot.getSelectedMap())
+
+        val live = MapSlotResolver.liveVariant(sixteen, maps)
+        assertEquals("Ignition angle map", live.first.tableDescription)
+        assertEquals(0x100FF, live.first.xAxis?.address)
+
+        val resolved = assertNotNull(MapSlotResolver.resolve(sixteen.first.asAssignment(), maps))
+        assertEquals("Ignition angle map", resolved.first.tableDescription)
+        assertEquals(0x100FF, resolved.first.xAxis?.address)
+
+        val fixture = newFixture()
+        fixture.openCar(family = EcuPlatform.ME7)
+        fixture.selectMap(CalibrationMapSlot.KFZW, sixteen.first)
+        val shown = assertNotNull(
+            fixture.storeCalibration.findMapByStorageKey(CalibrationMapSlot.KFZW.storageKey, maps)
+        )
         assertEquals("Ignition angle map", shown.first.tableDescription)
         assertEquals(0x100FF, shown.first.xAxis?.address)
     }
 
     @Test
     fun `8-bit KFZW named on the 16Bit BIN stays the 8-bit KFZW (its axis is real there too)`() {
-        val maps = parse(bin16)
-        BinParser.setMapListForTesting(maps)
-        slot.setSelectedMap(maps.kfzw("Ignition angle map").first)
-        assertEquals(0x100FF, slot.getSelectedMap()?.first?.xAxis?.address)
+        ReplayFixtures.require(xdf2019)
+        ReplayFixtures.require(bin16)
+        val fixture = newFixture()
+        fixture.openCar(family = EcuPlatform.ME7, bin = bin16, xdf = xdf2019, awaitParse = false)
+        val maps = fixture.awaitTables()
+        val eightBit = maps.kfzw("Ignition angle map").first
+        fixture.selectMap(CalibrationMapSlot.KFZW, eightBit)
+
+        assertEquals(0x100FF, MapSlotResolver.resolve(eightBit.asAssignment(), maps)?.first?.xAxis?.address)
+        assertEquals(0x100FF, fixture.storeCalibration.findMap(CalibrationMapSlot.KFZW)?.first?.xAxis?.address)
     }
 
     @Test
@@ -118,9 +158,15 @@ class MapPreferenceLiveVariantTest {
         val maps = parsed
             .filterNot { it.first.tableName == "KFZW" && it.first.tableDescription == "Ignition angle map" }
             .map { if (it.first.tableName == "KFZW" && it.first.tableDescription == "Ignition angle map, 16 bit load") sixteen else it }
-        BinParser.setMapListForTesting(maps)
-        slot.setSelectedMap(sixteen.first)
-        assertSame(sixteen.first, slot.getSelectedMap()?.first)
+
+        assertSame(sixteen.first, MapSlotResolver.liveVariant(sixteen, maps).first)
+        assertSame(sixteen.first, MapSlotResolver.resolve(sixteen.first.asAssignment(), maps)?.first)
+
+        val fixture = newFixture()
+        fixture.openCar(family = EcuPlatform.ME7)
+        fixture.selectMap(CalibrationMapSlot.KFZW, sixteen.first)
+        val shown = fixture.storeCalibration.findMapByStorageKey(CalibrationMapSlot.KFZW.storageKey, maps)
+        assertSame(sixteen.first, shown?.first)
     }
 
     @Test
@@ -131,8 +177,14 @@ class MapPreferenceLiveVariantTest {
         val maps = parsed
             .filterNot { it.first.tableName == "KFZW" && it.first.tableDescription == "Ignition angle map" }
             .map { if (it.first.tableName == "KFZW" && it.first.tableDescription == "Ignition angle map, 16 bit load") sixteen else it }
-        BinParser.setMapListForTesting(maps)
-        slot.setSelectedMap(sixteen.first)
-        assertSame(sixteen.first, slot.getSelectedMap()?.first)
+
+        assertSame(sixteen.first, MapSlotResolver.liveVariant(sixteen, maps).first)
+        assertSame(sixteen.first, MapSlotResolver.resolve(sixteen.first.asAssignment(), maps)?.first)
+
+        val fixture = newFixture()
+        fixture.openCar(family = EcuPlatform.ME7)
+        fixture.selectMap(CalibrationMapSlot.KFZW, sixteen.first)
+        val shown = fixture.storeCalibration.findMapByStorageKey(CalibrationMapSlot.KFZW.storageKey, maps)
+        assertSame(sixteen.first, shown?.first)
     }
 }

@@ -7,7 +7,6 @@ import domain.math.map.Map3d
 import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -37,17 +36,10 @@ class BinWriterSameDataTest {
         val Z8 = IntArray(12) { it + 1 }
     }
 
-    private lateinit var savedMapList: List<Pair<TableDefinition, Map3d>>
     private val tmpFiles = mutableListOf<File>()
 
-    @BeforeTest
-    fun saveState() {
-        savedMapList = BinParser.mapList.value
-    }
-
     @AfterTest
-    fun restoreState() {
-        BinParser.setMapListForTesting(savedMapList)
+    fun tearDown() {
         tmpFiles.forEach { it.delete() }
     }
 
@@ -79,20 +71,22 @@ class BinWriterSameDataTest {
         else Z8.forEachIndexed { i, v -> bytes[Z_AT + i] = v.toByte() }
     }
 
-    /** Parses [alpha] and [other] as the app's map list, then writes ALPHA with the new rpm axis alone. */
+    /** Parses [alpha] and [other] as the known table definitions, then writes ALPHA with the new rpm axis alone. */
     private fun writeNewRpm(bytes: ByteArray, alpha: TableDefinition, other: TableDefinition): File {
         val file = File.createTempFile("mxt-same-data", ".bin").also {
             tmpFiles += it
             it.writeBytes(bytes)
         }
-        val maps = BinParser.parseToList(ByteArrayInputStream(bytes), listOf(alpha, other))
-        BinParser.setMapListForTesting(maps)
+        val defs = listOf(alpha, other)
+        val maps = BinParser.parseToList(ByteArrayInputStream(bytes), defs)
         val current = maps[0].second
         val rpm = NEW_RPM.map { it.toDouble() }.toTypedArray()
         BinWriter.write(
-            file, alpha,
-            if (alpha.yAxis?.address == RPM_AT) Map3d(current.xAxis, rpm, current.zAxis)
-            else Map3d(rpm, current.yAxis, current.zAxis)
+            file = file,
+            tableDefinition = alpha,
+            map = if (alpha.yAxis?.address == RPM_AT) Map3d(current.xAxis, rpm, current.zAxis)
+            else Map3d(rpm, current.yAxis, current.zAxis),
+            knownDefinitions = defs,
         )
         return file
     }
@@ -100,12 +94,12 @@ class BinWriterSameDataTest {
     private fun assertConflict(bytes: ByteArray, alpha: TableDefinition, other: TableDefinition) {
         val before = bytes.copyOf()
         val file = File.createTempFile("mxt-same-data", ".bin").also { tmpFiles += it; it.writeBytes(before) }
-        val maps = BinParser.parseToList(ByteArrayInputStream(bytes), listOf(alpha, other))
-        BinParser.setMapListForTesting(maps)
+        val defs = listOf(alpha, other)
+        val maps = BinParser.parseToList(ByteArrayInputStream(bytes), defs)
         val current = maps[0].second
         val rpm = NEW_RPM.map { it.toDouble() }.toTypedArray()
         val e = assertFailsWith<SharedAxisWriteRefusedException> {
-            BinWriter.write(file, alpha, Map3d(current.xAxis, rpm, current.zAxis))
+            BinWriter.write(file, alpha, Map3d(current.xAxis, rpm, current.zAxis), knownDefinitions = defs)
         }
         assertEquals(
             "Refusing to write '${alpha.tableName}': '${alpha.tableName}' and '${other.tableName}' " +
@@ -174,14 +168,16 @@ class BinWriterSameDataTest {
         val bravo = table("BRAVO", 0x60, elsewhere)
         val bytes = image()
         val file = File.createTempFile("mxt-same-data", ".bin").also { tmpFiles += it; it.writeBytes(bytes) }
-        val maps = BinParser.parseToList(ByteArrayInputStream(bytes), listOf(alpha, bravo))
-        BinParser.setMapListForTesting(maps)
+        val defs = listOf(alpha, bravo)
+        val maps = BinParser.parseToList(ByteArrayInputStream(bytes), defs)
         val current = maps[0].second
 
         val e = assertFailsWith<SharedAxisWriteRefusedException> {
             BinWriter.write(
-                file, alpha,
-                Map3d(current.xAxis, NEW_RPM.map { it.toDouble() }.toTypedArray(), current.zAxis)
+                file = file,
+                tableDefinition = alpha,
+                map = Map3d(current.xAxis, NEW_RPM.map { it.toDouble() }.toTypedArray(), current.zAxis),
+                knownDefinitions = defs,
             )
         }
 

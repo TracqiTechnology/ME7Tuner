@@ -3,14 +3,11 @@ package data.writer
 import data.model.EcuPlatform
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.project.draft.Drafts
+import data.project.draft.DraftCar
 import domain.math.map.Map3d
-import support.FakeDraftProjects
-import support.GlobalTestStateSnapshot
+import domain.port.BinWriteOutcome
+import support.TestCarFixture
 import java.io.File
-import java.nio.file.Files
 import java.security.MessageDigest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -18,16 +15,17 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * Every BinWriter entry point refuses, before staging, a BIN that is R0 or a finished revision;
- * the draft BIN of the same car stays writable.
+ * Every store-backed BinWriteGateway entry point refuses, before staging, a BIN that is R0 or a
+ * finished revision; the draft BIN of the same car stays writable.
  */
 class BinWriterLockedFileTest {
-    private lateinit var snapshot: GlobalTestStateSnapshot
-    private lateinit var root: File
-    private lateinit var projects: FakeDraftProjects
+    private lateinit var fixture: TestCarFixture
+    private lateinit var opened: TestCarFixture.OpenedCar
+    private lateinit var draftCar: DraftCar
     private lateinit var r0: File
 
     private fun table(name: String = "KFMIOP"): TableDefinition {
@@ -46,67 +44,70 @@ class BinWriterLockedFileTest {
 
     @BeforeTest
     fun setUp() {
-        snapshot = GlobalTestStateSnapshot.capture()
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-        root = Files.createTempDirectory("locked_file_").toFile()
-        val source = File(root, "source.bin").also { it.writeBytes(ByteArray(0x200)) }
-        projects = FakeDraftProjects(File(root, "cars"))
-        projects.addCar("car-a", source)
-        Drafts.bind(projects)
-        r0 = projects.revisions("car-a").single().binFile
-        BinFilePreferences.setFile(r0)
+        fixture = TestCarFixture.unconfined()
+        val source = File(fixture.root, "source.bin").also { it.writeBytes(ByteArray(0x200)) }
+        opened = fixture.openCar(
+            family = EcuPlatform.ME7,
+            bin = source,
+            openDraft = false,
+            awaitParse = false,
+        )
+        r0 = requireNotNull(opened.r0Bin) { "Expected R0 BIN to be created" }
+        draftCar = DraftCar(opened.car.id, fixture.store.carDir(opened.car.id))
     }
 
     @AfterTest
     fun tearDown() {
-        Drafts.unbind()
-        root.walkBottomUp().forEach { it.setWritable(true); it.delete() }   // R0 is read-only: a read-only file is not deletable on Windows
-        snapshot.restore()
+        fixture.close()
     }
 
     @Test
     fun `write refuses R0 before staging and leaves its bytes`() {
         val before = sha(r0)
-        val e = assertFailsWith<IllegalArgumentException> { BinWriter.write(r0, table(), map()) }
-        assertContains(e.message!!, "Refusing to write 'KFMIOP': R0 is the stock BIN and is locked; MxT writes only into the draft.")
+        val e = assertFailsWith<IllegalStateException> {
+            fixture.binWriter.writeBatchToFile(r0, listOf(table() to map()))
+        }
+        assertContains(e.message!!, "R0 is the stock BIN and is locked; MxT writes only into the draft.")
+        assertIs<BinWriteOutcome.Error>(fixture.binWriter.writeToDraft(table(), map()))
         assertEquals(before, sha(r0))
     }
 
     @Test
     fun `writeBatch refuses R0 before staging and leaves its bytes`() {
         val before = sha(r0)
-        val e = assertFailsWith<IllegalArgumentException> {
-            BinWriter.writeBatch(r0, listOf(table("KFMIOP") to map(), table("KFZW") to map()))
+        val e = assertFailsWith<IllegalStateException> {
+            fixture.binWriter.writeBatchToFile(r0, listOf(table("KFMIOP") to map(), table("KFZW") to map()))
         }
-        assertContains(e.message!!, "Refusing to write 'KFMIOP': R0 is the stock BIN and is locked")
+        assertContains(e.message!!, "R0 is the stock BIN and is locked")
         assertEquals(before, sha(r0))
     }
 
     @Test
     fun `a finished revision is refused and named`() {
-        val car = projects.currentCar.value!!
-        Drafts.create(car)
-        Drafts.finish(car, "First")
-        val r1 = projects.revisions("car-a").single { it.number == 1 }.binFile
+        fixture.drafts.create(draftCar)
+        fixture.drafts.finish(draftCar, "First")
+        val r1 = fixture.store.revisionBin(opened.car.id, 1)
         val before = sha(r1)
-        val e = assertFailsWith<IllegalArgumentException> { BinWriter.write(r1, table(), map()) }
-        assertContains(e.message!!, "Refusing to write 'KFMIOP': R1 is finished; MxT writes only into the draft.")
+        val e = assertFailsWith<IllegalStateException> {
+            fixture.binWriter.writeBatchToFile(r1, listOf(table() to map()))
+        }
+        assertContains(e.message!!, "R1 is finished; MxT writes only into the draft.")
+        assertIs<BinWriteOutcome.Error>(fixture.binWriter.writeToDraft(table(), map()))
         assertEquals(before, sha(r1))
     }
 
     @Test
     fun `the open draft of the same car is writable`() {
-        val car = projects.currentCar.value!!
-        val draft = Drafts.create(car)
-        BinWriter.write(draft.binFile, table(), map())
+        val draft = fixture.openDraft(awaitParse = false)
+        assertEquals(BinWriteOutcome.Success, fixture.binWriter.writeToDraft(table(), map()))
         assertTrue(draft.binFile.readBytes().any { it != 0.toByte() })
         assertTrue(r0.readBytes().all { it == 0.toByte() }, "R0 must stay all zero")
     }
 
     @Test
     fun `a BIN outside every car is not locked`() {
-        val loose = File(root, "loose.bin").also { it.writeBytes(ByteArray(0x200)) }
-        BinWriter.write(loose, table(), map())
+        val loose = File(fixture.root, "loose.bin").also { it.writeBytes(ByteArray(0x200)) }
+        fixture.binWriter.writeBatchToFile(loose, listOf(table() to map()))
         assertTrue(loose.readBytes().any { it != 0.toByte() })
     }
 
@@ -128,7 +129,7 @@ class BinWriterLockedFileTest {
         val batch = SharedAxisBatch.build(primary, listOf(sibling))
         assertEquals(2, batch.size, "the batch carries the shared-axis sibling")
         val before = sha(r0)
-        val e = assertFailsWith<IllegalArgumentException> { BinWriter.writeBatch(r0, batch) }
+        val e = assertFailsWith<IllegalStateException> { fixture.binWriter.writeBatchToFile(r0, batch) }
         assertContains(e.message!!, "R0 is the stock BIN and is locked")
         assertEquals(before, sha(r0))
     }

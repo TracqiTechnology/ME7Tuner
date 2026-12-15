@@ -39,7 +39,7 @@ class Med9LogParserTest {
             originalHeaders[header] = header.header
         }
 
-        // Apply MED9 profile header overrides (simulates ProfileManager.applyProfile)
+        // Apply MED9 profile header overrides (same overrides StoreProjectWorkspaceRepository syncs)
         H.RPM_COLUMN_HEADER.header = "nmot_w"
         H.FUEL_INJECTOR_ON_TIME_HEADER.header = "ti_w"
     }

@@ -1,7 +1,7 @@
 package data.project
 
 import data.model.EcuPlatform
-import data.profile.ProfileManager
+import data.profile.ProfileCatalog
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -29,7 +29,7 @@ class EcuDetectorTest {
         return dir
     }
 
-    private val profiles get() = ProfileManager.defaultProfiles.value
+    private val profiles by lazy { ProfileCatalog.loadBundledProfiles() }
 
     @Test
     fun me7_551M_isDetectedFromItsPartNumber() {

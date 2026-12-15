@@ -188,7 +188,12 @@ fun mxTStoreAppModule(
     } onClose { it?.close() }
     single<A2lToolsGateway> { a2lTools }
     single<RamSnifferGateway> { ramSniffer }
-    single<BinWriteGateway> { createStoreBinWriteGateway(controller.draftService) }
+    single<BinWriteGateway> {
+        createStoreBinWriteGateway(
+            draftService = controller.draftService,
+            knownDefinitionsProvider = { get<StoreCalibrationRepository>().state.value.tables.map { it.first } },
+        )
+    }
     single {
         StoreCalibrationRepository(
             controller = controller,

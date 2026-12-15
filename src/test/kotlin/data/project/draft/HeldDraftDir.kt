@@ -49,7 +49,7 @@ internal class HeldDraftDir(private val dir: File) {
 /**
  * Runs [onRepoint] once, when Finish moves the car's working BIN onto the registered revision: after the
  * revision is registered, before `draft/` is removed. A test uses it to hold the folder (and, where it needs a
- * lost BIN, to remove the draft's BIN) at exactly that point of a real `Drafts.finish`.
+ * lost BIN, to remove the draft's BIN) at exactly that point of a real `DraftService.finish`.
  */
 internal class RepointHook(private val inner: support.FakeDraftProjects) : DraftProjects by inner {
     @Volatile

@@ -28,7 +28,7 @@ class ProfileResolverQualifierTest {
     }
 
     private fun resolve(ref: String, vararg tables: String): String? =
-        ProfileManager.resolveMapRef(MapDefinitionRef(ref, "profile_identifier", "Grad KW"), tables.map(::table))
+        ProfileCatalog.resolveMapRef(MapDefinitionRef(ref, "profile_identifier", "Grad KW"), tables.map(::table))
             ?.tableName
 
     @Test

@@ -14,6 +14,7 @@ import data.profile.OpenLoopFuelingConfig
 import data.profile.OptimizerConfig
 import data.profile.PlsolConfig
 import data.profile.PrimaryFuelingConfig
+import data.profile.ProfileCatalog
 import data.profile.WdkugdnConfig
 import domain.model.fueltrim.FuelTrimSettings
 import domain.port.CalibrationMapSlot
@@ -111,10 +112,12 @@ object LegacyPreferencesMigration {
 
         // Read numeric settings
         val pfNode = childOrNull(base, "primaryfueling")
+        val pfCylinders = pfNode?.get("num_cylinders_preference", "6")?.toIntOrNull() ?: 6
+        val pfRawDisplacement = pfNode?.get("displacement_preference", "2.6976")?.toDoubleOrNull() ?: 2.6976
         val primaryFueling = PrimaryFuelingConfig(
             airDensity = pfNode?.get("air_density_preference", "1.2929")?.toDoubleOrNull() ?: 1.2929,
-            displacement = pfNode?.get("displacement_preference", "2.6976")?.toDoubleOrNull() ?: 2.6976,
-            numCylinders = pfNode?.get("num_cylinders_preference", "6")?.toIntOrNull() ?: 6,
+            displacement = ProfileCatalog.totalDisplacement(pfRawDisplacement, pfCylinders),
+            numCylinders = pfCylinders,
             stoichiometricAfr = pfNode?.get("stoichiometric_afr_preference", "14.7")?.toDoubleOrNull() ?: 14.7,
             gasolineGramsPerCcm = pfNode?.get("fuel_density_preference", "0.7")?.toDoubleOrNull() ?: 0.7,
             fuelInjectorSize = pfNode?.get("fuel_injector_size_preference", "349")?.toDoubleOrNull() ?: 349.0,

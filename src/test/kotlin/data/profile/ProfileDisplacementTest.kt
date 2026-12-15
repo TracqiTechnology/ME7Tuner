@@ -1,9 +1,8 @@
 package data.profile
 
-import data.preferences.primaryfueling.PrimaryFuelingPreferences
 import kotlinx.serialization.json.Json
+import support.TestCarFixture
 import java.io.File
-import java.util.prefs.Preferences
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -33,15 +32,15 @@ class ProfileDisplacementTest {
 
     @Test
     fun `the default displacement is the total of six 0_4496 dm3 cylinders`() {
-        val node = Preferences.userNodeForPackage(PrimaryFuelingPreferences::class.java)
-        val keys = listOf("displacement_preference", "num_cylinders_preference")
-        val before = keys.associateWith { node.get(it, null) }
-        try {
-            keys.forEach(node::remove)
-            assertEquals(6, PrimaryFuelingPreferences.numCylinders)
-            assertEquals(2.6976, PrimaryFuelingPreferences.displacement, 1e-9) // 6 x 0.4496
-        } finally {
-            before.forEach { (key, value) -> if (value == null) node.remove(key) else node.put(key, value) }
+        val defaultConfig = PrimaryFuelingConfig()
+        assertEquals(6, defaultConfig.numCylinders)
+        assertEquals(2.6976, defaultConfig.displacement, 1e-9) // 6 x 0.4496
+
+        TestCarFixture.unconfined().use { fixture ->
+            fixture.openCar(bin = null)
+            val defaults = fixture.settings.loadPrimaryFuelingSettings()
+            assertEquals(6, defaults.numCylinders)
+            assertEquals(2.6976, defaults.displacement, 1e-9)
         }
     }
 }

@@ -1,10 +1,8 @@
 package domain.model.med17
 
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.platform.EcuPlatformPreference
 import domain.math.Inverse
 import domain.math.map.Map3d
 import java.io.File
@@ -41,15 +39,11 @@ class Med17BinXdfEndToEndTest {
         private const val WASTEGATE_TITLE = "Precontrol wastegate for LDR inactive"
     }
 
-    private lateinit var savedPlatform: EcuPlatform
     private lateinit var tableDefs: List<TableDefinition>
     private lateinit var allMaps: List<Pair<TableDefinition, Map3d>>
 
     @BeforeTest
     fun setUp() {
-        savedPlatform = EcuPlatformPreference.platform
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-
         assertTrue(XDF_FILE.exists(), "XDF not found: ${XDF_FILE.absolutePath}")
         assertTrue(BIN_FILE.exists(), "BIN not found: ${BIN_FILE.absolutePath}")
 
@@ -59,11 +53,6 @@ class Med17BinXdfEndToEndTest {
 
         allMaps = BinParser.parseToList(FileInputStream(BIN_FILE), tableDefs)
         assertEquals(tableDefs.size, allMaps.size)
-    }
-
-    @AfterTest
-    fun tearDown() {
-        EcuPlatformPreference.platform = savedPlatform
     }
 
     private fun findMap(keyword: String): Pair<TableDefinition, Map3d>? =

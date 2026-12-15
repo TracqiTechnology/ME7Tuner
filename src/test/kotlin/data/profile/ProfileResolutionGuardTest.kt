@@ -5,18 +5,15 @@ import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
 import java.io.File
 import java.io.FileInputStream
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertTrue
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import replay.ReplayFixtures
 
 /**
  * Guard for the resolver change (Admiral condition on the mergeDefinitions +
- * ProfileManager changes): for every bundled profile on every fixture XDF, every
+ * profile resolver changes): for every bundled profile on every fixture XDF, every
  * profile map reference must resolve to the same table as on master — except the
  * intended differences noted in [runGuard].
  *
@@ -48,15 +45,6 @@ class ProfileResolutionGuardTest {
     // The master MBox KFZW reference (the one intended change renamed it).
     private val masterMBoxKfzwRef =
         MapDefinitionRef("KFZW (16-bit load)", "Ignition angle map", "grad KW")
-
-    private lateinit var state: GlobalTestStateSnapshot
-
-    @BeforeTest fun setUp() {
-        state = GlobalTestStateSnapshot.capture()
-        BinParser.setMapListForTesting(emptyList()) // no BIN: pure XDF resolution
-    }
-
-    @AfterTest fun tearDown() = state.restore()
 
     /** Verbatim copy of master's applyProfile matching (exact → fuzzy name → fuzzy desc). */
     private fun masterResolve(ref: MapDefinitionRef, tableDefs: List<TableDefinition>): TableDefinition? {
@@ -99,7 +87,7 @@ class ProfileResolutionGuardTest {
     }
 
     private fun runGuard(xdfFiles: List<File>) {
-        val profiles = ProfileManager.loadBundledProfiles()
+        val profiles = ProfileCatalog.loadBundledProfiles()
         assertTrue(profiles.isNotEmpty(), "bundled profiles must load")
 
         val diffs = mutableListOf<String>()
@@ -122,7 +110,7 @@ class ProfileResolutionGuardTest {
                     // the 551M XDFs.
                     val isMBoxKfzw = profile.name.contains("MBox") && key == "KFZW" &&
                         xdfRel.contains("8D0907551M")
-                    val new = ProfileManager.resolveMapRef(ref, defs)
+                    val new = ProfileCatalog.resolveMapRef(ref, defs)
                     // Intended difference (Admiral ruling, W6): 404H and 404L have no
                     // "Ignition GDI ... (MAIN) Gasoline|Ethanol N" table, which the MED17
                     // profiles name for KFZW and the six switch maps. Master took the
@@ -223,7 +211,7 @@ class ProfileResolutionGuardTest {
         // New pipeline: triple dedupe keeps both; the reference resolves to its own table.
         val merged = BinParser.mergeDefinitions(defs, emptyList())
         assertTrue(merged.count { it.tableName == "MLHFM" } == 2, "both MLHFM variants must survive")
-        val resolved = ProfileManager.resolveMapRef(mlhfmRef, merged)
+        val resolved = ProfileCatalog.resolveMapRef(mlhfmRef, merged)
         assertTrue(resolved != null, "MLHFM must resolve")
         assertTrue(resolved!!.tableDescription == "Linearization of MAF voltage", resolved.tableDescription)
         assertTrue(resolved.zAxis.unit == "kg/h", resolved.zAxis.unit)

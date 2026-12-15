@@ -1,13 +1,10 @@
 package data.project
 
-import data.logs.ProjectAccess
 import data.model.EcuPlatform
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.xdf.XdfFilePreferences
 import data.project.draft.DraftCar
-import data.project.draft.Drafts
-import support.GlobalTestStateSnapshot
+import data.repository.AppProjectController
+import data.repository.StoreCarLogLibraryRepository
+import domain.port.CalibrationMapSlot
 import java.io.File
 import java.nio.file.Files
 import java.time.LocalDate
@@ -20,7 +17,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DefinitionLibraryTest {
-    private lateinit var snapshot: GlobalTestStateSnapshot
     private lateinit var root: File
     private lateinit var srcDir: File
     private lateinit var xdfA: File
@@ -31,7 +27,6 @@ class DefinitionLibraryTest {
 
     @BeforeTest
     fun setUp() {
-        snapshot = GlobalTestStateSnapshot.capture()
         root = Files.createTempDirectory("mxt_deflib_store_").toFile()
         srcDir = Files.createTempDirectory("mxt_deflib_src_").toFile()
         xdfA = File(srcDir, "551M-5120-8bit.xdf").also { it.writeText("<XDFFORMAT/>") }
@@ -43,11 +38,8 @@ class DefinitionLibraryTest {
 
     @AfterTest
     fun tearDown() {
-        CurrentProject.resetForTesting()
-        Drafts.unbind()
         root.walkBottomUp().forEach { it.setWritable(true); it.delete() }
         srcDir.deleteRecursively()
-        snapshot.restore()
     }
 
     @Test
@@ -76,7 +68,7 @@ class DefinitionLibraryTest {
         val defB = store.addDefinition(
             car.id,
             CarDefinitions(xdf = xdfB.absolutePath),
-            maps = mapOf(KfzwPreferences.id to MapAssignment("KFZW (16-bit load)", "Ignition angle map", "grad KW")),
+            maps = mapOf(CalibrationMapSlot.KFZW.storageKey to MapAssignment("KFZW (16-bit load)", "Ignition angle map", "grad KW")),
         )
         assertNotEquals(defA.id, defB.id)
         assertEquals(2, store.cars.value.single().definitionLibrary.size)
@@ -98,63 +90,68 @@ class DefinitionLibraryTest {
     @Test
     fun `openRevision and markRevisionOnTheCar switch binary, definition, map assignments, and default logs together`() {
         val store = ProjectStore(root)
-        CurrentProject.useStore(store)
-        Drafts.unbind()
+        val controller = AppProjectController(store)
+        val logLibrary = StoreCarLogLibraryRepository(controller)
+        try {
+            val customer = store.addCustomer("Kaleb")
+            val setupA = CarSetup(
+                maps = mapOf(CalibrationMapSlot.KFZW.storageKey to MapAssignment("KFZW", "8-bit ignition", "grad KW"))
+            )
+            val car = store.createCar(
+                customerId = customer.id,
+                name = "2000 Audi S4",
+                family = EcuPlatform.ME7,
+                stockBin = bin0,
+                definitions = CarDefinitions(xdf = xdfA.absolutePath),
+                profileName = null,
+                partNumber = "8D0907551M",
+                setup = setupA,
+            )
+            val defB = store.addDefinition(
+                car.id,
+                CarDefinitions(xdf = xdfB.absolutePath),
+                maps = mapOf(CalibrationMapSlot.KFZW.storageKey to MapAssignment("KFZW (16-bit load)", "16-bit ignition", "grad KW")),
+            )
+            store.importRevision(car.id, bin1, "v1.9.6", LocalDate.of(2019, 6, 22), onTheCar = false, definitionId = defB.id)
+            controller.openCar(car.id)
 
-        val customer = store.addCustomer("Kaleb")
-        val setupA = CarSetup(
-            maps = mapOf(KfzwPreferences.id to MapAssignment("KFZW", "8-bit ignition", "grad KW"))
-        )
-        val car = store.createCar(
-            customerId = customer.id,
-            name = "2000 Audi S4",
-            family = EcuPlatform.ME7,
-            stockBin = bin0,
-            definitions = CarDefinitions(xdf = xdfA.absolutePath),
-            profileName = null,
-            partNumber = "8D0907551M",
-            setup = setupA,
-        )
-        val defB = store.addDefinition(
-            car.id,
-            CarDefinitions(xdf = xdfB.absolutePath),
-            maps = mapOf(KfzwPreferences.id to MapAssignment("KFZW (16-bit load)", "16-bit ignition", "grad KW")),
-        )
-        store.importRevision(car.id, bin1, "v1.9.6", LocalDate.of(2019, 6, 22), onTheCar = false, definitionId = defB.id)
-        CurrentProject.openCar(car.id)
+            // Marking R1 on the car (with no draft open) activates R1's binary + defB + R1 default logs
+            controller.markRevisionOnTheCar(1)
+            val afterMark = assertNotNull(controller.openCar.value)
+            assertEquals(1, afterMark.activeRevision)
+            assertEquals(1, logLibrary.onTheCar(afterMark)?.number)
+            assertEquals(1, logLibrary.defaultRevision(afterMark)?.number)
+            assertEquals(store.revisionBin(car.id, 1).canonicalFile, File(afterMark.workingBin!!).canonicalFile)
+            assertEquals(store.revisionBin(car.id, 1).canonicalFile, controller.openBinFlow.value.canonicalFile)
+            assertEquals(xdfB.canonicalFile, File(afterMark.definitions.xdf!!).canonicalFile)
+            assertEquals("KFZW (16-bit load)", afterMark.setup.maps[CalibrationMapSlot.KFZW.storageKey]?.title)
 
-        // Marking R1 on the car (with no draft open) activates R1's binary + defB + R1 default logs
-        CurrentProject.markRevisionOnTheCar(1)
-        val afterMark = assertNotNull(CurrentProject.car.value)
-        assertEquals(1, afterMark.activeRevision)
-        assertEquals(1, ProjectAccess.onTheCar(afterMark)?.number)
-        assertEquals(1, ProjectAccess.defaultRevision(afterMark)?.number)
-        assertEquals(store.revisionBin(car.id, 1).canonicalFile, BinFilePreferences.getStoredFile().canonicalFile)
-        assertEquals(xdfB.canonicalFile, XdfFilePreferences.getStoredFile().canonicalFile)
-        assertEquals("KFZW (16-bit load)", KfzwPreferences.snapshotState().title)
+            // Opening R0 switches binary + definition + map assignments + default logs to R0 without unmarking R1 as on the car
+            controller.openRevision(0)
+            val afterOpen = assertNotNull(controller.openCar.value)
+            assertEquals(0, afterOpen.activeRevision)
+            assertEquals(1, logLibrary.onTheCar(afterOpen)?.number, "R1 stays marked on the car for Logger")
+            assertEquals(0, logLibrary.defaultRevision(afterOpen)?.number, "Tools read active R0's logs")
+            assertEquals(store.revisionBin(car.id, 0).canonicalFile, File(afterOpen.workingBin!!).canonicalFile)
+            assertEquals(store.revisionBin(car.id, 0).canonicalFile, controller.openBinFlow.value.canonicalFile)
+            assertEquals(xdfA.canonicalFile, File(afterOpen.definitions.xdf!!).canonicalFile)
+            assertEquals("KFZW", afterOpen.setup.maps[CalibrationMapSlot.KFZW.storageKey]?.title)
 
-        // Opening R0 switches binary + definition + map assignments + default logs to R0 without unmarking R1 as on the car
-        CurrentProject.openRevision(0)
-        val afterOpen = assertNotNull(CurrentProject.car.value)
-        assertEquals(0, afterOpen.activeRevision)
-        assertEquals(1, ProjectAccess.onTheCar(afterOpen)?.number, "R1 stays marked on the car for Logger")
-        assertEquals(0, ProjectAccess.defaultRevision(afterOpen)?.number, "Tools read active R0's logs")
-        assertEquals(store.revisionBin(car.id, 0).canonicalFile, BinFilePreferences.getStoredFile().canonicalFile)
-        assertEquals(xdfA.canonicalFile, XdfFilePreferences.getStoredFile().canonicalFile)
-        assertEquals("KFZW", KfzwPreferences.snapshotState().title)
-
-        // Creating a draft while R0 is open branches from R0 (the active revision), and switching the draft's
-        // definition to defB does not mutate R0's recorded definition
-        val draftCar = DraftCar(car.id, store.carDir(car.id))
-        val draft = Drafts.create(draftCar)
-        assertEquals(0, draft.parent)
-        assertEquals(2, draft.number)
-        CurrentProject.selectActiveDefinition(defB.id)
-        val finished = Drafts.finish(draftCar, "Migrated to 16-bit")
-        assertEquals(2, finished.number)
-        val finalCar = assertNotNull(CurrentProject.car.value)
-        assertEquals(car.definitionLibrary.first().id, finalCar.revisions.first { it.number == 0 }.definitionId, "R0 keeps its original XDF")
-        assertEquals(defB.id, finalCar.revisions.first { it.number == 2 }.definitionId, "Finished R2 records the draft's XDF")
-        assertTrue(finalCar.activeRevision == 2)
+            // Creating a draft while R0 is open branches from R0 (the active revision), and switching the draft's
+            // definition to defB does not mutate R0's recorded definition
+            val draftCar = DraftCar(car.id, store.carDir(car.id))
+            val draft = controller.draftService.create(draftCar)
+            assertEquals(0, draft.parent)
+            assertEquals(2, draft.number)
+            controller.selectActiveDefinition(defB.id)
+            val finished = controller.draftService.finish(draftCar, "Migrated to 16-bit")
+            assertEquals(2, finished.number)
+            val finalCar = assertNotNull(controller.openCar.value)
+            assertEquals(car.definitionLibrary.first().id, finalCar.revisions.first { it.number == 0 }.definitionId, "R0 keeps its original XDF")
+            assertEquals(defB.id, finalCar.revisions.first { it.number == 2 }.definitionId, "Finished R2 records the draft's XDF")
+            assertTrue(finalCar.activeRevision == 2)
+        } finally {
+            controller.close()
+        }
     }
 }

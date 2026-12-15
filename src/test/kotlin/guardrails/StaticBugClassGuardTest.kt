@@ -184,20 +184,25 @@ class StaticBugClassGuardTest {
     }
 
     @Test
-    fun `every UI file reading ProfileManager_getSelectedProfile observes ProfileManager_profileVersion`() {
+    fun `every UI file reading profiles or profileVersion observes reactive state`() {
         val uiRoot = File(mainKotlinRoot, "ui")
         val violations = mutableListOf<String>()
+        val staticProfileLookupRegex = Regex("""\bProfileCatalog\.(loadBundledProfiles|profileFor)\s*\(""")
+        val reactiveProfileVersionRegex = Regex("""profileVersion\s*\.\s*(collect|collectAsState)\b|combine\s*\([^)]*profileVersion""")
 
         for (file in uiRoot.walkTopDown().filter { it.isFile && it.extension == "kt" }.sortedBy { it.path }) {
             val clean = stripCommentsPreservingLines(file.readText())
-            if (clean.contains("ProfileManager.getSelectedProfile()") && !clean.contains("profileVersion")) {
-                violations += "${file.path} calls ProfileManager.getSelectedProfile() without observing ProfileManager.profileVersion"
+            for (m in staticProfileLookupRegex.findAll(clean)) {
+                violations += "${file.path}:${lineOf(clean, m.range.first)} calls static ProfileCatalog lookup directly instead of observing reactive repository flows"
+            }
+            if (clean.contains("profileVersion.value") && !reactiveProfileVersionRegex.containsMatchIn(clean)) {
+                violations += "${file.path} reads profileVersion.value without observing profileVersion reactively"
             }
         }
 
         assertTrue(
             violations.isEmpty(),
-            "UI files must subscribe to ProfileManager.profileVersion so profile switches recompose reactively:\n" +
+            "UI files must read profiles and profileVersion reactively so profile switches refresh state:\n" +
                 violations.joinToString("\n")
         )
     }

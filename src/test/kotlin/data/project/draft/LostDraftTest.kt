@@ -7,14 +7,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.project.CarDefinitions
-import data.project.CurrentProject
-import data.project.ProjectStore
-import support.GlobalTestStateSnapshot
+import support.TestCarFixture
 import support.onAllNodesWithTagExists
 import ui.components.DraftBanner
 import java.io.File
-import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -32,41 +28,35 @@ import kotlin.test.assertTrue
  */
 @OptIn(ExperimentalTestApi::class)
 class LostDraftTest {
-    private lateinit var snapshot: GlobalTestStateSnapshot
-    private lateinit var root: File
-    private lateinit var store: ProjectStore
+    private lateinit var fixture: TestCarFixture
     private lateinit var car: DraftCar
     private val importedBytes = ByteArray(64) { (it * 3 + 1).toByte() }
 
     @BeforeTest
     fun openCar() {
-        snapshot = GlobalTestStateSnapshot.capture()
-        root = Files.createTempDirectory("lost_draft_").toFile()
-        store = ProjectStore(root)
-        CurrentProject.useStore(store)
-        val customer = store.addCustomer("You")
-        val stock = File(root, "stock.bin").apply { writeBytes(ByteArray(64) { it.toByte() }) }
-        val created = store.createCar(
-            customer.id, "Car", EcuPlatform.ME7, stock, CarDefinitions(), profileName = null, partNumber = null,
+        fixture = TestCarFixture()
+        val stock = File(fixture.root, "stock.bin").apply { writeBytes(ByteArray(64) { it.toByte() }) }
+        val opened = fixture.openCar(
+            family = EcuPlatform.ME7,
+            bin = stock,
+            carName = "Car",
+            awaitParse = false,
         )
-        CurrentProject.openCar(created.id)
-        car = DraftCar(created.id, store.carDir(created.id))
+        car = DraftCar(opened.car.id, fixture.store.carDir(opened.car.id))
     }
 
     @AfterTest
     fun close() {
-        CurrentProject.resetForTesting()
-        root.walkBottomUp().forEach { it.setWritable(true); it.delete() }
-        snapshot.restore()
+        fixture.close()
     }
 
     private fun draftDir() = File(car.dir, "draft")
 
     /** R1 draft from R0, then RevisionsScreen's import (parent = latest = R0) takes R1, then the draft's BIN is deleted. */
     private fun lostDraftBehindAnImport(): Draft {
-        val draft = Drafts.create(car)
-        val other = File(root, "other.bin").apply { writeBytes(importedBytes) }
-        val imported = store.importRevision(car.id, other, "Imported", null, false)
+        val draft = fixture.drafts.create(car)
+        val other = File(fixture.root, "other.bin").apply { writeBytes(importedBytes) }
+        val imported = fixture.store.importRevision(car.id, other, "Imported", null, false)
         assertEquals(draft.number, imported.number, "the import took the draft's number")
         assertEquals(draft.parent, imported.parent, "and started from the same parent")
         assertTrue(draft.binFile.delete(), "the BIN is deleted outside the app")
@@ -76,8 +66,8 @@ class LostDraftTest {
     @Test
     fun `a draft that lost its BIN is told apart from a finished one when an import took its number`() {
         lostDraftBehindAnImport()
-        assertNotEquals(DraftState.None, Drafts.stateOf(car), "a lost draft is not 'no draft'")
-        val target = assertIs<WriteTarget.Refused>(Drafts.resolveWriteTarget())
+        assertNotEquals(DraftState.None, fixture.drafts.stateOf(car), "a lost draft is not 'no draft'")
+        val target = assertIs<WriteTarget.Refused>(fixture.drafts.resolveWriteTarget())
         assertContains(target.reason, "lost", ignoreCase = true)
         assertContains(target.reason, "BIN is missing")
         assertTrue(File(draftDir(), "draft.json").isFile, "stateOf deletes nothing")
@@ -86,10 +76,10 @@ class LostDraftTest {
     @Test
     fun `the bar says the draft was lost and create clears it`() = runComposeUiTest {
         lostDraftBehindAnImport()
-        val r1Before = store.revisionBin(car.id, 1).readBytes()
+        val r1Before = fixture.store.revisionBin(car.id, 1).readBytes()
         assertContentEquals(importedBytes, r1Before)
 
-        setContent { DraftBanner() }
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTagExists("draft-bar") }
         onNodeWithTag("draft-bar-reason").assertTextContains("lost", substring = true, ignoreCase = true)
         assertTrue(onAllNodesWithTagExists("draft-create"), "Create stays on offer")
@@ -98,6 +88,6 @@ class LostDraftTest {
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTagExists("draft-banner") }
         onNodeWithText("R2 DRAFT · From R1").assertExists()
         assertContains(File(draftDir(), "draft.json").readText(), "\"number\": 2")
-        assertContentEquals(r1Before, store.revisionBin(car.id, 1).readBytes(), "the imported R1 is untouched")
+        assertContentEquals(r1Before, fixture.store.revisionBin(car.id, 1).readBytes(), "the imported R1 is untouched")
     }
 }

@@ -2,18 +2,15 @@ package data.writer
 
 import data.model.EcuPlatform
 import data.parser.bin.BinParser
-import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimBulkApply
 import domain.model.fueltrim.RkwTableWithData
 import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.TestMethodOrder
-import support.GlobalTestStateSnapshot
 import support.RequiresPrivateTestData
+import support.TestCarFixture
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -33,18 +30,13 @@ import kotlin.test.assertTrue
  *
  * Root cause under test: [BinWriter.writeBatch] validates every write by
  * decoding the staged image with [BinParser.parseToList] on the caller's
- * thread, while [BinParser.init]'s write-event collector re-parses the whole
- * BIN on a background coroutine after every committed write. Both paths
- * evaluate XDF equations on the single shared GraalJS engine held by
- * [BinParser]; only the two `parse()` call sites take `parseMutex`, the
- * writer's read-back does not. GraalJS permits one thread in the engine at a
- * time, so during a bulk apply the read-back races the background re-read,
- * `applyEquation` catches the resulting exception and silently returns RAW
- * values, and the read-back check fails with "Round-trip validation failed".
+ * thread, while [data.repository.StoreCalibrationRepository] re-parses the whole
+ * BIN on a background `Dispatchers.IO` coroutine after every committed write.
+ * Both paths evaluate XDF equations concurrently through [BinParser.parseToList];
+ * if equation evaluation shares non-thread-safe state, the writer's read-back
+ * races the background re-read and fails with "Round-trip validation failed".
  *
  * Both tests are driven by the real 404E XDF + stock BIN fixtures.
- * The concurrency test runs first (ordered) because the end-to-end test
- * starts BinParser's background collectors, which cannot be stopped again.
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 @RequiresPrivateTestData
@@ -56,10 +48,8 @@ class BulkApplyReadBackRaceTest {
         private val BIN_FILE = File(PROJECT_ROOT, "example/med17/404E/MED17_1_62_STOCK.bin")
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-    private lateinit var tableDefs: List<TableDefinition>
+    private var fixture: TestCarFixture? = null
     private lateinit var rkwTables: List<RkwTableWithData>
-    private lateinit var tmpBin: File
 
     // Correction grid shaped like a real 404E STFT/LTFT analysis with large
     // trims: rich (negative) at idle/low load, lean (positive) toward high
@@ -72,25 +62,19 @@ class BulkApplyReadBackRaceTest {
 
     @BeforeTest
     fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
         assertTrue(XDF_FILE.exists(), "404E XDF fixture missing: ${XDF_FILE.absolutePath}")
         assertTrue(BIN_FILE.exists(), "404E stock bin fixture missing: ${BIN_FILE.absolutePath}")
 
         val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_FILE))
-        tableDefs = defs
         val mapList = BinParser.parseToList(FileInputStream(BIN_FILE), defs)
         rkwTables = FuelTrimBulkApply.enumerateRkwTables(mapList)
         assertTrue(rkwTables.size >= 3, "expected multiple rk_w tables in 404E, got ${rkwTables.size}")
-
-        tmpBin = File.createTempFile("mxt-bulk-race", ".bin")
-        BIN_FILE.copyTo(tmpBin, overwrite = true)
     }
 
     @AfterTest
     fun tearDown() {
-        BinParser.stopCollectorsForTesting()
-        globalState.restore()
-        tmpBin.delete()
+        fixture?.close()
+        fixture = null
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -191,36 +175,48 @@ class BulkApplyReadBackRaceTest {
     @Test
     @Order(2)
     fun `bulk apply of all rkw tables with background re-read active writes every table`() {
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-        XdfParser.setTableDefinitionsForTesting(tableDefs)
-        BinFilePreferences.setFile(tmpBin)
-        // Production wiring (Main.kt): after this, every committed write emits a
-        // write event and BinParser re-parses the whole BIN on a background
-        // coroutine — exactly what runs while the Fuel Trim screen bulk-applies.
-        BinParser.init()
+        // Production wiring (mxTStoreAppModule + StoreCalibrationRepository on Dispatchers.IO):
+        // after every committed write, binWriter.commitCount increments and StoreCalibrationRepository
+        // re-parses the whole BIN on a background coroutine — exactly what runs while FuelTrimScreen
+        // bulk-applies.
+        val raceFixture = TestCarFixture().also { fixture = it }
+        val opened = raceFixture.openCar(
+            family = EcuPlatform.MED17,
+            bin = BIN_FILE,
+            xdf = XDF_FILE,
+            openDraft = true,
+            awaitParse = true,
+        )
+        val draftBin = requireNotNull(opened.draft?.binFile) { "Expected draft BIN to be open" }
+        val liveRkwTables = FuelTrimBulkApply.enumerateRkwTables(raceFixture.tables)
+        assertTrue(liveRkwTables.size >= 3, "expected multiple rk_w tables in 404E, got ${liveRkwTables.size}")
 
         // The same loop FuelTrimScreen's "Apply to Selected" runs (z-only writes).
         val failures = mutableListOf<String>()
         var succeeded = 0
-        for (table in rkwTables) {
+        for (table in liveRkwTables) {
             try {
                 val corrected = FuelTrimBulkApply.applyCorrections(
                     table.map, corrections, rpmBins, loadBins
                 )
                 val zOnly = Map3d(emptyArray(), emptyArray(), corrected.zAxis)
-                BinWriter.write(tmpBin, table.tableDefinition, zOnly)
+                raceFixture.binWriter.writeBatchToFile(draftBin, listOf(table.tableDefinition to zOnly))
                 succeeded++
             } catch (e: Exception) {
                 failures.add("${table.metadata.tableName}: ${e.message ?: e.javaClass.simpleName}")
             }
         }
 
+        // Wait for the final background StoreCalibrationRepository re-read to settle.
+        val targetCommit = raceFixture.binWriter.commitCount.value
+        raceFixture.awaitCalibrationState { s -> s.readCommit >= targetCommit && s.tables.isNotEmpty() }
+
         // Race-free byte-level verification: nothing outside the rk_w z regions
         // may change, whatever else happened.
         val stockBytes = BIN_FILE.readBytes()
-        val afterBytes = tmpBin.readBytes()
+        val afterBytes = draftBin.readBytes()
         val zRegionBytes = mutableSetOf<Int>()
-        for (table in rkwTables) {
+        for (table in liveRkwTables) {
             val z = table.tableDefinition.zAxis
             val rows = maxOf(z.rowCount, 1)
             val cols = maxOf(z.columnCount, 1)
@@ -234,7 +230,7 @@ class BulkApplyReadBackRaceTest {
 
         assertTrue(
             failures.isEmpty() && outsideDiffs == 0,
-            "Bulk apply of ${rkwTables.size} rk_w tables: $succeeded succeeded, " +
+            "Bulk apply of ${liveRkwTables.size} rk_w tables: $succeeded succeeded, " +
                 "${failures.size} failed round-trip validation; $outsideDiffs bytes " +
                 "outside the rk_w z regions changed. Failures:\n" +
                 failures.take(10).joinToString("\n")

@@ -1,7 +1,8 @@
 package domain.model.fueltrim
 
 import data.contract.Med17LogFileContract.Header as H
-import data.preferences.fueltrim.FuelTrimPreferences
+import support.TestCarFixture
+import java.util.UUID
 import java.util.prefs.Preferences
 import kotlin.test.*
 
@@ -526,23 +527,30 @@ class FuelTrimBug6Test {
 
     @Test
     fun `stored std_dev_limit_percent loads into outlierTolerancePercent and the carrier still corrects`() {
-        val prefs = Preferences.userNodeForPackage(FuelTrimPreferences::class.java)
-        val before = FuelTrimPreferences.load()
+        assertEquals("support.InMemoryPreferencesFactory", System.getProperty("java.util.prefs.PreferencesFactory"))
+        val rootPath = "com/tracqi/mxt/test_ft_bug6_${UUID.randomUUID().toString().replace("-", "")}"
+        val rootNode = Preferences.userRoot().node(rootPath)
         try {
-            prefs.putDouble("std_dev_limit_percent", 25.0)
-            val loaded = FuelTrimPreferences.load()
-            assertEquals(25.0, loaded.outlierTolerancePercent)
+            rootNode.node("data/preferences/bin").put("file_path_key", "legacy.bin")
+            rootNode.node("data/preferences/fueltrim").putDouble("std_dev_limit_percent", 25.0)
+            rootNode.flush()
 
-            // The carrier cell corrects under the migrated settings too.
-            val stft = constant(1.19, 16) + constant(0.95, 4)
-            val result = analyzeOneBin(
-                buildLogData(rpm = constant(2000.0, 20), load = constant(50.0, 20), stft = stft),
-                loaded
-            )
-            assertFalse(result.diagnostics[0][0].rejected)
-            assertTrue(result.diagnostics[0][0].correctionApplied > 10.0)
+            TestCarFixture.unconfined().use { fixture ->
+                fixture.controller.startup(legacyPrefsRoot = rootNode)
+                val loaded = fixture.settings.loadFuelTrimSettings()
+                assertEquals(25.0, loaded.outlierTolerancePercent)
+
+                // The carrier cell corrects under the migrated settings too.
+                val stft = constant(1.19, 16) + constant(0.95, 4)
+                val result = analyzeOneBin(
+                    buildLogData(rpm = constant(2000.0, 20), load = constant(50.0, 20), stft = stft),
+                    loaded
+                )
+                assertFalse(result.diagnostics[0][0].rejected)
+                assertTrue(result.diagnostics[0][0].correctionApplied > 10.0)
+            }
         } finally {
-            FuelTrimPreferences.save(before)
+            runCatching { rootNode.removeNode(); Preferences.userRoot().flush() }
         }
     }
 

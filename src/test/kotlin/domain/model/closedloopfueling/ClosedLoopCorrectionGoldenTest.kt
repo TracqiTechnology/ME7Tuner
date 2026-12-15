@@ -1,20 +1,18 @@
 package domain.model.closedloopfueling
 
 import data.contract.Me7LogFileContract
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.me7log.Me7LogParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.platform.EcuPlatformPreference
 import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
+import data.profile.ProfileCatalog
 import data.writer.BinWriter
 import domain.math.map.Map3d
+import domain.model.calibration.MapSlotResolver
 import domain.model.mlhfm.MlhfmFitter
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
+import support.TestCarFixture
 import ui.screens.med17.BinaryDiffHelper
 import java.io.File
 import java.io.FileInputStream
@@ -40,56 +38,40 @@ class ClosedLoopCorrectionGoldenTest {
         private val BIN_FILE = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin")
         private val LOG_ALL = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20200825_141742.csv")
         private val LOG_FUEL = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20190105_094614.csv")
-
-        private val profileJson = Json { ignoreUnknownKeys = true }
     }
 
-    private lateinit var savedPlatform: EcuPlatform
-    private lateinit var globalState: support.GlobalTestStateSnapshot
     private lateinit var tableDefs: List<TableDefinition>
     private lateinit var allMaps: List<Pair<TableDefinition, Map3d>>
+    private lateinit var mlhfmPair: Pair<TableDefinition, Map3d>
     private lateinit var tempBinFile: File
     private lateinit var stockBinCopy: File
     private lateinit var profile: ConfigurationProfile
 
     @BeforeTest
     fun setUp() {
-        globalState = support.GlobalTestStateSnapshot.capture()
-        savedPlatform = EcuPlatformPreference.platform
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-
         val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_FILE))
         tableDefs = defs
         allMaps = BinParser.parseToList(FileInputStream(BIN_FILE), tableDefs)
 
-        XdfParser.setTableDefinitionsForTesting(tableDefs)
-        BinParser.setMapListForTesting(allMaps)
-
         tempBinFile = File.createTempFile("me7_golden_cl_", ".bin")
         BIN_FILE.copyTo(tempBinFile, overwrite = true)
-        BinFilePreferences.setFile(tempBinFile)
 
         stockBinCopy = File.createTempFile("me7_golden_cl_stock_", ".bin")
         BIN_FILE.copyTo(stockBinCopy, overwrite = true)
 
-        val stream = ProfileManager::class.java.getResourceAsStream("/profiles/MBox.mxtprofile.json")
-            ?: error("MBox profile not found")
-        profile = profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
+        profile = TestCarFixture.loadProfileResource("/profiles/MBox.mxtprofile.json")
+        val resolvedMaps = ProfileCatalog.resolveProfileMaps(profile, tableDefs).resolvedMaps
+        mlhfmPair = MapSlotResolver.resolve(resolvedMaps[CalibrationMapSlot.MLHFM.storageKey], allMaps)
+            ?: fail("MLHFM map not resolved from MBox profile")
     }
 
     @AfterTest
     fun tearDown() {
-        globalState.restore()
         if (::tempBinFile.isInitialized) tempBinFile.delete()
         if (::stockBinCopy.isInitialized) stockBinCopy.delete()
     }
 
     private fun runClosedLoopCorrection(logFile: File): Pair<ClosedLoopFuelingCorrectionManager, Map3d> {
-        val mlhfmPair = MlhfmPreferences.getSelectedMap()
-            ?: fail("MLHFM preference not resolved")
         val (_, mlhfmMap) = mlhfmPair
 
         val parser = Me7LogParser()
@@ -249,8 +231,6 @@ class ClosedLoopCorrectionGoldenTest {
 
     @Test
     fun `closed-loop corrected MLHFM survives write and re-read`() {
-        val mlhfmPair = MlhfmPreferences.getSelectedMap()
-            ?: fail("MLHFM preference not resolved")
         val (mlhfmDef, _) = mlhfmPair
 
         val (manager, _) = runClosedLoopCorrection(LOG_ALL)

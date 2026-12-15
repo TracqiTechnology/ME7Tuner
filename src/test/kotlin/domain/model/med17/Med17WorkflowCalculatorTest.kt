@@ -1,10 +1,8 @@
 package domain.model.med17
 
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.platform.EcuPlatformPreference
 import domain.math.Inverse
 import domain.model.kfmirl.KfmirlInverse
 import domain.math.map.Map3d
@@ -37,26 +35,17 @@ class Med17WorkflowCalculatorTest {
         private val BIN_404E = File(PROJECT_ROOT, "example/med17/404E/MED17_1_62_STOCK.bin")
     }
 
-    private lateinit var savedPlatform: EcuPlatform
     private lateinit var tableDefs: List<TableDefinition>
     private lateinit var allMaps: List<Pair<TableDefinition, Map3d>>
 
     @BeforeTest
     fun setUp() {
-        savedPlatform = EcuPlatformPreference.platform
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-
         assertTrue(XDF_404E.exists(), "XDF file not found: ${XDF_404E.absolutePath}")
         assertTrue(BIN_404E.exists(), "BIN file not found: ${BIN_404E.absolutePath}")
 
         val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_404E))
         tableDefs = defs
         allMaps = BinParser.parseToList(FileInputStream(BIN_404E), tableDefs)
-    }
-
-    @AfterTest
-    fun tearDown() {
-        EcuPlatformPreference.platform = savedPlatform
     }
 
     private fun findMap(keyword: String): Pair<TableDefinition, Map3d>? =

@@ -1,10 +1,8 @@
 package domain.model.kfmiop
 
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.platform.EcuPlatformPreference
 import domain.math.map.Map3d
 import java.io.File
 import java.io.FileInputStream
@@ -30,19 +28,6 @@ class KfmiopTest {
         private val BIN_404E = File(PROJECT_ROOT, "example/med17/404E/MED17_1_62_STOCK.bin")
 
         private const val KFMIOP_TITLE = "Opt eng tq"
-    }
-
-    private lateinit var savedPlatform: EcuPlatform
-
-    @BeforeTest
-    fun setUp() {
-        savedPlatform = EcuPlatformPreference.platform
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-    }
-
-    @AfterTest
-    fun tearDown() {
-        EcuPlatformPreference.platform = savedPlatform
     }
 
     private fun loadMap(xdfFile: File, binFile: File, title: String): Map3d? {

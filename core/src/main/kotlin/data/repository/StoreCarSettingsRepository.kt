@@ -4,6 +4,7 @@ import data.contract.Me7LogFileContract
 import data.profile.ClosedLoopFuelingConfig
 import data.profile.ConfigurationProfile
 import data.profile.DualInjectionConfig
+import data.profile.ProfileCatalog
 import data.profile.FuelTrimConfig
 import data.profile.KfmiopConfig
 import data.profile.OpenLoopFuelingConfig
@@ -364,7 +365,7 @@ class StoreCarSettingsRepository(
         fun readPrimaryFueling(p: ConfigurationProfile) = p.primaryFueling.let {
             PrimaryFuelingSettings(
                 airDensity = it.airDensity,
-                displacement = it.displacement,
+                displacement = ProfileCatalog.totalDisplacement(it.displacement, it.numCylinders),
                 numCylinders = it.numCylinders,
                 stoichiometricAfr = it.stoichiometricAfr,
                 gasolineGramsPerCubicCentimeter = it.gasolineGramsPerCcm,

@@ -64,6 +64,8 @@ class TestCarFixture(
     private val deleteRootOnClose: Boolean = true,
 ) : Closeable {
 
+    private var r0RegisteredWithGuard: Boolean = false
+
     val store: ProjectStore = ProjectStore(root)
     val controller: AppProjectController = AppProjectController(store)
 
@@ -171,7 +173,12 @@ class TestCarFixture(
         controller.openCustomer(customer.id)
         controller.openCar(car.id)
 
-        val r0 = if (car.revisions.isNotEmpty()) store.revisionBin(car.id, 0).also { DraftR0Guard.register(it) } else null
+        val r0 = if (car.revisions.isNotEmpty()) {
+            store.revisionBin(car.id, 0).also {
+                r0RegisteredWithGuard = true
+                DraftR0Guard.register(it, cleanup = if (deleteRootOnClose) root else null)
+            }
+        } else null
         val r0Hash = r0?.takeIf { it.isFile }?.let(::sha256)
 
         var draftCar: DraftCar? = null
@@ -185,7 +192,9 @@ class TestCarFixture(
         }
 
         if (awaitParse) {
-            val expectedBin = draft?.binFile ?: r0
+            val expectedBin = draft?.binFile
+                ?: controller.openCar.value?.workingBin?.takeIf { it.isNotEmpty() }?.let(::File)
+                ?: r0
             awaitCalibrationState(timeoutMs) { s ->
                 s.tables.isNotEmpty() && (expectedBin == null || sameFile(s.mapSource, expectedBin))
             }
@@ -269,7 +278,7 @@ class TestCarFixture(
 
     override fun close() {
         runCatching { koinApp.close() }
-        if (deleteRootOnClose) {
+        if (deleteRootOnClose && !r0RegisteredWithGuard) {
             root.walkBottomUp().forEach {
                 it.setWritable(true)
                 it.delete()

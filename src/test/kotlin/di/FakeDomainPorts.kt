@@ -1146,7 +1146,7 @@ class FakeCarLogLibraryRepository : CarLogLibraryRepository {
     override fun saveRecording(car: Car, revision: Int, session: LogSession, fileName: String): ImportResult =
         ImportResult.Failed(fileName, "fake")
     override fun onTheCar(car: Car): Revision? = car.revisions.firstOrNull { it.onTheCar }
-    override fun defaultRevision(car: Car): Revision? = onTheCar(car) ?: car.latestRevision
+    override fun defaultRevision(car: Car): Revision? = car.resolvedActiveRevision()
     override fun getChoice(carId: String, toolKey: String): CarLogLibraryRepository.ToolLogChoice? = choices["$carId/$toolKey"]
     override fun setChoice(carId: String, toolKey: String, choice: CarLogLibraryRepository.ToolLogChoice) {
         choices["$carId/$toolKey"] = choice; _changes.value += 1

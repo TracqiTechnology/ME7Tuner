@@ -7,7 +7,7 @@ import kotlin.test.*
 import support.PrivateTestData
 
 /**
- * Tests for [ProfileManager] covering MED17 profile loading, ME7 regression,
+ * Tests for [ProfileCatalog] covering MED17 profile loading, ME7 regression,
  * JSON round-trip serialisation, and bundled-profile integrity.
  */
 class ProfileManagerTest {
@@ -238,19 +238,32 @@ class ProfileManagerTest {
 
     @Test
     fun `bundled profiles have expected count`() {
-        val profiles = ProfileManager.loadBundledProfiles()
+        val profiles = ProfileCatalog.loadBundledProfiles()
         // index.txt: MBox, ABox, ME7_27T_A4_A6, ME7_18T_A4_150hp, ME7_18T_TT_225hp, ME7_18T_Golf, MED17_162
         assertTrue(profiles.size >= 7, "Expected at least 7 bundled profiles, got ${profiles.size}")
     }
 
     @Test
     fun `loadBundledProfiles matches manual parse of index_txt`() {
-        val profiles = ProfileManager.loadBundledProfiles()
+        val profiles = ProfileCatalog.loadBundledProfiles()
         val index = this::class.java.getResourceAsStream("/profiles/index.txt")
             ?.bufferedReader()?.readLines() ?: fail("index.txt not found")
         val expectedCount = index.count { it.isNotBlank() && it.endsWith(".mxtprofile.json") }
 
         assertEquals(expectedCount, profiles.size, "loadBundledProfiles should load all indexed profiles")
+    }
+
+    @Test
+    fun `every bundled profile has zero unrecognized map keys`() {
+        val profiles = ProfileCatalog.loadBundledProfiles()
+        assertTrue(profiles.isNotEmpty(), "bundled profiles should load")
+        for (profile in profiles) {
+            assertEquals(
+                emptySet(),
+                ProfileCatalog.unrecognizedMapKeys(profile),
+                "Unrecognized map keys in profile '${profile.name}'"
+            )
+        }
     }
 
     // ── 6. MED17 profile resolves against real 404E XDF ─────────────

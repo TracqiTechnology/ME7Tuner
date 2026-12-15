@@ -1,13 +1,10 @@
 package data.writer
 
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.XdfParser
-import data.preferences.platform.EcuPlatformPreference
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimBulkApply
 import domain.model.fueltrim.RkwTableWithData
-import support.GlobalTestStateSnapshot
 import support.RequiresPrivateTestData
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -34,7 +31,6 @@ class BulkApplyOnDiskValuesTest {
         private const val TOLERANCE = 1e-4
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
     private lateinit var rkwTables: List<RkwTableWithData>
     private lateinit var tmpBin: File
 
@@ -46,7 +42,6 @@ class BulkApplyOnDiskValuesTest {
 
     @BeforeTest
     fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
         assertTrue(XDF_FILE.exists(), "404E XDF fixture missing: ${XDF_FILE.absolutePath}")
         assertTrue(BIN_FILE.exists(), "404E stock bin fixture missing: ${BIN_FILE.absolutePath}")
 
@@ -62,14 +57,11 @@ class BulkApplyOnDiskValuesTest {
 
     @AfterTest
     fun tearDown() {
-        globalState.restore()
         tmpBin.delete()
     }
 
     @Test
     fun `every bulk-applied rkw table decodes from disk to the corrected values`() {
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-
         val problems = mutableListOf<String>()
         var cellsChangedFromStock = 0
         for (table in rkwTables) {
@@ -85,9 +77,9 @@ class BulkApplyOnDiskValuesTest {
                 }
             }
             try {
-                BinWriter.write(
-                    tmpBin, table.tableDefinition,
-                    Map3d(emptyArray(), emptyArray(), corrected.zAxis)
+                BinWriter.writeBatch(
+                    tmpBin,
+                    listOf(table.tableDefinition to Map3d(emptyArray(), emptyArray(), corrected.zAxis))
                 )
             } catch (e: Exception) {
                 problems.add("$name: write failed — ${e.message ?: e.javaClass.simpleName}")

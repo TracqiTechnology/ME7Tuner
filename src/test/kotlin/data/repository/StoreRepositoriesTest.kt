@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
+import support.TestCarFixture
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
@@ -273,6 +274,26 @@ class StoreRepositoriesTest {
             }
         } finally {
             runCatching { rootNode.removeNode(); Preferences.userRoot().flush() }
+        }
+    }
+
+    @Test
+    fun `mxTStoreAppModule BinWriteGateway enforces shared-axis write refusal from StoreCalibrationRepository`() {
+        TestCarFixture.unconfined().use { fixture ->
+            fixture.openCar(
+                family = EcuPlatform.ME7,
+                bin = me7Bin,
+                xdf = me7Xdf,
+                openDraft = true,
+            )
+            val (kfmiopDef, kfmiopMap) = fixture.tables.first { it.first.tableName == "KFMIOP" }
+            val stretchedX = kfmiopMap.xAxis.copyOf().also { it[it.lastIndex] = it.last() + 20.0 }
+            val outcome = fixture.binWriter.writeBatchToDraft(
+                listOf(kfmiopDef to Map3d(stretchedX, kfmiopMap.yAxis, kfmiopMap.zAxis))
+            )
+            assertTrue(outcome is BinWriteOutcome.Error, "Shared-axis write without siblings must be refused: $outcome")
+            val message = (outcome as BinWriteOutcome.Error).message
+            assertTrue("is shared by" in message && "KFZWOP" in message, "Unexpected refusal message: $message")
         }
     }
 }

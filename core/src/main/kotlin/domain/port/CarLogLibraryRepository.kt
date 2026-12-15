@@ -28,7 +28,7 @@ interface CarLogLibraryRepository {
     /** The revision marked on the car, or `null` when none is marked. */
     fun onTheCar(car: Car): Revision?
 
-    /** The revision tools read logs from by default: parent of an open draft, else on-the-car, else latest. */
+    /** The revision tools read logs from by default: active revision, else on-the-car, else latest. */
     fun defaultRevision(car: Car): Revision?
 
     // Per-session user log selection overrides (carId + toolKey)

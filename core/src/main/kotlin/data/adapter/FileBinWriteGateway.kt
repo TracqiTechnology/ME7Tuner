@@ -22,6 +22,7 @@ class FileBinWriteGateway(
     override val writeTargetFlow: StateFlow<WriteTarget> = MutableStateFlow(WriteTarget.Refused("No draft open")),
     private val resolveTarget: () -> WriteTarget = { writeTargetFlow.value },
     private val lockedReasonForFile: (File) -> String? = { null },
+    private val knownDefinitionsProvider: () -> List<TableDefinition> = { emptyList() },
     private val onCommitted: (File) -> Unit = {},
 ) : BinWriteGateway {
 
@@ -78,7 +79,7 @@ class FileBinWriteGateway(
         lockedReasonForFile(file)?.let { throw IllegalStateException(it) }
         val preLen = if (file.isFile) file.length() else 0L
         val preMod = if (file.isFile) file.lastModified() else 0L
-        BinWriter.writeBatch(file, writes)
+        BinWriter.writeBatch(file, writes, knownDefinitions = knownDefinitionsProvider())
         val postLen = if (file.isFile) file.length() else 0L
         val postMod = if (file.isFile) file.lastModified() else 0L
         val stamp = WriteCommitStamp(file.absoluteFile, preLen, preMod, postLen, postMod)
@@ -89,7 +90,7 @@ class FileBinWriteGateway(
     }
 
     override fun checkBatch(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
-        BinWriter.checkBatch(file, writes)
+        BinWriter.checkBatch(file, writes, knownDefinitions = knownDefinitionsProvider())
     }
 
     override fun changedCellCount(file: File, definition: TableDefinition, values: Map3d): Result<Int> =

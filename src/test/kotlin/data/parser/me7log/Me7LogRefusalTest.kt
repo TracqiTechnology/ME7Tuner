@@ -19,7 +19,7 @@ class Me7LogRefusalTest {
 
     @BeforeTest
     fun setup() {
-        // The MED9 profile's names (ProfileManager.applyProfile); the rest are the defaults MED9 shares.
+        // The MED9 profile's header names; the rest are the defaults MED9 shares.
         H.RPM_COLUMN_HEADER.header = "nmot_w"
         H.FUEL_INJECTOR_ON_TIME_HEADER.header = "ti_w"
     }

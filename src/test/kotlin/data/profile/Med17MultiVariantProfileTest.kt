@@ -41,7 +41,7 @@ class Med17MultiVariantProfileTest {
     }
 
     private fun loadProfile(): ConfigurationProfile {
-        val stream = ProfileManager::class.java.getResourceAsStream(
+        val stream = ProfileCatalog::class.java.getResourceAsStream(
             "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json"
         ) ?: error("MED17 profile not found on classpath")
         return JSON.decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
@@ -67,7 +67,7 @@ class Med17MultiVariantProfileTest {
         val unresolved = mutableListOf<String>()
 
         for ((key, ref) in profile.mapDefinitions) {
-            val matched = ProfileManager.resolveMapRef(ref, tableDefs)
+            val matched = ProfileCatalog.resolveMapRef(ref, tableDefs)
             if (matched == null) {
                 unresolved.add(key)
                 continue

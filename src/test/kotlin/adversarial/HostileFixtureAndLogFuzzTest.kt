@@ -15,7 +15,7 @@ import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
 import data.profile.MapDefinitionRef
-import data.profile.ProfileManager
+import data.profile.ProfileCatalog
 import data.writer.BinWriter
 import data.writer.SharedAxisBatch
 import domain.math.AxisRescaler
@@ -46,7 +46,7 @@ import kotlin.test.assertTrue
  * Step 3 hostile-fixture and hostile-log fuzzing suite:
  *  - European `;` delimiter + decimal-comma CSVs across all 7 log readers
  *  - Hostile / corrupt / NaN / Infinity / truncated / empty / binary / swapped-axis logs
- *  - Duplicate conflicting-unit tables in ProfileManager resolution
+ *  - Duplicate conflicting-unit tables in ProfileCatalog resolution
  *  - Degenerate / non-monotonic / NaN axes in math & rescaling pipelines
  *  - Multi-box MED17 (`404A/E/G/H/J/L`) profile resolution, DS1 KRKATE flex slots, and real DS1 logs
  */
@@ -206,7 +206,7 @@ class HostileFixtureAndLogFuzzTest {
     // ── 3. Duplicate conflicting-unit tables & degenerate math inputs ────
 
     @Test
-    fun `ProfileManager disambiguates duplicate conflicting-unit tables and rejects cross-qualifier matches`() {
+    fun `ProfileCatalog disambiguates duplicate conflicting-unit tables and rejects cross-qualifier matches`() {
         fun table(name: String, desc: String, unit: String, addr: Int) = TableDefinition(
             tableName = name,
             tableDescription = desc,
@@ -224,16 +224,16 @@ class HostileFixtureAndLogFuzzTest {
             table("KFZW Ethanol 0", "Map switched spark E100 slot 0", "deg", 0x310),
         )
 
-        val krkte = ProfileManager.resolveMapRef(MapDefinitionRef("KRKTE", "Conversion", "ms/%"), defs)
+        val krkte = ProfileCatalog.resolveMapRef(MapDefinitionRef("KRKTE", "Conversion", "ms/%"), defs)
         assertNotNull(krkte)
         assertEquals("ms/%", krkte.zAxis.unit, "Must prefer ms/% over cc/min duplicate")
 
-        val mlhfm = ProfileManager.resolveMapRef(MapDefinitionRef("MLHFM", "Linearization", "kg/h"), defs)
+        val mlhfm = ProfileCatalog.resolveMapRef(MapDefinitionRef("MLHFM", "Linearization", "kg/h"), defs)
         assertNotNull(mlhfm)
         assertEquals("kg/h", mlhfm.zAxis.unit, "Must prefer kg/h over g/sec duplicate")
 
         // Cross-fuel / wrong-slot must NOT match!
-        val crossSlot = ProfileManager.resolveMapRef(MapDefinitionRef("KFZW Gasoline 0", "slot 0", "deg"), defs)
+        val crossSlot = ProfileCatalog.resolveMapRef(MapDefinitionRef("KFZW Gasoline 0", "slot 0", "deg"), defs)
         assertNull(crossSlot, "Gasoline 0 must never silently match Gasoline 1 or Ethanol 0")
     }
 
@@ -293,7 +293,7 @@ class HostileFixtureAndLogFuzzTest {
     @RequiresPrivateTestData
     fun `all 6 MED17 box codes parse, enumerate DS1 KRKATE flex slots, round-trip write, and parse real DS1 logs`() {
         val boxes = listOf("404A", "404E", "404G", "404H", "404J", "404L")
-        val med17Profile = ProfileManager.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.MED17.name }
+        val med17Profile = ProfileCatalog.loadBundledProfiles().first { it.ecuPlatform == EcuPlatform.MED17.name }
 
         for (box in boxes) {
             val dir = "example/med17/$box"
@@ -308,13 +308,13 @@ class HostileFixtureAndLogFuzzTest {
             // RKW must resolve across ALL 6 box codes (including stock fallback on 404H/404L)
             val rkwRef = med17Profile.mapDefinitions["RKW"]
             assertNotNull(rkwRef, "MED17 profile must declare RKW")
-            val rkwResolved = ProfileManager.resolveMapRef(rkwRef, defs)
+            val rkwResolved = ProfileCatalog.resolveMapRef(rkwRef, defs)
             assertNotNull(rkwResolved, "$box must resolve RKW")
 
             // 404H/404L lack DS1 (MAIN) spark tables and must leave KFZW unresolved rather than mis-picking
             val kfzwRef = med17Profile.mapDefinitions["KFZW"]
             assertNotNull(kfzwRef)
-            val kfzwResolved = ProfileManager.resolveMapRef(kfzwRef, defs)
+            val kfzwResolved = ProfileCatalog.resolveMapRef(kfzwRef, defs)
             if (box == "404H" || box == "404L") {
                 assertNull(kfzwResolved, "$box must NOT mis-resolve DS1 (MAIN) KFZW")
             } else {

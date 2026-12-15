@@ -23,12 +23,9 @@ import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.project.Car
 import data.project.CarDefinitions
-import data.project.CurrentProject
 import data.project.DefinitionEntry
-import data.project.ProjectStore
 import data.project.Revision
 import data.project.draft.DraftCar
-import data.project.draft.Drafts
 import data.writer.BinWriter
 import data.writer.SharedAxisBatch
 import domain.math.AxisRescaler
@@ -42,6 +39,7 @@ import domain.model.simulator.plant.PlantLogLoader
 import domain.model.wdkugdn.WdkugdnSetup
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import support.TestCarFixture
 import ui.components.tq.StatusKind
 import ui.screens.logs.linkedRows
 import java.io.ByteArrayInputStream
@@ -374,30 +372,26 @@ class Step2AuditRegressionTest {
     }
 
     @Test
-    fun `Drafts persists definitionId and switches active definition when creating or opening draft`(@TempDir dir: File) {
-        val store = ProjectStore(File(dir, "store"))
-        val customer = store.addCustomer("Tuner")
+    fun `DraftRepository persists definitionId and switches active definition when creating or opening draft`(@TempDir dir: File) {
         val bin = File(dir, "stock.bin").apply { writeBytes(ByteArray(256) { it.toByte() }) }
         val xdfA = File(dir, "defA.xdf").apply { writeText("<XDFFORMAT></XDFFORMAT>") }
         val xdfB = File(dir, "defB.xdf").apply { writeText("<XDFFORMAT></XDFFORMAT>") }
-        CurrentProject.useStore(store)
-        try {
-            val car = store.createCar(
+        TestCarFixture.unconfined(root = File(dir, "store")).use { fixture ->
+            val customer = fixture.controller.addCustomer("Tuner")
+            val car = fixture.controller.createCar(
                 customerId = customer.id, name = "S4", family = EcuPlatform.ME7,
                 stockBin = bin, definitions = CarDefinitions(xdf = xdfA.absolutePath),
                 profileName = null, partNumber = null
             )
             val defAId = car.definitionLibrary.single().id
-            val defB = store.addDefinition(car.id, CarDefinitions(xdf = xdfB.absolutePath))
-            val r1 = store.importRevision(car.id, bin, "v2", LocalDate.now(), onTheCar = false, definitionId = defB.id)
-            CurrentProject.openCar(car.id)
-            val draftCar = DraftCar(car.id, store.carDir(car.id))
-            val draft = Drafts.create(draftCar, fromParent = r1.number)
+            val defB = fixture.controller.addDefinition(car.id, CarDefinitions(xdf = xdfB.absolutePath))
+            val r1 = fixture.controller.importRevision(car.id, bin, "v2", LocalDate.now(), onTheCar = false, definitionId = defB.id)
+            fixture.controller.openCar(car.id)
+            val draftCar = DraftCar(car.id, fixture.controller.carDir(car.id))
+            val draft = fixture.drafts.create(draftCar, fromParent = r1.number)
             assertEquals(defB.id, draft.definitionId)
-            assertEquals(xdfB.absolutePath, CurrentProject.car.value!!.definitions.xdf, "Draft must switch live definition to parent's defB")
+            assertEquals(xdfB.absolutePath, fixture.openCar!!.definitions.xdf, "Draft must switch live definition to parent's defB")
             assertNotNull(defAId)
-        } finally {
-            CurrentProject.resetForTesting()
         }
     }
 

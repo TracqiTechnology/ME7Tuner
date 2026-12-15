@@ -7,7 +7,6 @@ import domain.math.map.Map3d
 import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -41,7 +40,6 @@ class BinWriterCountWordViewTest {
     }
 
     private val tmpFiles = mutableListOf<File>()
-    private lateinit var savedMapList: List<Pair<TableDefinition, Map3d>>
 
     private fun axis(
         id: String, address: Int, count: Int, sizeBits: Int = 16, rows: Int = 1, cols: Int = count,
@@ -72,12 +70,17 @@ class BinWriterCountWordViewTest {
     private fun parsed(file: File, defs: List<TableDefinition>) =
         BinParser.parseToList(ByteArrayInputStream(file.readBytes()), defs)
 
-    /** Parses [defs] as the app's map list, then writes KFZW with the stretched load axis. */
+    /** Parses [defs] as the known table definitions, then writes KFZW with the stretched load axis. */
     private fun writeNewAxis(file: File, vararg others: TableDefinition) {
-        val maps = parsed(file, listOf(kfzw) + others)
-        BinParser.setMapListForTesting(maps)
+        val defs = listOf(kfzw) + others
+        val maps = parsed(file, defs)
         val current = maps[0].second
-        BinWriter.write(file, kfzw, Map3d(NEW.map { it.toDouble() }.toTypedArray(), current.yAxis, current.zAxis))
+        BinWriter.write(
+            file = file,
+            tableDefinition = kfzw,
+            map = Map3d(NEW.map { it.toDouble() }.toTypedArray(), current.yAxis, current.zAxis),
+            knownDefinitions = defs,
+        )
     }
 
     private fun assertRefused(other: TableDefinition, countWord: Int = 12) {
@@ -89,14 +92,8 @@ class BinWriterCountWordViewTest {
         assertContentEquals(before, file.readBytes(), "a refused write leaves the BIN byte-identical")
     }
 
-    @BeforeTest
-    fun saveState() {
-        savedMapList = BinParser.mapList.value
-    }
-
     @AfterTest
-    fun restoreState() {
-        BinParser.setMapListForTesting(savedMapList)
+    fun tearDown() {
         tmpFiles.forEach { it.delete() }
     }
 

@@ -1,8 +1,9 @@
 package data.project
 
-import data.adapter.PreferencesCarSettingsRepository
 import data.model.EcuPlatform
 import data.profile.ConfigurationProfile
+import data.repository.AppProjectController
+import data.repository.StoreCarSettingsRepository
 import domain.model.fueltrim.FuelTrimSettings
 import domain.port.ClosedLoopFilterSettings
 import domain.port.DualInjectionSettings
@@ -13,7 +14,6 @@ import domain.port.PrimaryFuelingSettings
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -27,8 +27,8 @@ class CarSettingsIsolationTddTest {
         val bin = File(dir, "stock.bin").apply { writeBytes(ByteArray(256) { it.toByte() }) }
         val xdf = File(dir, "def.xdf").apply { writeText("<XDFFORMAT></XDFFORMAT>") }
 
-        CurrentProject.useStore(store)
-        val repo = PreferencesCarSettingsRepository()
+        val controller = AppProjectController(store)
+        val repo = StoreCarSettingsRepository(controller)
         try {
             val carA = store.createCar(
                 customerId = customer.id,
@@ -49,7 +49,7 @@ class CarSettingsIsolationTddTest {
                 partNumber = null
             )
 
-            CurrentProject.openCar(carA.id)
+            controller.openCar(carA.id)
 
             val customFuelTrim = FuelTrimSettings(
                 trimThresholdPercent = 4.5,
@@ -135,7 +135,7 @@ class CarSettingsIsolationTddTest {
             repo.saveDualInjectionSettings(customDual)
 
             // Switch to Car B immediately (no sleep / EDT wait!) -> Car B must NOT inherit Car A's settings
-            CurrentProject.openCar(carB.id)
+            controller.openCar(carB.id)
             assertEquals(FuelTrimSettings(), repo.loadFuelTrimSettings(), "Car B must not inherit Car A's FuelTrimSettings")
             assertEquals(OptimizerSettings(), repo.loadOptimizerSettings(), "Car B must not inherit Car A's OptimizerSettings")
             assertEquals(0.0, repo.loadClosedLoopSettings().mlofsKgH, 1e-6, "Car B must not inherit Car A's mlofsKgH")
@@ -150,19 +150,25 @@ class CarSettingsIsolationTddTest {
 
             // Reopen Car A from a fresh ProjectStore instance (proves durable car.json persistence, not RAM!)
             val reopenedStore = ProjectStore(File(dir, "store"))
-            CurrentProject.useStore(reopenedStore)
-            CurrentProject.openCar(carA.id)
+            val reopenedController = AppProjectController(reopenedStore)
+            val reopenedRepo = StoreCarSettingsRepository(reopenedController)
+            try {
+                reopenedController.openCar(carA.id)
 
-            assertEquals(customFuelTrim, repo.loadFuelTrimSettings())
-            assertEquals(customOptimizer, repo.loadOptimizerSettings())
-            assertEquals(customClosedLoop, repo.loadClosedLoopSettings())
-            assertEquals(customOpenLoop, repo.loadOpenLoopSettings())
-            assertEquals(customPrimary, repo.loadPrimaryFuelingSettings())
-            assertEquals(customPlsol, repo.loadPlsolSettings())
-            assertEquals(customDual, repo.loadDualInjectionSettings())
+                assertEquals(customFuelTrim, reopenedRepo.loadFuelTrimSettings())
+                assertEquals(customOptimizer, reopenedRepo.loadOptimizerSettings())
+                assertEquals(customClosedLoop, reopenedRepo.loadClosedLoopSettings())
+                assertEquals(customOpenLoop, reopenedRepo.loadOpenLoopSettings())
+                assertEquals(customPrimary, reopenedRepo.loadPrimaryFuelingSettings())
+                assertEquals(customPlsol, reopenedRepo.loadPlsolSettings())
+                assertEquals(customDual, reopenedRepo.loadDualInjectionSettings())
+            } finally {
+                reopenedRepo.close()
+                reopenedController.close()
+            }
         } finally {
             repo.close()
-            CurrentProject.resetForTesting()
+            controller.close()
         }
     }
 

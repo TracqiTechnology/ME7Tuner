@@ -3,11 +3,7 @@ package domain.model.optimizer
 import data.contract.Me7LogFileContract
 import data.model.EcuPlatform
 import data.parser.me7log.Me7LogParser
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import java.io.File
-import kotlinx.serialization.json.Json
-import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -24,23 +20,11 @@ import kotlin.test.assertTrue
 class SignalChainVeSignalTest {
 
     private val log = File("example/me7/logs/me7/log_typical_20180722_131032.csv")
-    private lateinit var globalState: support.GlobalTestStateSnapshot
 
     @BeforeTest
     fun setUp() {
-        globalState = support.GlobalTestStateSnapshot.capture()
-        val profile = ProfileManager::class.java.getResourceAsStream("/profiles/MBox.mxtprofile.json")
-            ?: error("MBox profile not found")
-        ProfileManager.applyProfile(
-            Json { ignoreUnknownKeys = true }.decodeFromString(
-                ConfigurationProfile.serializer(), profile.bufferedReader().readText()
-            )
-        )
         assertTrue(log.exists(), "Log fixture not found at ${log.absolutePath}")
     }
-
-    @AfterTest
-    fun tearDown() = globalState.restore()
 
     @Test
     fun `VE chart and finding name rl when the log has rl, with the value the simulator read`() {

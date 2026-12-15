@@ -1,9 +1,12 @@
 package domain.model.fueltrim
 
 import data.contract.Med17LogFileContract.Header as H
+import data.model.EcuPlatform
 import data.parser.med17log.Med17LogParser
-import data.preferences.fueltrim.FuelTrimPreferences
+import support.TestCarFixture
 import java.io.File
+import java.nio.file.Files
+import java.util.UUID
 import java.util.prefs.Preferences
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -146,74 +149,107 @@ class FuelTrimLearningConditionsTest {
 
     @Test
     fun `a stored lambda deviation is kept and an unset one defaults to the FR range`() {
-        val node = Preferences.userNodeForPackage(FuelTrimPreferences::class.java)
-        val previous = node.get("maximum_lambda_deviation", null)
-        try {
-            node.remove("maximum_lambda_deviation")
-            assertEquals(0.02, FuelTrimPreferences.load().maximumLambdaDeviation, 1e-12)
-            node.putDouble("maximum_lambda_deviation", 0.04)
-            assertEquals(0.04, FuelTrimPreferences.load().maximumLambdaDeviation, 1e-12)
-        } finally {
-            if (previous == null) node.remove("maximum_lambda_deviation")
-            else node.put("maximum_lambda_deviation", previous)
+        TestCarFixture.unconfined().use { fixture ->
+            fixture.openCar(family = EcuPlatform.MED17)
+            assertEquals(0.02, fixture.settings.loadFuelTrimSettings().maximumLambdaDeviation, 1e-12)
+            fixture.settings.saveFuelTrimSettings(
+                fixture.settings.loadFuelTrimSettings().copy(maximumLambdaDeviation = 0.04)
+            )
+            assertEquals(0.04, fixture.settings.loadFuelTrimSettings().maximumLambdaDeviation, 1e-12)
         }
     }
 
     /**
-     * Runs [block] on the preferences node of [FuelTrimPreferences] as an older MxT
-     * left it (empty until [block] fills it), and puts the node back afterwards.
+     * Runs [block] against an isolated legacy preferences root shaped as an older MxT
+     * left it (with a legacy BIN path so [data.project.LegacyPreferencesMigration] activates),
+     * and cleans up the node afterwards.
      * The node is the test JVM's in-memory one; the guard keeps the user's real
      * desktop preferences out of reach if the factory is ever not installed.
      */
-    private fun withOlderProfile(block: (Preferences) -> Unit) {
+    private fun withOlderProfile(block: (fuelTrimNode: Preferences, legacyRoot: Preferences) -> Unit) {
         assertEquals("support.InMemoryPreferencesFactory", System.getProperty("java.util.prefs.PreferencesFactory"))
-        val node = Preferences.userNodeForPackage(FuelTrimPreferences::class.java)
-        val previous = node.keys().associateWith { node.get(it, null) }
+        val rootPath = "com/tracqi/mxt/test_ft_learn_${UUID.randomUUID().toString().replace("-", "")}"
+        val root = Preferences.userRoot().node(rootPath)
         try {
-            node.clear()
-            block(node)
+            root.node("data/preferences/bin").put("file_path_key", "legacy.bin")
+            val fuelTrimNode = root.node("data/preferences/fueltrim")
+            block(fuelTrimNode, root)
         } finally {
-            node.clear()
-            previous.forEach { (key, value) -> node.put(key, value) }
+            runCatching { root.removeNode(); Preferences.userRoot().flush() }
         }
     }
 
     // Before the FR range, 0.05 was the default, and Apply Settings stored it with
     // whatever the user did change.
     @Test
-    fun `a profile that stored the former lambda deviation default loads the FR range`() = withOlderProfile { node ->
+    fun `a profile that stored the former lambda deviation default loads the FR range`() = withOlderProfile { node, legacyRoot ->
         node.putDouble("maximum_lambda_deviation", 0.05)
         node.putDouble("std_dev_limit_percent", 25.0)
+        legacyRoot.flush()
 
-        val loaded = FuelTrimPreferences.load()
+        TestCarFixture.unconfined().use { fixture ->
+            fixture.controller.startup(legacyPrefsRoot = legacyRoot)
+            val loaded = fixture.settings.loadFuelTrimSettings()
 
-        assertEquals(0.02, loaded.maximumLambdaDeviation, 1e-12)
-        assertEquals(25.0, loaded.outlierTolerancePercent, 1e-12)
+            assertEquals(0.02, loaded.maximumLambdaDeviation, 1e-12)
+            assertEquals(25.0, loaded.outlierTolerancePercent, 1e-12)
+        }
     }
 
     @Test
-    fun `a lambda deviation the user chose is kept by the migration`() = withOlderProfile { node ->
+    fun `a lambda deviation the user chose is kept by the migration`() = withOlderProfile { node, legacyRoot ->
         node.putDouble("maximum_lambda_deviation", 0.03)
+        legacyRoot.flush()
 
-        assertEquals(0.03, FuelTrimPreferences.load().maximumLambdaDeviation, 1e-12)
+        TestCarFixture.unconfined().use { fixture ->
+            fixture.controller.startup(legacyPrefsRoot = legacyRoot)
+            assertEquals(0.03, fixture.settings.loadFuelTrimSettings().maximumLambdaDeviation, 1e-12)
+        }
     }
 
     @Test
     fun `the lambda deviation is migrated once and a later choice of 0_05 is kept`() {
-        withOlderProfile { node ->
+        withOlderProfile { node, legacyRoot ->
             node.putDouble("maximum_lambda_deviation", 0.05)
-            assertEquals(0.02, FuelTrimPreferences.load().maximumLambdaDeviation, 1e-12)
+            legacyRoot.flush()
 
-            FuelTrimPreferences.save(FuelTrimPreferences.load().copy(maximumLambdaDeviation = 0.05))
+            val storeDir = Files.createTempDirectory("mxt-ft-migrate-once-").toFile()
+            try {
+                TestCarFixture.unconfined(root = storeDir, deleteRootOnClose = false).use { fixture ->
+                    fixture.controller.startup(legacyPrefsRoot = legacyRoot)
+                    assertEquals(0.02, fixture.settings.loadFuelTrimSettings().maximumLambdaDeviation, 1e-12)
 
-            assertEquals(0.05, FuelTrimPreferences.load().maximumLambdaDeviation, 1e-12)
-            assertEquals(0.05, FuelTrimPreferences.load().maximumLambdaDeviation, 1e-12)
+                    fixture.settings.saveFuelTrimSettings(
+                        fixture.settings.loadFuelTrimSettings().copy(maximumLambdaDeviation = 0.05)
+                    )
+                    assertEquals(0.05, fixture.settings.loadFuelTrimSettings().maximumLambdaDeviation, 1e-12)
+                }
+
+                // A restart against the same ProjectStore must NOT re-migrate 0.05 back to 0.02.
+                TestCarFixture.unconfined(root = storeDir, deleteRootOnClose = false).use { restarted ->
+                    restarted.controller.startup(legacyPrefsRoot = legacyRoot)
+                    assertEquals(0.05, restarted.settings.loadFuelTrimSettings().maximumLambdaDeviation, 1e-12)
+                }
+            } finally {
+                storeDir.deleteRecursively()
+            }
         }
-        // A value saved before anything was loaded is a choice too.
-        withOlderProfile {
-            FuelTrimPreferences.save(FuelTrimSettings(maximumLambdaDeviation = 0.05))
 
-            assertEquals(0.05, FuelTrimPreferences.load().maximumLambdaDeviation, 1e-12)
+        // A value saved directly (or already marked schema_version=1) is a user choice too.
+        TestCarFixture.unconfined().use { fixture ->
+            fixture.openCar(family = EcuPlatform.MED17)
+            fixture.settings.saveFuelTrimSettings(FuelTrimSettings(maximumLambdaDeviation = 0.05))
+            assertEquals(0.05, fixture.settings.loadFuelTrimSettings().maximumLambdaDeviation, 1e-12)
+        }
+        withOlderProfile { node, legacyRoot ->
+            node.putInt("schema_version", 1)
+            node.putDouble("maximum_lambda_deviation", 0.05)
+            legacyRoot.flush()
+
+            TestCarFixture.unconfined().use { fixture ->
+                fixture.controller.startup(legacyPrefsRoot = legacyRoot)
+                assertEquals(0.05, fixture.settings.loadFuelTrimSettings().maximumLambdaDeviation, 1e-12)
+            }
         }
     }
 

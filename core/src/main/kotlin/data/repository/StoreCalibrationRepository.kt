@@ -25,11 +25,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.File
@@ -84,7 +88,11 @@ class StoreCalibrationRepository(
     private val _state = MutableStateFlow(CalibrationState())
     override val state: StateFlow<CalibrationState> = _state.asStateFlow()
 
+    @Volatile
+    private var closed: Boolean = false
     private val parseLock = Any()
+    private val parseMutex = Mutex()
+    private val parseGeneration = AtomicInteger(0)
     private var lastDefKey: DefKey? = null
     private var cachedDefs: ParsedDefs = ParsedDefs()
     private var lastBinKey: Triple<String?, Long, Long>? = null
@@ -118,9 +126,12 @@ class StoreCalibrationRepository(
     }
 
     private fun onCarOrCommitChanged(car: Car?, writeCommit: Long) {
+        if (closed) return
         if (car == null) {
-            parseJob?.cancel()
+            parseGeneration.incrementAndGet()
             synchronized(parseLock) {
+                parseJob?.cancel()
+                parseJob = null
                 lastDefKey = null
                 cachedDefs = ParsedDefs()
                 lastBinKey = null
@@ -130,7 +141,9 @@ class StoreCalibrationRepository(
                 lastMapsSnapshot = null
                 lastSwitchSnapshot = null
             }
-            _state.value = CalibrationState(writeCommit = writeCommit, readCommit = writeCommit)
+            if (!closed) {
+                _state.value = CalibrationState(writeCommit = writeCommit, readCommit = writeCommit)
+            }
             return
         }
 
@@ -179,35 +192,58 @@ class StoreCalibrationRepository(
         // Publish immediate transition state (so `isReading` / `isRereadPending` accurately reflect in-flight IO)
         publishState(binFile, a2lFile, writeCommit)
 
+        val generation = parseGeneration.incrementAndGet()
         val runParse: () -> Unit = {
-            val defs = synchronized(parseLock) {
-                if (defKey == lastDefKey) cachedDefs else null
-            } ?: parseDefinitions(xdfFile, csvFile, kpFile, a2lFile)
+            if (!closed && generation == parseGeneration.get()) {
+                val defs = synchronized(parseLock) {
+                    if (defKey == lastDefKey) cachedDefs else null
+                } ?: parseDefinitions(xdfFile, csvFile, kpFile, a2lFile)
 
-            val parsedTables = if (binFile != null && binFile.isFile && defs.merged.isNotEmpty()) {
-                runCatching {
-                    FileInputStream(binFile).use { BinParser.parseToList(it, defs.merged) }
-                }.getOrDefault(emptyList())
-            } else {
-                emptyList()
-            }
+                val parsedTables = if (!closed && generation == parseGeneration.get() && binFile != null && binFile.isFile && defs.merged.isNotEmpty()) {
+                    runCatching {
+                        BinParser.parseToList(ByteArrayInputStream(binFile.readBytes()), defs.merged)
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
 
-            synchronized(parseLock) {
-                lastDefKey = defKey
-                cachedDefs = defs
-                lastBinKey = binKey
-                cachedTables = parsedTables
-                cachedMapSource = if (binFile != null && binFile.isFile) binFile else null
-                cachedReadCommit = writeCommit
+                val snapshot = synchronized(parseLock) {
+                    if (closed || generation != parseGeneration.get()) {
+                        null
+                    } else {
+                        lastDefKey = defKey
+                        cachedDefs = defs
+                        lastBinKey = binKey
+                        cachedTables = parsedTables
+                        cachedMapSource = if (binFile != null && binFile.isFile) binFile else null
+                        cachedReadCommit = writeCommit
+                        buildSnapshotLocked(binFile, a2lFile, writeCommit)
+                    }
+                }
+                if (snapshot != null && !closed && generation == parseGeneration.get()) {
+                    _state.value = snapshot
+                }
             }
-            publishState(binFile, a2lFile, writeCommit)
         }
 
         if (dispatchers.io === Dispatchers.Unconfined) {
             runParse()
         } else {
-            parseJob?.cancel()
-            parseJob = scope.launch { runParse() }
+            val prevJob: Job?
+            val launched = scope.launch {
+                parseMutex.withLock { runParse() }
+            }
+            prevJob = synchronized(parseLock) {
+                if (closed) {
+                    launched.cancel()
+                    null
+                } else {
+                    val prev = parseJob
+                    parseJob = launched
+                    prev
+                }
+            }
+            prevJob?.cancel()
         }
     }
 
@@ -262,30 +298,37 @@ class StoreCalibrationRepository(
         )
     }
 
+    private fun buildSnapshotLocked(binFile: File?, a2lFile: File?, writeCommit: Long): CalibrationState =
+        CalibrationState(
+            tables = cachedTables,
+            tableDefinitions = cachedDefs.merged,
+            binFile = binFile,
+            mapSource = cachedMapSource,
+            readCommit = cachedReadCommit,
+            writeCommit = writeCommit,
+            mapSelectionVersion = selectionTick.get(),
+            switchMapsVersion = switchTick.get(),
+            kpHints = cachedDefs.kpHints,
+            kpDefinitions = cachedDefs.kpDefs,
+            csvDefinitions = cachedDefs.csvDefs,
+            a2lDefinitions = cachedDefs.a2lDefs,
+            a2lCharacteristicCount = cachedDefs.a2lCharCount,
+            a2lFile = a2lFile,
+            a2lDefinitionsSourceFile = cachedDefs.a2lSourceFile,
+            a2lParseError = cachedDefs.a2lError,
+            xdfDefinitions = cachedDefs.xdfDefs,
+            xdfParseError = cachedDefs.xdfError,
+        )
+
     private fun publishState(binFile: File?, a2lFile: File?, writeCommit: Long) {
+        if (closed) return
         val snapshot = synchronized(parseLock) {
-            CalibrationState(
-                tables = cachedTables,
-                tableDefinitions = cachedDefs.merged,
-                binFile = binFile,
-                mapSource = cachedMapSource,
-                readCommit = cachedReadCommit,
-                writeCommit = writeCommit,
-                mapSelectionVersion = selectionTick.get(),
-                switchMapsVersion = switchTick.get(),
-                kpHints = cachedDefs.kpHints,
-                kpDefinitions = cachedDefs.kpDefs,
-                csvDefinitions = cachedDefs.csvDefs,
-                a2lDefinitions = cachedDefs.a2lDefs,
-                a2lCharacteristicCount = cachedDefs.a2lCharCount,
-                a2lFile = a2lFile,
-                a2lDefinitionsSourceFile = cachedDefs.a2lSourceFile,
-                a2lParseError = cachedDefs.a2lError,
-                xdfDefinitions = cachedDefs.xdfDefs,
-                xdfParseError = cachedDefs.xdfError,
-            )
+            if (closed) return
+            buildSnapshotLocked(binFile, a2lFile, writeCommit)
         }
-        _state.value = snapshot
+        if (!closed) {
+            _state.value = snapshot
+        }
     }
 
     override fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
@@ -362,7 +405,14 @@ class StoreCalibrationRepository(
         controller.revisionBin(carId, revisionNumber)
 
     override fun close() {
+        closed = true
+        parseGeneration.incrementAndGet()
+        synchronized(parseLock) { parseJob = null }
+        val jobsToJoin = scope.coroutineContext[Job]?.children?.toList().orEmpty()
         observeScope.cancel()
         scope.cancel()
+        if (jobsToJoin.isNotEmpty()) {
+            runBlocking { jobsToJoin.forEach { runCatching { it.cancelAndJoin() } } }
+        }
     }
 }

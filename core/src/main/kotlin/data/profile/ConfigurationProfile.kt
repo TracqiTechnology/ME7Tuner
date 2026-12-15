@@ -34,7 +34,7 @@ data class MapDefinitionRef(
 @Serializable
 data class PrimaryFuelingConfig(
     val airDensity: Double = 1.2929,
-    val displacement: Double = 0.4496,
+    val displacement: Double = 2.6976,
     val numCylinders: Int = 6,
     val stoichiometricAfr: Double = 14.7,
     val gasolineGramsPerCcm: Double = 0.7,

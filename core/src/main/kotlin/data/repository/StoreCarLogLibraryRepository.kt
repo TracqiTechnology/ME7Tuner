@@ -55,14 +55,8 @@ class StoreCarLogLibraryRepository(
     override fun onTheCar(car: Car): Revision? =
         car.revisions.firstOrNull { it.onTheCar }
 
-    override fun defaultRevision(car: Car): Revision? {
-        val dc = DraftCar(car.id, controller.carDir(car.id))
-        val parent = draftService.draftOf(dc)?.parent
-        if (parent != null) {
-            car.revisions.firstOrNull { it.number == parent }?.let { return it }
-        }
-        return onTheCar(car) ?: car.latestRevision
-    }
+    override fun defaultRevision(car: Car): Revision? =
+        car.resolvedActiveRevision()
 
     override fun getChoice(carId: String, toolKey: String): CarLogLibraryRepository.ToolLogChoice? =
         choices[key(carId, toolKey)]

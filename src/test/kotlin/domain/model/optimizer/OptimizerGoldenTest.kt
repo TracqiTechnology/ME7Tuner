@@ -1,17 +1,14 @@
 package domain.model.optimizer
 
-import data.contract.Me7LogFileContract
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.me7log.Me7LogParser
+import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
+import data.profile.ProfileCatalog
 import domain.math.map.Map3d
-import kotlinx.serialization.json.Json
+import domain.model.calibration.MapSlotResolver
+import domain.port.CalibrationMapSlot
+import support.TestCarFixture
 import java.io.File
 import java.io.FileInputStream
 import kotlin.test.*
@@ -32,43 +29,25 @@ class OptimizerGoldenTest {
         private val XDF_FILE = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf")
         private val BIN_FILE = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin")
         private val LOG_ALL = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20200825_141742.csv")
-        private val profileJson = Json { ignoreUnknownKeys = true }
     }
 
-    private lateinit var savedPlatform: EcuPlatform
-    private lateinit var globalState: support.GlobalTestStateSnapshot
+    private lateinit var kfldrlPair: Pair<TableDefinition, Map3d>
+    private var kfldimxPair: Pair<TableDefinition, Map3d>? = null
 
     @BeforeTest
     fun setUp() {
-        globalState = support.GlobalTestStateSnapshot.capture()
-        savedPlatform = EcuPlatformPreference.platform
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-
         val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_FILE))
         val allMaps = BinParser.parseToList(FileInputStream(BIN_FILE), defs)
 
-        XdfParser.setTableDefinitionsForTesting(defs)
-        BinParser.setMapListForTesting(allMaps)
-
-        val stream = ProfileManager::class.java.getResourceAsStream("/profiles/MBox.mxtprofile.json")
-            ?: error("MBox profile not found")
-        val profile = profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
-    }
-
-    @AfterTest
-    fun tearDown() {
-        globalState.restore()
+        val profile = TestCarFixture.loadProfileResource("/profiles/MBox.mxtprofile.json")
+        val resolvedMaps = ProfileCatalog.resolveProfileMaps(profile, defs).resolvedMaps
+        kfldrlPair = MapSlotResolver.resolve(resolvedMaps[CalibrationMapSlot.KFLDRL.storageKey], allMaps)
+            ?: fail("KFLDRL not resolved from MBox profile")
+        kfldimxPair = MapSlotResolver.resolve(resolvedMaps[CalibrationMapSlot.KFLDIMX.storageKey], allMaps)
     }
 
     @Test
     fun `optimizer analyze with real KFLDRL map produces valid suggestions`() {
-        val kfldrlPair = KfldrlPreferences.getSelectedMap()
-            ?: fail("KFLDRL preference not resolved")
-        val kfldimxPair = KfldimxPreferences.getSelectedMap()
-
         val parser = Me7LogParser()
         val logData = parser.parseLogFile(Me7LogParser.LogType.OPTIMIZER, LOG_ALL)
 
@@ -121,9 +100,6 @@ class OptimizerGoldenTest {
 
     @Test
     fun `suggested KFLDRL values are within wastegate duty cycle range`() {
-        val kfldrlPair = KfldrlPreferences.getSelectedMap()
-            ?: fail("KFLDRL preference not resolved")
-
         val parser = Me7LogParser()
         val logData = parser.parseLogFile(Me7LogParser.LogType.OPTIMIZER, LOG_ALL)
 
@@ -150,10 +126,8 @@ class OptimizerGoldenTest {
 
     @Test
     fun `suggested KFLDIMX has overhead above interpolated KFLDRL`() {
-        val kfldrlPair = KfldrlPreferences.getSelectedMap()
-            ?: fail("KFLDRL preference not resolved")
-        val kfldimxPair = KfldimxPreferences.getSelectedMap()
-            ?: fail("KFLDIMX preference not resolved")
+        val imxPair = kfldimxPair
+            ?: fail("KFLDIMX not resolved from MBox profile")
 
         val parser = Me7LogParser()
         val logData = parser.parseLogFile(Me7LogParser.LogType.OPTIMIZER, LOG_ALL)
@@ -161,7 +135,7 @@ class OptimizerGoldenTest {
         val result = OptimizerCalculator.analyze(
             values = logData,
             kfldrlMap = kfldrlPair.second,
-            kfldimxMap = kfldimxPair.second,
+            kfldimxMap = imxPair.second,
             kfpbrkMap = null
         )
 
@@ -208,9 +182,6 @@ class OptimizerGoldenTest {
 
     @Test
     fun `optimizer result has no NaN in suggested maps`() {
-        val kfldrlPair = KfldrlPreferences.getSelectedMap()
-            ?: fail("KFLDRL preference not resolved")
-
         val parser = Me7LogParser()
         val logData = parser.parseLogFile(Me7LogParser.LogType.OPTIMIZER, LOG_ALL)
 

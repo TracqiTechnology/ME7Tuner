@@ -15,7 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.Closeable
 import java.io.File
@@ -36,6 +36,7 @@ class CarSharedAxisWorkspace(
     private val calibration: CalibrationRepository? = null,
     private val binWriteGateway: BinWriteGateway? = null,
     private val platform: EcuPlatform = EcuPlatform.ME7,
+    private val platformProvider: () -> EcuPlatform = { platform },
 ) : SharedAxisWorkspace, Closeable {
 
     private data class WorkspaceIdentity(
@@ -56,43 +57,62 @@ class CarSharedAxisWorkspace(
         val tombstoned: Boolean = false,
     )
 
+    private data class Revisioned<T>(
+        val seq: Long,
+        val entry: ScopedValue<T>?,
+    )
+
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private var seqCounter = 0L
+    private var lastObservedBinPath: String? = null
 
-    private var kfmiopY: ScopedValue<Array<Double>>? = null
-    private var kfmirlY: ScopedValue<Array<Double>>? = null
-    private var kfmiopX: ScopedValue<Array<Double>>? = null
-    private var kfmiopCalc: ScopedValue<Map3d>? = null
+    private val _kfmiopY = MutableStateFlow<Revisioned<Array<Double>>>(Revisioned(0L, null))
+    private val _kfmirlY = MutableStateFlow<Revisioned<Array<Double>>>(Revisioned(0L, null))
+    private val _kfmiopX = MutableStateFlow<Revisioned<Array<Double>>>(Revisioned(0L, null))
+    private val _kfmiopCalc = MutableStateFlow<Revisioned<Map3d>>(Revisioned(0L, null))
 
-    private val _kfmiopEditedYAxis = MutableStateFlow<Array<Double>?>(null)
-    override val kfmiopEditedYAxis: Flow<Array<Double>?> = _kfmiopEditedYAxis.asStateFlow()
+    override val kfmiopEditedYAxis: Flow<Array<Double>?> =
+        _kfmiopY.map { availableAxisOrNull(it.entry) }
 
-    private val _kfmirlEditedYAxis = MutableStateFlow<Array<Double>?>(null)
-    override val kfmirlEditedYAxis: Flow<Array<Double>?> = _kfmirlEditedYAxis.asStateFlow()
+    override val kfmirlEditedYAxis: Flow<Array<Double>?> =
+        _kfmirlY.map { availableAxisOrNull(it.entry) }
 
-    private val _kfmiopEditedXAxis = MutableStateFlow<Array<Double>?>(null)
-    override val kfmiopEditedXAxis: Flow<Array<Double>?> = _kfmiopEditedXAxis.asStateFlow()
+    override val kfmiopEditedXAxis: Flow<Array<Double>?> =
+        _kfmiopX.map { availableAxisOrNull(it.entry) }
 
-    private val _kfmiopCalculatedMap = MutableStateFlow<SharedWorkspaceValue<Map3d>>(SharedWorkspaceValue.Empty)
-    override val kfmiopCalculatedMap: Flow<SharedWorkspaceValue<Map3d>> = _kfmiopCalculatedMap.asStateFlow()
+    override val kfmiopCalculatedMap: Flow<SharedWorkspaceValue<Map3d>> =
+        _kfmiopCalc.map { rev ->
+            when (val result = classify(rev.entry)) {
+                is SharedWorkspaceValue.Available -> SharedWorkspaceValue.Available(Map3d(result.value))
+                is SharedWorkspaceValue.Dropped -> result
+                SharedWorkspaceValue.Empty -> SharedWorkspaceValue.Empty
+            }
+        }
 
     @Volatile private var exportedKfldrl: Map3d? = null
     @Volatile private var exportedKfldimx: Map3d? = null
 
     private val commitListener: (FileBinWriteGateway.WriteCommitStamp) -> Unit = { commit ->
-        onBinWriteCommitted(
-            file = commit.file,
-            preStamp = WorkspaceStamp(commit.preLength, commit.preModified),
-            postStamp = WorkspaceStamp(commit.postLength, commit.postModified),
-        )
+        onBinWriteCommitted(commit)
     }
 
     init {
+        lastObservedBinPath = activeBinFile()?.path
         (binWriteGateway as? FileBinWriteGateway)?.addWriteCommitListener(commitListener)
         if (calibration != null) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                calibration.state.collect {
-                    republishAll()
+                calibration.state.collect { state ->
+                    val currentBinPath = state.binFile?.takeIf { it.path.isNotEmpty() }?.absoluteFile?.path
+                    synchronized(lock) {
+                        val binChanged = lastObservedBinPath != null && currentBinPath != lastObservedBinPath
+                        lastObservedBinPath = currentBinPath
+                        if (binChanged) {
+                            tombstoneAllLocked()
+                        } else {
+                            bumpAllLocked()
+                        }
+                    }
                 }
             }
         }
@@ -104,7 +124,7 @@ class CarSharedAxisWorkspace(
     private fun currentIdentity(): WorkspaceIdentity {
         val binPath = activeBinFile()?.path.orEmpty()
         val kfmiopName = calibration?.findMap(CalibrationMapSlot.KFMIOP)?.first?.tableName
-        return WorkspaceIdentity(binPath = binPath, platform = platform, kfmiopMapName = kfmiopName)
+        return WorkspaceIdentity(binPath = binPath, platform = platformProvider(), kfmiopMapName = kfmiopName)
     }
 
     private fun currentStamp(): WorkspaceStamp {
@@ -117,7 +137,13 @@ class CarSharedAxisWorkspace(
 
     private fun <T : Any> classify(stored: ScopedValue<T>?): SharedWorkspaceValue<T> {
         if (stored == null) return SharedWorkspaceValue.Empty
-        if (calibration == null) return SharedWorkspaceValue.Available(stored.value)
+        if (calibration == null) {
+            return if (stored.tombstoned) {
+                SharedWorkspaceValue.Dropped("the BIN or platform selection changed")
+            } else {
+                SharedWorkspaceValue.Available(stored.value)
+            }
+        }
         val identity = currentIdentity()
         return when {
             stored.identity.binPath != identity.binPath ->
@@ -137,66 +163,102 @@ class CarSharedAxisWorkspace(
     private fun availableAxisOrNull(stored: ScopedValue<Array<Double>>?): Array<Double>? =
         (classify(stored) as? SharedWorkspaceValue.Available)?.value?.copyOf()
 
-    private fun republishAll() {
-        val (yKfmiop, yKfmirl, xKfmiop, calc) = synchronized(lock) {
-            Quad(
-                availableAxisOrNull(kfmiopY),
-                availableAxisOrNull(kfmirlY),
-                availableAxisOrNull(kfmiopX),
-                classify(kfmiopCalc),
-            )
-        }
-        _kfmiopEditedYAxis.value = yKfmiop
-        _kfmirlEditedYAxis.value = yKfmirl
-        _kfmiopEditedXAxis.value = xKfmiop
-        _kfmiopCalculatedMap.value = calc
+    private fun nextSeqLocked(): Long {
+        seqCounter += 1L
+        return seqCounter
     }
 
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private fun tombstoneAllLocked() {
+        fun <T> mark(flow: MutableStateFlow<Revisioned<T>>) {
+            val cur = flow.value.entry ?: return
+            flow.value = Revisioned(nextSeqLocked(), cur.copy(tombstoned = true))
+        }
+        mark(_kfmiopY)
+        mark(_kfmirlY)
+        mark(_kfmiopX)
+        mark(_kfmiopCalc)
+    }
 
-    private fun onBinWriteCommitted(file: File, preStamp: WorkspaceStamp, postStamp: WorkspaceStamp) {
-        val writtenPath = file.absoluteFile.path
-        fun <T> rebase(stored: ScopedValue<T>?): ScopedValue<T>? {
-            if (stored == null || stored.tombstoned) return stored
-            return if (stored.identity.binPath == writtenPath && stored.stamp == preStamp) {
-                stored.copy(stamp = postStamp)
-            } else stored
+    private fun bumpAllLocked() {
+        fun <T> bump(flow: MutableStateFlow<Revisioned<T>>) {
+            val cur = flow.value.entry ?: return
+            flow.value = Revisioned(nextSeqLocked(), cur)
+        }
+        bump(_kfmiopY)
+        bump(_kfmirlY)
+        bump(_kfmiopX)
+        bump(_kfmiopCalc)
+    }
+
+    /**
+     * Bug #13: synchronously advances any matching workspace stamps after an MxT-committed BIN write
+     * so calculated values survive MxT's own writes without racing concurrent publishers.
+     */
+    fun onBinWriteCommitted(commit: FileBinWriteGateway.WriteCommitStamp) {
+        val writtenPath = commit.file.absoluteFile.path
+        val preStamp = WorkspaceStamp(commit.preLength, commit.preModified)
+        val postStamp = WorkspaceStamp(commit.postLength, commit.postModified)
+        fun <T> rebase(flow: MutableStateFlow<Revisioned<T>>) {
+            val stored = flow.value.entry ?: return
+            if (stored.tombstoned) return
+            if (stored.identity.binPath == writtenPath && stored.stamp == preStamp) {
+                flow.value = Revisioned(nextSeqLocked(), stored.copy(stamp = postStamp))
+            }
         }
         synchronized(lock) {
-            kfmiopY = rebase(kfmiopY)
-            kfmirlY = rebase(kfmirlY)
-            kfmiopX = rebase(kfmiopX)
-            kfmiopCalc = rebase(kfmiopCalc)
+            rebase(_kfmiopY)
+            rebase(_kfmirlY)
+            rebase(_kfmiopX)
+            rebase(_kfmiopCalc)
         }
-        republishAll()
+    }
+
+    /**
+     * Bug #13: marks any waiting workspace values as tombstoned rather than empty so screens can
+     * still surface why a previously calculated value was dropped.
+     */
+    fun clear() {
+        synchronized(lock) {
+            tombstoneAllLocked()
+        }
+    }
+
+    /** Explicitly clears every workspace slot back to [SharedWorkspaceValue.Empty] / `null`. */
+    fun reset() {
+        synchronized(lock) {
+            _kfmiopY.value = Revisioned(nextSeqLocked(), null)
+            _kfmirlY.value = Revisioned(nextSeqLocked(), null)
+            _kfmiopX.value = Revisioned(nextSeqLocked(), null)
+            _kfmiopCalc.value = Revisioned(nextSeqLocked(), null)
+        }
     }
 
     override fun setKfmiopEditedYAxis(axis: Array<Double>?) {
         synchronized(lock) {
-            kfmiopY = axis?.let { ScopedValue(currentIdentity(), currentStamp(), it.copyOf()) }
+            val entry = axis?.let { ScopedValue(currentIdentity(), currentStamp(), it.copyOf()) }
+            _kfmiopY.value = Revisioned(nextSeqLocked(), entry)
         }
-        republishAll()
     }
 
     override fun setKfmirlEditedYAxis(axis: Array<Double>?) {
         synchronized(lock) {
-            kfmirlY = axis?.let { ScopedValue(currentIdentity(), currentStamp(), it.copyOf()) }
+            val entry = axis?.let { ScopedValue(currentIdentity(), currentStamp(), it.copyOf()) }
+            _kfmirlY.value = Revisioned(nextSeqLocked(), entry)
         }
-        republishAll()
     }
 
     override fun setKfmiopEditedXAxis(axis: Array<Double>?) {
         synchronized(lock) {
-            kfmiopX = axis?.let { ScopedValue(currentIdentity(), currentStamp(), it.copyOf()) }
+            val entry = axis?.let { ScopedValue(currentIdentity(), currentStamp(), it.copyOf()) }
+            _kfmiopX.value = Revisioned(nextSeqLocked(), entry)
         }
-        republishAll()
     }
 
     override fun setKfmiopCalculatedMap(map: Map3d?) {
         synchronized(lock) {
-            kfmiopCalc = map?.let { ScopedValue(currentIdentity(), currentStamp(), Map3d(it)) }
+            val entry = map?.let { ScopedValue(currentIdentity(), currentStamp(), Map3d(it)) }
+            _kfmiopCalc.value = Revisioned(nextSeqLocked(), entry)
         }
-        republishAll()
     }
 
     override fun exportLdrpidKfldrl(map: Map3d) {

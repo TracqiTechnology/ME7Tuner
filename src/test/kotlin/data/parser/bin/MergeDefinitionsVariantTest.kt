@@ -11,7 +11,7 @@ import replay.ReplayFixtures
 /**
  * Bug: the 2019 551M XDF defines an 8-bit and a 16-bit "KFZW" under the same title.
  * mergeDefinitions deduped by table name only, so the 16-bit variant never reached
- * BinParser.mapList and could never be selected. Same-source variants that differ in
+ * the parsed calibration tables and could never be selected. Same-source variants that differ in
  * (description, z-unit) must survive the merge; cross-source shadowing by name stays.
  */
 class MergeDefinitionsVariantTest {

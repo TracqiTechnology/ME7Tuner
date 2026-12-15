@@ -4,9 +4,10 @@ import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.platform.EcuPlatformPreference
 import domain.math.map.Map3d
 import domain.model.me7.Me7Checksum
+import domain.port.BinWriteOutcome
+import support.TestCarFixture
 import java.io.*
 import kotlin.math.abs
 import kotlin.test.*
@@ -46,15 +47,12 @@ class BinWriterEndToEndTest {
         private const val KFZWOP = "KFZWOP"
     }
 
-    private lateinit var savedPlatform: EcuPlatform
+    private var fixture: TestCarFixture? = null
     private lateinit var tableDefs: List<TableDefinition>
     private lateinit var originalMaps: List<Pair<TableDefinition, Map3d>>
 
     @BeforeTest
     fun setUp() {
-        savedPlatform = EcuPlatformPreference.platform
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-
         assertTrue(XDF_FILE.exists(), "XDF file not found: ${XDF_FILE.absolutePath}")
         assertTrue(BIN_FILE.exists(), "BIN file not found: ${BIN_FILE.absolutePath}")
 
@@ -70,7 +68,8 @@ class BinWriterEndToEndTest {
 
     @AfterTest
     fun tearDown() {
-        EcuPlatformPreference.platform = savedPlatform
+        fixture?.close()
+        fixture = null
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -496,13 +495,22 @@ class BinWriterEndToEndTest {
 
     @Test
     fun `MED17 platform allows write successfully`() {
-        EcuPlatformPreference.platform = EcuPlatform.MED17
+        val med17Fixture = TestCarFixture.unconfined().also { fixture = it }
         val tmpBin = copyBin()
         val def = findDef(KFZW)
         val map = findOriginalMap(KFZW)
+        val opened = med17Fixture.openCar(
+            family = EcuPlatform.MED17,
+            bin = tmpBin,
+            openDraft = true,
+            awaitParse = false,
+        )
 
         // Should NOT throw — MED17 writes are now supported
-        BinWriter.write(tmpBin, def, map)
+        val outcome = med17Fixture.binWriter.writeToDraft(def, map)
+        assertEquals(BinWriteOutcome.Success, outcome, "MED17 draft write must succeed")
+        val readBack = readBackMap(opened.draft!!.binFile, KFZW)
+        assertMapsEqual(map, readBack, DEFAULT_TOL, "MED17 KFZW roundtrip")
         tmpBin.delete()
     }
 
