@@ -56,116 +56,124 @@ class KoinArchitectureAndCarScopeTest {
 
     @Test
     fun `production Koin module resolves AppScope, isolated CarScopes, and all migrated ViewModels`() {
-        val koinApp = MxTKoin.createApplication(listOf(mxTAppModule))
+        val tmpDir = kotlin.io.path.createTempDirectory("mxt-prod-koin").toFile()
         try {
-            val koin = koinApp.koin
-            val me7Ctx = CarContext.forPlatform(EcuPlatform.ME7)
-            val med17Ctx = CarContext.forPlatform(EcuPlatform.MED17)
+            val controller = AppProjectController(ProjectStore(tmpDir))
+            val koinApp = MxTKoin.createApplication(
+                listOf(mxTStoreAppModule(controller = controller, uiPreferences = InMemoryUiPreferencesStore()))
+            )
+            try {
+                val koin = koinApp.koin
+                val me7Ctx = CarContext.forPlatform(EcuPlatform.ME7)
+                val med17Ctx = CarContext.forPlatform(EcuPlatform.MED17)
 
-            val (me7Scope, me7Session) = MxTKoin.openCarScope(koin, me7Ctx, keyPrefix = "test-me7")
-            val (med17Scope, med17Session) = MxTKoin.openCarScope(koin, med17Ctx, keyPrefix = "test-med17")
+                val (me7Scope, me7Session) = MxTKoin.openCarScope(koin, me7Ctx, keyPrefix = "test-me7")
+                val (med17Scope, med17Session) = MxTKoin.openCarScope(koin, med17Ctx, keyPrefix = "test-med17")
 
-            assertNotSame(me7Session, med17Session)
-            assertNotSame(me7Session.logs, med17Session.logs)
-            assertEquals(EcuPlatform.ME7, me7Session.ecuModule.platform)
-            assertEquals(EcuPlatform.MED17, med17Session.ecuModule.platform)
+                assertNotSame(me7Session, med17Session)
+                assertNotSame(me7Session.logs, med17Session.logs)
+                assertEquals(EcuPlatform.ME7, me7Session.ecuModule.platform)
+                assertEquals(EcuPlatform.MED17, med17Session.ecuModule.platform)
 
-            val clVm = me7Scope.get<ClosedLoopViewModel> { parametersOf(me7Ctx) }
-            val olVm = me7Scope.get<OpenLoopViewModel> { parametersOf(me7Ctx) }
-            val kfmiopVm = me7Scope.get<KfmiopViewModel> { parametersOf(me7Ctx) }
-            val kfmirlVm = me7Scope.get<KfmirlViewModel> { parametersOf(me7Ctx) }
-            val kfzwopVm = me7Scope.get<KfzwopViewModel> { parametersOf(me7Ctx) }
-            val mlhfmVm = me7Scope.get<MlhfmViewModel> { parametersOf(me7Ctx) }
-            val plsolVm = me7Scope.get<PlsolViewModel> { parametersOf(me7Ctx) }
-            val kfvpdksdVm = me7Scope.get<KfvpdksdViewModel> { parametersOf(me7Ctx) }
-            val kfzwVm = me7Scope.get<KfzwViewModel> { parametersOf(me7Ctx) }
-            val krkteVm = me7Scope.get<KrkteViewModel> { parametersOf(me7Ctx) }
-            val fuelingVm = me7Scope.get<FuelingViewModel> { parametersOf(me7Ctx) }
-            val me7ProtVm = me7Scope.get<Me7ProtectionViewModel> { parametersOf(me7Ctx) }
-            val wdkugdnVm = me7Scope.get<WdkugdnViewModel> { parametersOf(me7Ctx) }
-            val ldrpidVm = me7Scope.get<LdrpidViewModel> { parametersOf(me7Ctx) }
-            val cfgVm = me7Scope.get<ConfigurationViewModel> { parametersOf(me7Ctx) }
-            val simVm = me7Scope.get<SimulatorViewModel> { parametersOf(me7Ctx) }
-            val optVm = me7Scope.get<OptimizerViewModel> { parametersOf(me7Ctx) }
-            val plotterVm = me7Scope.get<LogPlotterViewModel> { parametersOf(me7Ctx) }
-            val loggerVm = me7Scope.get<LoggerViewModel> { parametersOf(me7Ctx) }
-            val ftVm = med17Scope.get<FuelTrimViewModel> { parametersOf(med17Ctx) }
-            val med17PlsolVm = med17Scope.get<PlsolViewModel> { parametersOf(med17Ctx) }
-            val med17KfzwVm = med17Scope.get<KfzwViewModel> { parametersOf(med17Ctx) }
-            val med17KrkteVm = med17Scope.get<KrkteViewModel> { parametersOf(med17Ctx) }
-            val med17LdrpidVm = med17Scope.get<LdrpidViewModel> { parametersOf(med17Ctx) }
-            val med17CfgVm = med17Scope.get<ConfigurationViewModel> { parametersOf(med17Ctx) }
-            val med17SimVm = med17Scope.get<SimulatorViewModel> { parametersOf(med17Ctx) }
-            val med17OptVm = med17Scope.get<OptimizerViewModel> { parametersOf(med17Ctx) }
-            val med17PlotterVm = med17Scope.get<LogPlotterViewModel> { parametersOf(med17Ctx) }
-            val med17LoggerVm = med17Scope.get<LoggerViewModel> { parametersOf(med17Ctx) }
-            val dualInjVm = med17Scope.get<DualInjectionViewModel> { parametersOf(med17Ctx) }
+                val clVm = me7Scope.get<ClosedLoopViewModel> { parametersOf(me7Ctx) }
+                val olVm = me7Scope.get<OpenLoopViewModel> { parametersOf(me7Ctx) }
+                val kfmiopVm = me7Scope.get<KfmiopViewModel> { parametersOf(me7Ctx) }
+                val kfmirlVm = me7Scope.get<KfmirlViewModel> { parametersOf(me7Ctx) }
+                val kfzwopVm = me7Scope.get<KfzwopViewModel> { parametersOf(me7Ctx) }
+                val mlhfmVm = me7Scope.get<MlhfmViewModel> { parametersOf(me7Ctx) }
+                val plsolVm = me7Scope.get<PlsolViewModel> { parametersOf(me7Ctx) }
+                val kfvpdksdVm = me7Scope.get<KfvpdksdViewModel> { parametersOf(me7Ctx) }
+                val kfzwVm = me7Scope.get<KfzwViewModel> { parametersOf(me7Ctx) }
+                val krkteVm = me7Scope.get<KrkteViewModel> { parametersOf(me7Ctx) }
+                val fuelingVm = me7Scope.get<FuelingViewModel> { parametersOf(me7Ctx) }
+                val me7ProtVm = me7Scope.get<Me7ProtectionViewModel> { parametersOf(me7Ctx) }
+                val wdkugdnVm = me7Scope.get<WdkugdnViewModel> { parametersOf(me7Ctx) }
+                val ldrpidVm = me7Scope.get<LdrpidViewModel> { parametersOf(me7Ctx) }
+                val cfgVm = me7Scope.get<ConfigurationViewModel> { parametersOf(me7Ctx) }
+                val simVm = me7Scope.get<SimulatorViewModel> { parametersOf(me7Ctx) }
+                val optVm = me7Scope.get<OptimizerViewModel> { parametersOf(me7Ctx) }
+                val plotterVm = me7Scope.get<LogPlotterViewModel> { parametersOf(me7Ctx) }
+                val loggerVm = me7Scope.get<LoggerViewModel> { parametersOf(me7Ctx) }
+                val ftVm = med17Scope.get<FuelTrimViewModel> { parametersOf(med17Ctx) }
+                val med17PlsolVm = med17Scope.get<PlsolViewModel> { parametersOf(med17Ctx) }
+                val med17KfzwVm = med17Scope.get<KfzwViewModel> { parametersOf(med17Ctx) }
+                val med17KrkteVm = med17Scope.get<KrkteViewModel> { parametersOf(med17Ctx) }
+                val med17LdrpidVm = med17Scope.get<LdrpidViewModel> { parametersOf(med17Ctx) }
+                val med17CfgVm = med17Scope.get<ConfigurationViewModel> { parametersOf(med17Ctx) }
+                val med17SimVm = med17Scope.get<SimulatorViewModel> { parametersOf(med17Ctx) }
+                val med17OptVm = med17Scope.get<OptimizerViewModel> { parametersOf(med17Ctx) }
+                val med17PlotterVm = med17Scope.get<LogPlotterViewModel> { parametersOf(med17Ctx) }
+                val med17LoggerVm = med17Scope.get<LoggerViewModel> { parametersOf(med17Ctx) }
+                val dualInjVm = med17Scope.get<DualInjectionViewModel> { parametersOf(med17Ctx) }
 
-            assertTrue(clVm.uiState.value.hasMlhfmCapability)
-            assertTrue(olVm.uiState.value.hasMlhfmCapability)
-            assertEquals("KFMIOP", kfmiopVm.uiState.value.mapLabel)
-            assertEquals("KFMIRL", kfmirlVm.uiState.value.kfmirlLabel)
-            assertFalse(kfzwopVm.uiState.value.hasDualInjectionVariants)
-            assertEquals("No Definition Selected", mlhfmVm.uiState.value.statusText)
-            assertFalse(plsolVm.uiState.value.usesAdaptiveVe)
-            assertTrue(med17PlsolVm.uiState.value.usesAdaptiveVe)
-            assertEquals("KFVPDKSD", kfvpdksdVm.uiState.value.mapLabel)
-            assertFalse(kfzwVm.uiState.value.isDs1MapSwitch)
-            assertTrue(med17KfzwVm.uiState.value.isDs1MapSwitch)
-            assertEquals("KRKTE", krkteVm.uiState.value.label)
-            assertTrue(med17KrkteVm.uiState.value.supportsDualFuelFlex)
-            assertTrue(fuelingVm.uiState.value.hasFkkvsTab)
-            assertTrue(me7ProtVm.uiState.value.protectionEditor.specs.isNotEmpty())
-            assertEquals("wnwsrm_w", wdkugdnVm.uiState.value.camColumn)
-            assertEquals(null, ldrpidVm.uiState.value.writeBlockReason)
-            assertEquals(null, med17LdrpidVm.uiState.value.writeBlockReason)
-            assertFalse(cfgVm.uiState.value.usesAutoDetectedLogs)
-            assertTrue(med17CfgVm.uiState.value.usesAutoDetectedLogs)
-            assertFalse(simVm.uiState.value.supportsMapSwitching)
-            assertTrue(med17SimVm.uiState.value.supportsMapSwitching)
-            assertFalse(optVm.uiState.value.isAdaptiveVe)
-            assertTrue(med17OptVm.uiState.value.isAdaptiveVe)
-            assertTrue(plotterVm.uiState.value.etRanges.isNotEmpty())
-            assertTrue(med17PlotterVm.uiState.value.etRanges.isNotEmpty())
-            assertEquals(data.logger.LoggerMode.ME7LOGGER_EXE, loggerVm.uiState.value.loggerMode)
-            assertEquals(data.logger.LoggerMode.NATIVE_UDS, med17LoggerVm.uiState.value.loggerMode)
-            assertTrue(dualInjVm.uiState.value.split.pfiResult.rpmAxis.isNotEmpty())
-            assertEquals(EcuPlatform.MED17, med17Session.context.family)
+                assertTrue(clVm.uiState.value.hasMlhfmCapability)
+                assertTrue(olVm.uiState.value.hasMlhfmCapability)
+                assertEquals("KFMIOP", kfmiopVm.uiState.value.mapLabel)
+                assertEquals("KFMIRL", kfmirlVm.uiState.value.kfmirlLabel)
+                assertFalse(kfzwopVm.uiState.value.hasDualInjectionVariants)
+                assertEquals("No Definition Selected", mlhfmVm.uiState.value.statusText)
+                assertFalse(plsolVm.uiState.value.usesAdaptiveVe)
+                assertTrue(med17PlsolVm.uiState.value.usesAdaptiveVe)
+                assertEquals("KFVPDKSD", kfvpdksdVm.uiState.value.mapLabel)
+                assertFalse(kfzwVm.uiState.value.isDs1MapSwitch)
+                assertTrue(med17KfzwVm.uiState.value.isDs1MapSwitch)
+                assertEquals("KRKTE", krkteVm.uiState.value.label)
+                assertTrue(med17KrkteVm.uiState.value.supportsDualFuelFlex)
+                assertTrue(fuelingVm.uiState.value.hasFkkvsTab)
+                assertTrue(me7ProtVm.uiState.value.protectionEditor.specs.isNotEmpty())
+                assertEquals("wnwsrm_w", wdkugdnVm.uiState.value.camColumn)
+                assertEquals(null, ldrpidVm.uiState.value.writeBlockReason)
+                assertEquals(null, med17LdrpidVm.uiState.value.writeBlockReason)
+                assertFalse(cfgVm.uiState.value.usesAutoDetectedLogs)
+                assertTrue(med17CfgVm.uiState.value.usesAutoDetectedLogs)
+                assertFalse(simVm.uiState.value.supportsMapSwitching)
+                assertTrue(med17SimVm.uiState.value.supportsMapSwitching)
+                assertFalse(optVm.uiState.value.isAdaptiveVe)
+                assertTrue(med17OptVm.uiState.value.isAdaptiveVe)
+                assertTrue(plotterVm.uiState.value.etRanges.isNotEmpty())
+                assertTrue(med17PlotterVm.uiState.value.etRanges.isNotEmpty())
+                assertEquals(data.logger.LoggerMode.ME7LOGGER_EXE, loggerVm.uiState.value.loggerMode)
+                assertEquals(data.logger.LoggerMode.NATIVE_UDS, med17LoggerVm.uiState.value.loggerMode)
+                assertTrue(dualInjVm.uiState.value.split.pfiResult.rpmAxis.isNotEmpty())
+                assertEquals(EcuPlatform.MED17, med17Session.context.family)
 
-            clVm.close()
-            olVm.close()
-            kfmiopVm.close()
-            kfmirlVm.close()
-            kfzwopVm.close()
-            mlhfmVm.close()
-            plsolVm.close()
-            kfvpdksdVm.close()
-            kfzwVm.close()
-            krkteVm.close()
-            fuelingVm.close()
-            me7ProtVm.close()
-            wdkugdnVm.close()
-            ldrpidVm.close()
-            cfgVm.close()
-            simVm.close()
-            optVm.close()
-            plotterVm.close()
-            loggerVm.close()
-            ftVm.close()
-            med17PlsolVm.close()
-            med17KfzwVm.close()
-            med17KrkteVm.close()
-            med17LdrpidVm.close()
-            med17CfgVm.close()
-            med17SimVm.close()
-            med17OptVm.close()
-            med17PlotterVm.close()
-            med17LoggerVm.close()
-            dualInjVm.close()
-            me7Scope.close()
-            med17Scope.close()
+                clVm.close()
+                olVm.close()
+                kfmiopVm.close()
+                kfmirlVm.close()
+                kfzwopVm.close()
+                mlhfmVm.close()
+                plsolVm.close()
+                kfvpdksdVm.close()
+                kfzwVm.close()
+                krkteVm.close()
+                fuelingVm.close()
+                me7ProtVm.close()
+                wdkugdnVm.close()
+                ldrpidVm.close()
+                cfgVm.close()
+                simVm.close()
+                optVm.close()
+                plotterVm.close()
+                loggerVm.close()
+                ftVm.close()
+                med17PlsolVm.close()
+                med17KfzwVm.close()
+                med17KrkteVm.close()
+                med17LdrpidVm.close()
+                med17CfgVm.close()
+                med17SimVm.close()
+                med17OptVm.close()
+                med17PlotterVm.close()
+                med17LoggerVm.close()
+                dualInjVm.close()
+                me7Scope.close()
+                med17Scope.close()
+            } finally {
+                koinApp.close()
+            }
         } finally {
-            koinApp.close()
+            tmpDir.deleteRecursively()
         }
     }
 
@@ -291,65 +299,87 @@ class KoinArchitectureAndCarScopeTest {
     }
 
     @Test
-    fun `all UI files and Main have zero direct legacy singleton imports`() {
-        val temporaryTestShims = setOf(
-            // Deleted in Slice B6 once remaining legacy tests migrate off these shims
-            "src/main/kotlin/ui/components/SharedAxisConfirmation.kt",
-        )
+    fun `entire repository has zero legacy singleton files or imports and UI talks only through domain ports`() {
+        // 1. UI files and Main.kt must talk exclusively through Koin-injected domain ports.
         val uiFiles = File("src/main/kotlin/ui")
             .walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
-            .filterNot { it.path.replace('\\', '/') in temporaryTestShims }
             .toList() + listOf(
                 File("src/main/kotlin/Main.kt"),
             )
 
-        val forbidden = Regex(
+        val uiForbidden = Regex(
             """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.csv\.WinOlsCsvParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
             RegexOption.MULTILINE
         )
-        val violations = mutableListOf<String>()
+        val uiViolations = mutableListOf<String>()
         for (file in uiFiles) {
             assertTrue(file.isFile, "Expected UI/Main file ${file.path}")
-            for (match in forbidden.findAll(file.readText())) {
-                violations += "${file.path}: ${match.value.trim()}"
+            for (match in uiForbidden.findAll(file.readText())) {
+                uiViolations += "${file.path}: ${match.value.trim()}"
             }
         }
         assertTrue(
-            violations.isEmpty(),
-            "All UI files and Main.kt must talk exclusively through Koin-injected domain ports:\n${violations.joinToString("\n")}"
+            uiViolations.isEmpty(),
+            "All UI files and Main.kt must talk exclusively through Koin-injected domain ports:\n${uiViolations.joinToString("\n")}"
         )
 
-        val decoupledCoreAndEcuFiles = listOf(
+        // 2. Only AppUiPreferences.kt may exist under core/src/main/kotlin/data/preferences.
+        val prefFiles = File("core/src/main/kotlin/data/preferences")
+            .walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .map { it.path.replace('\\', '/') }
+            .sorted()
+            .toList()
+        assertEquals(
+            listOf("core/src/main/kotlin/data/preferences/AppUiPreferences.kt"),
+            prefFiles,
+            "Only AppUiPreferences.kt may exist under core/src/main/kotlin/data/preferences"
+        )
+
+        // 3. Only AppUiPreferences.kt and LegacyPreferencesMigration.kt may import java.util.prefs in production code.
+        val prodRoots = listOf(
+            File("core/src/main/kotlin"),
             File("ecu-me7/src/main/kotlin"),
             File("ecu-med17/src/main/kotlin"),
             File("ecu-med9/src/main/kotlin"),
             File("ecu-motronic/src/main/kotlin"),
-            File("core/src/main/kotlin/ecu"),
-            File("core/src/main/kotlin/data/diagnostics"),
-            File("core/src/main/kotlin/data/logs/LogPulls.kt"),
-            File("core/src/main/kotlin/data/project/EcuDetector.kt"),
-            File("core/src/main/kotlin/data/repository"),
-            File("core/src/main/kotlin/domain/model/simulator"),
-            File("src/main/kotlin/ScreenshotHarness.kt"),
-        ).flatMap { root ->
-            if (root.isFile) listOf(root)
-            else root.walkTopDown().filter { f -> f.isFile && f.extension == "kt" }.toList()
-        }
-        val legacySingletonForbidden = Regex(
-            """^\s*import\s+(data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge)""",
+            File("src/main/kotlin"),
+        )
+        val allowedPrefsUsers = setOf(
+            "core/src/main/kotlin/data/preferences/AppUiPreferences.kt",
+            "core/src/main/kotlin/data/project/LegacyPreferencesMigration.kt",
+            "core/src/main/kotlin/data/repository/AppProjectController.kt",
+        )
+        val javaPrefsRegex = Regex("""^\s*import\s+java\.util\.prefs\.""", RegexOption.MULTILINE)
+        val javaPrefsViolations = prodRoots
+            .flatMap { it.walkTopDown().filter { f -> f.isFile && f.extension == "kt" }.toList() }
+            .filterNot { it.path.replace('\\', '/') in allowedPrefsUsers }
+            .mapNotNull { file -> javaPrefsRegex.find(file.readText())?.let { "${file.path}: ${it.value.trim()}" } }
+        assertTrue(
+            javaPrefsViolations.isEmpty(),
+            "Only AppUiPreferences and LegacyPreferencesMigration may touch java.util.prefs:\n${javaPrefsViolations.joinToString("\n")}"
+        )
+        val controllerText = File("core/src/main/kotlin/data/repository/AppProjectController.kt").readText()
+        assertFalse(
+            Regex("""Preferences\.user|\.node\(|\.put\(""").containsMatchIn(controllerText),
+            "AppProjectController may only forward a Preferences root handle to LegacyPreferencesMigration"
+        )
+
+        // 4. Zero legacy singleton imports across ALL production AND test code.
+        val allRoots = prodRoots + listOf(File("src/test/kotlin"))
+        val legacyImportForbidden = Regex(
+            """^\s*import\s+(data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.project\.CurrentProject|data\.project\.PrefsBridge|data\.project\.draft\.Drafts|data\.project\.draft\.StoreDraftProjects|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge|data\.parser\.a2l\.A2lCalibrationParser|data\.adapter\.Legacy|data\.adapter\.PreferencesCarSettingsRepository|support\.GlobalTestStateSnapshot|support\.LogHeaderStateGuard)""",
             RegexOption.MULTILINE
         )
-        val coreViolations = mutableListOf<String>()
-        for (file in decoupledCoreAndEcuFiles) {
-            assertTrue(file.isFile, "Expected decoupled file ${file.path}")
-            for (match in legacySingletonForbidden.findAll(file.readText())) {
-                coreViolations += "${file.path}: ${match.value.trim()}"
+        val legacyViolations = allRoots
+            .flatMap { it.walkTopDown().filter { f -> f.isFile && f.extension == "kt" }.toList() }
+            .flatMap { file ->
+                legacyImportForbidden.findAll(file.readText()).map { "${file.path}: ${it.value.trim()}" }.toList()
             }
-        }
         assertTrue(
-            coreViolations.isEmpty(),
-            "ECU modules, store repositories, diagnostics, simulator, and ScreenshotHarness must have zero legacy singletons:\n${coreViolations.joinToString("\n")}"
+            legacyViolations.isEmpty(),
+            "Zero legacy singletons or adapters may be imported anywhere in the repo:\n${legacyViolations.joinToString("\n")}"
         )
     }
 }

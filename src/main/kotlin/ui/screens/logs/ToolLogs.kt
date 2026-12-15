@@ -36,7 +36,6 @@ import ui.navigation.CalibrationTab
 import data.logs.StoredLog
 import data.logs.summary
 import data.project.Car
-import di.MxTKoin
 import di.rememberAppProjectRepository
 import di.rememberCarLogLibrary
 import domain.port.CarLogLibraryRepository
@@ -49,28 +48,6 @@ import ui.screens.projects.LinkText
 import ui.screens.projects.ProjectType
 import ui.screens.projects.projectColors
 import java.io.File
-
-/**
- * Temporary test-compatibility shim delegating to the default Koin [CarLogLibraryRepository].
- * Production UI reads [CarLogLibraryRepository] via [rememberCarLogLibrary]. Deleted in Slice B6.
- */
-internal object LogChoices {
-    data class Choice(val defaultRevision: Int, val ids: Set<String>)
-
-    private fun repo(): CarLogLibraryRepository = MxTKoin.defaultKoin.get()
-
-    fun reloadCount(carId: String, tool: String): Int = repo().reloadCount(carId, tool)
-    fun reload(carId: String, tool: String) = repo().bumpReload(carId, tool)
-
-    fun get(carId: String, tool: String): Choice? =
-        repo().getChoice(carId, tool)?.let { Choice(it.defaultRevision, it.ids) }
-
-    fun set(carId: String, tool: String, choice: Choice) =
-        repo().setChoice(carId, tool, CarLogLibraryRepository.ToolLogChoice(choice.defaultRevision, choice.ids))
-
-    fun reset(carId: String, tool: String) = repo().resetChoice(carId, tool)
-    fun clear() = repo().clearChoices()
-}
 
 /** The logs a tool reads right now: "3 logs from R0". */
 class ToolLogs internal constructor(
@@ -94,7 +71,7 @@ class ToolLogs internal constructor(
     internal val unread: List<StoredLog> = emptyList(),
     /** The logs of the default revision this tool reads by kind but that name another ECU than the car's: not read unless ticked. */
     internal val otherEcu: List<StoredLog> = emptyList(),
-    private val onReload: () -> Unit = { LogChoices.reload(car.id, tool) },
+    private val onReload: () -> Unit = {},
 ) {
     fun reload() = onReload()
 
@@ -189,7 +166,7 @@ enum class LogTool(
 fun resolveToolLogs(
     car: Car,
     tool: LogTool,
-    logLibrary: CarLogLibraryRepository = MxTKoin.defaultKoin.get(),
+    logLibrary: CarLogLibraryRepository,
 ): ToolLogs {
     val kinds = tool.kinds(car.family)
     val default = logLibrary.defaultRevision(car)?.number
@@ -311,7 +288,7 @@ internal fun importInto(
     logs: ToolLogs,
     revision: Int,
     files: List<File>,
-    logLibrary: CarLogLibraryRepository = MxTKoin.defaultKoin.get(),
+    logLibrary: CarLogLibraryRepository,
 ): List<ImportResult> {
     val results = logLibrary.import(logs.car, revision, files)
     val choice = logLibrary.getChoice(logs.car.id, logs.tool)

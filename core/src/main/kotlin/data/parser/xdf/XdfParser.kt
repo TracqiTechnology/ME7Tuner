@@ -1,12 +1,13 @@
 package data.parser.xdf
 
-import data.preferences.xdf.XdfFilePreferences
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
 import org.jdom2.*
 import org.jdom2.input.SAXBuilder
 import java.io.*
 
+/**
+ * Pure stateless TunerPro XDF XML parser.
+ * Reactive XDF loading is owned by [data.repository.StoreCalibrationRepository].
+ */
 object XdfParser {
     // ── Element / attribute name constants ────────────────────────────────
     private const val XDF_HEADER_TAG          = "XDFHEADER"
@@ -44,76 +45,6 @@ object XdfParser {
     private const val XDF_MAJOR_STRIDE_TAG    = "mmedmajorstridebits"
     private const val XDF_MINOR_STRIDE_TAG    = "mmedminorstridebits"
     private const val XDF_EQUATION_TAG        = "equation"
-
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    private val _tableDefinitions = MutableStateFlow<List<TableDefinition>>(emptyList())
-    val tableDefinitions: StateFlow<List<TableDefinition>> = _tableDefinitions.asStateFlow()
-
-    /** [tableDefinitions] with the XDF they were parsed from; see [XdfDefinitions]. */
-    private val _definitionsWithSource = MutableStateFlow(XdfDefinitions(null, emptyList()))
-    val definitionsWithSource: StateFlow<XdfDefinitions> = _definitionsWithSource.asStateFlow()
-
-    /**
-     * The tables of the XDF [file] was parsed from. [file] is null when the tables did not come from a
-     * file ([setTableDefinitionsForTesting]) or nothing has been parsed yet; a reader then takes them as they are.
-     * Otherwise it is the XDF the parse was started on (the file this parser's collector received from
-     * [XdfFilePreferences], not the selection when the parse ended), which a reader compares with the selection now:
-     * the tables stay until the next parse ends, so they can be those of the previous XDF.
-     */
-    data class XdfDefinitions(val file: File?, val definitions: List<TableDefinition>)
-
-    private fun publishDefinitions(file: File?, definitions: List<TableDefinition>) {
-        // One value holds both, so no reader sees one XDF's tables under another's name.
-        _definitionsWithSource.value = XdfDefinitions(file, definitions)
-        _tableDefinitions.value = definitions
-    }
-
-    /** Exposes the parsed header so consumers can use baseOffset / category names. */
-    private val _xdfHeader = MutableStateFlow(XdfHeader())
-    val xdfHeader: StateFlow<XdfHeader> = _xdfHeader.asStateFlow()
-
-    /** Non-null when the last XDF parse attempt failed. */
-    private val _parseError = MutableStateFlow<String?>(null)
-    val parseError: StateFlow<String?> = _parseError.asStateFlow()
-
-    private val collectorJobs = mutableListOf<Job>()
-
-    fun init() {
-        collectorJobs += scope.launch {
-            XdfFilePreferences.file.collect { file ->
-                if (file.exists() && file.isFile) {
-                    try {
-                        _parseError.value = null
-                        val bytes = file.readBytes()
-                        parse(file, ByteArrayInputStream(bytes))
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                        _parseError.value = e.message ?: "Unknown error parsing XDF"
-                        publishDefinitions(file, emptyList())
-                    }
-                } else {
-                    // No XDF selected (or it is gone): the previous file's tables must not
-                    // stay behind and hide the maps of a KP or A2L opened instead.
-                    _parseError.value = null
-                    _xdfHeader.value = XdfHeader()
-                    publishDefinitions(file, emptyList())
-                }
-            }
-        }
-    }
-
-    /**
-     * Stops the collector started by [init] and waits for it to finish — for tests that
-     * exercise the production wiring. The parse inside the collect block is blocking, so
-     * `cancelAndJoin` waits for an in-flight parse; returning before it ends would let it
-     * publish to [tableDefinitions] after the caller restored its state and replace what
-     * the next test installed. [init] may be called again afterwards.
-     */
-    fun stopCollectorsForTesting() {
-        runBlocking { collectorJobs.forEach { it.cancelAndJoin() } }
-        collectorJobs.clear()
-    }
 
     // ─────────────────────────────────────────────────────────────────────
     // Private helpers
@@ -153,13 +84,6 @@ object XdfParser {
 
     // ─────────────────────────────────────────────────────────────────────
 
-    private fun parse(file: File, inputStream: InputStream) {
-        val (header, definitions) = parseToList(inputStream)
-        _parseError.value = null
-        _xdfHeader.value = header
-        publishDefinitions(file, definitions)
-    }
-
     /** Hardened JDOM2 SAXBuilder blocking DOCTYPE declarations and external XML entities (XXE). */
     private fun secureSaxBuilder(): SAXBuilder = SAXBuilder().apply {
         setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
@@ -167,15 +91,6 @@ object XdfParser {
         setFeature("http://xml.org/sax/features/external-parameter-entities", false)
         setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
         setExpandEntities(false)
-    }
-
-    private fun parse(file: File, reader: Reader) {
-        val saxBuilder = secureSaxBuilder()
-        val document = saxBuilder.build(reader)
-        val (header, definitions) = parseDocument(document)
-        _parseError.value = null
-        _xdfHeader.value = header
-        publishDefinitions(file, definitions)
     }
 
     /**
@@ -241,11 +156,6 @@ object XdfParser {
             }
         }
         return parseDocument(document)
-    }
-
-    /** Sets the singleton tableDefinitions directly — for UI tests that need to populate state without file I/O. */
-    fun setTableDefinitionsForTesting(defs: List<TableDefinition>) {
-        publishDefinitions(null, defs)
     }
 
     private fun parseDocument(document: Document): Pair<XdfHeader, List<TableDefinition>> {

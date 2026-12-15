@@ -9,29 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import di.MxTKoin
 import di.rememberRecordingCoordinator
 import domain.port.RecordingCoordinator
 import kotlinx.coroutines.launch
-
-/**
- * Temporary test-compatibility shim delegating to the process-default Koin [RecordingCoordinator].
- * Production UI reads [RecordingCoordinator] directly from Koin via [rememberRecordingCoordinator].
- * Deleted in Slice B6 once replay tests inject [RecordingCoordinator] directly.
- */
-object RecordingGuard {
-    enum class Reason { QUIT, SWITCH }
-
-    private fun coordinator(): RecordingCoordinator = MxTKoin.defaultKoin.get()
-
-    fun request(reason: Reason, action: () -> Unit) {
-        val mapped = when (reason) {
-            Reason.QUIT -> RecordingCoordinator.Reason.QUIT
-            Reason.SWITCH -> RecordingCoordinator.Reason.SWITCH
-        }
-        coordinator().request(mapped, action)
-    }
-}
 
 @Composable
 fun RecordingGuardDialog() {

@@ -84,6 +84,10 @@ class XdfParserCollectorShutdownTest {
 
     @Test
     fun `close cancels an in-flight XDF parse cleanly so nothing publishes after close`() {
+        // Close the setUp() instance so only the per-attempt repo observes controller during this test.
+        calibration.close()
+        awaitBackgroundParse(inFlight = false)
+
         var caughtBeforePublish = false
         for (attempt in 0 until IN_FLIGHT_ATTEMPTS) {
             val repo = StoreCalibrationRepository(

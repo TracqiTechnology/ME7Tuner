@@ -117,7 +117,7 @@ class AppProjectController(
      * Runs one-time v1/v2 `java.util.prefs` migration (read-only via [LegacyPreferencesMigration])
      * into [store], then opens the last active car cleanly.
      */
-    fun startup(legacyPrefsRoot: Preferences = Preferences.userRoot()) {
+    fun startup(legacyPrefsRoot: Preferences = LegacyPreferencesMigration.defaultUserRoot()) {
         _openCar.value = null
         _activeCarId.value = null
         _openEcuFamily.value = null

@@ -18,7 +18,7 @@ import java.io.File
  * Base-vs-Candidate BIN comparison via [EcuCalibrationSnapshot], [PlantLogLoader],
  * [EnginePlantCalibrator], and [ClosedLoopEngineSimulator].
  */
-class LegacySimulationGateway : SimulationGateway {
+class PlantSimulationGateway : SimulationGateway {
 
     override fun runComparison(request: SimulationRunRequest): BinComparisonResult {
         val activeProfile = request.openCarProfileName?.takeIf { it.isNotBlank() }?.let { name ->

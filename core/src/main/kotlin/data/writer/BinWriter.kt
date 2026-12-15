@@ -5,8 +5,6 @@ import data.parser.xdf.SharedAxisQuery
 import data.parser.xdf.TableDefinition
 import data.parser.bin.BinParser
 import data.parser.bin.EquationEvaluator
-import data.preferences.SharedAxisPreferences
-import data.project.draft.Drafts
 import domain.math.map.Map3d
 import domain.model.me7.Me7Checksum
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -137,15 +135,8 @@ object BinWriter {
         knownDefinitions: List<TableDefinition>? = null,
     ) {
         require(writes.isNotEmpty()) { "At least one table is required for a BIN write" }
-        // R0 and finished revisions never change: refuse before anything is read or staged.
-        Drafts.lockedReason(file)?.let { reason ->
-            throw IllegalArgumentException("Refusing to write '${writes.first().first.tableName}': $reason")
-        }
         require(file.exists() && file.isFile) { "BIN file does not exist: ${file.path}" }
 
-        // Bug #13: capture the pre-write stamp so a successful commit can advance
-        // workspace values derived from these exact BIN bytes.
-        val preStamp = SharedAxisPreferences.WorkspaceStamp(file.length(), file.lastModified())
         val (staged, checksumStatus) = stageBatchWithChecksum(
             file = file,
             writes = writes,
@@ -155,11 +146,6 @@ object BinWriter {
 
         replaceAtomically(file, staged)
         _lastChecksumStatus.value = checksumStatus
-        // Bug #13: advance matching workspace stamps synchronously, before any
-        // write event can trigger UI reactions, so a calculated KFMIOP survives
-        // MxT's own committed writes.
-        val postStamp = SharedAxisPreferences.WorkspaceStamp(file.length(), file.lastModified())
-        SharedAxisPreferences.onBinWriteCommitted(file, preStamp, postStamp)
         _commitCount.update { it + 1 }
         writes.forEach { (tableDefinition, _) -> _writeEvents.tryEmit(tableDefinition) }
     }
@@ -209,7 +195,7 @@ object BinWriter {
             regions += prepared.map { WriteRegion(tableDefinition, it.axis, it.bytes, it.isZData) }
         }
 
-        val resolvedKnownDefinitions = knownDefinitions ?: BinParser.mapList.value.map { it.first }
+        val resolvedKnownDefinitions = knownDefinitions ?: emptyList()
         validatePartialOverlaps(writes, regions, original, resolvedKnownDefinitions)
         validateSharedAxes(writes, regions, original, resolvedKnownDefinitions)
 

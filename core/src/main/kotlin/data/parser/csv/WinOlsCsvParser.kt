@@ -1,8 +1,5 @@
 package data.parser.csv
 
-import data.preferences.csv.WinOlsCsvFilePreferences
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
 import java.io.File
 
 /**
@@ -35,39 +32,6 @@ object WinOlsCsvParser {
     // Regex: "(RS4 10330)" etc — other variant address annotations
     private val VARIANT_ADDR_RE = Regex("""\((\w+)\s+([0-9A-Fa-f]{4,6})\)""")
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    private val _definitions = MutableStateFlow<List<WinOlsCsvMapDefinition>>(emptyList())
-    val definitions: StateFlow<List<WinOlsCsvMapDefinition>> = _definitions.asStateFlow()
-
-    /** [definitions] with the CSV they were parsed from; see [WinOlsCsvDefinitions]. */
-    private val _definitionsWithSource = MutableStateFlow(WinOlsCsvDefinitions(null, emptyList()))
-    val definitionsWithSource: StateFlow<WinOlsCsvDefinitions> = _definitionsWithSource.asStateFlow()
-
-    /**
-     * The maps of the CSV [file] was parsed from, [file] being the one [WinOlsCsvFilePreferences] held when the
-     * parse was started. It is null while nothing has been parsed, and a reader then takes the maps as they are.
-     * Otherwise a reader compares it with the selection now: the maps stay until the next parse ends, so they can
-     * be the previous CSV's (#258).
-     */
-    data class WinOlsCsvDefinitions(val file: File?, val definitions: List<WinOlsCsvMapDefinition>)
-
-    /** Re-parse whenever the stored CSV file preference changes. */
-    fun init() {
-        scope.launch {
-            WinOlsCsvFilePreferences.file.collect { file ->
-                val parsed = if (file.exists() && file.extension.equals("csv", ignoreCase = true)) {
-                    runCatching { parseFile(file) }.getOrElse { emptyList() }
-                } else {
-                    emptyList()
-                }
-                // One value holds both, so no reader sees one CSV's maps under another's name.
-                _definitionsWithSource.value = WinOlsCsvDefinitions(file, parsed)
-                _definitions.value = parsed
-            }
-        }
-    }
-
     // ── Public API ────────────────────────────────────────────────────────
 
     /** Parse [file] synchronously and return the extracted definitions. */
@@ -99,14 +63,6 @@ object WinOlsCsvParser {
             .distinctBy { it.rawId + it.address }
             .sortedBy { it.id }
     }
-
-    /** Look up a [WinOlsCsvMapDefinition] by map name (case-insensitive). */
-    fun findByName(name: String): WinOlsCsvMapDefinition? =
-        _definitions.value.firstOrNull { it.id.equals(name, ignoreCase = true) }
-
-    /** Look up by binary address. */
-    fun findByAddress(address: Int): WinOlsCsvMapDefinition? =
-        _definitions.value.firstOrNull { it.address == address }
 
     // ── Internal parsing ──────────────────────────────────────────────────
 

@@ -1,17 +1,7 @@
 package di
 
-import data.adapter.LegacyAppProjectRepository
-import data.adapter.LegacyBinWriteGateway
-import data.adapter.LegacyCalibrationRepository
-import data.adapter.LegacyCarLogLibraryRepository
-import data.adapter.LegacyDraftRepository
-import data.adapter.LegacyLogPlotterRepository
-import data.adapter.LegacyLoggerGateway
-import data.adapter.LegacyProjectWorkspaceRepository
-import data.adapter.LegacySharedAxisWorkspace
-import data.adapter.LegacySimulationGateway
 import data.adapter.ParserLogSessionRepository
-import data.adapter.PreferencesCarSettingsRepository
+import data.adapter.PlantSimulationGateway
 import data.preferences.AppUiPreferences
 import data.preferences.UiPreferencesStore
 import data.project.CarContext
@@ -73,26 +63,6 @@ import ui.screens.wdkugdn.WdkugdnViewModel
 
 /** Marker type for Koin's per-open-car scope (`AppScope -> CarScope`). */
 class CarScopeOwner
-
-private fun ScopeDSL.registerCarSessionAndViewModels() {
-    scoped<LogSessionRepository> { ParserLogSessionRepository(dispatchers = get()) }
-    scoped { (carContext: CarContext) ->
-        CarSession(
-            context = carContext,
-            calibration = get(),
-            binWriter = get(),
-            settings = get(),
-            logs = get(),
-            sharedAxes = get(),
-            workspace = get(),
-            simulator = get(),
-            plotter = get(),
-            loggerGateway = get(),
-            dispatchers = get()
-        )
-    }
-    registerCarViewModels()
-}
 
 private fun ScopeDSL.registerCarViewModels() {
     factory { (carContext: CarContext) ->
@@ -213,7 +183,7 @@ fun mxTStoreAppModule(
             uiPrefs = get(),
         )
     } onClose { (it as? StoreProjectWorkspaceRepository)?.close() }
-    single<SimulationGateway> { LegacySimulationGateway() }
+    single<SimulationGateway> { PlantSimulationGateway() }
     single<LogPlotterRepository> {
         StoreLogPlotterRepository(project = get(), logLibrary = get())
     } onClose { (it as? StoreLogPlotterRepository)?.close() }
@@ -244,34 +214,5 @@ fun mxTStoreAppModule(
             )
         }
         registerCarViewModels()
-    }
-}
-
-/**
- * Legacy-adapted Koin DI module kept temporarily during the strangler-fig migration so unmigrated
- * test suites continue passing until Slice B4 flips the test harness to [mxTStoreAppModule].
- */
-val mxTAppModule: Module = module {
-    single<DispatcherProvider> { SwingDispatcherProvider }
-    single<UiPreferencesStore> { AppUiPreferences() }
-    single<AppProjectRepository> { LegacyAppProjectRepository() }
-    single<DraftRepository> { LegacyDraftRepository() }
-    single<CarLogLibraryRepository> { LegacyCarLogLibraryRepository() }
-    single<RecordingCoordinator> {
-        RecordingCoordinator(projects = get(), logs = get(), dispatchers = get())
-    } onClose { it?.close() }
-    single<A2lToolsGateway> { DefaultA2lToolsGateway() }
-    single<RamSnifferGateway> { DefaultRamSnifferGateway() }
-    single<CalibrationRepository> { LegacyCalibrationRepository() }
-    single<BinWriteGateway> { LegacyBinWriteGateway() }
-    single<CarSettingsRepository> { PreferencesCarSettingsRepository() }
-    single<SharedAxisWorkspace> { LegacySharedAxisWorkspace() }
-    single<ProjectWorkspaceRepository> { LegacyProjectWorkspaceRepository() }
-    single<SimulationGateway> { LegacySimulationGateway() }
-    single<LogPlotterRepository> { LegacyLogPlotterRepository() }
-    single<LoggerGateway> { LegacyLoggerGateway() }
-
-    scope<CarScopeOwner> {
-        registerCarSessionAndViewModels()
     }
 }

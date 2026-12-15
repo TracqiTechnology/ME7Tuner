@@ -464,12 +464,12 @@ class StoreCalibrationRepository(
     override fun close() {
         closed = true
         parseGeneration.incrementAndGet()
-        synchronized(parseLock) { parseJob = null }
-        val jobsToJoin = scope.coroutineContext[Job]?.children?.toList().orEmpty()
         observeScope.cancel()
+        synchronized(parseLock) { parseJob = null }
+        val scopeJob = scope.coroutineContext[Job]
         scope.cancel()
-        if (jobsToJoin.isNotEmpty()) {
-            runBlocking { jobsToJoin.forEach { runCatching { it.cancelAndJoin() } } }
+        if (scopeJob != null) {
+            runBlocking { runCatching { scopeJob.cancelAndJoin() } }
         }
     }
 }

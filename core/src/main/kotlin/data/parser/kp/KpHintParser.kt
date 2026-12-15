@@ -1,8 +1,5 @@
 package data.parser.kp
 
-import data.preferences.kp.KpFilePreferences
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -53,47 +50,6 @@ object KpHintParser {
 
     // ZIP magic embedded somewhere inside the KP file
     private val ZIP_MAGIC = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
-
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    private val _hints = MutableStateFlow<List<KpMapHint>>(emptyList())
-    val hints: StateFlow<List<KpMapHint>> = _hints.asStateFlow()
-
-    private val _definitions = MutableStateFlow<List<KpMapDefinition>>(emptyList())
-    val definitions: StateFlow<List<KpMapDefinition>> = _definitions.asStateFlow()
-
-    /** [definitions] with the KP they were parsed from; see [KpDefinitions]. */
-    private val _definitionsWithSource = MutableStateFlow(KpDefinitions(null, emptyList()))
-    val definitionsWithSource: StateFlow<KpDefinitions> = _definitionsWithSource.asStateFlow()
-
-    /**
-     * The maps of the KP [file] was parsed from, [file] being the one [KpFilePreferences] held when the parse was
-     * started. It is null while nothing has been parsed, and a reader then takes the maps as they are. Otherwise a
-     * reader compares it with the selection now: the maps stay until the next parse ends, so they can be the
-     * previous KP's (#258).
-     */
-    data class KpDefinitions(val file: File?, val definitions: List<KpMapDefinition>)
-
-    private fun publish(file: File, hints: List<KpMapHint>, definitions: List<KpMapDefinition>) {
-        _hints.value = hints
-        // One value holds both, so no reader sees one KP's maps under another's name.
-        _definitionsWithSource.value = KpDefinitions(file, definitions)
-        _definitions.value = definitions
-    }
-
-    /** Initialise: re-parse whenever the stored KP file preference changes. */
-    fun init() {
-        scope.launch {
-            KpFilePreferences.file.collect { file ->
-                if (file.exists() && file.extension.equals("kp", ignoreCase = true)) {
-                    val result = runCatching { parseFileFull(file) }.getOrElse { Pair(emptyList(), emptyList()) }
-                    publish(file, result.first, result.second)
-                } else {
-                    publish(file, emptyList(), emptyList())
-                }
-            }
-        }
-    }
 
     // ── Public API ────────────────────────────────────────────────────────
 

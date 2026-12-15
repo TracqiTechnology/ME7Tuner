@@ -59,9 +59,9 @@ object MxTKoin {
 
     private val scopeCounter = AtomicLong(0L)
 
-    /** Create an isolated [KoinApplication] (production module + any test/override modules). */
+    /** Create an isolated [KoinApplication] from the supplied Koin [modules]. */
     fun createApplication(
-        modules: List<Module> = listOf(mxTAppModule),
+        modules: List<Module>,
         allowOverride: Boolean = true
     ): KoinApplication = koinApplication {
         allowOverride(allowOverride)
@@ -82,14 +82,12 @@ object MxTKoin {
         })
         return scope to session
     }
-
-    /** Process-default Koin container shared by `Main.kt` and standalone screen tests. */
-    val defaultApplication: KoinApplication by lazy { createApplication() }
-    val defaultKoin: Koin get() = defaultApplication.koin
 }
 
-/** Provides the active [Koin] container down the Compose tree. */
-val LocalMxTKoin = compositionLocalOf<Koin> { MxTKoin.defaultKoin }
+/** Provides the active [Koin] container down the Compose tree; fails fast if unprovided. */
+val LocalMxTKoin = compositionLocalOf<Koin> {
+    error("LocalMxTKoin not provided — wrap composition in MxTApp or TestCarFixture.ProvideKoin")
+}
 
 /** Provides the active car's Koin [Scope] when inside an open car, or `null` outside. */
 val LocalCarScope = compositionLocalOf<Scope?> { null }

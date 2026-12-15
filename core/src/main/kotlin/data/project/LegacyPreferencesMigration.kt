@@ -37,6 +37,9 @@ object LegacyPreferencesMigration {
         val setup: CarSetup,
     )
 
+    /** Default OS user preferences root passed into [readSnapshot] on desktop startup. */
+    fun defaultUserRoot(): Preferences = Preferences.userRoot()
+
     private fun rootNodeOrNull(root: Preferences): Preferences? =
         runCatching { if (root.nodeExists("data/preferences")) root.node("data/preferences") else null }.getOrNull()
 
