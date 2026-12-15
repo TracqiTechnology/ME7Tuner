@@ -1,28 +1,26 @@
 package ui.screens.me7
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
 import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 import kotlinx.serialization.json.Json
+import support.TestCarFixture
 import java.io.File
-import java.io.FileInputStream
-import kotlin.test.BeforeTest
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.assertTrue
-import support.GlobalTestStateSnapshot
 
 /**
  * Shared base for ME7 end-to-end tests.
  *
- * Parses the stock ME7 XDF + BIN, sets EcuPlatform to ME7,
- * populates BinParser / XdfParser singletons, applies the MBox profile,
- * and sets up temp BIN copies for write verification.
+ * Opens an isolated store-backed ME7 car via [TestCarFixture], parses the stock XDF + BIN,
+ * creates an open draft BIN for write verification, and applies the MBox profile — with zero
+ * global legacy singletons.
  */
 abstract class Me7TestBase(
     private val xdfRelPath: String = STOCK_XDF_REL,
@@ -38,14 +36,14 @@ abstract class Me7TestBase(
 
         const val XDF_16BIT = "example/me7/xdf/8D0907551M-20170411-16bit-kfzw.xdf"
         const val BIN_16BIT = "example/me7/bin/8D0907551M-0002 (16Bit KFZW).bin"
-        const val BIN_5120  = "example/me7/bin/8D0907551M-0002 (stock MAP 5120).bin"
-        const val BIN_NYET  = "example/me7/bin/8D0907551M-002_5120-stock_map-nyet.bin"
+        const val BIN_5120 = "example/me7/bin/8D0907551M-0002 (stock MAP 5120).bin"
+        const val BIN_NYET = "example/me7/bin/8D0907551M-002_5120-stock_map-nyet.bin"
         const val BIN_5120_16BIT = "example/me7/xdf/8D0907551M-0002 (stock MAP 5120 16Bit KFZW).bin"
 
         val profileJson = Json { ignoreUnknownKeys = true }
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
+    protected lateinit var fixture: TestCarFixture
     protected lateinit var tableDefs: List<TableDefinition>
     protected lateinit var allMaps: List<Pair<TableDefinition, Map3d>>
     protected lateinit var tempBinFile: File
@@ -57,41 +55,47 @@ abstract class Me7TestBase(
 
     @BeforeTest
     open fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-
         assertTrue(xdfFile.exists(), "XDF not found: ${xdfFile.absolutePath}")
         assertTrue(binFile.exists(), "BIN not found: ${binFile.absolutePath}")
 
-        val (_, defs) = XdfParser.parseToList(FileInputStream(xdfFile))
-        tableDefs = defs
-        assertTrue(tableDefs.isNotEmpty(), "XDF produced no table definitions")
-
-        allMaps = BinParser.parseToList(FileInputStream(binFile), tableDefs)
-
-        XdfParser.setTableDefinitionsForTesting(tableDefs)
-        BinParser.setMapListForTesting(allMaps)
-
-        tempBinFile = File.createTempFile("me7_test_", ".bin")
-        binFile.copyTo(tempBinFile, overwrite = true)
-        BinFilePreferences.setFile(tempBinFile)
-
+        fixture = TestCarFixture.unconfined()
+        val opened = fixture.openCar(
+            family = EcuPlatform.ME7,
+            bin = binFile,
+            xdf = xdfFile,
+            openDraft = true,
+        )
+        tempBinFile = opened.draft!!.binFile
         stockBinCopy = File.createTempFile("me7_stock_", ".bin")
         binFile.copyTo(stockBinCopy, overwrite = true)
 
-        val stream = ProfileManager::class.java.getResourceAsStream(profileResource)
-            ?: error("Profile not found: $profileResource")
-        profile = profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
+        tableDefs = fixture.defs
+        assertTrue(tableDefs.isNotEmpty(), "XDF produced no table definitions")
+        allMaps = fixture.tables
+
+        profile = fixture.applyBundledProfile(profileResource)
     }
 
     @AfterTest
     open fun tearDown() {
-        if (::tempBinFile.isInitialized && tempBinFile.exists()) tempBinFile.delete()
         if (::stockBinCopy.isInitialized && stockBinCopy.exists()) stockBinCopy.delete()
-        if (::globalState.isInitialized) globalState.restore()
+        if (::fixture.isInitialized) fixture.close()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    protected fun ComposeUiTest.setFixtureContent(content: @Composable () -> Unit) {
+        setContent { fixture.ProvideKoin(content) }
+    }
+
+    protected fun selectedMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
+        fixture.findMap(slot)
+
+    protected fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition) {
+        fixture.selectMap(slot, definition)
+    }
+
+    protected fun clearMap(slot: CalibrationMapSlot) {
+        fixture.clearMap(slot)
     }
 
     protected fun findMap(title: String): Pair<TableDefinition, Map3d>? =
@@ -103,7 +107,7 @@ abstract class Me7TestBase(
     protected fun findMapContaining(keyword: String): Pair<TableDefinition, Map3d>? =
         allMaps.find { it.first.tableName.contains(keyword, ignoreCase = true) }
 
-    /** Reset the temp BIN to stock state. */
+    /** Reset the draft BIN to stock state. */
     protected fun resetBin() {
         binFile.copyTo(tempBinFile, overwrite = true)
     }

@@ -1,29 +1,25 @@
 package ui.screens.med9
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
 import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import domain.math.map.Map3d
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
+import support.TestCarFixture
 import java.io.File
-import java.io.FileInputStream
-import kotlin.test.BeforeTest
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.assertTrue
-import support.GlobalTestStateSnapshot
 
 /**
  * Shared base for MED9 screen tests.
  *
- * Parses the real 1K090711S XDF + stock BIN, sets EcuPlatform to MED9,
- * populates BinParser / XdfParser singletons, applies the MED9 profile,
- * and sets up a temp BIN copy for write verification.
+ * Opens an isolated store-backed MED9 car via [TestCarFixture], parses the real 1K090711S XDF +
+ * stock BIN, creates an open draft BIN for write verification, and applies the MED9 profile —
+ * with zero global legacy singletons.
  */
 abstract class Med9ScreenTestBase {
 
@@ -43,11 +39,9 @@ abstract class Med9ScreenTestBase {
         const val KFDPLGU_TITLE = "Boost Altitude Correction (KFDPLGU)"
         const val KFZWOP_TITLE = "Optimal Ignition Angle (KFZWOP)"
         const val WDKUGDN_TITLE = "Throttle Angle No-Restriction (WDKUGDN)"
-
-        private val profileJson = Json { ignoreUnknownKeys = true }
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
+    protected lateinit var fixture: TestCarFixture
     protected lateinit var tableDefs: List<TableDefinition>
     protected lateinit var allMaps: List<Pair<TableDefinition, Map3d>>
     protected lateinit var tempBinFile: File
@@ -56,47 +50,49 @@ abstract class Med9ScreenTestBase {
 
     @BeforeTest
     open fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
-        EcuPlatformPreference.platform = EcuPlatform.MED9
-
         assertTrue(XDF_FILE.exists(), "XDF not found: ${XDF_FILE.absolutePath}")
         assertTrue(BIN_FILE.exists(), "BIN not found: ${BIN_FILE.absolutePath}")
 
-        val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_FILE))
-        tableDefs = defs
-        assertTrue(tableDefs.isNotEmpty(), "XDF produced no table definitions")
-
-        allMaps = BinParser.parseToList(FileInputStream(BIN_FILE), tableDefs)
-
-        XdfParser.setTableDefinitionsForTesting(tableDefs)
-        BinParser.setMapListForTesting(allMaps)
-
-        tempBinFile = File.createTempFile("med9_test_", ".bin")
-        BIN_FILE.copyTo(tempBinFile, overwrite = true)
-        BinFilePreferences.setFile(tempBinFile)
-        XdfFilePreferences.setFile(XDF_FILE)
-
+        fixture = TestCarFixture.unconfined()
+        val opened = fixture.openCar(
+            family = EcuPlatform.MED9,
+            bin = BIN_FILE,
+            xdf = XDF_FILE,
+            openDraft = true,
+        )
+        tempBinFile = opened.draft!!.binFile
         stockBinCopy = File.createTempFile("med9_stock_", ".bin")
         BIN_FILE.copyTo(stockBinCopy, overwrite = true)
 
-        val stream = ProfileManager::class.java.getResourceAsStream(
-            "/profiles/MED9_Golf_GTI_2_0_TFSI.mxtprofile.json"
-        ) ?: error("MED9 profile not found on classpath")
-        profile = profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
+        tableDefs = fixture.defs
+        assertTrue(tableDefs.isNotEmpty(), "XDF produced no table definitions")
+        allMaps = fixture.tables
+
+        profile = fixture.applyBundledProfile("/profiles/MED9_Golf_GTI_2_0_TFSI.mxtprofile.json")
     }
 
     @AfterTest
     open fun tearDown() {
-        if (::tempBinFile.isInitialized && tempBinFile.exists()) {
-            tempBinFile.delete()
-        }
         if (::stockBinCopy.isInitialized && stockBinCopy.exists()) {
             stockBinCopy.delete()
         }
-        if (::globalState.isInitialized) globalState.restore()
+        if (::fixture.isInitialized) fixture.close()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    protected fun ComposeUiTest.setFixtureContent(content: @Composable () -> Unit) {
+        setContent { fixture.ProvideKoin(content) }
+    }
+
+    protected fun selectedMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
+        fixture.findMap(slot)
+
+    protected fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition) {
+        fixture.selectMap(slot, definition)
+    }
+
+    protected fun clearMap(slot: CalibrationMapSlot) {
+        fixture.clearMap(slot)
     }
 
     protected fun findMap(title: String): Pair<TableDefinition, Map3d>? =
