@@ -1,21 +1,8 @@
 package ecu.med17
 
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldiopu.KfldioPuPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldrq0.Kfldrq0Preferences
-import data.preferences.kfldrq1.Kfldrq1Preferences
-import data.preferences.kfldrq2.Kfldrq2Preferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.rkw.RkwPreferences
-import data.preferences.tvub.TvubPfiPreferences
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimAnalyzer
+import domain.port.CalibrationMapSlot
 import ecu.api.EcuMapCatalog
 import ecu.api.EcuMapCatalog.MapSlot
 import ecu.api.EcuMapCatalog.PlatformSnapshotMaps
@@ -27,22 +14,22 @@ import ecu.api.EcuMapCatalog.SnapshotResolutionContext
 object Med17MapCatalog : EcuMapCatalog {
 
     override val setupSlots: List<MapSlot> = listOf(
-        MapSlot("KRKATE (Port)", KrktePfiPreferences),
-        MapSlot("KRKATE (Direct)", KrkteGdiPreferences),
-        MapSlot("TVUB (Port)", TvubPfiPreferences),
-        MapSlot("KFMIOP", KfmiopPreferences),
-        MapSlot("KFMIRL", KfmirlPreferences),
-        MapSlot("KFZWOP", KfzwopPreferences),
-        MapSlot("KFZW", KfzwPreferences),
-        MapSlot("KFLDRL", KfldrlPreferences),
-        MapSlot("KFLDIMX", KfldimxPreferences),
-        MapSlot("KFLDIOPU", KfldioPuPreferences),
-        MapSlot("KFLDRQ0", Kfldrq0Preferences),
-        MapSlot("KFLDRQ1", Kfldrq1Preferences),
-        MapSlot("KFLDRQ2", Kfldrq2Preferences),
+        MapSlot("KRKATE (Port)", CalibrationMapSlot.KRKTE_PFI),
+        MapSlot("KRKATE (Direct)", CalibrationMapSlot.KRKTE_GDI),
+        MapSlot("TVUB (Port)", CalibrationMapSlot.TVUB_PFI),
+        MapSlot("KFMIOP", CalibrationMapSlot.KFMIOP),
+        MapSlot("KFMIRL", CalibrationMapSlot.KFMIRL),
+        MapSlot("KFZWOP", CalibrationMapSlot.KFZWOP),
+        MapSlot("KFZW", CalibrationMapSlot.KFZW),
+        MapSlot("KFLDRL", CalibrationMapSlot.KFLDRL),
+        MapSlot("KFLDIMX", CalibrationMapSlot.KFLDIMX),
+        MapSlot("KFLDIOPU", CalibrationMapSlot.KFLDIOPU),
+        MapSlot("KFLDRQ0", CalibrationMapSlot.KFLDRQ0),
+        MapSlot("KFLDRQ1", CalibrationMapSlot.KFLDRQ1),
+        MapSlot("KFLDRQ2", CalibrationMapSlot.KFLDRQ2),
         MapSlot(
             title = "rk_w (Fuel Trim)",
-            preference = RkwPreferences,
+            slot = CalibrationMapSlot.RKW,
             recommendedPredicate = { def ->
                 FuelTrimAnalyzer.isRkwTable(def.tableDescription) &&
                     FuelTrimAnalyzer.isMapSwitchTable(def.tableDescription)
@@ -69,11 +56,11 @@ object Med17MapCatalog : EcuMapCatalog {
             ?: ctx.name2d("InjSys_facPrtnPfiGdiHomNrmWrm_GM", "PFI share normal op HOM warm")
         val rkw = if (sw != "Gasoline 0") {
             ctx.symbol("InjSys_RelMCorHom1_MAP", require2d = true, preferNameContains = sw)
-                ?: RkwPreferences.resolveIn(ctx.mapList)?.second
+                ?: ctx.bySlot(CalibrationMapSlot.RKW)?.second
                 ?: ctx.byProfile("RKW")
                 ?: ctx.name2d("InjSys_RelMCorHom1_MAP", "RKW")
         } else {
-            RkwPreferences.resolveIn(ctx.mapList)?.second
+            ctx.bySlot(CalibrationMapSlot.RKW)?.second
                 ?: ctx.byProfile("RKW")
                 ?: ctx.name2d("InjSys_RelMCorHom1_MAP", "RKW")
         }
@@ -84,11 +71,11 @@ object Med17MapCatalog : EcuMapCatalog {
                     d.tableDescription.contains("IgCtl_agGDIout_GM", ignoreCase = true) &&
                     d.tableName.contains(sw, ignoreCase = true)
             }?.second
-                ?: KfzwPreferences.resolveIn(ctx.mapList)?.second
+                ?: ctx.bySlot(CalibrationMapSlot.KFZW)?.second
                 ?: ctx.byProfile("KFZW")
                 ?: ctx.name2d("KFZW", "IgCtl_agGDIout_GM_0_")
         } else {
-            KfzwPreferences.resolveIn(ctx.mapList)?.second
+            ctx.bySlot(CalibrationMapSlot.KFZW)?.second
                 ?: ctx.byProfile("KFZW")
                 ?: ctx.name2d("KFZW", "IgCtl_agGDIout_GM_0_")
         }

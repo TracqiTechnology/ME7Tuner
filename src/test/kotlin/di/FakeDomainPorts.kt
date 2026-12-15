@@ -774,7 +774,7 @@ class FakeProjectWorkspaceRepository(
     override fun setupSlots(platform: EcuPlatform): List<SetupMapSlotDescriptor> =
         customSetupSlots[platform] ?: EcuModules.forPlatform(platform).mapCatalog.setupSlots.map { slot ->
             SetupMapSlotDescriptor(
-                slotId = slot.preference.id,
+                slotId = slot.slot.storageKey,
                 title = slot.title,
                 isKfzwPrimary = slot.title == "KFZW",
                 recommendedPredicate = slot.recommendedPredicate

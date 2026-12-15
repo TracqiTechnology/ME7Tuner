@@ -1,27 +1,9 @@
 package ecu.me7
 
-import data.preferences.kffwtbr.KffwtbrPreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldiopu.KfldioPuPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldrq0.Kfldrq0Preferences
-import data.preferences.kfldrq1.Kfldrq1Preferences
-import data.preferences.kfldrq2.Kfldrq2Preferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfpbrk.KfpbrkPreferences
-import data.preferences.kfpbrknw.KfpbrknwPreferences
-import data.preferences.kfprg.KfprgPreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.preferences.kfwdkmsn.KfwdkmsnPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrktePreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.wdkugdn.WdkugdnPreferences
 import domain.math.map.Map3d
 import domain.model.me7.Hack5120Mode
 import domain.model.me7.Me7ProtectionMaps
+import domain.port.CalibrationMapSlot
 import ecu.api.EcuMapCatalog
 import ecu.api.EcuMapCatalog.MapSlot
 import ecu.api.EcuMapCatalog.PlatformSnapshotMaps
@@ -33,25 +15,25 @@ import ecu.api.EcuMapCatalog.SnapshotResolutionContext
 object Me7MapCatalog : EcuMapCatalog {
 
     override val setupSlots: List<MapSlot> = listOf(
-        MapSlot("KRKTE", KrktePreferences),
-        MapSlot("MLHFM", MlhfmPreferences),
-        MapSlot("KFMIOP", KfmiopPreferences),
-        MapSlot("KFMIRL", KfmirlPreferences),
-        MapSlot("KFZWOP", KfzwopPreferences),
-        MapSlot("KFZW", KfzwPreferences),
-        MapSlot("KFVPDKSD", KfvpdksdPreferences),
-        MapSlot("WDKUGDN", WdkugdnPreferences),
-        MapSlot("KFWDKMSN", KfwdkmsnPreferences),
-        MapSlot("KFLDRL", KfldrlPreferences),
-        MapSlot("KFLDIMX", KfldimxPreferences),
-        MapSlot("KFPBRK", KfpbrkPreferences),
-        MapSlot("KFPBRKNW", KfpbrknwPreferences),
-        MapSlot("KFPRG", KfprgPreferences),
-        MapSlot("KFLDIOPU", KfldioPuPreferences),
-        MapSlot("KFFWTBR", KffwtbrPreferences),
-        MapSlot("KFLDRQ0", Kfldrq0Preferences),
-        MapSlot("KFLDRQ1", Kfldrq1Preferences),
-        MapSlot("KFLDRQ2", Kfldrq2Preferences)
+        MapSlot("KRKTE", CalibrationMapSlot.KRKTE),
+        MapSlot("MLHFM", CalibrationMapSlot.MLHFM),
+        MapSlot("KFMIOP", CalibrationMapSlot.KFMIOP),
+        MapSlot("KFMIRL", CalibrationMapSlot.KFMIRL),
+        MapSlot("KFZWOP", CalibrationMapSlot.KFZWOP),
+        MapSlot("KFZW", CalibrationMapSlot.KFZW),
+        MapSlot("KFVPDKSD", CalibrationMapSlot.KFVPDKSD),
+        MapSlot("WDKUGDN", CalibrationMapSlot.WDKUGDN),
+        MapSlot("KFWDKMSN", CalibrationMapSlot.KFWDKMSN),
+        MapSlot("KFLDRL", CalibrationMapSlot.KFLDRL),
+        MapSlot("KFLDIMX", CalibrationMapSlot.KFLDIMX),
+        MapSlot("KFPBRK", CalibrationMapSlot.KFPBRK),
+        MapSlot("KFPBRKNW", CalibrationMapSlot.KFPBRKNW),
+        MapSlot("KFPRG", CalibrationMapSlot.KFPRG),
+        MapSlot("KFLDIOPU", CalibrationMapSlot.KFLDIOPU),
+        MapSlot("KFFWTBR", CalibrationMapSlot.KFFWTBR),
+        MapSlot("KFLDRQ0", CalibrationMapSlot.KFLDRQ0),
+        MapSlot("KFLDRQ1", CalibrationMapSlot.KFLDRQ1),
+        MapSlot("KFLDRQ2", CalibrationMapSlot.KFLDRQ2)
     )
 
     override val agentKeyMapNames: List<String> = listOf(
@@ -84,7 +66,7 @@ object Me7MapCatalog : EcuMapCatalog {
         }
         val kflbts = resolveNonAfrKflbts(ctx, preferSwitchLabel = null)
         val tabgbts = ctx.scalar(ctx.symbol("TABGBTS", requireScalar = true))
-        val kfzw = KfzwPreferences.resolveIn(ctx.mapList)?.second
+        val kfzw = ctx.bySlot(CalibrationMapSlot.KFZW)?.second
             ?: ctx.byProfile("KFZW")
             ?: ctx.name2d("KFZW", "IgCtl_agGDIout_GM_0_")
 

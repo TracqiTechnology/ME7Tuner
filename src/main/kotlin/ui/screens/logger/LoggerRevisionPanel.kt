@@ -27,6 +27,7 @@ import data.logs.RevisionLogStore
 import data.logs.Tone
 import data.model.EcuPlatform
 import di.rememberCarLogLibrary
+import di.rememberProjectWorkspace
 import domain.model.optimizer.PullSegmenter
 import domain.port.RecordingSaveStatus
 import data.parser.ecu.EcuFile
@@ -108,6 +109,7 @@ fun LoggerRevisionPanel(
 ) {
     val c = projectColors()
     val logLibrary = rememberCarLogLibrary()
+    val wsState by rememberProjectWorkspace().state.collectAsState()
     // A recording goes to the revision that was on the car when it started; before that, to the one on the car now.
     // A car with no BIN revisions yet records directly into its car-level logs folder (UNASSIGNED_REVISION).
     val isUnassigned = recordingTarget == RevisionLogStore.UNASSIGNED_REVISION ||
@@ -193,7 +195,7 @@ fun LoggerRevisionPanel(
                     KnockTile(variables, latest)
                 }
                 BoostChart(variables, recent)
-                PullsList(variables, pullSamples, minThrottleAngle)
+                PullsList(variables, pullSamples, minThrottleAngle, wsState.logHeaders)
             }
         }
     }
@@ -233,9 +235,16 @@ private fun EcuLine(car: Car, ecu: EcuFile?) {
 
 /** "2 good pulls" and the pulls behind it, by the Optimizer's WOT filter and pull rule. */
 @Composable
-private fun PullsList(variables: List<LogVariable>, samples: List<LogSample>, minThrottle: Double) {
+private fun PullsList(
+    variables: List<LogVariable>,
+    samples: List<LogSample>,
+    minThrottle: Double,
+    logHeaders: Map<data.contract.Me7LogFileContract.Header, String>,
+) {
     val c = projectColors()
-    val result = remember(variables, samples.size, samples.lastOrNull()?.timestamp, minThrottle) { LogPulls.of(variables, samples, minThrottle) }
+    val result = remember(variables, samples.size, samples.lastOrNull()?.timestamp, minThrottle, logHeaders) {
+        LogPulls.of(variables, samples, minThrottle, logHeaders)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         when (result) {
             LogPulls.Result.MissingChannels ->

@@ -319,7 +319,8 @@ class SimulatorViewModel(
                     injectorFlowRatio = nextInjRatioText.parseDecimalOrNull()?.takeIf { it in 0.3..3.5 } ?: 1.0,
                     targetLoadOverridePct = nextTargetLoadText.parseDecimalOrNull()?.takeIf { it in 50.0..480.0 },
                     gear = nextSelectedGear,
-                    ds1MapSwitchLabel = nextDs1Label
+                    ds1MapSwitchLabel = nextDs1Label,
+                    selectedMaps = session.calibration.selectedMapAssignments()
                 )
                 pendingRequest = runId to request
             }

@@ -4,6 +4,7 @@ import data.parser.csv.WinOlsCsvMapDefinition
 import data.parser.kp.KpMapDefinition
 import data.parser.kp.KpMapHint
 import data.parser.xdf.TableDefinition
+import data.project.MapAssignment
 import domain.math.map.Map3d
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -80,6 +81,7 @@ data class CalibrationState(
     val a2lFile: File? = null,
     val a2lDefinitionsSourceFile: File? = null,
     val a2lParseError: String? = null,
+    val xdfDefinitions: List<TableDefinition> = emptyList(),
     val xdfParseError: String? = null,
 ) {
     val binLoaded: Boolean get() = binFile != null && binFile.exists() && binFile.isFile
@@ -99,6 +101,9 @@ interface CalibrationRepository {
 
     /** Persist a new map [definition] assignment for [slot]. */
     fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition)
+
+    /** Current persisted map-slot assignments keyed by [CalibrationMapSlot.storageKey]. */
+    fun selectedMapAssignments(): Map<String, MapAssignment> = emptyMap()
 
     /** Number of configured KFZW map-switch slots (DS1 / multi-switch ECUs). */
     fun kfzwSwitchMapCount(): Int

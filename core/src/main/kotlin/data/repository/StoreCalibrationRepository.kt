@@ -281,6 +281,7 @@ class StoreCalibrationRepository(
                 a2lFile = a2lFile,
                 a2lDefinitionsSourceFile = cachedDefs.a2lSourceFile,
                 a2lParseError = cachedDefs.a2lError,
+                xdfDefinitions = cachedDefs.xdfDefs,
                 xdfParseError = cachedDefs.xdfError,
             )
         }
@@ -310,6 +311,9 @@ class StoreCalibrationRepository(
             setup.copy(maps = setup.maps + (storageKey to assignment))
         }
     }
+
+    override fun selectedMapAssignments(): Map<String, MapAssignment> =
+        currentCar()?.setup?.maps.orEmpty()
 
     override fun kfzwSwitchMapCount(): Int =
         currentCar()?.setup?.kfzwSwitchMaps?.size ?: 0

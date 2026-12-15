@@ -109,9 +109,9 @@ class StoreProjectWorkspaceRepository(
     override fun setupSlots(platform: EcuPlatform): List<SetupMapSlotDescriptor> =
         EcuModules.forPlatform(platform).mapCatalog.setupSlots.map { slot ->
             SetupMapSlotDescriptor(
-                slotId = slot.preference.id,
+                slotId = slot.slot.storageKey,
                 title = slot.title,
-                isKfzwPrimary = slot.preference.id == CalibrationMapSlot.KFZW.storageKey,
+                isKfzwPrimary = slot.slot == CalibrationMapSlot.KFZW,
                 recommendedPredicate = slot.recommendedPredicate,
             )
         }

@@ -1,8 +1,8 @@
 package ecu.api
 
 import data.parser.xdf.TableDefinition
-import data.preferences.MapPreference
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 
 /**
  * Single authoritative catalog of Bosch maps belonging to one ECU family.
@@ -17,15 +17,18 @@ interface EcuMapCatalog {
     /** One configurable map slot exposed in Setup -> Map Definitions. */
     data class MapSlot(
         val title: String,
-        val preference: MapPreference,
+        val slot: CalibrationMapSlot,
         val recommendedPredicate: ((TableDefinition) -> Boolean)? = null
-    )
+    ) {
+        val id: String get() = slot.storageKey
+    }
 
     /** Callbacks provided by `EcuCalibrationSnapshot.fromMapList` to resolve BIN maps safely. */
     class SnapshotResolutionContext(
         val mapList: List<Pair<TableDefinition, Map3d>>,
         val effectiveHack5120: Boolean,
         val ds1MapSwitchLabel: String,
+        val bySlot: (CalibrationMapSlot) -> Pair<TableDefinition, Map3d>? = { null },
         val byProfile: (String) -> Map3d?,
         val byName2d: (List<String>) -> Map3d?,
         val byBoschSymbol: (symbols: List<String>, require2d: Boolean, requireScalar: Boolean, preferNameContains: String?) -> Map3d?,

@@ -41,7 +41,7 @@ internal fun mapSlotsForFamily(family: EcuPlatform): Int =
 /** How many of [car]'s family's map slots its record assigns. */
 internal fun assignedMapSlots(car: Car): Int =
     EcuModules.forPlatform(car.family).mapCatalog.setupSlots.count {
-        car.setup.maps[it.preference.id]?.assigned == true
+        car.setup.maps[it.slot.storageKey]?.assigned == true
     }
 
 @Composable

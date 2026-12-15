@@ -91,6 +91,10 @@ private fun ScopeDSL.registerCarSessionAndViewModels() {
             dispatchers = get()
         )
     }
+    registerCarViewModels()
+}
+
+private fun ScopeDSL.registerCarViewModels() {
     factory { (carContext: CarContext) ->
         ClosedLoopViewModel(session = get { parametersOf(carContext) })
     }
@@ -211,8 +215,30 @@ fun mxTStoreAppModule(
     single<LoggerGateway> { StoreLoggerGateway(project = get(), logLibrary = get()) }
 
     scope<CarScopeOwner> {
-        scoped<SharedAxisWorkspace> { CarSharedAxisWorkspace() }
-        registerCarSessionAndViewModels()
+        scoped<SharedAxisWorkspace> { (carContext: CarContext) ->
+            CarSharedAxisWorkspace(
+                calibration = get(),
+                binWriteGateway = get(),
+                platform = carContext.family,
+            )
+        }
+        scoped<LogSessionRepository> { ParserLogSessionRepository(dispatchers = get()) }
+        scoped { (carContext: CarContext) ->
+            CarSession(
+                context = carContext,
+                calibration = get(),
+                binWriter = get(),
+                settings = get(),
+                logs = get(),
+                sharedAxes = get { parametersOf(carContext) },
+                workspace = get(),
+                simulator = get(),
+                plotter = get(),
+                loggerGateway = get(),
+                dispatchers = get()
+            )
+        }
+        registerCarViewModels()
     }
 }
 

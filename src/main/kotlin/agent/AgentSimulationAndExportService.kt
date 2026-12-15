@@ -46,8 +46,9 @@ internal object AgentSimulationAndExportService {
                 }
                 val baseBin = args.str("base_bin")?.let { File(it) } ?: engine.baseBinFile ?: engine.activeBinFile!!
                 val candBin = args.str("candidate_bin")?.let { File(it) } ?: engine.writableDraftBin() ?: engine.activeBinFile!!
-                val baseSnap = EcuCalibrationSnapshot.fromBin(baseBin, engine.tableDefs, engine.platform, label = baseBin.name, hack5120 = engine.hack5120)
-                val candSnap = EcuCalibrationSnapshot.fromBin(candBin, engine.tableDefs, engine.platform, label = candBin.name, hack5120 = engine.hack5120)
+                val selectedMaps = engine.activeCar()?.setup?.maps.orEmpty()
+                val baseSnap = EcuCalibrationSnapshot.fromBin(baseBin, engine.tableDefs, engine.platform, label = baseBin.name, hack5120 = engine.hack5120, selectedMaps = selectedMaps)
+                val candSnap = EcuCalibrationSnapshot.fromBin(candBin, engine.tableDefs, engine.platform, label = candBin.name, hack5120 = engine.hack5120, selectedMaps = selectedMaps)
 
                 val samples = if (engine.loadedLogFiles.isNotEmpty()) {
                     PlantLogLoader.loadFiles(engine.loadedLogFiles, engine.platform, hack5120Fallback = engine.hack5120)

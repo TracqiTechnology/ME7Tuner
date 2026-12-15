@@ -3,30 +3,14 @@ package domain.model.simulator.plant
 import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.kfldhbn.KfldhbnPreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldrq0.Kfldrq0Preferences
-import data.preferences.kfldrq1.Kfldrq1Preferences
-import data.preferences.kfldrq2.Kfldrq2Preferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfpbrk.KfpbrkPreferences
-import data.preferences.kfprg.KfprgPreferences
-import data.preferences.kfurl.KfurlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.krkte.KrktePreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.rkw.RkwPreferences
-import data.preferences.tvub.TvubPfiPreferences
 import data.profile.ConfigurationProfile
 import data.profile.MapDefinitionRef
+import data.project.MapAssignment
 import domain.math.map.Map3d
+import domain.model.calibration.MapSlotResolver
 import domain.model.mlhfm.MlhfmCurve
 import domain.model.simulator.Me7Simulator
+import domain.port.CalibrationMapSlot
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileInputStream
@@ -464,9 +448,9 @@ data class EcuCalibrationSnapshot(
         }
 
         /**
-         * Builds a snapshot by parsing [binFile] with [definitions] and resolving slots from the
-         * currently configured [data.preferences.MapPreference]s, falling back to [profile] (defaults
-         * to the bundled profile for [platform]) and dimension-safe standard Bosch map matching.
+         * Builds a snapshot by parsing [binFile] with [definitions] and resolving slots from
+         * [selectedMaps] (persisted in `car.json`), falling back to [profile] (defaults to the
+         * bundled profile for [platform]) and dimension-safe standard Bosch map matching.
          */
         fun fromBin(
             binFile: File,
@@ -479,7 +463,8 @@ data class EcuCalibrationSnapshot(
             cylinders: Int = profile?.primaryFueling?.numCylinders
                 ?: ecu.registry.EcuModules.forPlatform(platform).physics.defaultCylinders,
             ds1MapSwitchLabel: String = "Gasoline 0",
-            hack5120: Boolean = false
+            hack5120: Boolean = false,
+            selectedMaps: Map<String, MapAssignment> = emptyMap()
         ): EcuCalibrationSnapshot {
             val mapList = FileInputStream(binFile).use { BinParser.parseToList(it, definitions) }
             return fromMapList(
@@ -491,12 +476,13 @@ data class EcuCalibrationSnapshot(
                 displacementLiters = displacementLiters,
                 cylinders = cylinders,
                 ds1MapSwitchLabel = ds1MapSwitchLabel,
-                hack5120 = hack5120
+                hack5120 = hack5120,
+                selectedMaps = selectedMaps
             )
         }
 
         /**
-         * Builds a snapshot from an already-parsed [mapList] using the active [data.preferences.MapPreference]s
+         * Builds a snapshot from an already-parsed [mapList] using explicit [selectedMaps]
          * plus [profile] and dimension-safe name fallbacks.
          */
         fun fromMapList(
@@ -510,7 +496,8 @@ data class EcuCalibrationSnapshot(
             cylinders: Int = profile?.primaryFueling?.numCylinders
                 ?: ecu.registry.EcuModules.forPlatform(platform).physics.defaultCylinders,
             ds1MapSwitchLabel: String = "Gasoline 0",
-            hack5120: Boolean = false
+            hack5120: Boolean = false,
+            selectedMaps: Map<String, MapAssignment> = emptyMap()
         ): EcuCalibrationSnapshot {
             val ecuModule = ecu.registry.EcuModules.forPlatform(platform)
             val effectiveHack5120 = ecuModule.workflow.capabilities.has5120Hack &&
@@ -679,24 +666,27 @@ data class EcuCalibrationSnapshot(
             fun scalar(map: Map3d?): Double? =
                 map?.zAxis?.firstOrNull()?.firstOrNull()?.takeIf { it.isFinite() && it > 0.0 }
 
-            val rawKfmiopPair = KfmiopPreferences.resolveIn(mapList)
+            fun bySlot(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
+                MapSlotResolver.resolve(selectedMaps[slot.storageKey], mapList)
+
+            val rawKfmiopPair = bySlot(CalibrationMapSlot.KFMIOP)
                 ?: mapList.firstOrNull { (d, m) -> (d.tableName.equals("KFMIOP", true) || d.tableName.equals("KFLMIOP", true)) && m.zAxis.size >= 2 }
             val rawKfmiop = rawKfmiopPair?.second ?: byProfile("KFMIOP") ?: byName2d("KFMIOP", "KFLMIOP", "Opt eng tq")
             val kfmiop = rawKfmiop?.let {
                 val swap = ecuModule.physics.isKfmiopStoredRpmOnX(rawKfmiopPair?.first)
                 ecu.api.KfmiopAxisOrientation.normalize(it, swap)
             }
-            val kfmirl = KfmirlPreferences.resolveIn(mapList)?.second ?: byProfile("KFMIRL") ?: byName2d("KFMIRL", "Tgt filling")
+            val kfmirl = bySlot(CalibrationMapSlot.KFMIRL)?.second ?: byProfile("KFMIRL") ?: byName2d("KFMIRL", "Tgt filling")
             val ldrxn = byProfile("LDRXN") ?: findLdrxn()
-            val kfldhbn = KfldhbnPreferences.resolveIn(mapList)?.second ?: byProfile("KFLDHBN") ?: byBoschSymbol("KFLDHBN", require2d = true)
-            val rawKfurlPair = KfurlPreferences.resolveIn(mapList)
+            val kfldhbn = bySlot(CalibrationMapSlot.KFLDHBN)?.second ?: byProfile("KFLDHBN") ?: byBoschSymbol("KFLDHBN", require2d = true)
+            val rawKfurlPair = bySlot(CalibrationMapSlot.KFURL)
                 ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFURL", ignoreCase = true) && m.zAxis.isNotEmpty() }
             val rawKfurl = rawKfurlPair?.second ?: byProfile("KFURL") ?: byNameAny("KFURL")
             val kfurl = rawKfurl?.let { m ->
                 val maxU = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
                 if (effectiveHack5120 && maxU > 0.17) scaleZ(m, 0.5) else m
             }
-            val rawKfprgPair = KfprgPreferences.resolveIn(mapList)
+            val rawKfprgPair = bySlot(CalibrationMapSlot.KFPRG)
                 ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFPRG", ignoreCase = true) && m.zAxis.isNotEmpty() }
             val rawKfprg = rawKfprgPair?.second ?: byProfile("KFPRG") ?: byNameAny("KFPRG")
             val kfprg = rawKfprg?.let { m ->
@@ -704,9 +694,9 @@ data class EcuCalibrationSnapshot(
                 val isNativeKfprg = prgSlope == null || prgSlope < 0.055
                 if (effectiveHack5120 && isNativeKfprg) scaleZ(m, 2.0) else m
             }
-            val kfpbrk = KfpbrkPreferences.resolveIn(mapList)?.second ?: byProfile("KFPBRK") ?: byName2d("KFPBRK")
-            val kfldrl = KfldrlPreferences.resolveIn(mapList)?.second ?: byProfile("KFLDRL") ?: byName2d("KFLDRL")
-            val rawKfldimxPair = KfldimxPreferences.resolveIn(mapList)
+            val kfpbrk = bySlot(CalibrationMapSlot.KFPBRK)?.second ?: byProfile("KFPBRK") ?: byName2d("KFPBRK")
+            val kfldrl = bySlot(CalibrationMapSlot.KFLDRL)?.second ?: byProfile("KFLDRL") ?: byName2d("KFLDRL")
+            val rawKfldimxPair = bySlot(CalibrationMapSlot.KFLDIMX)
                 ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFLDIMX", ignoreCase = true) && m.zAxis.size >= 2 }
             val rawKfldimx = rawKfldimxPair?.second ?: byProfile("KFLDIMX") ?: byName2d("KFLDIMX")
             val kfldimx = rawKfldimx?.let { m ->
@@ -732,22 +722,23 @@ data class EcuCalibrationSnapshot(
                 }
                 return out
             }
-            val kfldrq0 = Kfldrq0Preferences.resolveIn(mapList)?.second ?: byProfile("KFLDRQ0") ?: byName2d("KFLDRQ0")
-            val kfldrq1 = Kfldrq1Preferences.resolveIn(mapList)?.second ?: byProfile("KFLDRQ1") ?: byName2d("KFLDRQ1")
-            val kfldrq2 = resolvePidMap(domain.model.me7.Me7ProtectionMaps.Me7MapSpec.KFLDRQ2, Kfldrq2Preferences.resolveIn(mapList), "KFLDRQ2")
-            val mlhfm = MlhfmPreferences.resolveIn(mapList)?.second ?: byProfile("MLHFM") ?: byNameAny("MLHFM")
-            val krkteMap = KrktePreferences.resolveIn(mapList)?.second ?: byProfile("KRKTE") ?: byProfile("KRKATE") ?: byScalar("KRKTE", "KRKATE", preferUnitContains = "ms")
-            val krktePfiMap = KrktePfiPreferences.resolveIn(mapList)?.second ?: byProfile("KRKTE_PFI") ?: byScalar("KRKTE_PFI", "KRKATEPFI", preferUnitContains = "ms")
-            val krkteGdiMap = KrkteGdiPreferences.resolveIn(mapList)?.second ?: byProfile("KRKTE_GDI") ?: byScalar("KRKTE_GDI", "KRKATE", preferUnitContains = "ms")
-            val tvub = TvubPfiPreferences.resolveIn(mapList)?.second ?: byProfile("TVUB_PFI") ?: byNameAny("TVUB", "TVUBAT")
+            val kfldrq0 = bySlot(CalibrationMapSlot.KFLDRQ0)?.second ?: byProfile("KFLDRQ0") ?: byName2d("KFLDRQ0")
+            val kfldrq1 = bySlot(CalibrationMapSlot.KFLDRQ1)?.second ?: byProfile("KFLDRQ1") ?: byName2d("KFLDRQ1")
+            val kfldrq2 = resolvePidMap(domain.model.me7.Me7ProtectionMaps.Me7MapSpec.KFLDRQ2, bySlot(CalibrationMapSlot.KFLDRQ2), "KFLDRQ2")
+            val mlhfm = bySlot(CalibrationMapSlot.MLHFM)?.second ?: byProfile("MLHFM") ?: byNameAny("MLHFM")
+            val krkteMap = bySlot(CalibrationMapSlot.KRKTE)?.second ?: byProfile("KRKTE") ?: byProfile("KRKATE") ?: byScalar("KRKTE", "KRKATE", preferUnitContains = "ms")
+            val krktePfiMap = bySlot(CalibrationMapSlot.KRKTE_PFI)?.second ?: byProfile("KRKTE_PFI") ?: byScalar("KRKTE_PFI", "KRKATEPFI", preferUnitContains = "ms")
+            val krkteGdiMap = bySlot(CalibrationMapSlot.KRKTE_GDI)?.second ?: byProfile("KRKTE_GDI") ?: byScalar("KRKTE_GDI", "KRKATE", preferUnitContains = "ms")
+            val tvub = bySlot(CalibrationMapSlot.TVUB_PFI)?.second ?: byProfile("TVUB_PFI") ?: byNameAny("TVUB", "TVUBAT")
             val lamfa = byBoschSymbol("LAMFA", require2d = true)
-            val kfzwop = KfzwopPreferences.resolveIn(mapList)?.second ?: byProfile("KFZWOP") ?: byName2d("KFZWOP", "TrqMod_agOpt_GM")
+            val kfzwop = bySlot(CalibrationMapSlot.KFZWOP)?.second ?: byProfile("KFZWOP") ?: byName2d("KFZWOP", "TrqMod_agOpt_GM")
 
             val extras = ecuModule.mapCatalog.resolveSnapshotExtras(
                 ecu.api.EcuMapCatalog.SnapshotResolutionContext(
                     mapList = mapList,
                     effectiveHack5120 = effectiveHack5120,
                     ds1MapSwitchLabel = ds1MapSwitchLabel,
+                    bySlot = ::bySlot,
                     byProfile = ::byProfile,
                     byName2d = { names -> byName2d(*names.toTypedArray()) },
                     byBoschSymbol = { syms, req2d, reqScalar, pref ->

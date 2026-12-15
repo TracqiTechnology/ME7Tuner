@@ -1,15 +1,15 @@
 package data.diagnostics
 
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.bin.BinParser
-import data.parser.csv.WinOlsCsvParser
-import data.parser.kp.KpHintParser
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
-import data.profile.ProfileManager
+import data.model.EcuPlatform
+import data.parser.xdf.TableDefinition
+import java.io.File
 
+/**
+ * Pure diagnostic report builder for "Help -> Report Issue...".
+ *
+ * Accepts all runtime state explicitly so it has zero references to global preference or parser
+ * singletons.
+ */
 object DiagnosticCollector {
 
     private fun appVersion(): String {
@@ -18,18 +18,25 @@ object DiagnosticCollector {
             ?: "dev"
     }
 
-    /** Every XDF table, plus the maps a CSV export, a KP or an A2L adds where the XDF has none. */
-    private fun mapCount(): Int {
-        val xdf = XdfParser.tableDefinitions.value
-        val merged = BinParser.mergeDefinitions(
-            xdf, WinOlsCsvParser.definitions.value, KpHintParser.definitions.value,
-            A2lCalibrationParser.tableDefinitions.value
-        )
-        val inXdf = xdf.toHashSet()
-        return xdf.size + merged.count { it !in inXdf }
+    /**
+     * Counts every raw XDF table entry plus every merged non-XDF (CSV / KP / A2L) entry that is
+     * not already in [xdfDefinitions].
+     */
+    fun countMaps(
+        xdfDefinitions: List<TableDefinition>,
+        mergedDefinitions: List<TableDefinition>,
+    ): Int {
+        val inXdf = xdfDefinitions.toHashSet()
+        return xdfDefinitions.size + mergedDefinitions.count { it !in inXdf }
     }
 
-    fun collect(): String {
+    fun collect(
+        platform: EcuPlatform? = null,
+        binFile: File? = null,
+        xdfFile: File? = null,
+        mapCount: Int = 0,
+        profileName: String? = null,
+    ): String {
         val version = appVersion()
         val os = System.getProperty("os.name", "unknown")
         val osVersion = System.getProperty("os.version", "unknown")
@@ -37,12 +44,10 @@ object DiagnosticCollector {
         val javaVersion = System.getProperty("java.version", "unknown")
         val javaVendor = System.getProperty("java.vendor", "unknown")
 
-        val platform = EcuPlatformPreference.platform.shortName
-        val binFile = runCatching { BinFilePreferences.file.value.name }.getOrDefault("(none)")
-        val xdfFile = runCatching { XdfFilePreferences.file.value.name }.getOrDefault("(none)")
-        val mapCount = mapCount()
-        val profileName = ProfileManager.defaultProfiles.value
-            .firstOrNull()?.name ?: "(none)"
+        val platformLabel = platform?.shortName ?: "(none)"
+        val binLabel = binFile?.takeIf { it.path.isNotEmpty() }?.name ?: "(none)"
+        val xdfLabel = xdfFile?.takeIf { it.path.isNotEmpty() }?.name ?: "(none)"
+        val profileLabel = profileName?.takeIf { it.isNotBlank() } ?: "(none)"
 
         return buildString {
             appendLine("### Environment")
@@ -51,11 +56,11 @@ object DiagnosticCollector {
             appendLine("| App version | $version |")
             appendLine("| OS | $os $osVersion ($osArch) |")
             appendLine("| Java | $javaVersion ($javaVendor) |")
-            appendLine("| ECU platform | $platform |")
-            appendLine("| BIN file | $binFile |")
-            appendLine("| XDF file | $xdfFile |")
+            appendLine("| ECU platform | $platformLabel |")
+            appendLine("| BIN file | $binLabel |")
+            appendLine("| XDF file | $xdfLabel |")
             appendLine("| Map count | $mapCount |")
-            appendLine("| Profile | $profileName |")
+            appendLine("| Profile | $profileLabel |")
         }.trim()
     }
 }

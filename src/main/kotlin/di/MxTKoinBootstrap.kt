@@ -77,6 +77,7 @@ object MxTKoin {
             override fun onScopeClose(scope: Scope) {
                 session.close()
                 (session.logs as? Closeable)?.close()
+                (session.sharedAxes as? Closeable)?.close()
             }
         })
         return scope to session

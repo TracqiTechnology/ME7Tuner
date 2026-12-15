@@ -3,6 +3,7 @@ package domain.port
 import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
 import data.profile.ConfigurationProfile
+import data.project.MapAssignment
 import domain.math.map.Map3d
 import domain.model.simulator.plant.BinComparisonResult
 import java.io.File
@@ -45,7 +46,8 @@ data class SimulationRunRequest(
     val injectorFlowRatio: Double,
     val targetLoadOverridePct: Double?,
     val gear: Int,
-    val ds1MapSwitchLabel: String
+    val ds1MapSwitchLabel: String,
+    val selectedMaps: Map<String, MapAssignment> = emptyMap()
 )
 
 /**

@@ -76,6 +76,9 @@ class MxTAgentEngine(
             field = value
             activeCarIdFlow.value = value
         }
+
+    internal fun activeCar(): data.project.Car? =
+        activeCarId?.let { id -> store.cars.value.firstOrNull { it.id == id } }
     internal var activeRevisionNumber: Int? = null
     internal var activeDraft: Draft? = null
     internal var standaloneDraftBin: File? = null

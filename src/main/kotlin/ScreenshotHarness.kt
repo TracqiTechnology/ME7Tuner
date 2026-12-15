@@ -15,39 +15,30 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import data.parser.afrlog.AfrLogParser
-import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.parser.me7log.*
-import data.parser.xdf.XdfParser
-import data.preferences.MapPreference
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfurl.KfurlPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfpbrk.KfpbrkPreferences
-import data.preferences.kfpbrknw.KfpbrknwPreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrktePreferences
-import data.preferences.rkw.RkwPreferences
 import data.contract.Me7LogFileContract
-import data.preferences.logheaderdefinition.LogHeaderPreference
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.wdkugdn.WdkugdnPreferences
-import data.preferences.xdf.XdfFilePreferences
 import data.logger.MockLoggerProcess
-import data.logs.ProjectAccess
+import data.model.EcuPlatform
+import data.preferences.InMemoryUiPreferencesStore
 import data.project.Car
-import data.project.CurrentProject
+import data.project.CarDefinitions
 import data.project.ProjectMigration
 import data.project.ProjectStore
 import data.project.draft.DraftCar
-import data.project.draft.Drafts
+import data.repository.AppProjectController
+import data.repository.CarSharedAxisWorkspace
+import di.CarScopeOwner
+import di.LocalMxTKoin
+import di.MxTKoin
+import di.mxTStoreAppModule
+import domain.port.CalibrationMapSlot
+import domain.port.CalibrationRepository
+import domain.port.CarLogLibraryRepository
+import domain.port.DraftRepository
+import domain.port.ProjectWorkspaceRepository
+import domain.port.RecordingCoordinator
+import domain.port.SharedAxisWorkspace
+import org.koin.core.KoinApplication
+import org.koin.dsl.module
 import ui.screens.draft.FinishDraftDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
@@ -120,56 +111,58 @@ private fun writeImage(filename: String, bytes: ByteArray) {
 fun main() {
     Locale.setDefault(Locale.ENGLISH)
 
-    // Initialize data layer
-    XdfParser.init()
-    BinParser.init()
-    LogHeaderPreference.loadHeaders()
-    // The example ME7 logs name the injector time ti_b1; the profile asks for ti_w (Configuration → Log Headers).
-    LogHeaderPreference.setHeader(Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER, "ti_b1")
-
     // A store of its own (never the user's); "Customer B" holds the car without files for the placeholder.
     initProjectStore()
-    // The preferences outlive a run: start from the ME7 the first scenes are of, not from whatever ran last.
-    EcuPlatformPreference.platform = EcuPlatform.ME7
 
     // "Configuration Required" placeholder: a car whose files are not there.
-    XdfFilePreferences.setFile(File("example/not-loaded.xdf"))
-    BinFilePreferences.setFile(File("example/not-loaded.bin"))
-    openAdoptedCar("Customer B", "Test car (no files)")
+    openCarWithFiles(
+        customerName = "Customer B",
+        carName = "Test car (no files)",
+        family = EcuPlatform.ME7,
+        bin = null,
+        xdf = null,
+    )
     captureScreen("configuration_required.png") {
         val navState = NavigationState()
         navState.navigateToCalibration(CalibrationTab.FUELING)
         MxTApp(navState)
     }
-    CurrentProject.closeCar()
+    harnessController.closeCar()
 
-    // Load example files
-    XdfFilePreferences.setFile(File("example/me7/xdf/8D0907551M-20170411-16bit-kfzw.xdf"))
-    BinFilePreferences.setFile(File("example/me7/bin/8D0907551M-0002 (16Bit KFZW).bin"))
+    // Load example ME7 car
+    openCarWithFiles(
+        customerName = ProjectMigration.CUSTOMER_NAME,
+        carName = "Test car 551M",
+        family = EcuPlatform.ME7,
+        bin = File("example/me7/bin/8D0907551M-0002 (16Bit KFZW).bin"),
+        xdf = File("example/me7/xdf/8D0907551M-20170411-16bit-kfzw.xdf"),
+        importTune = true,
+    )
+    // The example ME7 logs name the injector time ti_b1; the profile asks for ti_w (Configuration → Log Headers).
+    harnessWorkspace.setLogHeader(Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER, "ti_b1")
 
     // Wait for BIN parsing to complete
     println("Waiting for BIN parsing...")
     runBlocking {
-        BinParser.mapList.first { it.isNotEmpty() }
+        harnessCalibration.state.first { it.tables.isNotEmpty() }
     }
-    println("BIN parsed: ${BinParser.mapList.value.size} maps loaded")
+    println("BIN parsed: ${harnessCalibration.state.value.tables.size} maps loaded")
 
     // Auto-select maps
-    autoSelectMap(KrktePreferences, "KRKTE")
-    autoSelectMap(MlhfmPreferences, "MLHFM")
-    autoSelectMap(KfmiopPreferences, "KFMIOP")
-    autoSelectMap(KfmirlPreferences, "KFMIRL")
-    autoSelectMap(KfzwopPreferences, "KFZWOP")
-    autoSelectMap(KfzwPreferences, "KFZW")
-    autoSelectMap(KfvpdksdPreferences, "KFVPDKSD")
-    autoSelectMap(WdkugdnPreferences, "WDKUGDN")
-    autoSelectMap(KfldrlPreferences, "KFLDRL")
-    autoSelectMap(KfldimxPreferences, "KFLDIMX")
-    autoSelectMap(KfpbrkPreferences, "KFPBRK")
-    autoSelectMap(KfpbrknwPreferences, "KFPBRKNW")
+    autoSelectMap(CalibrationMapSlot.KRKTE, "KRKTE")
+    autoSelectMap(CalibrationMapSlot.MLHFM, "MLHFM")
+    autoSelectMap(CalibrationMapSlot.KFMIOP, "KFMIOP")
+    autoSelectMap(CalibrationMapSlot.KFMIRL, "KFMIRL")
+    autoSelectMap(CalibrationMapSlot.KFZWOP, "KFZWOP")
+    autoSelectMap(CalibrationMapSlot.KFZW, "KFZW")
+    autoSelectMap(CalibrationMapSlot.KFVPDKSD, "KFVPDKSD")
+    autoSelectMap(CalibrationMapSlot.WDKUGDN, "WDKUGDN")
+    autoSelectMap(CalibrationMapSlot.KFLDRL, "KFLDRL")
+    autoSelectMap(CalibrationMapSlot.KFLDIMX, "KFLDIMX")
+    autoSelectMap(CalibrationMapSlot.KFPBRK, "KFPBRK")
+    autoSelectMap(CalibrationMapSlot.KFPBRKNW, "KFPBRKNW")
 
     outputRoot.mkdirs()
-    openAdoptedCar(ProjectMigration.CUSTOMER_NAME, "Test car 551M", importTune = true)
 
     // --- Brand banner ---
     @Suppress("DEPRECATION")
@@ -446,11 +439,11 @@ fun main() {
     // The 20190711 XDF holds KFURL twice (two tables at one address). The car names none: PLSOL and VE are not
     // judged; then the setup names the table the stock BIN's words are scaled for, and the chain judges them.
     // The narrow capture shows the link cards wrapping.
-    val stockXdf = XdfFilePreferences.getStoredFile()
+    val stockXdf = harnessWorkspace.state.value.xdfFile
     fun awaitKfurlTables(count: Int) = runBlocking {
-        BinParser.mapList.first { list -> list.count { it.first.tableName == "KFURL" } == count }
+        harnessCalibration.state.first { s -> s.tables.count { it.first.tableName == "KFURL" } == count }
     }
-    XdfFilePreferences.setFile(File("example/me7/8D0907551M-20190711/8D0907551M-20190711.xdf"))
+    harnessController.switchDefinitionFile(xdf = File("example/me7/8D0907551M-20190711/8D0907551M-20190711.xdf"), clearMapsOnNew = false)
     awaitKfurlTables(2)
     val optimizerLogs = { useLogs(logFiles("example/me7/logs/me7")) }
     captureScreenWithLogData("optimizer_me7_kfurl_twice.png", height = 1400, loadData = optimizerLogs) {
@@ -458,8 +451,9 @@ fun main() {
         navState.navigateToOptimizer()
         MxTApp(navState)
     }
-    KfurlPreferences.setSelectedMap(
-        BinParser.mapList.value.map { it.first }.first { it.tableName == "KFURL" && "2x value" !in it.tableDescription }
+    harnessCalibration.selectMap(
+        CalibrationMapSlot.KFURL,
+        harnessCalibration.state.value.tables.map { it.first }.first { it.tableName == "KFURL" && "2x value" !in it.tableDescription }
     )
     captureScreenWithLogData("optimizer_me7_kfurl_assigned.png", height = 1400, loadData = optimizerLogs) {
         val navState = NavigationState()
@@ -471,8 +465,10 @@ fun main() {
         navState.navigateToOptimizer()
         MxTApp(navState)
     }
-    KfurlPreferences.setSelectedMap(null)
-    XdfFilePreferences.setFile(stockXdf)
+    harnessController.openCar.value?.let { open ->
+        harnessController.updateCarSetup(open.id) { it.copy(maps = it.maps - CalibrationMapSlot.KFURL.storageKey) }
+    }
+    harnessController.switchDefinitionFile(xdf = stockXdf, clearMapsOnNew = false)
     awaitKfurlTables(1)
 
     captureScreen("dialogs/eula.png") { EulaDialog(onAccept = {}, onDecline = {}) }
@@ -495,14 +491,14 @@ fun main() {
 
     // The same window with the calculator's "Apply to KFZW" bar showing (a KFMIOP axis edit) and no draft
     // open: the table must still show its first data row.
-    val kfmiopForApplyBar = BinParser.mapList.value.firstOrNull { it.first.tableName == "KFMIOP" }?.second
+    val kfmiopForApplyBar = harnessCalibration.state.value.tables.firstOrNull { it.first.tableName == "KFMIOP" }?.second
     if (kfmiopForApplyBar != null) {
         captureScreenWithLogData(
             filename = "narrow/kfzw_no_draft_apply_1100x800.png",
             width = 1100,
             height = 800,
             loadData = {
-                data.preferences.SharedAxisPreferences.setKfmiopEditedXAxis(
+                harnessSharedAxis.setKfmiopEditedXAxis(
                     kfmiopForApplyBar.xAxis.copyOf().also { it[it.lastIndex] += 5.0 }
                 )
             }
@@ -511,7 +507,7 @@ fun main() {
             navState.navigateToCalibration(CalibrationTab.KFZW)
             MxTApp(navState)
         }
-        data.preferences.SharedAxisPreferences.setKfmiopEditedXAxis(null)
+        harnessSharedAxis.setKfmiopEditedXAxis(null)
     }
 
     println("All ME7 screenshots generated.\n")
@@ -540,7 +536,7 @@ fun main() {
     }
 
     // Axis Rescaler — preload with KFLDRL map data from BIN (2D with proper axes)
-    val rescalerMap = BinParser.mapList.value.firstOrNull {
+    val rescalerMap = harnessCalibration.state.value.tables.firstOrNull {
         it.first.tableName.contains("KFLDRL", ignoreCase = true) ||
             it.first.tableDescription.contains("KFLDRL", ignoreCase = true)
     }?.second
@@ -584,7 +580,7 @@ fun main() {
 
     // A 1280 px window, the draft started from a revision with a 60+ character name: the banner still holds
     // "R3 DRAFT · From R2", View R2 and Finish R3 on one line
-    Drafts.finish(me7Draft, "Finished after the road test, with every change the customer asked for in place")
+    harnessDrafts.finish(me7Draft, "Finished after the road test, with every change the customer asked for in place")
     openDraft()
     captureScreen("draft/ldrpid_draft_1280.png", width = 1280) {
         val navState = NavigationState()
@@ -603,43 +599,46 @@ fun main() {
         xdf = File("example/motronic/06A906018CG.xdf"), bin = File("example/motronic/06A906018CG.bin"),
         extraTools = emptyList()
     )
-    CurrentProject.closeCar()
-    EcuPlatformPreference.platform = EcuPlatform.ME7
+    harnessController.closeCar()
 
     // --- MED17 Screenshots ---
     println("\n--- MED17 Screenshots ---")
-    EcuPlatformPreference.platform = EcuPlatform.MED17
 
     // Load MED17 XDF+BIN (404E has proper map descriptions for auto-select).
     // These files are private; `./gradlew screenshots` installs them from me7-internal.
-    check(File("example/med17/404E/404E_normal.xdf").isFile) {
+    val med17Xdf = File("example/med17/404E/404E_normal.xdf")
+    val med17Bin = File("example/med17/404E/MED17_1_62_STOCK.bin")
+    check(med17Xdf.isFile) {
         "MED17 screenshots need the private test data in example/med17. Clone " +
             "TracqiTechnology/me7-internal next to mxt and run ./gradlew screenshots."
     }
-    XdfFilePreferences.setFile(File("example/med17/404E/404E_normal.xdf"))
-    BinFilePreferences.setFile(File("example/med17/404E/MED17_1_62_STOCK.bin"))
+    File(outputRoot, "med17").mkdirs()
+    openCarWithFiles(
+        customerName = "Customer B",
+        carName = "Test car 404E",
+        family = EcuPlatform.MED17,
+        bin = med17Bin,
+        xdf = med17Xdf,
+    )
 
     // Wait for 404E XDF to parse and BIN to re-parse (look for a 404E-specific table title)
     println("Waiting for MED17 BIN parsing...")
     runBlocking {
-        BinParser.mapList.first { maps ->
-            maps.any { it.first.tableName == "Opt eng tq" }
+        harnessCalibration.state.first { s ->
+            s.tables.any { it.first.tableName == "Opt eng tq" }
         }
     }
-    println("MED17 BIN parsed: ${BinParser.mapList.value.size} maps loaded")
+    println("MED17 BIN parsed: ${harnessCalibration.state.value.tables.size} maps loaded")
 
     // Auto-select MED17 maps (searches tableName + tableDescription)
-    autoSelectMap(KrktePreferences, "KRKTE")
-    autoSelectMap(KfmiopPreferences, "KFMIOP")
-    autoSelectMap(KfmirlPreferences, "KFMIRL")
-    autoSelectMap(KfzwopPreferences, "KFZWOP")
-    autoSelectMap(KfzwPreferences, "KFZW")
-    autoSelectMap(KfldrlPreferences, "KFLDRL")
-    autoSelectMap(KfldimxPreferences, "KFLDIMX plsolr")
-    autoSelectMap(RkwPreferences, "InjSys_RelMCorHom1_MAP Gasoline 0")
-
-    File(outputRoot, "med17").mkdirs()
-    openAdoptedCar("Customer B", "Test car 404E")
+    autoSelectMap(CalibrationMapSlot.KRKTE, "KRKTE")
+    autoSelectMap(CalibrationMapSlot.KFMIOP, "KFMIOP")
+    autoSelectMap(CalibrationMapSlot.KFMIRL, "KFMIRL")
+    autoSelectMap(CalibrationMapSlot.KFZWOP, "KFZWOP")
+    autoSelectMap(CalibrationMapSlot.KFZW, "KFZW")
+    autoSelectMap(CalibrationMapSlot.KFLDRL, "KFLDRL")
+    autoSelectMap(CalibrationMapSlot.KFLDIMX, "KFLDIMX plsolr")
+    autoSelectMap(CalibrationMapSlot.RKW, "InjSys_RelMCorHom1_MAP Gasoline 0")
 
     val med17LogDir = File("example/med17/logs/aggressive-tune")
     captureDs1LogDetail(med17LogDir)
@@ -769,7 +768,6 @@ fun main() {
 
     // --- Draft workflow on the 404E car: Fuel trim and Optimizer with the draft's banner ---
     openDraft()
-    LogHeaderPreference.loadHeaders()   // the fuel trim scenes before this one map other headers
     captureScreenWithLogData(
         filename = "draft/optimizer_med17_draft.png",
         height = 1400,
@@ -791,9 +789,9 @@ fun main() {
     }
     captureFuelTrimGrid()
     captureLdrpidPid("med17/ldrpid_pid_404e.png", Ldrpid.med17Logs, Ldrpid.pidPill)
-    // Restore ME7 platform
-    CurrentProject.closeCar()
-    EcuPlatformPreference.platform = EcuPlatform.ME7
+    // Close open car & Koin container cleanly
+    harnessController.closeCar()
+    harnessKoinApp.close()
 
     println("All screenshots generated in $outputRoot/")
 }
@@ -824,7 +822,9 @@ private fun captureAfterTaps(
     print("Capturing $filename (${taps.size} taps)...")
     loadData()
     val scene = ImageComposeScene(width, height, density = Density(1f, fontScale)) {
-        MxTTheme(darkTheme = darkTheme) { content() }
+        CompositionLocalProvider(LocalMxTKoin provides harnessKoinApp.koin) {
+            MxTTheme(darkTheme = darkTheme) { content() }
+        }
     }
     val frame = intArrayOf(0)
     renderFor(scene, 6000) { frame[0]++ }
@@ -841,7 +841,6 @@ private fun captureAfterTaps(
 private fun captureFuelTrimGrid() {
     println("\n--- Fuel trim grid ---")
     val log = File("example/med17/logs/2024-10-25_17.50.39_log.csv")
-    LogHeaderPreference.loadHeaders()
     fun scene(name: String, width: Int, height: Int, fontScale: Float, vararg taps: Pair<Float, Float>) =
         captureAfterTaps("med17/fuel_trim_$name.png", width, height, taps.toList(), fontScale, loadData = { useLogs(listOf(log)) }) {
             val navState = NavigationState()
@@ -893,6 +892,14 @@ private fun captureLdrpidPid(filename: String, logs: List<File>, pill: Pair<Floa
 
 
 private lateinit var projectStore: ProjectStore
+private lateinit var harnessController: AppProjectController
+private lateinit var harnessKoinApp: KoinApplication
+private lateinit var harnessCalibration: CalibrationRepository
+private lateinit var harnessDrafts: DraftRepository
+private lateinit var harnessLogs: CarLogLibraryRepository
+private lateinit var harnessWorkspace: ProjectWorkspaceRepository
+private lateinit var harnessRecorder: RecordingCoordinator
+private val harnessSharedAxis = CarSharedAxisWorkspace()
 
 /** The two window sizes the log screens are checked at (width x height). */
 private val logViewports = listOf(1440 to 900, 1280 to 800)
@@ -905,17 +912,16 @@ private val logViewports = listOf(1440 to 900, 1280 to 800)
  */
 private fun captureLogsAndLogger() {
     println("\n--- Logs and Logger Screenshots ---")
-    val car = CurrentProject.car.value ?: error("A car must be open")
-    val revision = ProjectAccess.defaultRevision(car)?.number ?: error("The car has no revision")
-    val store = ProjectAccess.logs()
+    val car = harnessController.openCar.value ?: error("A car must be open")
+    val revision = harnessLogs.defaultRevision(car)?.number ?: error("The car has no revision")
     File(outputRoot, "logs").mkdirs()
     // Recordings go to the revision on the car: this revision.
     projectStore.setOnTheCar(car.id, revision)
-    check(waitFor { CurrentProject.car.value?.let { ProjectAccess.onTheCar(it) } != null }) { "The car did not take the revision on the car" }
+    check(waitFor { harnessController.openCar.value?.let { harnessLogs.onTheCar(it) } != null }) { "The car did not take the revision on the car" }
     useLogs(emptyList())
     // The car's part number is on record, so the Car row of Log detail and the Logger's ECU line check against it.
     projectStore.updateCar(car.id) { it.copy(partNumber = "8D0907551M") }
-    check(waitFor { CurrentProject.car.value?.partNumber == "8D0907551M" }) { "The car did not take its part number" }
+    check(waitFor { harnessController.openCar.value?.partNumber == "8D0907551M" }) { "The car did not take its part number" }
 
     for ((w, h) in logViewports) {
         captureScreen("logs/logger_before_recording_${w}x$h.png", w, h) { MxTApp(NavigationState().also { it.openCarSection(CarSection.Logger) }) }
@@ -925,9 +931,9 @@ private fun captureLogsAndLogger() {
         .map { File("example/me7/logs/me7/$it") }
     // A MED9 ME7Logger log (1K0907115S) is the same kind as the 551M logs: imported, coral, and not read by default.
     val med9Log = File("example/med9/logs/ldrpid_log.csv")
-    store.import(car, revision, files + med9Log)
-    val first = store.list(car.id, revision).first { it.name == files[0].name }
-    val otherEcu = store.list(car.id, revision).first { it.name == med9Log.name }
+    harnessLogs.import(car, revision, files + med9Log)
+    val first = harnessLogs.list(car.id, revision).first { it.name == files[0].name }
+    val otherEcu = harnessLogs.list(car.id, revision).first { it.name == med9Log.name }
 
     for ((w, h) in logViewports) {
         val size = "${w}x$h"
@@ -948,7 +954,7 @@ private fun captureLogsAndLogger() {
             androidx.compose.runtime.CompositionLocalProvider(
                 ui.navigation.LocalNavigationState provides null
             ) {
-                ui.screens.logs.ChangeLogsDialog(ui.screens.logs.resolveToolLogs(CurrentProject.car.value!!, ui.screens.logs.LogTool.OPTIMIZER)) {}
+                ui.screens.logs.ChangeLogsDialog(ui.screens.logs.resolveToolLogs(harnessController.openCar.value!!, ui.screens.logs.LogTool.OPTIMIZER, harnessLogs)) {}
             }
         }
     }
@@ -961,9 +967,11 @@ private fun captureLogsAndLogger() {
         val mock = MockLoggerProcess(replayDelayMs = 40)
         runBlocking { mock.connectWithFile(log) }
         val scene = ImageComposeScene(w, h, density = Density(1f)) {
-            MxTTheme(darkTheme = darkTheme) {
-                androidx.compose.runtime.CompositionLocalProvider(ui.screens.logger.LocalLoggerManager provides mock) {
-                    MxTApp(NavigationState().also { it.openCarSection(CarSection.Logger) })
+            CompositionLocalProvider(LocalMxTKoin provides harnessKoinApp.koin) {
+                MxTTheme(darkTheme = darkTheme) {
+                    androidx.compose.runtime.CompositionLocalProvider(ui.screens.logger.LocalLoggerManager provides mock) {
+                        MxTApp(NavigationState().also { it.openCarSection(CarSection.Logger) })
+                    }
                 }
             }
         }
@@ -981,11 +989,11 @@ private fun captureLogsAndLogger() {
         shot("logs/logger_saved_$size.png")
         scene.close()
         runBlocking { mock.disconnect() }
-        ui.screens.logger.LoggerRecorder.reset()
+        harnessRecorder.reset()
     }
 
     // Log detail of the Logger's own recording: MxT made the facts, so they carry a dot.
-    val recorded = store.list(car.id, revision).last { it.origin == data.logs.LogOrigin.RECORDED }
+    val recorded = harnessLogs.list(car.id, revision).last { it.origin == data.logs.LogOrigin.RECORDED }
     for ((w, h) in logViewports) {
         captureScreen("logs/log_detail_recording_${w}x$h.png", w, h) { MxTApp(NavigationState().also { it.openCarSection(CarSection.LogDetail(recorded.id)) }) }
     }
@@ -1015,13 +1023,13 @@ private fun pullsLog(log: File): File {
 /** Log detail of a DS1 log in the 404E car, with its VIN and last-flash file name masked (both are private). */
 private fun captureDs1LogDetail(dir: File) {
     println("\n--- DS1 Log detail ---")
-    val car = CurrentProject.car.value ?: error("A car must be open")
-    val revision = ProjectAccess.defaultRevision(car)?.number ?: error("The car has no revision")
+    val car = harnessController.openCar.value ?: error("A car must be open")
+    val revision = harnessLogs.defaultRevision(car)?.number ?: error("The car has no revision")
     projectStore.setOnTheCar(car.id, revision)
-    check(waitFor { CurrentProject.car.value?.let { ProjectAccess.onTheCar(it) } != null }) { "The car did not take the revision on the car" }
+    check(waitFor { harnessController.openCar.value?.let { harnessLogs.onTheCar(it) } != null }) { "The car did not take the revision on the car" }
     val ds1 = logFiles(dir.path).firstOrNull() ?: error("No DS1 log in ${dir.path}")
     useLogs(listOf(ds1))
-    val log = ProjectAccess.logs().list(car.id, revision).single()
+    val log = harnessLogs.list(car.id, revision).single()
     val fields = ds1.readLines(Charsets.ISO_8859_1).first().split(",")
     val rawVin = fields[1].trim()
     val flashName = fields[4].trim().removePrefix("Last flash:").trim().replace('\\', '/').substringAfterLast('/')
@@ -1038,7 +1046,7 @@ private fun captureDs1LogDetail(dir: File) {
                 revisions = c.revisions.map { if (it.number == revision) it.copy(sourceFileName = flashName) else it },
             )
         }
-        check(waitFor { CurrentProject.car.value?.vin == Car.normalizeVin(rawVin) }) { "The car did not take its VIN" }
+        check(waitFor { harnessController.openCar.value?.vin == Car.normalizeVin(rawVin) }) { "The car did not take its VIN" }
         for ((w, h) in logViewports) {
             captureScreen("logs/log_detail_ds1_matched_${w}x$h.png", w, h) { MxTApp(NavigationState().also { it.openCarSection(CarSection.LogDetail(log.id)) }) }
         }
@@ -1085,12 +1093,12 @@ private fun deleteTreeWindowsSafe(root: File) {
  * folder unless [replace] is false, and fails on a file the car refuses: the tools then read them with no dialog.
  */
 private fun useLogs(files: List<File>, replace: Boolean = true) {
-    val car = CurrentProject.car.value ?: error("A car must be open")
-    val revision = ProjectAccess.defaultRevision(car)?.number ?: error("The car has no revision")
+    val car = harnessController.openCar.value ?: error("A car must be open")
+    val revision = harnessLogs.defaultRevision(car)?.number ?: error("The car has no revision")
     if (replace) {
         projectStore.revisionLogDir(car.id, revision).listFiles()?.forEach { deleteFileWindowsSafe(it) }
     }
-    ProjectAccess.logs().import(car, revision, files).forEach {
+    harnessLogs.import(car, revision, files).forEach {
         check(it is data.logs.ImportResult.Imported || (it is data.logs.ImportResult.AlreadyIn && it.revision == revision)) {
             "The car ${car.name} (${car.family}) did not take a log for its screenshots: $it"
         }
@@ -1102,15 +1110,15 @@ private fun logFiles(dir: String): List<File> =
 
 /** Creates and opens the draft of the open car (from its latest revision) and waits until its BIN is what the screens show. */
 private fun openDraft(): DraftCar {
-    val car = CurrentProject.car.value ?: error("No car is open for the draft scenes")
+    val car = harnessController.openCar.value ?: error("No car is open for the draft scenes")
     val draftCar = DraftCar(car.id, projectStore.carDir(car.id))
-    val draft = Drafts.create(draftCar)
-    Drafts.open(draftCar)
+    val draft = harnessDrafts.create(draftCar)
+    harnessDrafts.open(draftCar)
     val deadline = System.currentTimeMillis() + 60_000
     while (System.currentTimeMillis() < deadline &&
-        !(BinParser.mapSource.value == draft.binFile && BinParser.mapList.value.isNotEmpty())
+        !(harnessCalibration.state.value.mapSource == draft.binFile && harnessCalibration.state.value.tables.isNotEmpty())
     ) Thread.sleep(100)
-    check(BinParser.mapSource.value == draft.binFile) { "The draft's BIN was not parsed" }
+    check(harnessCalibration.state.value.mapSource == draft.binFile) { "The draft's BIN was not parsed" }
     return draftCar
 }
 
@@ -1118,23 +1126,68 @@ private fun openDraft(): DraftCar {
 private fun initProjectStore() {
     val root = ProjectStore.appDataDir().also { deleteTreeWindowsSafe(it) }
     projectStore = ProjectStore(root)
-    CurrentProject.useStore(projectStore)
-    projectStore.addCustomer(ProjectMigration.CUSTOMER_NAME)
-    projectStore.addCustomer("Customer B")
+    harnessController = AppProjectController(projectStore)
+    val sharedAxisOverride = module {
+        scope<CarScopeOwner> {
+            scoped<SharedAxisWorkspace> { harnessSharedAxis }
+        }
+    }
+    harnessKoinApp = MxTKoin.createApplication(
+        modules = listOf(
+            mxTStoreAppModule(controller = harnessController, uiPreferences = InMemoryUiPreferencesStore()),
+            sharedAxisOverride,
+        ),
+        allowOverride = true,
+    )
+    harnessCalibration = harnessKoinApp.koin.get()
+    harnessDrafts = harnessKoinApp.koin.get()
+    harnessLogs = harnessKoinApp.koin.get()
+    harnessWorkspace = harnessKoinApp.koin.get()
+    harnessRecorder = harnessKoinApp.koin.get()
+    harnessController.addCustomer(ProjectMigration.CUSTOMER_NAME)
+    harnessController.addCustomer("Customer B")
 }
 
-/** The car the loaded files make, under [customerName]; it is open afterwards. */
-private fun openAdoptedCar(customerName: String, carName: String, importTune: Boolean = false) {
+/** Creates and opens a car under [customerName] directly in [projectStore]. */
+private fun openCarWithFiles(
+    customerName: String,
+    carName: String,
+    family: EcuPlatform,
+    bin: File?,
+    xdf: File?,
+    importTune: Boolean = false,
+) {
     val customer = projectStore.customers.value.first { it.name == customerName }
-    val car = ProjectMigration.adoptPreferences(projectStore, customer) ?: error("No files are loaded for $carName")
-    projectStore.updateCar(car.id) { it.copy(name = carName) }
+    val defs = CarDefinitions(xdf = xdf?.absolutePath)
+    val car = if (bin != null && bin.isFile) {
+        harnessController.createCar(
+            customerId = customer.id,
+            name = carName,
+            family = family,
+            stockBin = bin,
+            definitions = defs,
+            profileName = null,
+            partNumber = null,
+            workingBin = bin,
+        )
+    } else {
+        harnessController.createCarWithoutBin(
+            customerId = customer.id,
+            name = carName,
+            family = family,
+            workingBin = null,
+            definitions = defs,
+            profileName = null,
+            partNumber = null,
+        )
+    }
     if (importTune) {
         projectStore.importRevision(
             car.id, File("example/me7/bin/8D0907551M-0002.bin"), "Test tune", java.time.LocalDate.of(2026, 1, 2), onTheCar = true,
         )
     }
-    CurrentProject.openCustomer(customer.id)
-    CurrentProject.openCar(car.id)
+    harnessController.openCustomer(customer.id)
+    harnessController.openCar(car.id)
 }
 
 /**
@@ -1152,7 +1205,9 @@ private fun captureNewCarDetected(filename: String) {
     }
     val navState = NavigationState().also { it.navigateToNewCar() }
     val scene = ImageComposeScene(1480, 1080, density = Density(1f)) {
-        MxTTheme(darkTheme = darkTheme) { CompositionLocalProvider(LocalFileChooser provides chooser) { MxTApp(navState) } }
+        CompositionLocalProvider(LocalMxTKoin provides harnessKoinApp.koin) {
+            MxTTheme(darkTheme = darkTheme) { CompositionLocalProvider(LocalFileChooser provides chooser) { MxTApp(navState) } }
+        }
     }
     repeat(10) { scene.render(it * 16_000_000L) }
     val press = Offset(975f, 217f)
@@ -1167,15 +1222,15 @@ private fun captureNewCarDetected(filename: String) {
     println(" done")
 }
 
-private fun autoSelectMap(preference: MapPreference, keyword: String) {
-    val match = BinParser.mapList.value.firstOrNull {
+private fun autoSelectMap(slot: CalibrationMapSlot, keyword: String) {
+    val match = harnessCalibration.state.value.tables.firstOrNull {
         val name = it.first.tableName
         val desc = it.first.tableDescription
         !name.startsWith("Axis:", ignoreCase = true) &&
             (name.contains(keyword, ignoreCase = true) || desc.contains(keyword, ignoreCase = true))
     }
     if (match != null) {
-        preference.setSelectedMap(match.first)
+        harnessCalibration.selectMap(slot, match.first)
         println("  Selected map: ${match.first.tableName}")
     } else {
         println("  WARNING: No map found for keyword '$keyword'")
@@ -1190,7 +1245,9 @@ private fun captureScreen(
 ) {
     print("Capturing $filename...")
     val scene = ImageComposeScene(width, height, density = Density(1f)) {
-        MxTTheme(darkTheme = darkTheme) { content() }
+        CompositionLocalProvider(LocalMxTKoin provides harnessKoinApp.koin) {
+            MxTTheme(darkTheme = darkTheme) { content() }
+        }
     }
     // Render multiple frames to settle LaunchedEffects and collectAsState
     repeat(20) { scene.render(it * 16_000_000L) }
@@ -1214,7 +1271,9 @@ private fun captureScreenWithLogData(
     // The logs are the open car's: put there before the screen shows, it reads them as it opens.
     loadData()
     val scene = ImageComposeScene(width, height, density = Density(1f, fontScale)) {
-        MxTTheme(darkTheme = darkTheme) { content() }
+        CompositionLocalProvider(LocalMxTKoin provides harnessKoinApp.koin) {
+            MxTTheme(darkTheme = darkTheme) { content() }
+        }
     }
     // Frames are drawn while the logs are parsed in the background, so state reaches the compose tree.
     var frame = 0
@@ -1253,7 +1312,9 @@ private fun captureScreenWithTwoPhaseLogData(
     // Phase 1: the ME7 log is the car's before the screen shows
     loadPhase1()
     val scene = ImageComposeScene(width, height, density = Density(1f)) {
-        MxTTheme(darkTheme = darkTheme) { content() }
+        CompositionLocalProvider(LocalMxTKoin provides harnessKoinApp.koin) {
+            MxTTheme(darkTheme = darkTheme) { content() }
+        }
     }
     var frame = 0
     renderFor(scene, 2500) { frame++ }
@@ -1270,14 +1331,14 @@ private fun captureScreenWithTwoPhaseLogData(
     println(" done")
 }
 
-/** Blocks until the BIN parser has produced a map list that stops changing. */
+/** Blocks until the calibration repository has produced a map list that stops changing. */
 private fun awaitParsed() {
-    runBlocking { BinParser.mapList.first { it.isNotEmpty() } }
+    runBlocking { harnessCalibration.state.first { it.tables.isNotEmpty() } }
     var size = -1
     var stable = 0
     while (stable < 3) {
         Thread.sleep(500)
-        val now = BinParser.mapList.value.size
+        val now = harnessCalibration.state.value.tables.size
         stable = if (now == size) stable + 1 else 0
         size = now
     }
@@ -1292,13 +1353,16 @@ private fun captureOtherPlatform(
 ) {
     println("\n--- ${platform.name} Screenshots ---")
     check(xdf.isFile && bin.isFile) { "Example files for ${platform.name} are missing: $xdf, $bin" }
-    CurrentProject.closeCar()   // the open car keeps its own files while the preferences change
-    EcuPlatformPreference.platform = platform
-    XdfFilePreferences.setFile(xdf)
-    BinFilePreferences.setFile(bin)
+    harnessController.closeCar()
+    openCarWithFiles(
+        customerName = "Customer B",
+        carName = "Test car ${platform.name}",
+        family = platform,
+        bin = bin,
+        xdf = xdf,
+    )
     awaitParsed()
-    println("${platform.name} BIN parsed: ${BinParser.mapList.value.size} maps loaded")
-    openAdoptedCar("Customer B", "Test car ${platform.name}")
+    println("${platform.name} BIN parsed: ${harnessCalibration.state.value.tables.size} maps loaded")
 
     captureScreen("$dir/configuration_$dir.png") {
         val navState = NavigationState()
@@ -1323,7 +1387,7 @@ private fun captureOtherPlatform(
 
 /** Dialogs and status lines, composed from the real components over the loaded ME7 maps. */
 private fun captureDialogs() {
-    val defs = BinParser.mapList.value.map { it.first }
+    val defs = harnessCalibration.state.value.tables.map { it.first }
         .filter { !it.tableName.startsWith("Axis:", ignoreCase = true) }
     check(defs.isNotEmpty()) { "ME7 definitions are not loaded" }
     val krkte = defs.firstOrNull { it.tableName.contains("KRKTE", ignoreCase = true) }

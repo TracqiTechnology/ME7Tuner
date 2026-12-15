@@ -300,7 +300,9 @@ class KoinArchitectureAndCarScopeTest {
             .walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
             .filterNot { it.path.replace('\\', '/') in temporaryTestShims }
-            .toList() + File("src/main/kotlin/Main.kt")
+            .toList() + listOf(
+                File("src/main/kotlin/Main.kt"),
+            )
 
         val forbidden = Regex(
             """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.csv\.WinOlsCsvParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
@@ -316,6 +318,38 @@ class KoinArchitectureAndCarScopeTest {
         assertTrue(
             violations.isEmpty(),
             "All UI files and Main.kt must talk exclusively through Koin-injected domain ports:\n${violations.joinToString("\n")}"
+        )
+
+        val decoupledCoreAndEcuFiles = listOf(
+            File("ecu-me7/src/main/kotlin"),
+            File("ecu-med17/src/main/kotlin"),
+            File("ecu-med9/src/main/kotlin"),
+            File("ecu-motronic/src/main/kotlin"),
+            File("core/src/main/kotlin/ecu"),
+            File("core/src/main/kotlin/data/diagnostics"),
+            File("core/src/main/kotlin/data/logs/LogPulls.kt"),
+            File("core/src/main/kotlin/data/project/EcuDetector.kt"),
+            File("core/src/main/kotlin/data/repository"),
+            File("core/src/main/kotlin/domain/model/simulator"),
+            File("src/main/kotlin/ScreenshotHarness.kt"),
+        ).flatMap { root ->
+            if (root.isFile) listOf(root)
+            else root.walkTopDown().filter { f -> f.isFile && f.extension == "kt" }.toList()
+        }
+        val legacySingletonForbidden = Regex(
+            """^\s*import\s+(data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge)""",
+            RegexOption.MULTILINE
+        )
+        val coreViolations = mutableListOf<String>()
+        for (file in decoupledCoreAndEcuFiles) {
+            assertTrue(file.isFile, "Expected decoupled file ${file.path}")
+            for (match in legacySingletonForbidden.findAll(file.readText())) {
+                coreViolations += "${file.path}: ${match.value.trim()}"
+            }
+        }
+        assertTrue(
+            coreViolations.isEmpty(),
+            "ECU modules, store repositories, diagnostics, simulator, and ScreenshotHarness must have zero legacy singletons:\n${coreViolations.joinToString("\n")}"
         )
     }
 }

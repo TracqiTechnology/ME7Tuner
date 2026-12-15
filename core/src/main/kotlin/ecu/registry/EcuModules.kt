@@ -1,8 +1,6 @@
 package ecu.registry
 
 import data.model.EcuPlatform
-import data.preferences.platform.EcuPlatformPreference
-import data.project.CurrentProject
 import ecu.api.EcuModule
 import java.util.ServiceLoader
 
@@ -43,9 +41,6 @@ object EcuModules {
                 "Ensure the corresponding :ecu-* module is on the runtime classpath with " +
                 "META-INF/services/ecu.api.EcuModule."
         )
-
-    /** Resolve the currently active car's (or preference's) [EcuModule]. */
-    fun active(): EcuModule = forPlatform(CurrentProject.ecuFamily.value ?: EcuPlatformPreference.platform)
 
     private fun discoverModules(): Map<EcuPlatform, EcuModule> {
         val primaryLoader = EcuModule::class.java.classLoader

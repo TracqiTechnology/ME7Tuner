@@ -264,8 +264,9 @@ internal object AgentProjectService {
         for (i in 0 until minLen) if (bBytes[i] != cBytes[i]) diffCount++
         diffCount += abs(bBytes.size - cBytes.size)
 
-        val baseSnap = EcuCalibrationSnapshot.fromBin(base, engine.tableDefs, engine.platform, label = base.name, hack5120 = engine.hack5120)
-        val candSnap = EcuCalibrationSnapshot.fromBin(cand, engine.tableDefs, engine.platform, label = cand.name, hack5120 = engine.hack5120)
+        val selectedMaps = engine.activeCar()?.setup?.maps.orEmpty()
+        val baseSnap = EcuCalibrationSnapshot.fromBin(base, engine.tableDefs, engine.platform, label = base.name, hack5120 = engine.hack5120, selectedMaps = selectedMaps)
+        val candSnap = EcuCalibrationSnapshot.fromBin(cand, engine.tableDefs, engine.platform, label = cand.name, hack5120 = engine.hack5120, selectedMaps = selectedMaps)
         val changes = baseSnap.diffAgainst(candSnap)
 
         return okObj {

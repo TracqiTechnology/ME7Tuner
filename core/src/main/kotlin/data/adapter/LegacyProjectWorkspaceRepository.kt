@@ -23,6 +23,7 @@ import data.project.CurrentProject
 import data.project.draft.DraftState
 import data.project.draft.Drafts
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 import domain.port.ProjectWorkspaceRepository
 import domain.port.ProjectWorkspaceState
 import domain.port.SetupMapSlotDescriptor
@@ -119,9 +120,9 @@ class LegacyProjectWorkspaceRepository : ProjectWorkspaceRepository, Closeable {
     override fun setupSlots(platform: EcuPlatform): List<SetupMapSlotDescriptor> =
         EcuModules.forPlatform(platform).mapCatalog.setupSlots.map { slot ->
             SetupMapSlotDescriptor(
-                slotId = slot.preference.id,
+                slotId = slot.slot.storageKey,
                 title = slot.title,
-                isKfzwPrimary = slot.preference === KfzwPreferences,
+                isKfzwPrimary = slot.slot == CalibrationMapSlot.KFZW,
                 recommendedPredicate = slot.recommendedPredicate
             )
         }
@@ -175,15 +176,8 @@ class LegacyProjectWorkspaceRepository : ProjectWorkspaceRepository, Closeable {
         scope.cancel()
     }
 
-    private fun findPreference(slotId: String): MapPreference? {
-        MapPreferenceManager.all().firstOrNull { it.id == slotId }?.let { return it }
-        for (platform in EcuPlatform.entries) {
-            EcuModules.forPlatform(platform).mapCatalog.setupSlots
-                .firstOrNull { it.preference.id == slotId }
-                ?.let { return it.preference }
-        }
-        return null
-    }
+    private fun findPreference(slotId: String): MapPreference? =
+        MapPreferenceManager.all().firstOrNull { it.id == slotId }
 
     private fun snapshotNow(): ProjectWorkspaceState {
         val car = CurrentProject.car.value

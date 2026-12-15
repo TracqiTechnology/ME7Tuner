@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Standalone, instance-scoped [BinWriteGateway] implementation with zero dependency on global
@@ -23,6 +24,25 @@ class FileBinWriteGateway(
     private val lockedReasonForFile: (File) -> String? = { null },
     private val onCommitted: (File) -> Unit = {},
 ) : BinWriteGateway {
+
+    /** Pre/post file freshness stamp captured synchronously around each committed BIN write. */
+    data class WriteCommitStamp(
+        val file: File,
+        val preLength: Long,
+        val preModified: Long,
+        val postLength: Long,
+        val postModified: Long,
+    )
+
+    private val writeCommitListeners = CopyOnWriteArrayList<(WriteCommitStamp) -> Unit>()
+
+    fun addWriteCommitListener(listener: (WriteCommitStamp) -> Unit) {
+        writeCommitListeners += listener
+    }
+
+    fun removeWriteCommitListener(listener: (WriteCommitStamp) -> Unit) {
+        writeCommitListeners -= listener
+    }
 
     private val _commitCount = MutableStateFlow(0L)
     override val commitCount: StateFlow<Long> = _commitCount.asStateFlow()
@@ -56,7 +76,13 @@ class FileBinWriteGateway(
 
     override fun writeBatchToFile(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
         lockedReasonForFile(file)?.let { throw IllegalStateException(it) }
+        val preLen = if (file.isFile) file.length() else 0L
+        val preMod = if (file.isFile) file.lastModified() else 0L
         BinWriter.writeBatch(file, writes)
+        val postLen = if (file.isFile) file.length() else 0L
+        val postMod = if (file.isFile) file.lastModified() else 0L
+        val stamp = WriteCommitStamp(file.absoluteFile, preLen, preMod, postLen, postMod)
+        writeCommitListeners.forEach { it(stamp) }
         _lastChecksumStatus.value = BinWriter.lastChecksumStatus.value
         _commitCount.value = _commitCount.value + 1
         onCommitted(file)

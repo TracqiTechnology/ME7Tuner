@@ -912,7 +912,15 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
     }
 
     private fun reportedMapCount(): Int {
-        val report = DiagnosticCollector.collect()
+        val calState = di.MxTKoin.defaultKoin.get<domain.port.CalibrationRepository>().state.value
+        val wsState = di.MxTKoin.defaultKoin.get<domain.port.ProjectWorkspaceRepository>().state.value
+        val report = DiagnosticCollector.collect(
+            platform = wsState.openCarFamily,
+            binFile = wsState.binFile,
+            xdfFile = wsState.xdfFile,
+            mapCount = DiagnosticCollector.countMaps(calState.xdfDefinitions, calState.tableDefinitions),
+            profileName = wsState.openCarProfileName ?: wsState.defaultProfiles.firstOrNull()?.name,
+        )
         val row = Regex("""\| Map count \| (\d+) \|""").find(report)
         return assertNotNull(row, "no Map count row in:\n$report").groupValues[1].toInt()
     }

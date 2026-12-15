@@ -50,7 +50,8 @@ class LegacySimulationGateway : SimulationGateway {
                         displacementLiters = disp,
                         cylinders = cyl,
                         ds1MapSwitchLabel = request.ds1MapSwitchLabel,
-                        hack5120 = request.hack5120
+                        hack5120 = request.hack5120,
+                        selectedMaps = request.selectedMaps
                     )
                 }
                 return EcuCalibrationSnapshot.fromBin(
@@ -62,7 +63,8 @@ class LegacySimulationGateway : SimulationGateway {
                     displacementLiters = disp,
                     cylinders = cyl,
                     ds1MapSwitchLabel = request.ds1MapSwitchLabel,
-                    hack5120 = request.hack5120
+                    hack5120 = request.hack5120,
+                    selectedMaps = request.selectedMaps
                 )
             }
             return EcuCalibrationSnapshot.fromMapList(
@@ -74,7 +76,8 @@ class LegacySimulationGateway : SimulationGateway {
                 displacementLiters = disp,
                 cylinders = cyl,
                 ds1MapSwitchLabel = request.ds1MapSwitchLabel,
-                hack5120 = request.hack5120
+                hack5120 = request.hack5120,
+                selectedMaps = request.selectedMaps
             )
         }
 

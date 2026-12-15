@@ -4,7 +4,7 @@ import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
 import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
+import data.profile.ProfileCatalog
 import java.io.File
 
 /** The definition files found in the BIN's folder, and the ones MxT may pick without asking. */
@@ -54,7 +54,7 @@ object EcuDetector {
 
     fun detect(
         bin: File,
-        profiles: List<ConfigurationProfile> = ProfileManager.defaultProfiles.value + ProfileManager.userProfiles.value,
+        profiles: List<ConfigurationProfile> = ProfileCatalog.loadBundledProfiles(),
     ): Detection {
         val reasons = mutableListOf<String>()
         val definitions = findDefinitions(bin.parentFile)

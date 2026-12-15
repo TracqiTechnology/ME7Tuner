@@ -273,7 +273,15 @@ fun main(args: Array<String>) {
                 }
                 Menu("Help") {
                     Item("Report Issue...") {
-                        val diagnostics = DiagnosticCollector.collect()
+                        val calState = calibrationRepo.state.value
+                        val wsNow = workspaceRepo.state.value
+                        val diagnostics = DiagnosticCollector.collect(
+                            platform = projectRepo.openEcuFamily.value,
+                            binFile = wsNow.binFile,
+                            xdfFile = wsNow.xdfFile,
+                            mapCount = DiagnosticCollector.countMaps(calState.xdfDefinitions, calState.tableDefinitions),
+                            profileName = projectRepo.openCar.value?.profileName ?: wsNow.defaultProfiles.firstOrNull()?.name,
+                        )
                         val clipboard = Toolkit.getDefaultToolkit().systemClipboard
                         clipboard.setContents(StringSelection(diagnostics), null)
                         if (Desktop.isDesktopSupported()) {

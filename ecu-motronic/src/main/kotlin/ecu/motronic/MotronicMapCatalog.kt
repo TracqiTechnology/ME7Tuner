@@ -1,16 +1,6 @@
 package ecu.motronic
 
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldiopu.KfldioPuPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldrq0.Kfldrq0Preferences
-import data.preferences.kfldrq1.Kfldrq1Preferences
-import data.preferences.kfldrq2.Kfldrq2Preferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.mlhfm.MlhfmPreferences
+import domain.port.CalibrationMapSlot
 import ecu.api.EcuMapCatalog
 import ecu.api.EcuMapCatalog.MapSlot
 import ecu.api.EcuMapCatalog.PlatformSnapshotMaps
@@ -22,17 +12,17 @@ import ecu.api.EcuMapCatalog.SnapshotResolutionContext
 object MotronicMapCatalog : EcuMapCatalog {
 
     override val setupSlots: List<MapSlot> = listOf(
-        MapSlot("MLHFM", MlhfmPreferences),
-        MapSlot("KFMIOP", KfmiopPreferences),
-        MapSlot("KFMIRL", KfmirlPreferences),
-        MapSlot("KFZWOP", KfzwopPreferences),
-        MapSlot("KFZW", KfzwPreferences),
-        MapSlot("KFLDRL", KfldrlPreferences),
-        MapSlot("KFLDIMX", KfldimxPreferences),
-        MapSlot("KFLDIOPU", KfldioPuPreferences),
-        MapSlot("KFLDRQ0", Kfldrq0Preferences),
-        MapSlot("KFLDRQ1", Kfldrq1Preferences),
-        MapSlot("KFLDRQ2", Kfldrq2Preferences)
+        MapSlot("MLHFM", CalibrationMapSlot.MLHFM),
+        MapSlot("KFMIOP", CalibrationMapSlot.KFMIOP),
+        MapSlot("KFMIRL", CalibrationMapSlot.KFMIRL),
+        MapSlot("KFZWOP", CalibrationMapSlot.KFZWOP),
+        MapSlot("KFZW", CalibrationMapSlot.KFZW),
+        MapSlot("KFLDRL", CalibrationMapSlot.KFLDRL),
+        MapSlot("KFLDIMX", CalibrationMapSlot.KFLDIMX),
+        MapSlot("KFLDIOPU", CalibrationMapSlot.KFLDIOPU),
+        MapSlot("KFLDRQ0", CalibrationMapSlot.KFLDRQ0),
+        MapSlot("KFLDRQ1", CalibrationMapSlot.KFLDRQ1),
+        MapSlot("KFLDRQ2", CalibrationMapSlot.KFLDRQ2)
     )
 
     override val agentKeyMapNames: List<String> = listOf(
@@ -41,7 +31,7 @@ object MotronicMapCatalog : EcuMapCatalog {
     )
 
     override fun resolveSnapshotExtras(ctx: SnapshotResolutionContext): PlatformSnapshotMaps {
-        val kfzw = KfzwPreferences.resolveIn(ctx.mapList)?.second
+        val kfzw = ctx.bySlot(CalibrationMapSlot.KFZW)?.second
             ?: ctx.byProfile("KFZW")
             ?: ctx.name2d("KFZW")
         return PlatformSnapshotMaps(kfzw = kfzw)

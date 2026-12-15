@@ -37,6 +37,7 @@ import data.preferences.rkw.RkwPreferences
 import data.preferences.tvub.TvubPfiPreferences
 import data.preferences.wdkugdn.WdkugdnPreferences
 import data.project.CurrentProject
+import data.project.MapAssignment
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.port.CalibrationMapSlot
@@ -172,6 +173,7 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
                     a2lFile = A2lFilePreferences.file.value.takeIf { it.path.isNotEmpty() },
                     a2lDefinitionsSourceFile = A2lCalibrationParser.definitionsWithSource.value.file,
                     a2lParseError = A2lCalibrationParser.parseError.value,
+                    xdfDefinitions = XdfParser.tableDefinitions.value,
                     xdfParseError = XdfParser.parseError.value
                 )
             }.combine(_definitions) { base, defs ->
@@ -185,6 +187,7 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
                     a2lFile = A2lFilePreferences.file.value.takeIf { it.path.isNotEmpty() },
                     a2lDefinitionsSourceFile = A2lCalibrationParser.definitionsWithSource.value.file,
                     a2lParseError = A2lCalibrationParser.parseError.value,
+                    xdfDefinitions = XdfParser.tableDefinitions.value,
                     xdfParseError = XdfParser.parseError.value
                 )
             }.combine(_selectionVersion) { base, selVer ->
@@ -201,10 +204,21 @@ class LegacyCalibrationRepository : CalibrationRepository, Closeable {
                     a2lFile = A2lFilePreferences.file.value.takeIf { it.path.isNotEmpty() },
                     a2lDefinitionsSourceFile = A2lCalibrationParser.definitionsWithSource.value.file,
                     a2lParseError = A2lCalibrationParser.parseError.value,
+                    xdfDefinitions = XdfParser.tableDefinitions.value,
                     xdfParseError = XdfParser.parseError.value
                 )
             }.collect { next ->
                 _state.value = next
+            }
+        }
+    }
+
+    override fun selectedMapAssignments(): Map<String, MapAssignment> = buildMap {
+        for (slot in CalibrationMapSlot.entries) {
+            val pref = preferenceFor(slot)
+            val snap = pref.snapshotState()
+            if (snap.title != null || snap.description != null || snap.unit != null) {
+                put(slot.storageKey, MapAssignment(snap.title, snap.description, snap.unit))
             }
         }
     }
