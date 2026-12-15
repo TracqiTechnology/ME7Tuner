@@ -1,6 +1,6 @@
 # ADR 0002: One `EcuPlatform` enum gates platform behaviour
 
-- Status: Accepted (recorded retroactively 2026-12-14)
+- Status: Superseded by [ADR 0007](0007-ecu-modules-and-koin-store-backed-di.md) (originally recorded retroactively 2026-12-14)
 - Date: 2026-03-10 (commit 682167e3)
 
 ## Context

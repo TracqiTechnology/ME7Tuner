@@ -20,17 +20,18 @@ never read or modify your real desktop preferences.
 
 ## The end-to-end recipe (real wiring)
 
-The app's data loop is: file preferences → parser collectors → `BinParser.mapList`
-→ screens; a committed write (`BinWriter`) emits a write event that re-parses the
-BIN from disk and refreshes every screen. An end-to-end test must exercise that
-loop, not inject state around it:
+The app's data loop is: `ProjectStore` (`car.json`) → `AppProjectController` →
+`StoreCalibrationRepository` (stateless parsers) → `CalibrationState` (`StateFlow`)
+→ ViewModels / Compose screens; a committed write (`BinWriteGateway` → `BinWriter.writeBatch`)
+increments `commitCount`, which re-parses the draft BIN from disk and refreshes every
+screen. An end-to-end test must exercise that real loop, not inject fake maps around it:
 
-1. **Load real files through the app wiring.** Start the collectors the way
-   `Main.main()` does, copy the committed fixture XDF+BIN to temp files, and load
-   them by setting `XdfFilePreferences` / `BinFilePreferences` (for log-driven
-   screens, load real logs through their file preferences the same way). Wait for
-   the real parse to publish. Never call `setMapListForTesting` /
-   `setTableDefinitionsForTesting` in a replay test.
+1. **Load real files through the real Koin + `ProjectStore` wiring.** Copy the
+   committed fixture XDF+BIN to temp files and open a car / attach files via
+   `ReplayTestBase.loadTune(...)` (which runs on the real `mxTStoreAppModule` Koin
+   graph over a temp `ProjectStore`). Wait for `StoreCalibrationRepository.state`
+   to publish the real parsed tables. Never inject fake `CalibrationRepository`
+   data in a replay test.
 2. **Manipulate on screen** via test tags. The two table components use
    different tag dialects:
    - `ui.components.MapTable`: cells `"$prefix-cell-$row-$col"`, root `"$prefix-root"`
@@ -40,20 +41,19 @@ loop, not inject state around it:
 4. **Write** through the production dialog: click `"Write <label>"`, assert the
    confirmation text, click `"Yes"`.
 5. **Verify the bytes on disk** at the hand-derived address, and **verify the
-   post-re-parse values**: wait for `BinParser.mapList` to publish the new value
-   and assert the screen shows it.
+   post-re-parse values**: wait for `StoreCalibrationRepository.state` to publish
+   the new value and assert the screen shows it.
 
 `src/test/kotlin/replay/Med17KfmiopReplayTest.kt` is the template; `Me7KfmiopReplayTest.kt`
 is its ME7 mirror. `replay/ReplayTestBase.kt` provides the wiring (`loadTune`, awaits,
-`readBinBytes`) and `replay/ComposeInteractions.kt` the interaction helpers
-(`editCell`, `pasteBlock`, `clickWriteAndConfirm`). Base-class notes:
+`readBinBytes`, `fixture` Koin graph) and `replay/ComposeInteractions.kt` the interaction
+helpers (`editCell`, `pasteBlock`, `clickWriteAndConfirm`). Base-class notes:
 
 - replay tests live under `src/test/kotlin/replay/` and are tagged `@Tag("replay")`
   (inherited from `ReplayTestBase`). The verify script routes them to `replayTest`.
-- The A2L/KP/WinOls definition parsers have no stop hook — the separate
-  `replayTest` JVM is the isolation mechanism. `XdfParser` and `BinParser` are
-  stopped in teardown via their `stopCollectorsForTesting()`, which joins
-  in-flight parses.
+- Each test runs inside an isolated temp `ProjectStore` and `KoinApplication`
+  (`TestCarFixture`), which closes `StoreCalibrationRepository` and cancels/joins
+  its parse scope in teardown.
 - Await predicates must match content unique to the loaded file or edit (a named
   map with a known value), never mere non-emptiness — a stale emission from a
   previous test would satisfy a weak predicate.
@@ -266,9 +266,10 @@ git-ignored paths the tests read, from a checkout next to this repo or from
 
 Rules:
 
-- **Temp-copy rule**: never point `BinFilePreferences` / `XdfFilePreferences` at
-  a committed or installed fixture — a write would modify it. Copy to a temp file
-  first (the test bases and `ReplayTestBase.loadTune` do this).
+- **Temp-copy rule**: never point a car's `ProjectStore` BIN/XDF import or
+  `BinWriter` at a committed or installed fixture — a write would modify it.
+  Copy to a temp file first (the test bases, `TestCarFixture`, and
+  `ReplayTestBase.loadTune` do this).
 - **Fixture-missing policy**: public fixtures are asserted to exist with a message
   (`assertTrue(file.exists(), "XDF not found: …")`, as the bases do); private
   fixtures go through `PrivateTestData`, which skips with a named reason or fails
@@ -279,14 +280,15 @@ Rules:
 
 ## State hygiene
 
-The app uses process-wide singletons and `java.util.prefs`:
+Per-car state lives in `ProjectStore` (`car.json`) and isolated Koin graphs, not
+process-wide singletons:
 
-- `InMemoryPreferencesFactory` (set for every Test task) keeps tests away from
-  your real preferences.
-- Injected-state tests use `support.GlobalTestStateSnapshot` to capture/restore
-  singleton state. Known hazard: a second capture/restore in one JVM corrupts the
-  shared ME7/MED17 log-header preference keys (see the comment in
-  `BinParserCollectorShutdownTest`) — don't nest or double-apply it.
-- replay tests do **not** use the snapshot; each test fully establishes its own
-  state through `ReplayTestBase.loadTune` and tears down `BinParser`'s collectors
-  with `stopCollectorsForTesting()`.
+- `InMemoryPreferencesFactory` (set for every Test task) keeps `AppUiPreferences`
+  and `LegacyPreferencesMigration` tests away from your real desktop preferences.
+- UI and integration tests use `support.TestCarFixture` (isolated temp
+  `ProjectStore` + `KoinApplication` + `ProvideKoin`) or `support.FakeDomainPorts`
+  for fast unit tests. Always close `TestCarFixture` in teardown (`@AfterEach`) so
+  `StoreCalibrationRepository` cancels/joins its parse scope and `StoreProjectWorkspaceRepository`
+  resets default log contract headers.
+- Replay tests create a fresh `TestCarFixture` per test via `ReplayTestBase.loadTune`
+  and close it in `@AfterEach`.

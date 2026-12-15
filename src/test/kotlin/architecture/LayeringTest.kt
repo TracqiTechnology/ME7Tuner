@@ -6,33 +6,56 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * The layering rules in docs/architecture-rules.md, checked against the source text of `src/main/kotlin`.
+ * The layering rules in docs/architecture-rules.md, checked against the source text across every
+ * production Gradle module (`src/main/kotlin`, `core/src/main/kotlin`, `ecu-<family>/src/main/kotlin`).
  *
- * - L1 `cli` is headless (cli/MxTCli.kt:20-26): no `ui.*` and no UI toolkit import.
- * - L2 `data` and `domain` do not depend on `ui` or on Compose, Skia or Swing.
- * - L3 `ui`, `domain` and `cli` never write bytes to a file themselves; BIN bytes change only inside
- *   `BinWriter` (ADR 0004, docs/doc-map.md "BIN writes go through `BinWriter.writeBatch` only").
- *
- * No rule has a baseline: a violation fails the build and names the file, line and rule.
+ * - L1 `cli` and `agent` are headless: no `ui.*` and no UI toolkit or AWT import.
+ * - L2 `data`, `domain`, and `ecu` do not depend on `ui` or on Compose, Skia, Swing, or AWT.
+ * - L3 `ui`, `domain`, `ecu`, `cli`, and `agent` never write BIN bytes themselves; BIN bytes change
+ *   only inside `BinWriter` (ADR 0004, ADR 0007). Explicit non-BIN / checksum-CLI exemptions are
+ *   named in [L3_EXEMPT_FILES].
  */
 class LayeringTest {
 
-    private val sourceRoot = File("src/main/kotlin")
+    private val sourceRoots = listOf(
+        File("src/main/kotlin"),
+        File("core/src/main/kotlin"),
+        File("ecu-me7/src/main/kotlin"),
+        File("ecu-med17/src/main/kotlin"),
+        File("ecu-med9/src/main/kotlin"),
+        File("ecu-motronic/src/main/kotlin"),
+    )
 
     private fun kotlinFiles(layer: String): List<File> {
-        val dir = File(sourceRoot, layer)
-        val files = dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-        assertTrue(files.isNotEmpty(), "no Kotlin files under ${dir.path}: the layer moved, update LayeringTest and docs/architecture-rules.md")
+        val files = sourceRoots.flatMap { root ->
+            val dir = File(root, layer)
+            if (dir.isDirectory) {
+                dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+            } else {
+                emptyList()
+            }
+        }
+        assertTrue(
+            files.isNotEmpty(),
+            "no Kotlin files found for layer '$layer' across ${sourceRoots.map { it.path }}: update LayeringTest and docs/architecture-rules.md"
+        )
         return files
     }
 
-    private fun check(layers: List<String>, rule: String, finder: (String) -> String?): List<String> =
+    private fun check(
+        layers: List<String>,
+        rule: String,
+        exemptFiles: Set<String> = emptySet(),
+        finder: (String) -> String?,
+    ): List<String> =
         layers.flatMap { layer ->
-            kotlinFiles(layer).flatMap { file ->
-                file.readLines().mapIndexedNotNull { index, line ->
-                    finder(line)?.let { what -> "${file.path}:${index + 1}: $what ($rule)" }
+            kotlinFiles(layer)
+                .filterNot { it.path.replace('\\', '/') in exemptFiles }
+                .flatMap { file ->
+                    file.readLines().mapIndexedNotNull { index, line ->
+                        finder(line)?.let { what -> "${file.path}:${index + 1}: $what ($rule)" }
+                    }
                 }
-            }
         }
 
     private fun assertNoViolations(violations: List<String>) {
@@ -40,23 +63,31 @@ class LayeringTest {
     }
 
     @Test
-    fun `L1 cli is headless`() {
+    fun `L1 cli and agent are headless`() {
         assertNoViolations(
-            check(listOf("cli"), "L1: cli is headless") { forbiddenImport(it, UI_PACKAGE + TOOLKITS + AWT) },
+            check(listOf("cli", "agent"), "L1: cli and agent are headless") {
+                forbiddenImport(it, UI_PACKAGE + TOOLKITS + AWT)
+            },
         )
     }
 
     @Test
-    fun `L2 data and domain do not depend on ui or a UI toolkit`() {
+    fun `L2 data domain and ecu do not depend on ui or a UI toolkit`() {
         assertNoViolations(
-            check(listOf("data", "domain"), "L2: data and domain are UI-free") { forbiddenImport(it, UI_PACKAGE + TOOLKITS) },
+            check(listOf("data", "domain", "ecu"), "L2: data, domain, and ecu are UI-free") {
+                forbiddenImport(it, UI_PACKAGE + TOOLKITS + AWT)
+            },
         )
     }
 
     @Test
-    fun `L3 ui domain and cli write no bytes themselves`() {
+    fun `L3 ui domain ecu cli and agent write no BIN bytes themselves`() {
         assertNoViolations(
-            check(listOf("ui", "domain", "cli"), "L3: BIN bytes change only inside BinWriter") { byteWriter(it) },
+            check(
+                layers = listOf("ui", "domain", "ecu", "cli", "agent"),
+                rule = "L3: BIN bytes change only inside BinWriter",
+                exemptFiles = L3_EXEMPT_FILES,
+            ) { byteWriter(it) },
         )
     }
 
@@ -95,6 +126,17 @@ class LayeringTest {
         val AWT = listOf("java.awt.")
 
         val BYTE_WRITERS = listOf("RandomAccessFile", "FileOutputStream", "FileChannel", "ATOMIC_MOVE", "Files.write(", ".writeBytes(", ".outputStream()")
+
+        /**
+         * Narrow, explicitly documented L3 exemptions:
+         * - `InteractiveLogChart.kt`: exports a rendered Skia PNG screenshot (`outputFile.writeBytes(...)`), never a BIN.
+         * - `Me7Checksum.kt`: standalone ME7 checksum-repair utility (`fixFile`) using temp-file + atomic move; calibration
+         *   writes go exclusively through `BinWriter.writeBatch` (which invokes `Me7Checksum` in memory during staging).
+         */
+        val L3_EXEMPT_FILES = setOf(
+            "src/main/kotlin/ui/components/InteractiveLogChart.kt",
+            "core/src/main/kotlin/domain/model/me7/Me7Checksum.kt",
+        )
 
         fun forbiddenImport(line: String, prefixes: List<String>): String? {
             val trimmed = line.trim()

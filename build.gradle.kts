@@ -155,11 +155,10 @@ tasks.named<Test>("test") {
 
 // Real-wiring end-to-end tests: session-replay harness and bug zoo
 // (src/test/kotlin/replay, src/test/kotlin/zoo) plus the guardrails E2E tests.
-// They start the app's real background parsers (XdfParser.init(), BinParser.init(),
-// ...), load real XDF/BIN files through the file preferences, drive the Compose UI,
-// and verify bytes on disk and re-parsed values after a write. The parsers stay
-// live for the rest of the JVM, so they run in their own task instead of beside
-// tests that inject parser state directly. Set MXT_REPLAY_STRICT=true to fail on
+// They boot an isolated Koin graph (`mxTStoreAppModule`) over a temp `ProjectStore`,
+// parse real XDF/BIN files via `StoreCalibrationRepository`, drive the Compose UI,
+// and verify bytes on disk and re-parsed values after a write. They run in their own
+// JVM with the app's `--add-opens` flags. Set MXT_REPLAY_STRICT=true to fail on
 // missing fixtures.
 tasks.register<Test>("replayTest") {
     group = "verification"
