@@ -20,7 +20,11 @@ object AlphaNLogParser {
      *
      * @return Map of headers to value lists, or empty map if required columns missing.
      */
-    fun parseLogFile(file: File): Map<Me7LogFileContract.Header, List<Double>> {
+    fun parseLogFile(
+        file: File,
+        headers: Map<Me7LogFileContract.Header, String> = Me7LogFileContract.DEFAULT_HEADERS,
+    ): Map<Me7LogFileContract.Header, List<Double>> {
+        fun col(h: Me7LogFileContract.Header): String = headers[h] ?: h.defaultHeader
         val map = mutableMapOf<Me7LogFileContract.Header, MutableList<Double>>()
         map[Me7LogFileContract.Header.RPM_COLUMN_HEADER] = mutableListOf()
         map[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER] = mutableListOf()
@@ -52,14 +56,14 @@ object AlphaNLogParser {
                     for (i in 0 until record.size()) {
                         val trimmed = record.get(i).trim()
                         when (trimmed) {
-                            Me7LogFileContract.Header.RPM_COLUMN_HEADER.header -> rpmIdx = i
-                            Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER.header -> mshfmIdx = i
-                            Me7LogFileContract.Header.THROTTLE_MODEL_AIRFLOW_HEADER.header -> msdkIdx = i
-                            Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.header -> wdkbaIdx = i
-                            Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER.header -> pvdksIdx = i
-                            Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER.header -> pusIdx = i
-                            Me7LogFileContract.Header.ENGINE_LOAD_HEADER.header -> rlIdx = i
-                            Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER.header -> tansIdx = i
+                            col(Me7LogFileContract.Header.RPM_COLUMN_HEADER) -> rpmIdx = i
+                            col(Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER) -> mshfmIdx = i
+                            col(Me7LogFileContract.Header.THROTTLE_MODEL_AIRFLOW_HEADER) -> msdkIdx = i
+                            col(Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER) -> wdkbaIdx = i
+                            col(Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER) -> pvdksIdx = i
+                            col(Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER) -> pusIdx = i
+                            col(Me7LogFileContract.Header.ENGINE_LOAD_HEADER) -> rlIdx = i
+                            col(Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER) -> tansIdx = i
                         }
                     }
                     // Minimum: RPM + mshfm + msdk
@@ -127,18 +131,24 @@ object AlphaNLogParser {
      *
      * @return Merged map with all samples aggregated.
      */
-    fun parseLogDirectory(directory: File): Map<Me7LogFileContract.Header, List<Double>> {
+    fun parseLogDirectory(
+        directory: File,
+        headers: Map<Me7LogFileContract.Header, String> = Me7LogFileContract.DEFAULT_HEADERS,
+    ): Map<Me7LogFileContract.Header, List<Double>> {
         val files = directory.listFiles()?.filter { it.extension.equals("csv", ignoreCase = true) }
             ?: return emptyMap()
-        return parseLogFiles(files)
+        return parseLogFiles(files, headers)
     }
 
     /** Parses exactly [files] (a revision's chosen logs) and merges their samples. */
-    fun parseLogFiles(files: List<File>): Map<Me7LogFileContract.Header, List<Double>> {
+    fun parseLogFiles(
+        files: List<File>,
+        headers: Map<Me7LogFileContract.Header, String> = Me7LogFileContract.DEFAULT_HEADERS,
+    ): Map<Me7LogFileContract.Header, List<Double>> {
         val merged = mutableMapOf<Me7LogFileContract.Header, MutableList<Double>>()
 
         for (file in files) {
-            val fileData = parseLogFile(file)
+            val fileData = parseLogFile(file, headers)
             for ((header, values) in fileData) {
                 merged.getOrPut(header) { mutableListOf() }.addAll(values)
             }

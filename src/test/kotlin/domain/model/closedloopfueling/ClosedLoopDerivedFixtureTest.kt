@@ -41,43 +41,6 @@ import kotlin.test.assertTrue
  */
 class ClosedLoopDerivedFixtureTest {
 
-    // Me7LogFileContract.Header.header is process-global and mutable, and the ME7
-    // and MED17 log-header preferences share preference keys (see
-    // BinParserCollectorShutdownTest's KDoc): a golden test's profile
-    // capture/restore earlier in the same JVM can leave the ME7 headers at MED17
-    // values, after which the parser finds no columns. Pin the contract defaults
-    // for this test and restore whatever was there afterwards, so the test does
-    // not depend on class order in either direction.
-    private val DEFAULT_HEADERS = mapOf(
-        Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER to Me7LogFileContract.TIME_COLUMN_LABEL,
-        Me7LogFileContract.Header.RPM_COLUMN_HEADER to Me7LogFileContract.RPM_COLUMN_LABEL,
-        Me7LogFileContract.Header.STFT_COLUMN_HEADER to Me7LogFileContract.STFT_COLUMN_LABEL,
-        Me7LogFileContract.Header.LTFT_COLUMN_HEADER to Me7LogFileContract.LTFT_COLUMN_LABEL,
-        Me7LogFileContract.Header.MAF_VOLTAGE_HEADER to Me7LogFileContract.MAF_VOLTAGE_LABEL,
-        Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER to Me7LogFileContract.THROTTLE_PLATE_ANGLE_LABEL,
-        Me7LogFileContract.Header.LAMBDA_CONTROL_ACTIVE_HEADER to Me7LogFileContract.LAMBDA_CONTROL_ACTIVE_LABEL,
-        Me7LogFileContract.Header.ENGINE_LOAD_HEADER to Me7LogFileContract.ENGINE_LOAD_LABEL,
-        Me7LogFileContract.Header.RELATIVE_FUEL_MASS_HEADER to Me7LogFileContract.RELATIVE_FUEL_MASS_LABEL,
-        Me7LogFileContract.Header.ADDITIVE_ADAPTATION_HEADER to Me7LogFileContract.ADDITIVE_ADAPTATION_LABEL,
-        Me7LogFileContract.Header.CANISTER_PURGE_ACTIVE_HEADER to Me7LogFileContract.CANISTER_PURGE_ACTIVE_LABEL,
-        Me7LogFileContract.Header.FULL_LOAD_ENRICHMENT_HEADER to Me7LogFileContract.FULL_LOAD_ENRICHMENT_LABEL,
-        Me7LogFileContract.Header.CATALYST_HEATING_HEADER to Me7LogFileContract.CATALYST_HEATING_LABEL,
-        Me7LogFileContract.Header.TRANSIENT_COMPENSATION_HEADER to Me7LogFileContract.TRANSIENT_COMPENSATION_LABEL,
-        Me7LogFileContract.Header.FUEL_CUT_ACTIVE_HEADER to Me7LogFileContract.FUEL_CUT_ACTIVE_LABEL
-    )
-    private lateinit var savedHeaders: Map<Me7LogFileContract.Header, String>
-
-    @BeforeTest
-    fun pinContractHeaders() {
-        savedHeaders = Me7LogFileContract.Header.entries.associateWith { it.header }
-        for ((header, label) in DEFAULT_HEADERS) header.header = label
-    }
-
-    @AfterTest
-    fun restoreHeaders() {
-        for ((header, value) in savedHeaders) header.header = value
-    }
-
     companion object {
         private val FIXTURE = File(
             File(System.getProperty("user.dir")),

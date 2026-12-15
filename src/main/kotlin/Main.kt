@@ -7,20 +7,26 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import data.diagnostics.DiagnosticCollector
-import data.logger.protocol.JSerialCommProvider
 import data.parser.bin.EquationEvaluator
 import data.preferences.AppUiPreferences
-import data.preferences.PickerIds
 import data.preferences.UiPreferencesStore
 import data.project.ProjectStore
 import data.repository.AppProjectController
+import data.repository.StoreLoggerGateway
 import di.LocalMxTKoin
 import di.MxTKoin
+import di.SwingDispatcherProvider
 import di.mxTStoreAppModule
 import domain.port.AppProjectRepository
 import domain.port.CalibrationRepository
+import domain.port.LoggerGateway
 import domain.port.ProjectWorkspaceRepository
 import domain.port.RecordingCoordinator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ui.components.AlphaBetaDisclaimer
 import ui.components.AwtFileChooser
 import ui.components.EulaDialog
@@ -34,6 +40,7 @@ import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.UIManager
 import kotlin.math.abs
 import kotlin.system.exitProcess
@@ -65,13 +72,18 @@ fun main(args: Array<String>) {
 
     // Boot the pure store-backed project controller + Koin application container.
     val store = ProjectStore.atDefaultLocation()
-    val controller = AppProjectController(store)
+    val controller = AppProjectController(store, dispatchers = SwingDispatcherProvider)
     val uiPrefs: UiPreferencesStore = AppUiPreferences()
     controller.startup()
 
+    val koinApp = MxTKoin.createApplication(
+        modules = listOf(mxTStoreAppModule(controller = controller, uiPreferences = uiPrefs))
+    )
+    val appKoin = koinApp.koin
+
     if (smokeTest) {
-        val summary = runPackagedSmokeCheck()
-        controller.close()
+        val summary = runPackagedSmokeCheck(loggerGateway = appKoin.get())
+        koinApp.close()
         if (!smokeOut.isNullOrBlank()) {
             File(smokeOut).apply { parentFile?.mkdirs(); writeText(summary + "\n") }
         }
@@ -79,16 +91,26 @@ fun main(args: Array<String>) {
         exitProcess(0)
     }
 
-    val koinApp = MxTKoin.createApplication(
-        modules = listOf(mxTStoreAppModule(controller = controller, uiPreferences = uiPrefs))
-    )
-    val appKoin = koinApp.koin
     val projectRepo: AppProjectRepository = appKoin.get()
     val workspaceRepo: ProjectWorkspaceRepository = appKoin.get()
     val calibrationRepo: CalibrationRepository = appKoin.get()
     val recordingCoordinator: RecordingCoordinator = appKoin.get()
 
     application {
+        val exitTriggered = remember { AtomicBoolean(false) }
+        val exitScope = remember { CoroutineScope(SupervisorJob() + SwingDispatcherProvider.io) }
+        fun closeAndExit() {
+            if (!exitTriggered.compareAndSet(false, true)) return
+            exitScope.launch {
+                runCatching { projectRepo.flushOnExit() }
+                runCatching { koinApp.close() }
+                withContext(SwingDispatcherProvider.main) {
+                    exitScope.cancel()
+                    exitApplication()
+                }
+            }
+        }
+
         @Suppress("DEPRECATION")
         val appIcon = painterResource("icons/icon.png")
         var eulaAccepted by remember { mutableStateOf(uiPrefs.eulaAccepted) }
@@ -96,10 +118,7 @@ fun main(args: Array<String>) {
         if (!eulaAccepted) {
             val eulaSize = remember { WindowSizing.initialSize(800, 700) }
             Window(
-                onCloseRequest = {
-                    koinApp.close()
-                    exitApplication()
-                },
+                onCloseRequest = { closeAndExit() },
                 title = "TracQi MxT — License Agreement",
                 icon = appIcon,
                 state = rememberWindowState(
@@ -113,10 +132,7 @@ fun main(args: Array<String>) {
                             uiPrefs.eulaAccepted = true
                             eulaAccepted = true
                         },
-                        onDecline = {
-                            koinApp.close()
-                            exitApplication()
-                        },
+                        onDecline = { closeAndExit() },
                     )
                 }
             }
@@ -128,10 +144,7 @@ fun main(args: Array<String>) {
         if (!disclaimerAccepted) {
             val disclaimerSize = remember { WindowSizing.initialSize(800, 700) }
             Window(
-                onCloseRequest = {
-                    koinApp.close()
-                    exitApplication()
-                },
+                onCloseRequest = { closeAndExit() },
                 title = "TracQi MxT — Feature Stability",
                 icon = appIcon,
                 state = rememberWindowState(
@@ -179,11 +192,10 @@ fun main(args: Array<String>) {
         val mainSize = remember { WindowSizing.initialSize(1480, 1080) }
         Window(
             onCloseRequest = {
-                // A recording is stopped and saved first, and every logger connection is closed.
+                // A recording is stopped and saved first, every logger disconnects off-EDT,
+                // then store flush + Koin teardown run off-EDT before exitApplication().
                 recordingCoordinator.request(RecordingCoordinator.Reason.QUIT) {
-                    projectRepo.flushOnExit()
-                    koinApp.close()
-                    exitApplication()
+                    closeAndExit()
                 }
             },
             title = title,
@@ -321,16 +333,17 @@ private fun openWithExtension(
  * GraalVM Truffle JS `--add-opens`, ProjectStore appDataDir resolution, WindowSizing, serial
  * library availability, and Windows wildcard filter inference.
  */
-internal fun runPackagedSmokeCheck(): String {
+internal fun runPackagedSmokeCheck(loggerGateway: LoggerGateway? = null): String {
     val jsResult = EquationEvaluator.evaluate(16.0, "Math.sqrt(X) * 2.5")
     check(abs(jsResult - 10.0) < 1e-9) { "GraalJS smoke check failed: expected 10.0, got $jsResult" }
     val size = WindowSizing.initialSize(1480, 1080)
     check(size.width.value >= 320f && size.height.value >= 240f) { "WindowSizing smoke check failed: $size" }
-    check(JSerialCommProvider.isAvailable()) { "jSerialComm library unavailable in packaged runtime" }
+    val serialAvailable = loggerGateway?.isSerialLibraryAvailable() ?: StoreLoggerGateway.isSerialLibraryAvailableStatic()
+    check(serialAvailable) { "jSerialComm library unavailable in packaged runtime" }
     val jnaPtr = com.sun.jna.Native.malloc(16L)
     check(jnaPtr != 0L) { "JNA native dispatch library failed to initialize in packaged runtime" }
     com.sun.jna.Native.free(jnaPtr)
-    val pcanEnv = data.logger.uds.PcanTransport.inspectEnvironment()
+    val pcanEnv = loggerGateway?.inspectPcanEnvironment() ?: StoreLoggerGateway.inspectPcanEnvironmentStatic()
     val mask = AwtFileChooser.inferWindowsWildcardFilter { it.endsWith(".bin", ignoreCase = true) }
     check(mask == "*.bin") { "Windows filter mask smoke check failed: $mask" }
     val appData = ProjectStore.appDataDir()

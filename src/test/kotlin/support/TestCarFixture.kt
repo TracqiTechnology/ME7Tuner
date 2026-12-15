@@ -67,7 +67,7 @@ class TestCarFixture(
     private var r0RegisteredWithGuard: Boolean = false
 
     val store: ProjectStore = ProjectStore(root)
-    val controller: AppProjectController = AppProjectController(store)
+    val controller: AppProjectController = AppProjectController(store, dispatchers = dispatchers)
 
     private val modules: List<Module> = buildList {
         add(

@@ -49,7 +49,7 @@ object Me7LogFileContract {
     // angle, me7-raw.txt l.52965); read by the WDKUGDN tool. A user who logs wnwi_w sets it in Setup -> Log Headers.
     const val INTAKE_CAM_ANGLE_LABEL = "wnwsrm_w"
 
-    enum class Header(var header: String, val title: String) {
+    enum class Header(val header: String, val title: String) {
         START_TIME_HEADER(START_TIME_LABEL, "Start Time"),
         TIME_STAMP_COLUMN_HEADER(TIME_COLUMN_LABEL, "Timestamp"),
         RPM_COLUMN_HEADER(RPM_COLUMN_LABEL, "RPM"),
@@ -83,7 +83,12 @@ object Me7LogFileContract {
         FUEL_CUT_ACTIVE_HEADER(FUEL_CUT_ACTIVE_LABEL, "Fuel Cut Active"),
         INTAKE_CAM_ANGLE_HEADER(INTAKE_CAM_ANGLE_LABEL, "Intake Cam Angle");
 
-        /** The column name the contract ships with; [header] is the user's current mapping. */
-        val defaultHeader: String = header
+        /** The column name the contract ships with (immutable; per-car overrides live in [LogHeaderConfig]). */
+        val defaultHeader: String get() = header
     }
+
+    val DEFAULT_HEADERS: Map<Header, String> = Header.entries.associateWith { it.defaultHeader }
+
+    fun resolveHeaders(overrides: Map<String, String>): Map<Header, String> =
+        Header.entries.associateWith { overrides[it.name] ?: it.defaultHeader }
 }

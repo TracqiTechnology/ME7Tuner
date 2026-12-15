@@ -788,7 +788,7 @@ class AdversarialReviewCoreBugTddTest {
     }
 
     @Test
-    fun `StoreProjectWorkspaceRepository close restores default ME7 and MED17 contract log headers`(@TempDir dir: File) {
+    fun `StoreProjectWorkspaceRepository keeps custom ME7 and MED17 headers strictly per-car without mutating enum defaults`(@TempDir dir: File) {
         val store = ProjectStore(File(dir, "store"))
         val controller = AppProjectController(store)
         val gw = createStoreBinWriteGateway(controller.draftService)
@@ -801,24 +801,23 @@ class AdversarialReviewCoreBugTddTest {
             controller.openCar(car.id)
             repo.setLogHeader(Me7LogFileContract.Header.RPM_COLUMN_HEADER, "nmot_custom_leak_test")
             repo.setMed17LogHeader(Med17LogFileContract.Header.RPM_COLUMN_HEADER, "rpm_ds1_custom_leak_test")
-            assertEquals("nmot_custom_leak_test", Me7LogFileContract.Header.RPM_COLUMN_HEADER.header)
-            assertEquals("rpm_ds1_custom_leak_test", Med17LogFileContract.Header.RPM_COLUMN_HEADER.header)
+            assertEquals("nmot_custom_leak_test", repo.state.value.logHeaders[Me7LogFileContract.Header.RPM_COLUMN_HEADER])
+            assertEquals("rpm_ds1_custom_leak_test", repo.state.value.med17LogHeaders[Med17LogFileContract.Header.RPM_COLUMN_HEADER])
+            assertEquals(
+                Me7LogFileContract.Header.RPM_COLUMN_HEADER.defaultHeader,
+                Me7LogFileContract.Header.RPM_COLUMN_HEADER.header,
+                "Setting a car's ME7 log header must never mutate the global enum default"
+            )
+            assertEquals(
+                Med17LogFileContract.Header.RPM_COLUMN_HEADER.defaultHeader,
+                Med17LogFileContract.Header.RPM_COLUMN_HEADER.header,
+                "Setting a car's MED17 log header must never mutate the global enum default"
+            )
         } finally {
             repo.close()
             cal.close()
             controller.close()
         }
-
-        assertEquals(
-            Me7LogFileContract.Header.RPM_COLUMN_HEADER.defaultHeader,
-            Me7LogFileContract.Header.RPM_COLUMN_HEADER.header,
-            "Closing StoreProjectWorkspaceRepository must restore default ME7 headers"
-        )
-        assertEquals(
-            Med17LogFileContract.Header.RPM_COLUMN_HEADER.defaultHeader,
-            Med17LogFileContract.Header.RPM_COLUMN_HEADER.header,
-            "Closing StoreProjectWorkspaceRepository must restore default MED17 headers"
-        )
     }
 
     // ── Minimal fakes for RecordingCoordinator unit tests ─────────────────────

@@ -41,6 +41,8 @@ class StoreLoggerGateway(
     override fun canStartLogging(car: Car?): Boolean =
         car?.let { it.revisions.isEmpty() || logLibrary.onTheCar(it) != null } ?: true
 
+    override fun isSerialLibraryAvailable(): Boolean = JSerialCommProvider.isAvailable()
+
     override fun isPcanAvailable(): Boolean = PcanTransport.isAvailable()
 
     override fun inspectPcanEnvironment(): PcanEnvironmentStatus =
@@ -110,5 +112,11 @@ class StoreLoggerGateway(
 
     override fun exportCsv(session: LogSession, outputFile: File) {
         CsvExporter.export(session, outputFile)
+    }
+
+    companion object {
+        /** Headless hardware availability checks for packaged smoke checks without opening a car store. */
+        fun isSerialLibraryAvailableStatic(): Boolean = JSerialCommProvider.isAvailable()
+        fun inspectPcanEnvironmentStatic(): PcanEnvironmentStatus = PcanTransport.inspectEnvironment()
     }
 }

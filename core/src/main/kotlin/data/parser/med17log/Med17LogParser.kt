@@ -25,7 +25,12 @@ import java.io.IOException
  * then adapted by [Med17LogAdapter] to feed into the platform-generic optimizer
  * and LDRPID calculators.
  */
-class Med17LogParser {
+class Med17LogParser(
+    private val headers: Map<Med17LogFileContract.Header, String> = Med17LogFileContract.DEFAULT_HEADERS,
+) {
+
+    private fun col(header: Med17LogFileContract.Header): String =
+        headers[header] ?: header.defaultHeader
 
     enum class LogType {
         LDRPID,
@@ -196,9 +201,10 @@ class Med17LogParser {
                                 .trim()
                             val signalName = extractSignalName(raw)
 
-                            // Match against all MED17 headers by their current header value
+                            // Match against all MED17 headers by their configured column name
                             for (header in Med17LogFileContract.Header.entries) {
-                                if (header.header == signalName || header.header == raw) {
+                                val expectedName = col(header)
+                                if (expectedName == signalName || expectedName == raw) {
                                     columnIndices[header] = i
                                 }
                             }
@@ -253,7 +259,7 @@ class Med17LogParser {
             }
         } catch (e: Exception) {
             if (e !is IOException && e !is IllegalStateException) throw e
-            val matched = columnIndices.keys.map { it.header }.toSet()
+            val matched = columnIndices.keys.map { col(it) }.toSet()
             lastDiagnostics = ParseDiagnostics(
                 matchedHeaders = matched,
                 missingHeaders = missingHeaders(logType),
@@ -265,7 +271,7 @@ class Med17LogParser {
             throw IllegalArgumentException("Could not read log file '${file.name}'", e)
         }
 
-        val matched = columnIndices.keys.map { it.header }.toSet()
+        val matched = columnIndices.keys.map { col(it) }.toSet()
         val missing = missingHeaders(logType)
         lastDiagnostics = ParseDiagnostics(
             matchedHeaders = matched,
@@ -593,7 +599,7 @@ class Med17LogParser {
         if (raw.isEmpty()) return null
         return parseLogDouble(raw, currentDelimiter)
             ?: throw IllegalArgumentException(
-                "column '${header.header}' contains non-numeric or non-finite value '$raw'"
+                "column '${col(header)}' contains non-numeric or non-finite value '$raw'"
             )
     }
 
@@ -640,7 +646,7 @@ class Med17LogParser {
         val missing = linkedSetOf<String>()
 
         fun require(header: H) {
-            if (header !in columnIndices) missing += header.header
+            if (header !in columnIndices) missing += col(header)
         }
 
         fun requireAny(label: String, vararg headers: H) {
@@ -654,12 +660,12 @@ class Med17LogParser {
                 require(H.THROTTLE_PLATE_ANGLE_HEADER)
                 require(H.BAROMETRIC_PRESSURE_HEADER)
                 requireAny(
-                    "${H.PRE_THROTTLE_PRESSURE_HEADER.header} or ${H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER.header}",
+                    "${col(H.PRE_THROTTLE_PRESSURE_HEADER)} or ${col(H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER)}",
                     H.PRE_THROTTLE_PRESSURE_HEADER,
                     H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER
                 )
                 requireAny(
-                    "${H.WASTEGATE_DUTY_CYCLE_HEADER.header} or ${H.LDR_DUTY_CYCLE_HEADER.header}",
+                    "${col(H.WASTEGATE_DUTY_CYCLE_HEADER)} or ${col(H.LDR_DUTY_CYCLE_HEADER)}",
                     H.WASTEGATE_DUTY_CYCLE_HEADER,
                     H.LDR_DUTY_CYCLE_HEADER
                 )
@@ -669,19 +675,19 @@ class Med17LogParser {
                 require(H.THROTTLE_PLATE_ANGLE_HEADER)
                 require(H.BAROMETRIC_PRESSURE_HEADER)
                 requireAny(
-                    "${H.PRE_THROTTLE_PRESSURE_HEADER.header} or ${H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER.header}",
+                    "${col(H.PRE_THROTTLE_PRESSURE_HEADER)} or ${col(H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER)}",
                     H.PRE_THROTTLE_PRESSURE_HEADER,
                     H.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER
                 )
                 require(H.REQUESTED_PRESSURE_HEADER)
                 require(H.ENGINE_LOAD_HEADER)
                 requireAny(
-                    "${H.WASTEGATE_DUTY_CYCLE_HEADER.header} or ${H.LDR_DUTY_CYCLE_HEADER.header}",
+                    "${col(H.WASTEGATE_DUTY_CYCLE_HEADER)} or ${col(H.LDR_DUTY_CYCLE_HEADER)}",
                     H.WASTEGATE_DUTY_CYCLE_HEADER,
                     H.LDR_DUTY_CYCLE_HEADER
                 )
                 requireAny(
-                    "${H.REQUESTED_LOAD_HEADER.header} or ${H.REQUESTED_LOAD_ALT_HEADER.header}",
+                    "${col(H.REQUESTED_LOAD_HEADER)} or ${col(H.REQUESTED_LOAD_ALT_HEADER)}",
                     H.REQUESTED_LOAD_HEADER,
                     H.REQUESTED_LOAD_ALT_HEADER
                 )
@@ -690,8 +696,8 @@ class Med17LogParser {
                 require(H.RPM_COLUMN_HEADER)
                 require(H.ENGINE_LOAD_HEADER)
                 requireAny(
-                    "${H.STFT_COLUMN_HEADER.header} or ${H.STFT_MIXED_COLUMN_HEADER.header} or " +
-                        "${H.LTFT_COLUMN_HEADER.header} or ${H.LONG_TERM_FT_HEADER.header}",
+                    "${col(H.STFT_COLUMN_HEADER)} or ${col(H.STFT_MIXED_COLUMN_HEADER)} or " +
+                        "${col(H.LTFT_COLUMN_HEADER)} or ${col(H.LONG_TERM_FT_HEADER)}",
                     H.STFT_COLUMN_HEADER,
                     H.STFT_MIXED_COLUMN_HEADER,
                     H.LTFT_COLUMN_HEADER,
@@ -701,7 +707,7 @@ class Med17LogParser {
             LogType.PFI_SPLIT -> {
                 require(H.RPM_COLUMN_HEADER)
                 requireAny(
-                    "${H.PFI_SPLIT_FACTOR_HEADER.header} or ${H.PFI_SPLIT_FACTOR_UNLIM_HEADER.header}",
+                    "${col(H.PFI_SPLIT_FACTOR_HEADER)} or ${col(H.PFI_SPLIT_FACTOR_UNLIM_HEADER)}",
                     H.PFI_SPLIT_FACTOR_HEADER,
                     H.PFI_SPLIT_FACTOR_UNLIM_HEADER
                 )

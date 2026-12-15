@@ -82,7 +82,7 @@ object Med17LogFileContract {
     const val LTFT_FROM_LONGFT_LABEL = "mxt_ltft_longft1"
     const val RKA_LOGGED_LABEL = "mxt_rka_logged"
 
-    enum class Header(var header: String, val title: String) {
+    enum class Header(val header: String, val title: String) {
         START_TIME_HEADER(START_TIME_LABEL, "Start Time"),
         TIME_STAMP_COLUMN_HEADER(TIME_COLUMN_LABEL, "Timestamp"),
         RPM_COLUMN_HEADER(RPM_COLUMN_LABEL, "RPM"),
@@ -150,7 +150,12 @@ object Med17LogFileContract {
         LTFT_FROM_LONGFT_HEADER(LTFT_FROM_LONGFT_LABEL, "LTFT From longft1_w"),
         RKA_LOGGED_HEADER(RKA_LOGGED_LABEL, "rka_w Logged In Source File");
 
-        /** The column name the contract ships with; [header] is the user's current mapping. */
-        val defaultHeader: String = header
+        /** The column name the contract ships with (immutable; per-car overrides live in [LogHeaderConfig]). */
+        val defaultHeader: String get() = header
     }
+
+    val DEFAULT_HEADERS: Map<Header, String> = Header.entries.associateWith { it.defaultHeader }
+
+    fun resolveHeaders(overrides: Map<String, String>): Map<Header, String> =
+        Header.entries.associateWith { overrides[it.name] ?: it.defaultHeader }
 }

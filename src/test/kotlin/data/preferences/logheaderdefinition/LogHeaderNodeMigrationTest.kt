@@ -21,9 +21,6 @@ import kotlin.test.assertNull
  * node keeps when [LegacyPreferencesMigration] reads it into `ProjectStore` (`car.json`).
  */
 class LogHeaderNodeMigrationTest {
-    private val me7Before = Me7LogFileContract.Header.entries.associateWith { it.header }
-    private val med17Before = Med17LogFileContract.Header.entries.associateWith { it.header }
-
     private lateinit var root: Preferences
     private lateinit var base: Preferences
     private lateinit var shared: Preferences
@@ -47,8 +44,6 @@ class LogHeaderNodeMigrationTest {
     fun cleanUp() {
         runCatching { root.removeNode() }
         tempDir.walkBottomUp().forEach { it.setWritable(true); it.delete() }
-        me7Before.forEach { (h, v) -> h.header = v }
-        med17Before.forEach { (h, v) -> h.header = v }
     }
 
     @Test

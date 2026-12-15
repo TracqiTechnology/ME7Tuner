@@ -4,6 +4,7 @@ import agent.AgentJson.errorObj
 import agent.AgentJson.num
 import agent.AgentJson.okObj
 import data.adapter.FileBinWriteGateway
+import data.contract.LogHeaderConfig
 import data.contract.Me7LogFileContract
 import data.logs.RevisionLogStore
 import data.model.EcuPlatform
@@ -231,17 +232,25 @@ class MxTAgentEngine(
             ?: mapList.firstOrNull { it.first.tableName.contains(name, ignoreCase = true) }
             ?: mapList.firstOrNull { it.first.tableDescription.contains(name, ignoreCase = true) }
 
+    internal fun currentLogHeaderConfig(): LogHeaderConfig {
+        val settings = activeCar()?.setup?.settings
+        return LogHeaderConfig.fromMaps(
+            me7Overrides = settings?.logHeaders.orEmpty(),
+            med17Overrides = settings?.med17LogHeaders.orEmpty(),
+        )
+    }
+
     internal fun ensureMe7LogMap(type: Me7LogParser.LogType): Map<Me7LogFileContract.Header, List<Double>> {
         if (type == Me7LogParser.LogType.OPTIMIZER && cachedMe7LogMap != null) return cachedMe7LogMap!!
         require(loadedLogFiles.isNotEmpty()) { "No ME7 log files loaded." }
-        val parsed = Me7LogParser().parseLogFiles(type, loadedLogFiles) { _, _ -> }
+        val parsed = Me7LogParser(currentLogHeaderConfig().me7).parseLogFiles(type, loadedLogFiles) { _, _ -> }
         if (type == Me7LogParser.LogType.OPTIMIZER) cachedMe7LogMap = parsed
         return parsed
     }
 
     internal fun ensureMed17LogMap(type: Med17LogParser.LogType): Map<data.contract.Med17LogFileContract.Header, List<Double>> {
         require(loadedLogFiles.isNotEmpty()) { "No MED17/DS1 log files loaded." }
-        return Med17LogParser().parseLogFiles(type, loadedLogFiles) { _, _ -> }
+        return Med17LogParser(currentLogHeaderConfig().med17).parseLogFiles(type, loadedLogFiles) { _, _ -> }
     }
 
     internal fun resetSessionState() {

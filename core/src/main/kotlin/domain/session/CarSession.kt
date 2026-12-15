@@ -2,6 +2,7 @@ package domain.session
 
 import data.project.CarContext
 import domain.port.BinWriteGateway
+import domain.port.CalibrationExportGateway
 import domain.port.CalibrationRepository
 import domain.port.CarSettingsRepository
 import domain.port.DispatcherProvider
@@ -36,6 +37,7 @@ class CarSession(
     val simulator: SimulationGateway,
     val plotter: LogPlotterRepository,
     val loggerGateway: LoggerGateway,
+    val exporter: CalibrationExportGateway,
     val dispatchers: DispatcherProvider
 ) : Closeable {
 

@@ -7,7 +7,14 @@ import org.apache.commons.csv.CSVFormat
 import java.io.File
 import java.io.FileReader
 
-class Me7LogParser {
+data class LogLoadProgress(val loaded: Int, val total: Int)
+
+class Me7LogParser(
+    private val headers: Map<Me7LogFileContract.Header, String> = Me7LogFileContract.DEFAULT_HEADERS,
+) {
+
+    private fun col(header: Me7LogFileContract.Header): String =
+        headers[header] ?: header.defaultHeader
 
     enum class LogType {
         OPEN_LOOP,
@@ -32,12 +39,16 @@ class Me7LogParser {
          * What a tool says when none of [source]'s logs gave it a row: which columns the files lack, else that no
          * file has a data row that can be read. [lacking] is [filesWithoutColumns] of the parse.
          */
-        fun noUsableDataReason(source: String, lacking: Map<String, List<Me7LogFileContract.Header>>): String {
+        fun noUsableDataReason(
+            source: String,
+            lacking: Map<String, List<Me7LogFileContract.Header>>,
+            headers: Map<Me7LogFileContract.Header, String> = Me7LogFileContract.DEFAULT_HEADERS,
+        ): String {
             if (lacking.isEmpty()) {
                 return "No usable log data in $source: no file there has a data row that can be read."
             }
             val detail = lacking.entries.take(3).joinToString(" ") { (file, missing) ->
-                "$file lacks ${missing.joinToString { it.header }}."
+                "$file lacks ${missing.joinToString { headers[it] ?: it.defaultHeader }}."
             } + if (lacking.size > 3) " ${lacking.size - 3} more files lack columns." else ""
             return "No usable log data in $source. $detail Column names are set in Setup → Log Headers."
         }
@@ -151,35 +162,35 @@ class Me7LogParser {
                             .removeSurrounding("\"")
                             .trim()
                         when {
-                            Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER.header == trimmed -> timeColumnIndex = i
-                            Me7LogFileContract.Header.RPM_COLUMN_HEADER.header == trimmed -> rpmColumnIndex = i
-                            Me7LogFileContract.Header.STFT_COLUMN_HEADER.header == trimmed -> stftColumnIndex = i
-                            Me7LogFileContract.Header.LTFT_COLUMN_HEADER.header == trimmed -> ltftColumnIndex = i
-                            Me7LogFileContract.Header.MAF_VOLTAGE_HEADER.header == trimmed -> mafVoltageIndex = i
-                            Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER.header == trimmed -> mafGramsPerSecondIndex = i
-                            Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.header == trimmed -> throttlePlateAngleIndex = i
-                            Me7LogFileContract.Header.LAMBDA_CONTROL_ACTIVE_HEADER.header == trimmed -> lambdaControlActiveIndex = i
-                            Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER.header == trimmed -> requestedLambdaIndex = i
-                            Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER.header == trimmed -> fuelInjectorOnTimeIndex = i
-                            Me7LogFileContract.Header.ENGINE_LOAD_HEADER.header == trimmed -> engineLoadIndex = i
-                            Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER.header == trimmed -> absoluteBoostPressureActualIndex = i
-                            Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER.header == trimmed -> barometricPressureIndex = i
-                            Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER.header == trimmed -> wastegateDutyCycleIndex = i
-                            Me7LogFileContract.Header.SELECTED_GEAR_HEADER.header == trimmed -> selectedGearIndex = i
-                            Me7LogFileContract.Header.WIDE_BAND_O2_HEADER.header == trimmed -> wideBandO2Index = i
-                            Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER.header == trimmed -> requestedPressureIndex = i
-                            Me7LogFileContract.Header.REQUESTED_LOAD_HEADER.header == trimmed -> requestedLoadIndex = i
-                            Me7LogFileContract.Header.ACTUAL_LOAD_HEADER.header == trimmed -> actualLoadIndex = i
-                            Me7LogFileContract.Header.RELATIVE_FUEL_MASS_HEADER.header == trimmed -> relativeFuelMassIndex = i
-                            Me7LogFileContract.Header.ADDITIVE_ADAPTATION_HEADER.header == trimmed -> additiveAdaptationIndex = i
-                            Me7LogFileContract.Header.CANISTER_PURGE_ACTIVE_HEADER.header == trimmed -> canisterPurgeIndex = i
-                            Me7LogFileContract.Header.FULL_LOAD_ENRICHMENT_HEADER.header == trimmed -> fullLoadEnrichmentIndex = i
-                            Me7LogFileContract.Header.CATALYST_HEATING_HEADER.header == trimmed -> catalystHeatingIndex = i
-                            Me7LogFileContract.Header.TRANSIENT_COMPENSATION_HEADER.header == trimmed -> transientCompensationIndex = i
-                            Me7LogFileContract.Header.FUEL_CUT_ACTIVE_HEADER.header == trimmed -> fuelCutIndex = i
-                            Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER.header == trimmed -> relativeRequestedPressureIndex = i
-                            Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER.header == trimmed -> intakeTemperatureIndex = i
-                            Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER.header == trimmed -> requestedPressureMaxIndex = i
+                            col(Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER) == trimmed -> timeColumnIndex = i
+                            col(Me7LogFileContract.Header.RPM_COLUMN_HEADER) == trimmed -> rpmColumnIndex = i
+                            col(Me7LogFileContract.Header.STFT_COLUMN_HEADER) == trimmed -> stftColumnIndex = i
+                            col(Me7LogFileContract.Header.LTFT_COLUMN_HEADER) == trimmed -> ltftColumnIndex = i
+                            col(Me7LogFileContract.Header.MAF_VOLTAGE_HEADER) == trimmed -> mafVoltageIndex = i
+                            col(Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER) == trimmed -> mafGramsPerSecondIndex = i
+                            col(Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER) == trimmed -> throttlePlateAngleIndex = i
+                            col(Me7LogFileContract.Header.LAMBDA_CONTROL_ACTIVE_HEADER) == trimmed -> lambdaControlActiveIndex = i
+                            col(Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER) == trimmed -> requestedLambdaIndex = i
+                            col(Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER) == trimmed -> fuelInjectorOnTimeIndex = i
+                            col(Me7LogFileContract.Header.ENGINE_LOAD_HEADER) == trimmed -> engineLoadIndex = i
+                            col(Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER) == trimmed -> absoluteBoostPressureActualIndex = i
+                            col(Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER) == trimmed -> barometricPressureIndex = i
+                            col(Me7LogFileContract.Header.WASTEGATE_DUTY_CYCLE_HEADER) == trimmed -> wastegateDutyCycleIndex = i
+                            col(Me7LogFileContract.Header.SELECTED_GEAR_HEADER) == trimmed -> selectedGearIndex = i
+                            col(Me7LogFileContract.Header.WIDE_BAND_O2_HEADER) == trimmed -> wideBandO2Index = i
+                            col(Me7LogFileContract.Header.REQUESTED_PRESSURE_HEADER) == trimmed -> requestedPressureIndex = i
+                            col(Me7LogFileContract.Header.REQUESTED_LOAD_HEADER) == trimmed -> requestedLoadIndex = i
+                            col(Me7LogFileContract.Header.ACTUAL_LOAD_HEADER) == trimmed -> actualLoadIndex = i
+                            col(Me7LogFileContract.Header.RELATIVE_FUEL_MASS_HEADER) == trimmed -> relativeFuelMassIndex = i
+                            col(Me7LogFileContract.Header.ADDITIVE_ADAPTATION_HEADER) == trimmed -> additiveAdaptationIndex = i
+                            col(Me7LogFileContract.Header.CANISTER_PURGE_ACTIVE_HEADER) == trimmed -> canisterPurgeIndex = i
+                            col(Me7LogFileContract.Header.FULL_LOAD_ENRICHMENT_HEADER) == trimmed -> fullLoadEnrichmentIndex = i
+                            col(Me7LogFileContract.Header.CATALYST_HEATING_HEADER) == trimmed -> catalystHeatingIndex = i
+                            col(Me7LogFileContract.Header.TRANSIENT_COMPENSATION_HEADER) == trimmed -> transientCompensationIndex = i
+                            col(Me7LogFileContract.Header.FUEL_CUT_ACTIVE_HEADER) == trimmed -> fuelCutIndex = i
+                            col(Me7LogFileContract.Header.RELATIVE_REQUESTED_PRESSURE_HEADER) == trimmed -> relativeRequestedPressureIndex = i
+                            col(Me7LogFileContract.Header.INTAKE_TEMPERATURE_HEADER) == trimmed -> intakeTemperatureIndex = i
+                            col(Me7LogFileContract.Header.REQUESTED_PRESSURE_MAX_HEADER) == trimmed -> requestedPressureMaxIndex = i
                             Me7LogFileContract.SETPOINT_WORD_LABEL == trimmed -> setpointWordIndex = i
                             Me7LogFileContract.SETPOINT_BYTE_LABEL == trimmed -> setpointByteIndex = i
                         }

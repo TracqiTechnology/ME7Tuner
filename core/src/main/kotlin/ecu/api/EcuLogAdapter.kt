@@ -1,5 +1,6 @@
 package ecu.api
 
+import data.contract.LogHeaderConfig
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
 import data.logs.LogKind
@@ -89,7 +90,8 @@ interface EcuLogAdapter {
         files: List<File>,
         label: String,
         minThrottleAngle: Double,
-        onProgress: (Int, Int) -> Unit = { _, _ -> }
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        headers: LogHeaderConfig = LogHeaderConfig.DEFAULT,
     ): ParsedOptimizerLogs
 
     /** Parse & normalize log files for LDRPID (including MED17 consistency checks or ME7 setpoint/5120 handling). */
@@ -99,7 +101,8 @@ interface EcuLogAdapter {
         emptyMessage: String? = null,
         kfldimxXSlope: Double? = null,
         carIs5120: Boolean = false,
-        onProgress: (Int, Int) -> Unit = { _, _ -> }
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        headers: LogHeaderConfig = LogHeaderConfig.DEFAULT,
     ): ParsedLdrpidLogs
 
     /** Parse & normalize log files for PLSOL overlay. */
@@ -107,12 +110,14 @@ interface EcuLogAdapter {
         files: List<File>,
         label: String,
         carIs5120: Boolean = false,
-        onProgress: (Int, Int) -> Unit = { _, _ -> }
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        headers: LogHeaderConfig = LogHeaderConfig.DEFAULT,
     ): ParsedPlsolLogs
 
     /** Optional WOT operating envelope summary for KFLMIOP sizing (populated on MED17). */
     fun summarizeKfmiopEnvelope(
         files: List<File>,
-        currentKfmiop: Map3d?
+        currentKfmiop: Map3d?,
+        headers: LogHeaderConfig = LogHeaderConfig.DEFAULT,
     ): Kfmiop.LoggedEnvelopeSummary? = null
 }

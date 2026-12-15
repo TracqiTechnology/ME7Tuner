@@ -47,6 +47,8 @@ class StoreCarSettingsRepository(
     private val pinnedCarId: String? = null,
 ) : CarSettingsRepository, Closeable {
 
+    val isCarPinned: Boolean get() = pinnedCarId != null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
     private fun currentCar(): Car? = if (pinnedCarId != null) {

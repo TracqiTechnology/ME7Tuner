@@ -1,5 +1,6 @@
 package ecu.shared
 
+import data.contract.LogHeaderConfig
 import data.contract.Me7LogFileContract
 import data.logs.LogKind
 import data.parser.me7log.Me7LogParser
@@ -30,15 +31,16 @@ open class Me7StyleLogAdapter(
         files: List<File>,
         label: String,
         minThrottleAngle: Double,
-        onProgress: (Int, Int) -> Unit
+        onProgress: (Int, Int) -> Unit,
+        headers: LogHeaderConfig,
     ): EcuLogAdapter.ParsedOptimizerLogs {
         var problem: String? = null
         var fatal = false
         val mergedValues: Map<Me7LogFileContract.Header, List<Double>> = try {
-            val parser = Me7LogParser()
+            val parser = Me7LogParser(headers.me7)
             parser.parseLogFiles(Me7LogParser.LogType.OPTIMIZER, files, onProgress).also {
                 if (it[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
-                    problem = Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
+                    problem = Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns, headers.me7)
                     fatal = true
                 }
             }
@@ -51,7 +53,7 @@ open class Me7StyleLogAdapter(
         val summaries = mutableListOf<LogSummary>()
         for (logFile in files) {
             try {
-                val fileValues = Me7LogParser().parseLogFile(Me7LogParser.LogType.OPTIMIZER, logFile)
+                val fileValues = Me7LogParser(headers.me7).parseLogFile(Me7LogParser.LogType.OPTIMIZER, logFile)
                 val wotEntries = OptimizerCalculator.filterWotEntries(fileValues, minThrottleAngle)
                 if (wotEntries.isNotEmpty()) {
                     val rpmRange = "${wotEntries.minOf { it.rpm }.toInt()} – ${wotEntries.maxOf { it.rpm }.toInt()}"
@@ -101,12 +103,13 @@ open class Me7StyleLogAdapter(
         emptyMessage: String?,
         kfldimxXSlope: Double?,
         carIs5120: Boolean,
-        onProgress: (Int, Int) -> Unit
+        onProgress: (Int, Int) -> Unit,
+        headers: LogHeaderConfig,
     ): EcuLogAdapter.ParsedLdrpidLogs {
-        val parser = Me7LogParser()
+        val parser = Me7LogParser(headers.me7)
         val parsed = parser.parseLogFiles(Me7LogParser.LogType.LDRPID, files, onProgress)
         require(!parsed[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
-            Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
+            Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns, headers.me7)
         }
         val folders = files.associate { it.name to it.parentFile }
         val setpointLine = SetpointSource.describe(parser.setpointSources) { folders[it.file] }
@@ -143,16 +146,17 @@ open class Me7StyleLogAdapter(
         files: List<File>,
         label: String,
         carIs5120: Boolean,
-        onProgress: (Int, Int) -> Unit
+        onProgress: (Int, Int) -> Unit,
+        headers: LogHeaderConfig,
     ): EcuLogAdapter.ParsedPlsolLogs {
-        val parser = Me7LogParser()
+        val parser = Me7LogParser(headers.me7)
         val values = parser.parseLogFiles(Me7LogParser.LogType.PLSOL, files, onProgress)
         val loadValues = values[Me7LogFileContract.Header.ENGINE_LOAD_HEADER] ?: emptyList()
         val pressureValues = values[Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER] ?: emptyList()
         val baroValues = values[Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER] ?: emptyList()
         val throttleValues = values[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER] ?: emptyList()
         val problem = if (values[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
-            Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns)
+            Me7LogParser.noUsableDataReason(label, parser.filesWithoutColumns, headers.me7)
         } else {
             null
         }

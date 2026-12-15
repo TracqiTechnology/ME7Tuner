@@ -188,7 +188,9 @@ internal object AgentMe7Calibrators {
         val smoothCells = if (args.bool("smooth_ramp", default = false)) 2 else 0
 
         val achievedRatio = Kfvpdksd.parseRatio(log, baseMap.yAxis, maxWgdc)
-        Kfvpdksd.ratioAxisProblem(achievedRatio, baseMap.xAxis)?.let { return errorObj(it, code = "no_wot_ratio") }
+        val throttleCol = engine.currentLogHeaderConfig().me7[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]
+            ?: Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.defaultHeader
+        Kfvpdksd.ratioAxisProblem(achievedRatio, baseMap.xAxis, throttleCol)?.let { return errorObj(it, code = "no_wot_ratio") }
         val rescaledX = RescaleAxis.rescaleAxis(baseMap.xAxis, achievedRatio.max())
         val unsampled = Kfvpdksd.rowsWithoutWotSamples(log, baseMap.yAxis, maxWgdc)
 
@@ -242,11 +244,11 @@ internal object AgentMe7Calibrators {
             referencePvdkHpa = refPvdk,
         )
 
-        val camColumn = engine.activeCar()?.setup?.settings?.logHeaders
-            ?.get(Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.name)
+        val me7Headers = engine.currentLogHeaderConfig().me7
+        val camColumn = me7Headers[Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER]
             ?: Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER.defaultHeader
         val parsedLogs = if (engine.loadedLogFiles.isNotEmpty()) {
-            WdkugdnLogParser.parse(engine.loadedLogFiles)
+            WdkugdnLogParser.parse(engine.loadedLogFiles, me7Headers)
         } else null
         val camAngles: List<Double?> = if (parsedLogs != null && parsedLogs.logs.isNotEmpty()) {
             WdkugdnCam.bin(wdkPair.second.xAxis.toList(), parsedLogs.logs, camColumn).angles

@@ -51,35 +51,6 @@ class OpenLoopDerivedFixtureTest {
         )
     }
 
-    // Pin the contract header names for the parser (same global-state hazard as
-    // ClosedLoopDerivedFixtureTest; see that test's KDoc).
-    private lateinit var savedHeaders: Map<Me7LogFileContract.Header, String>
-
-    @BeforeTest
-    fun pinContractHeaders() {
-        savedHeaders = Me7LogFileContract.Header.entries.associateWith { it.header }
-        val defaults = mapOf(
-            Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER to Me7LogFileContract.TIME_COLUMN_LABEL,
-            Me7LogFileContract.Header.RPM_COLUMN_HEADER to Me7LogFileContract.RPM_COLUMN_LABEL,
-            Me7LogFileContract.Header.STFT_COLUMN_HEADER to Me7LogFileContract.STFT_COLUMN_LABEL,
-            Me7LogFileContract.Header.LTFT_COLUMN_HEADER to Me7LogFileContract.LTFT_COLUMN_LABEL,
-            Me7LogFileContract.Header.MAF_VOLTAGE_HEADER to Me7LogFileContract.MAF_VOLTAGE_LABEL,
-            Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER to Me7LogFileContract.MAF_GRAMS_PER_SECOND_LABEL,
-            Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER to Me7LogFileContract.THROTTLE_PLATE_ANGLE_LABEL,
-            Me7LogFileContract.Header.LAMBDA_CONTROL_ACTIVE_HEADER to Me7LogFileContract.LAMBDA_CONTROL_ACTIVE_LABEL,
-            Me7LogFileContract.Header.ENGINE_LOAD_HEADER to Me7LogFileContract.ENGINE_LOAD_LABEL,
-            Me7LogFileContract.Header.REQUESTED_LAMBDA_HEADER to Me7LogFileContract.REQUESTED_LAMBDA_LABEL,
-            Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER to Me7LogFileContract.FUEL_INJECTOR_ON_TIME_LABEL,
-            Me7LogFileContract.Header.TRANSIENT_COMPENSATION_HEADER to Me7LogFileContract.TRANSIENT_COMPENSATION_LABEL
-        )
-        for ((header, label) in defaults) header.header = label
-    }
-
-    @AfterTest
-    fun restoreHeaders() {
-        for ((header, value) in savedHeaders) header.header = value
-    }
-
     private fun realMlhfm(): Map3d {
         val defs = data.parser.xdf.XdfParser.parseToList(java.io.FileInputStream(XDF_FILE)).second
         val gsDef = defs.single {

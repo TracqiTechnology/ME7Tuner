@@ -1,6 +1,7 @@
 package data.adapter
 
 import data.contract.AfrLogFileContract
+import data.contract.LogHeaderConfig
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
 import data.model.EcuPlatform
@@ -48,7 +49,8 @@ import java.util.concurrent.atomic.AtomicLong
  * Strictly isolated per `CarScope` — never collects or mutates global log-parser singletons.
  */
 class ParserLogSessionRepository(
-    private val dispatchers: DispatcherProvider
+    private val dispatchers: DispatcherProvider,
+    private val headersProvider: () -> LogHeaderConfig = { LogHeaderConfig.DEFAULT },
 ) : LogSessionRepository, Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
@@ -81,7 +83,8 @@ class ParserLogSessionRepository(
         _closedLoopProgress.value = LogLoadProgress(0, 0)
         return try {
             withContext(dispatchers.io) {
-                val parser = Me7LogParser()
+                val me7Headers = headersProvider().me7
+                val parser = Me7LogParser(me7Headers)
                 val logMap = parser.parseLogFiles(Me7LogParser.LogType.CLOSED_LOOP, files) { loaded, total ->
                     if (gen == closedLoopGeneration.get()) {
                         _closedLoopProgress.value = LogLoadProgress(loaded, total)
@@ -93,7 +96,7 @@ class ParserLogSessionRepository(
                 if (logMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
                     _closedLoopLogs.value = emptyMap()
                     ClosedLoopLogOutcome.Empty(
-                        noClosedLoopDataReason(label, holder, files.isEmpty(), parser.filesWithoutColumns)
+                        noClosedLoopDataReason(label, holder, files.isEmpty(), parser.filesWithoutColumns, me7Headers)
                     )
                 } else {
                     _closedLoopLogs.value = logMap
@@ -124,14 +127,15 @@ class ParserLogSessionRepository(
         val gen = openLoopGeneration.incrementAndGet()
         return try {
             withContext(dispatchers.io) {
-                val parser = Me7LogParser()
+                val me7Headers = headersProvider().me7
+                val parser = Me7LogParser(me7Headers)
                 val logMap = parser.parseLogFile(Me7LogParser.LogType.OPEN_LOOP, file)
                 if (gen != openLoopGeneration.get()) {
                     throw CancellationException("Superseded open-loop log load")
                 }
                 if (logMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
                     _openLoopLogs.value = emptyMap()
-                    OpenLoopLogOutcome.Empty(noOpenLoopDataReason(file, parser.filesWithoutColumns[file.name]))
+                    OpenLoopLogOutcome.Empty(noOpenLoopDataReason(file, parser.filesWithoutColumns[file.name], me7Headers))
                 } else {
                     _openLoopLogs.value = logMap
                     OpenLoopLogOutcome.Loaded(logMap)
@@ -191,7 +195,7 @@ class ParserLogSessionRepository(
     override suspend fun loadFuelTrimFiles(files: List<File>): FuelTrimLogOutcome =
         withContext(dispatchers.io) {
             try {
-                val parser = Med17LogParser()
+                val parser = Med17LogParser(headersProvider().med17)
                 val parsedLogs = mutableListOf<Map<Med17LogFileContract.Header, List<Double>>>()
                 val skipped = mutableListOf<Pair<String, String>>()
                 for (file in files) {
@@ -227,7 +231,7 @@ class ParserLogSessionRepository(
         files: List<File>,
         normalizedKfmiop: Map3d?
     ): Kfmiop.LoggedEnvelopeSummary? = withContext(dispatchers.io) {
-        ecuModule.logs.summarizeKfmiopEnvelope(files, normalizedKfmiop)
+        ecuModule.logs.summarizeKfmiopEnvelope(files, normalizedKfmiop, headers = headersProvider())
     }
 
     override suspend fun parsePlsolLogs(
@@ -237,7 +241,7 @@ class ParserLogSessionRepository(
         carIs5120: Boolean,
         onProgress: (Int, Int) -> Unit
     ): EcuLogAdapter.ParsedPlsolLogs = withContext(dispatchers.io) {
-        ecuModule.logs.parsePlsolLogs(files, label, carIs5120, onProgress)
+        ecuModule.logs.parsePlsolLogs(files, label, carIs5120, onProgress, headers = headersProvider())
     }
 
     override suspend fun loadKfvpdksdFiles(
@@ -249,7 +253,8 @@ class ParserLogSessionRepository(
         val gen = kfvpdksdGeneration.incrementAndGet()
         return try {
             withContext(dispatchers.io) {
-                val parser = Me7LogParser()
+                val me7Headers = headersProvider().me7
+                val parser = Me7LogParser(me7Headers)
                 val logMap = parser.parseLogFiles(Me7LogParser.LogType.KFVPDKSD, files) { loaded, total ->
                     if (gen == kfvpdksdGeneration.get()) {
                         onProgress(loaded, total)
@@ -261,7 +266,7 @@ class ParserLogSessionRepository(
                 if (logMap[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].isNullOrEmpty()) {
                     _kfvpdksdLogs.value = null
                     KfvpdksdLogOutcome.Empty(
-                        noKfvpdksdDataReason(label, holder, files.isEmpty(), parser.filesWithoutColumns)
+                        noKfvpdksdDataReason(label, holder, files.isEmpty(), parser.filesWithoutColumns, me7Headers)
                     )
                 } else {
                     _kfvpdksdLogs.value = logMap
@@ -316,14 +321,14 @@ class ParserLogSessionRepository(
 
     override suspend fun parsePfiSplitFile(file: File): Map<Med17LogFileContract.Header, List<Double>> =
         withContext(dispatchers.io) {
-            Med17LogParser().parseLogFile(Med17LogParser.LogType.PFI_SPLIT, file)
+            Med17LogParser(headersProvider().med17).parseLogFile(Med17LogParser.LogType.PFI_SPLIT, file)
         }
 
     override suspend fun parseWdkugdnLogs(
         files: List<File>,
         camColumn: String
     ): ParsedWdkugdnLogs = withContext(dispatchers.io) {
-        val parsed = WdkugdnLogParser.parse(files)
+        val parsed = WdkugdnLogParser.parse(files, headersProvider().me7)
         ParsedWdkugdnLogs(
             logs = parsed.logs.map { log ->
                 WdkugdnCamLog(
@@ -338,7 +343,7 @@ class ParserLogSessionRepository(
 
     override suspend fun parseAlphaNLogs(files: List<File>): Map<Me7LogFileContract.Header, List<Double>> =
         withContext(dispatchers.io) {
-            AlphaNLogParser.parseLogFiles(files)
+            AlphaNLogParser.parseLogFiles(files, headersProvider().me7)
         }
 
     override suspend fun parseLdrpidLogs(
@@ -356,7 +361,8 @@ class ParserLogSessionRepository(
             emptyMessage = emptyMessage,
             kfldimxXSlope = kfldimxXSlope,
             carIs5120 = carIs5120,
-            onProgress = onProgress
+            onProgress = onProgress,
+            headers = headersProvider(),
         )
     }
 
@@ -369,7 +375,8 @@ class ParserLogSessionRepository(
         ecuModule.logs.parseOptimizerLogs(
             files = files,
             label = label,
-            minThrottleAngle = minThrottleAngle
+            minThrottleAngle = minThrottleAngle,
+            headers = headersProvider(),
         )
     }
 
@@ -385,21 +392,26 @@ class ParserLogSessionRepository(
         source: String,
         holder: String,
         noFiles: Boolean,
-        lacking: Map<String, List<Me7LogFileContract.Header>>
+        lacking: Map<String, List<Me7LogFileContract.Header>>,
+        headers: Map<Me7LogFileContract.Header, String>,
     ): String {
         if (noFiles) return "No usable log data in $source: $holder holds no files."
         if (lacking.isEmpty()) return "No usable log data in $source: no file there has a data row that can be read."
         val detail = lacking.entries.take(3).joinToString(" ") { (file, missing) ->
-            "$file lacks ${missing.joinToString { it.header }}."
+            "$file lacks ${missing.joinToString { headers[it] ?: it.defaultHeader }}."
         } + if (lacking.size > 3) " ${lacking.size - 3} more files lack columns." else ""
         return "No usable log data in $source. $detail Column names are set in Configuration → Log Headers."
     }
 
-    private fun noOpenLoopDataReason(file: File, missing: List<Me7LogFileContract.Header>?): String =
+    private fun noOpenLoopDataReason(
+        file: File,
+        missing: List<Me7LogFileContract.Header>?,
+        headers: Map<Me7LogFileContract.Header, String>,
+    ): String =
         if (missing == null) {
             "No usable log data in ${file.name}: no data row can be read."
         } else {
-            "No usable log data in ${file.name}: it lacks ${missing.joinToString { it.header }}. " +
+            "No usable log data in ${file.name}: it lacks ${missing.joinToString { headers[it] ?: it.defaultHeader }}. " +
                 "Column names are set in Configuration → Log Headers."
         }
 
@@ -412,7 +424,8 @@ class ParserLogSessionRepository(
         source: String,
         holder: String,
         noFiles: Boolean,
-        lacking: Map<String, List<Me7LogFileContract.Header>>
+        lacking: Map<String, List<Me7LogFileContract.Header>>,
+        headers: Map<Me7LogFileContract.Header, String>,
     ): String {
         val names = listOf(
             Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER,
@@ -420,7 +433,7 @@ class ParserLogSessionRepository(
             Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER,
             Me7LogFileContract.Header.BAROMETRIC_PRESSURE_HEADER,
             Me7LogFileContract.Header.ABSOLUTE_BOOST_PRESSURE_ACTUAL_HEADER
-        ).map { it.header }
+        ).map { headers[it] ?: it.defaultHeader }
         val needs = "KFVPDKSD needs a log with the columns ${names.dropLast(1).joinToString()} and ${names.last()}."
         if (noFiles) {
             return "No usable log data in $source: $holder holds no files. $needs"
@@ -429,7 +442,7 @@ class ParserLogSessionRepository(
             "No file there has a data row that can be read."
         } else {
             lacking.entries.take(3).joinToString(" ") { (file, missing) ->
-                "$file lacks ${missing.joinToString { it.header }}."
+                "$file lacks ${missing.joinToString { headers[it] ?: it.defaultHeader }}."
             } + if (lacking.size > 3) " ${lacking.size - 3} more files lack columns." else ""
         }
         return "No usable log data in $source. $needs $detail"

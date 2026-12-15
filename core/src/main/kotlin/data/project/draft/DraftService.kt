@@ -3,6 +3,8 @@ package data.project.draft
 import data.project.Car
 import data.project.ProjectStore
 import data.project.Revision
+import domain.port.DefaultDispatcherProvider
+import domain.port.DispatcherProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -141,6 +143,7 @@ class DraftService(
     initialProjects: DraftProjects,
     private val openBinFlow: StateFlow<File> = MutableStateFlow(File("")),
     private val onPointOpenBin: (DraftCar, File) -> Unit = { _, _ -> },
+    private val dispatchers: DispatcherProvider = DefaultDispatcherProvider,
 ) : Closeable {
 
     companion object {
@@ -170,7 +173,7 @@ class DraftService(
     @Volatile
     var parentLogs: ParentLogs = ParentLogs.Unavailable
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
 
     init {
         scope.launch { projects.flatMapLatest { it.changes }.collect { refresh() } }
@@ -425,7 +428,7 @@ class DraftService(
     private fun removeDraftDir(dir: File) {
         val expected = folderLock.withLock { jsonTextOf(dir) }
         if (removeAttempt(dir, expected)) return
-        scope.launch(Dispatchers.IO) {
+        scope.launch(dispatchers.io) {
             val deadline = System.nanoTime() + DELETE_BUDGET_MS * 1_000_000
             while (System.nanoTime() < deadline) {
                 delay(DELETE_RETRY_MS)

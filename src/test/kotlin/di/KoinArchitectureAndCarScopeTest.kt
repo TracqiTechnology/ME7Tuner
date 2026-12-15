@@ -337,12 +337,11 @@ class KoinArchitectureAndCarScopeTest {
             )
 
         val uiForbidden = Regex(
-            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.csv\.WinOlsCsvParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.writer\.EcuWriter|data\.generator\.A2lToXdfGenerator|data\.sniffer\.RamSnifferEngine|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
+            """^\s*import\s+(data\.parser\.bin\.BinParser|data\.parser\.xdf\.XdfParser|data\.parser\.a2l\.A2lParser|data\.parser\.a2l\.A2lCalibrationParser|data\.parser\.kp\.KpHintParser|data\.parser\.csv\.WinOlsCsvParser|data\.parser\.me7log\.ClosedLoopLogParser|data\.parser\.me7log\.OpenLoopLogParser|data\.parser\.me7log\.KfvpdksdLogParser|data\.parser\.me7log\.WdkugdnLogParser|data\.parser\.me7log\.AlphaNLogParser|data\.parser\.afrlog\.AfrLogParser|data\.parser\.med17log\.Med17LogParser|data\.parser\.ecu\.EcuFileParser|data\.parser\.ecu\.CfgFileParser|data\.preferences\.(?!AppUiPreferences|PickerIds|UiPreferencesStore|InMemoryUiPreferencesStore)|data\.profile\.ProfileManager|data\.writer\.BinWriter|data\.writer\.EcuWriter|data\.writer\.ReportExporter|data\.writer\.XdfPatchWriter|data\.generator\.A2lToXdfGenerator|data\.sniffer\.RamSnifferEngine|data\.project\.CurrentProject|data\.project\.draft\.Drafts|data\.logs\.ProjectAccess|domain\.model\.ldrpid\.LdrpidOptimizerBridge|data\.logger\.protocol\.SerialPortEnumerator|data\.logger\.protocol\.JSerialCommProvider|data\.logger\.kwp2000\.Kwp2000NativeLogger|data\.logger\.uds\.PcanTransport|data\.logger\.uds\.SlcanTransport|data\.logger\.uds\.UdsNativeLogger|data\.logger\.Me7LoggerProcess|data\.logger\.CsvExporter|org\.koin\.)""",
             RegexOption.MULTILINE
         )
-        val uiOnlyForbidden = Regex(
-            """^\s*import\s+data\.logger\.protocol\.JSerialCommProvider""",
-            RegexOption.MULTILINE
+        val uiForbiddenFqn = Regex(
+            """\bdata\.logger\.uds\.PcanTransport\b|\bdata\.writer\.(ReportExporter|XdfPatchWriter)\b"""
         )
         val uiViolations = mutableListOf<String>()
         for (file in uiFiles) {
@@ -351,10 +350,8 @@ class KoinArchitectureAndCarScopeTest {
             for (match in uiForbidden.findAll(text)) {
                 uiViolations += "${file.path}: ${match.value.trim()}"
             }
-            if (file.path.replace('\\', '/').startsWith("src/main/kotlin/ui/")) {
-                for (match in uiOnlyForbidden.findAll(text)) {
-                    uiViolations += "${file.path}: ${match.value.trim()}"
-                }
+            for (match in uiForbiddenFqn.findAll(text)) {
+                uiViolations += "${file.path}: FQN ${match.value.trim()}"
             }
         }
         assertTrue(
@@ -435,6 +432,38 @@ class KoinArchitectureAndCarScopeTest {
         assertTrue(
             legacyViolations.isEmpty(),
             "Zero legacy singletons or adapters may be imported anywhere in the repo:\n${legacyViolations.joinToString("\n")}"
+        )
+
+        // 5. Log contract enum headers are immutable, dead global log parsers stay deleted,
+        // RecordingCoordinator never uses runBlocking, and DraftService never hardcodes Dispatchers.
+        assertFalse(
+            File("core/src/main/kotlin/data/contract/Me7LogFileContract.kt").readText().contains("var header"),
+            "Me7LogFileContract.Header.header must remain immutable"
+        )
+        assertFalse(
+            File("core/src/main/kotlin/data/contract/Med17LogFileContract.kt").readText().contains("var header"),
+            "Med17LogFileContract.Header.header must remain immutable"
+        )
+        for (deleted in listOf(
+            "core/src/main/kotlin/data/parser/me7log/ClosedLoopLogParser.kt",
+            "core/src/main/kotlin/data/parser/me7log/OpenLoopLogParser.kt",
+            "core/src/main/kotlin/data/parser/me7log/KfvpdksdLogParser.kt",
+        )) {
+            assertFalse(File(deleted).exists(), "Dead global log parser singleton must stay deleted: $deleted")
+        }
+        val coordinatorCodeLines = File("core/src/main/kotlin/domain/port/RecordingCoordinator.kt")
+            .readLines()
+            .filterNot { val t = it.trim(); t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") }
+        assertFalse(
+            coordinatorCodeLines.any { it.contains("runBlocking") },
+            "RecordingCoordinator must never call runBlocking (blocks Swing EDT on quit)"
+        )
+        val draftServiceCodeLines = File("core/src/main/kotlin/data/project/draft/DraftService.kt")
+            .readLines()
+            .filterNot { val t = it.trim(); t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") }
+        assertFalse(
+            draftServiceCodeLines.any { it.contains("Dispatchers.Default") || it.contains("Dispatchers.IO") },
+            "DraftService must use injected DispatcherProvider rather than hardcoded Dispatchers"
         )
     }
 }

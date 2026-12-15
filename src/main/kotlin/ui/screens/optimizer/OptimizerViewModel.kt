@@ -3,8 +3,6 @@ package ui.screens.optimizer
 import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
 import data.project.draft.WriteTarget
-import data.writer.ReportExporter
-import data.writer.XdfPatchWriter
 import domain.math.map.Map3d
 import domain.model.ldrpid.KfldimxAxisConflict
 import domain.model.ldrpid.kfldimxAxisConflicts
@@ -383,7 +381,7 @@ class OptimizerViewModel(
             sm.kfldimx?.let { d ->
                 state.kfldimxPair?.let { scaledKfldimx(it, result.kfldimxAxis).first }?.let { corrections.add(it to d) }
             }
-            XdfPatchWriter.write(target, corrections)
+            session.exporter.writeXdfPatch(target, corrections)
             "OK: XDF patch exported (${corrections.size} maps)" +
                 if (state.kfurlDefinedTwice) ". KFPBRK left out: KFURL is defined twice and none is assigned in Setup." else ""
         } catch (e: Exception) {
@@ -397,15 +395,7 @@ class OptimizerViewModel(
     fun exportHtmlReport(target: File) {
         val result = _uiState.value.result ?: return
         val status = try {
-            ReportExporter.export(
-                outputFile = target,
-                result = result,
-                pulls = result.pulls,
-                transients = result.transients,
-                safetyModes = result.safetyModes,
-                convergence = result.convergenceHistory,
-                kfurlResult = result.kfurlSolverResult
-            )
+            session.exporter.exportOptimizerHtmlReport(outputFile = target, result = result)
             "OK: HTML report exported"
         } catch (e: Exception) {
             "ERROR: Report export failed: ${e.message}"

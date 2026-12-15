@@ -228,12 +228,16 @@ data class Kfvpdksd(val kfvpdksd: Array<Array<Double>>) {
          * Why no ratio axis can be derived from [achievedRatio], or null when one can: the axis is rescaled to end
          * at the highest achieved ratio, which has to lie above its first breakpoint.
          */
-        fun ratioAxisProblem(achievedRatio: Array<Double>, ratioAxis: Array<Double>): String? {
+        fun ratioAxisProblem(
+            achievedRatio: Array<Double>,
+            ratioAxis: Array<Double>,
+            throttleColumn: String = Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.defaultHeader,
+        ): String? {
             if (ratioAxis.isEmpty()) return "No suggestion: KFVPDKSD ratio axis is empty."
             val highest = achievedRatio.maxOrNull() ?: 0.0
             if (highest > ratioAxis.first()) return null
             return "No suggestion: these logs hold no WOT sample " +
-                "(${Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.header} above 80) with a pressure ratio above " +
+                "($throttleColumn above 80) with a pressure ratio above " +
                 "${DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(ratioAxis.first())}, the first ratio breakpoint of KFVPDKSD."
         }
 

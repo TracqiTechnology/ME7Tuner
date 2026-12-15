@@ -1,14 +1,17 @@
 package di
 
 import data.adapter.DefaultA2lToolsGateway
+import data.adapter.DefaultCalibrationExportGateway
 import data.adapter.DefaultRamSnifferGateway
 import data.adapter.ParserLogSessionRepository
 import data.adapter.PlantSimulationGateway
+import data.contract.LogHeaderConfig
 import data.preferences.AppUiPreferences
 import data.preferences.UiPreferencesStore
 import data.project.CarContext
 import data.repository.AppProjectController
 import data.repository.CarSharedAxisWorkspace
+import data.repository.PinnedCalibrationRepositoryView
 import data.repository.StoreCalibrationRepository
 import data.repository.StoreCarLogLibraryRepository
 import data.repository.StoreCarSettingsRepository
@@ -20,6 +23,7 @@ import data.repository.createStoreBinWriteGateway
 import domain.port.A2lToolsGateway
 import domain.port.AppProjectRepository
 import domain.port.BinWriteGateway
+import domain.port.CalibrationExportGateway
 import domain.port.CalibrationRepository
 import domain.port.CarLogLibraryRepository
 import domain.port.CarSettingsRepository
@@ -146,6 +150,7 @@ fun mxTStoreAppModule(
     dispatchers: DispatcherProvider = SwingDispatcherProvider,
     a2lTools: A2lToolsGateway = DefaultA2lToolsGateway(),
     ramSniffer: RamSnifferGateway = DefaultRamSnifferGateway(),
+    exporter: CalibrationExportGateway = DefaultCalibrationExportGateway(),
 ): Module = module {
     single<DispatcherProvider> { dispatchers }
     single<UiPreferencesStore> { uiPreferences }
@@ -163,6 +168,7 @@ fun mxTStoreAppModule(
     } onClose { it?.close() }
     single<A2lToolsGateway> { a2lTools }
     single<RamSnifferGateway> { ramSniffer }
+    single<CalibrationExportGateway> { exporter }
     single<BinWriteGateway> {
         createStoreBinWriteGateway(
             draftService = get<AppProjectController>().draftService,
@@ -198,26 +204,69 @@ fun mxTStoreAppModule(
     single<LoggerGateway> { StoreLoggerGateway(project = get(), logLibrary = get()) }
 
     scope<CarScopeOwner> {
+        scoped<CalibrationRepository> { (carContext: CarContext) ->
+            val rootCal = getKoin().get<CalibrationRepository>()
+            val carId = carContext.carId
+            if (rootCal is StoreCalibrationRepository && carId != null) {
+                PinnedCalibrationRepositoryView(rootCal, get(), carId)
+            } else {
+                rootCal
+            }
+        } onClose { (it as? PinnedCalibrationRepositoryView)?.close() }
+        scoped<CarSettingsRepository> { (carContext: CarContext) ->
+            val rootSettings = getKoin().get<CarSettingsRepository>()
+            val carId = carContext.carId
+            if (rootSettings is StoreCarSettingsRepository && carId != null) {
+                StoreCarSettingsRepository(get<AppProjectController>(), pinnedCarId = carId)
+            } else {
+                rootSettings
+            }
+        } onClose { (it as? StoreCarSettingsRepository)?.takeIf { r -> r.isCarPinned }?.close() }
+        scoped<ProjectWorkspaceRepository> { (carContext: CarContext) ->
+            val rootWorkspace = getKoin().get<ProjectWorkspaceRepository>()
+            val carId = carContext.carId
+            if (rootWorkspace is StoreProjectWorkspaceRepository && carId != null) {
+                StoreProjectWorkspaceRepository(
+                    controller = get<AppProjectController>(),
+                    calibration = get { parametersOf(carContext) },
+                    drafts = get(),
+                    uiPrefs = get(),
+                    pinnedCarId = carId,
+                )
+            } else {
+                rootWorkspace
+            }
+        } onClose { (it as? StoreProjectWorkspaceRepository)?.takeIf { r -> r.isCarPinned }?.close() }
         scoped<SharedAxisWorkspace> { (carContext: CarContext) ->
             CarSharedAxisWorkspace(
-                calibration = get(),
+                calibration = get { parametersOf(carContext) },
                 binWriteGateway = get(),
                 platform = carContext.family,
             )
         } onClose { (it as? CarSharedAxisWorkspace)?.close() }
-        scoped<LogSessionRepository> { ParserLogSessionRepository(dispatchers = get()) }
+        scoped<LogSessionRepository> { (carContext: CarContext) ->
+            val workspace = get<ProjectWorkspaceRepository> { parametersOf(carContext) }
+            ParserLogSessionRepository(
+                dispatchers = get(),
+                headersProvider = {
+                    val ws = workspace.state.value
+                    LogHeaderConfig(me7 = ws.logHeaders, med17 = ws.med17LogHeaders)
+                },
+            )
+        } onClose { (it as? ParserLogSessionRepository)?.close() }
         scoped { (carContext: CarContext) ->
             CarSession(
                 context = carContext,
-                calibration = get(),
+                calibration = get { parametersOf(carContext) },
                 binWriter = get(),
-                settings = get(),
-                logs = get(),
+                settings = get { parametersOf(carContext) },
+                logs = get { parametersOf(carContext) },
                 sharedAxes = get { parametersOf(carContext) },
-                workspace = get(),
+                workspace = get { parametersOf(carContext) },
                 simulator = get(),
                 plotter = get(),
                 loggerGateway = get(),
+                exporter = get(),
                 dispatchers = get()
             )
         }

@@ -192,23 +192,19 @@ class AdversarialMathAndParserBreakTest {
             0.3,NaN,1.0,1.0,3.2,170.0,100.0,0.0,0.80,12.5,175.0,0.81
             """.trimIndent()
         )
-        val prevWbo2 = Me7LogFileContract.Header.WIDE_BAND_O2_HEADER.header
-        try {
-            Me7LogFileContract.Header.WIDE_BAND_O2_HEADER.header = "AFR"
-            val parsed = Me7LogParser().parseLogFile(Me7LogParser.LogType.OPEN_LOOP, csv)
-            val times = parsed[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].orEmpty()
-            val maf = parsed[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER].orEmpty()
-            val rpms = parsed[Me7LogFileContract.Header.RPM_COLUMN_HEADER].orEmpty()
-            assertEquals(2, times.size, "Valid rows should be preserved; malformed WBO2 and NaN RPM rows skipped")
-            assertEquals(times.size, maf.size)
-            assertTrue(rpms.all { it.isFinite() })
+        val customHeaders = Me7LogFileContract.DEFAULT_HEADERS +
+            (Me7LogFileContract.Header.WIDE_BAND_O2_HEADER to "AFR")
+        val parsed = Me7LogParser(customHeaders).parseLogFile(Me7LogParser.LogType.OPEN_LOOP, csv)
+        val times = parsed[Me7LogFileContract.Header.TIME_STAMP_COLUMN_HEADER].orEmpty()
+        val maf = parsed[Me7LogFileContract.Header.MAF_GRAMS_PER_SECOND_HEADER].orEmpty()
+        val rpms = parsed[Me7LogFileContract.Header.RPM_COLUMN_HEADER].orEmpty()
+        assertEquals(2, times.size, "Valid rows should be preserved; malformed WBO2 and NaN RPM rows skipped")
+        assertEquals(times.size, maf.size)
+        assertTrue(rpms.all { it.isFinite() })
 
-            // AfrLogParser.parseMe7Log must not crash with NoSuchElementException when START_TIME_HEADER is empty
-            val afr = AfrLogParser.parseMe7Log(parsed)
-            assertEquals(2, afr[data.contract.AfrLogFileContract.AFR_HEADER]?.size)
-        } finally {
-            Me7LogFileContract.Header.WIDE_BAND_O2_HEADER.header = prevWbo2
-        }
+        // AfrLogParser.parseMe7Log must not crash with NoSuchElementException when START_TIME_HEADER is empty
+        val afr = AfrLogParser.parseMe7Log(parsed)
+        assertEquals(2, afr[data.contract.AfrLogFileContract.AFR_HEADER]?.size)
     }
 
     @Test

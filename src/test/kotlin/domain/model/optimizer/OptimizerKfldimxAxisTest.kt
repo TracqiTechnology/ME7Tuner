@@ -22,22 +22,7 @@ class OptimizerKfldimxAxisTest {
     private val kfldimx = Map3d(x, y, Array(y.size) { Array(x.size) { 20.0 } })
     private val kfldrl = Map3d(arrayOf(0.0, 95.0), y, Array(y.size) { Array(2) { 0.0 } })
 
-    // The parser reads the process-wide header names, which a profile applied by an
-    // earlier test may have changed: read these logs with the names they are written with.
-    private lateinit var headers: List<String>
-
-    @BeforeTest
-    fun useLogColumnNames() {
-        headers = Me7LogFileContract.Header.entries.map { it.header }
-        for (header in Me7LogFileContract.Header.entries) {
-            COLUMNS[header.name]?.let { header.header = it }
-        }
-    }
-
-    @AfterTest
-    fun restoreColumnNames() {
-        Me7LogFileContract.Header.entries.zip(headers).forEach { (header, name) -> header.header = name }
-    }
+    private val parserHeaders = Me7LogFileContract.resolveHeaders(COLUMNS)
 
     @Test
     fun `KFLDIMX is binned by the logged plsolr_w where the log has it`(@TempDir dir: File) {
@@ -54,7 +39,7 @@ class OptimizerKfldimxAxisTest {
             }
         )
 
-        val delta = suggest(Me7LogParser().parseLogFile(Me7LogParser.LogType.OPTIMIZER, log))
+        val delta = suggest(Me7LogParser(parserHeaders).parseLogFile(Me7LogParser.LogType.OPTIMIZER, log))
 
         assertEquals(0, delta.sampleCounts[1][0], "3000 rpm / 250 hPa has no row")
         assertEquals(12, delta.sampleCounts[1][1], "3000 rpm / 300 hPa (plsolr_w 312.4)")
@@ -81,7 +66,7 @@ class OptimizerKfldimxAxisTest {
             }
         )
 
-        val delta = suggest(Me7LogParser().parseLogDirectory(Me7LogParser.LogType.OPTIMIZER, dir) { _, _ -> })
+        val delta = suggest(Me7LogParser(parserHeaders).parseLogDirectory(Me7LogParser.LogType.OPTIMIZER, dir) { _, _ -> })
 
         assertEquals(0, delta.sampleCounts[0][0], "2750 rpm / 250 hPa has no row")
         assertEquals(12, delta.sampleCounts[0][1], "2750 rpm / 300 hPa")

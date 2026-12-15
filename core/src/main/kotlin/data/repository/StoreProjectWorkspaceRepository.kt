@@ -43,15 +43,24 @@ import java.io.File
  */
 class StoreProjectWorkspaceRepository(
     private val controller: AppProjectController,
-    private val calibration: StoreCalibrationRepository,
+    private val calibration: CalibrationRepository,
     private val drafts: DraftRepository,
     private val uiPrefs: UiPreferencesStore,
+    private val pinnedCarId: String? = null,
 ) : ProjectWorkspaceRepository, Closeable {
+
+    val isCarPinned: Boolean get() = pinnedCarId != null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val refreshLock = Any()
     private val _state = MutableStateFlow(snapshotNow())
     override val state: StateFlow<ProjectWorkspaceState> = _state.asStateFlow()
+
+    private fun currentCar(): Car? = if (pinnedCarId != null) {
+        controller.cars.value.firstOrNull { it.id == pinnedCarId }
+    } else {
+        controller.openCar.value
+    }
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -72,7 +81,6 @@ class StoreProjectWorkspaceRepository(
 
     private fun refreshNow() {
         synchronized(refreshLock) {
-            syncContractHeaders(controller.openCar.value)
             _state.value = snapshotNow()
         }
     }
@@ -133,7 +141,7 @@ class StoreProjectWorkspaceRepository(
     }
 
     override fun configuredMapCount(tables: List<Pair<TableDefinition, Map3d>>): Int {
-        val car = controller.openCar.value ?: return 0
+        val car = currentCar() ?: return 0
         return car.setup.maps.values.count { assignment -> MapSlotResolver.resolve(assignment, tables) != null }
     }
 
@@ -162,46 +170,29 @@ class StoreProjectWorkspaceRepository(
         controller.saveProfileToFile(profile, file)
 
     override fun setLogHeader(header: Me7LogFileContract.Header, value: String) {
-        controller.updateOpenCarSetup { setup ->
+        val targetCar = currentCar() ?: return
+        controller.updateCarSetup(targetCar.id) { setup ->
             val base = setup.settings ?: ConfigurationProfile()
             setup.copy(settings = base.copy(logHeaders = base.logHeaders + (header.name to value)))
         }
-        synchronized(refreshLock) {
-            header.header = value
-            _state.value = snapshotNow()
-        }
+        refreshNow()
     }
 
     override fun setMed17LogHeader(header: Med17LogFileContract.Header, value: String) {
-        controller.updateOpenCarSetup { setup ->
+        val targetCar = currentCar() ?: return
+        controller.updateCarSetup(targetCar.id) { setup ->
             val base = setup.settings ?: ConfigurationProfile()
             setup.copy(settings = base.copy(med17LogHeaders = base.med17LogHeaders + (header.name to value)))
         }
-        synchronized(refreshLock) {
-            header.header = value
-            _state.value = snapshotNow()
-        }
+        refreshNow()
     }
 
     override fun close() {
         scope.cancel()
-        synchronized(refreshLock) {
-            syncContractHeaders(null)
-        }
-    }
-
-    private fun syncContractHeaders(car: Car?) {
-        val settings = car?.setup?.settings
-        for (h in Me7LogFileContract.Header.entries) {
-            h.header = settings?.logHeaders?.get(h.name) ?: h.defaultHeader
-        }
-        for (h in Med17LogFileContract.Header.entries) {
-            h.header = settings?.med17LogHeaders?.get(h.name) ?: h.defaultHeader
-        }
     }
 
     private fun snapshotNow(): ProjectWorkspaceState {
-        val car = controller.openCar.value
+        val car = currentCar()
         val calState = calibration.state.value
         val draftCar = car?.let { DraftCar(it.id, controller.carDir(it.id)) }
         val openDraft = draftCar?.let { (drafts.stateOf(it) as? DraftState.Open)?.draft }

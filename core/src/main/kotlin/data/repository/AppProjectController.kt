@@ -24,6 +24,8 @@ import data.project.draft.ParentLogs
 import data.project.draft.StoreBackedDraftProjects
 import domain.math.map.Map3d
 import domain.port.AppProjectRepository
+import domain.port.DefaultDispatcherProvider
+import domain.port.DispatcherProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,7 @@ import java.util.prefs.Preferences
 class AppProjectController(
     val store: ProjectStore,
     val profileCatalog: ProfileCatalog = ProfileCatalog(),
+    private val dispatchers: DispatcherProvider = DefaultDispatcherProvider,
 ) : AppProjectRepository, Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -92,6 +95,7 @@ class AppProjectController(
         initialProjects = draftProjects,
         openBinFlow = _openBinFlow,
         onPointOpenBin = { _, bin -> _openBinFlow.value = bin },
+        dispatchers = dispatchers,
     )
 
     override val customers: StateFlow<List<Customer>> get() = store.customers

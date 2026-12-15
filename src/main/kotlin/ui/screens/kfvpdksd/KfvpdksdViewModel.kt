@@ -290,7 +290,9 @@ class KfvpdksdViewModel(
         }
 
         val axisProblem = if (achievedRatio != null && inputKfvpdksd != null && layoutProblem == null && missingAxis == null) {
-            Kfvpdksd.ratioAxisProblem(achievedRatio, inputKfvpdksd.xAxis)
+            val throttleCol = session.workspace.state.value.logHeaders[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]
+                ?: Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER.defaultHeader
+            Kfvpdksd.ratioAxisProblem(achievedRatio, inputKfvpdksd.xAxis, throttleCol)
         } else null
 
         val rescaledPressureRatio = if (

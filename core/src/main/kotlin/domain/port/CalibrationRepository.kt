@@ -101,8 +101,20 @@ interface CalibrationRepository {
     /** Resolve the currently assigned `(TableDefinition, Map3d)` for [slot], or `null` if unassigned/absent. */
     fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>?
 
+    /** Resolve the currently assigned `(TableDefinition, Map3d)` by persisted [storageKey]. */
+    fun findMapByStorageKey(
+        storageKey: String,
+        tables: List<Pair<TableDefinition, Map3d>> = state.value.tables,
+    ): Pair<TableDefinition, Map3d>? =
+        CalibrationMapSlot.fromStorageKey(storageKey)?.let { findMap(it) }
+
     /** Persist a new map [definition] assignment for [slot]. */
     fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition)
+
+    /** Persist a new map [definition] assignment by persisted [storageKey]. */
+    fun selectMapByStorageKey(storageKey: String, definition: TableDefinition) {
+        CalibrationMapSlot.fromStorageKey(storageKey)?.let { selectMap(it, definition) }
+    }
 
     /** Current persisted map-slot assignments keyed by [CalibrationMapSlot.storageKey]. */
     fun selectedMapAssignments(): Map<String, MapAssignment> = emptyMap()

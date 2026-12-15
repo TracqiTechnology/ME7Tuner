@@ -1,5 +1,6 @@
 package ecu.med17
 
+import data.contract.LogHeaderConfig
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
 import data.logs.LogKind
@@ -37,7 +38,8 @@ object Med17LogAdapter : EcuLogAdapter {
         files: List<File>,
         label: String,
         minThrottleAngle: Double,
-        onProgress: (Int, Int) -> Unit
+        onProgress: (Int, Int) -> Unit,
+        headers: LogHeaderConfig,
     ): EcuLogAdapter.ParsedOptimizerLogs {
         var rawMed17Values: Map<Med17LogFileContract.Header, List<Double>>? = null
         var boostChannel: String? = null
@@ -50,7 +52,7 @@ object Med17LogAdapter : EcuLogAdapter {
             val skipped = mutableListOf<Pair<String, String>>()
             for (file in files) {
                 try {
-                    Med17LogParser().parseLogFile(Med17LogParser.LogType.OPTIMIZER, file)
+                    Med17LogParser(headers.med17).parseLogFile(Med17LogParser.LogType.OPTIMIZER, file)
                     validFiles.add(file)
                 } catch (e: Exception) {
                     skipped.add(file.name to (e.message ?: e::class.simpleName ?: "unreadable"))
@@ -62,7 +64,7 @@ object Med17LogAdapter : EcuLogAdapter {
                     skipped.joinToString("; ") { "${it.first}: ${it.second}" }
                 emptyMap()
             } else {
-                val med17Parser = Med17LogParser()
+                val med17Parser = Med17LogParser(headers.med17)
                 val med17Values = med17Parser.parseLogFiles(
                     Med17LogParser.LogType.OPTIMIZER, validFiles, onProgress
                 )
@@ -84,7 +86,7 @@ object Med17LogAdapter : EcuLogAdapter {
         val summaries = mutableListOf<LogSummary>()
         for (logFile in files) {
             try {
-                val med17Values = Med17LogParser().parseLogFile(Med17LogParser.LogType.OPTIMIZER, logFile)
+                val med17Values = Med17LogParser(headers.med17).parseLogFile(Med17LogParser.LogType.OPTIMIZER, logFile)
                 val fileValues = LegacyMed17LogAdapter.toMe7OptimizerFormat(med17Values)
                 val wotEntries = OptimizerCalculator.filterWotEntries(fileValues, minThrottleAngle)
                 if (wotEntries.isNotEmpty()) {
@@ -122,7 +124,8 @@ object Med17LogAdapter : EcuLogAdapter {
         emptyMessage: String?,
         kfldimxXSlope: Double?,
         carIs5120: Boolean,
-        onProgress: (Int, Int) -> Unit
+        onProgress: (Int, Int) -> Unit,
+        headers: LogHeaderConfig,
     ): EcuLogAdapter.ParsedLdrpidLogs {
         require(files.isNotEmpty()) { emptyMessage ?: "No CSV log files to read" }
         val validFiles = mutableListOf<File>()
@@ -131,7 +134,7 @@ object Med17LogAdapter : EcuLogAdapter {
 
         files.forEachIndexed { idx, csvFile ->
             try {
-                val parser = Med17LogParser()
+                val parser = Med17LogParser(headers.med17)
                 val fileData = parser.parseLogFile(Med17LogParser.LogType.LDRPID, csvFile)
                 validFiles.add(csvFile)
                 perFileData.add(LegacyMed17LogAdapter.toMe7LdrpidFormat(fileData))
@@ -153,7 +156,7 @@ object Med17LogAdapter : EcuLogAdapter {
         } else null
 
         val consistencyWarning = LdrpidCalculator.checkLogConsistency(perFileData)
-        val med17Parser = Med17LogParser()
+        val med17Parser = Med17LogParser(headers.med17)
         val med17Values = med17Parser.parseLogFiles(Med17LogParser.LogType.LDRPID, validFiles) { _, _ -> }
 
         return EcuLogAdapter.ParsedLdrpidLogs(
@@ -168,13 +171,14 @@ object Med17LogAdapter : EcuLogAdapter {
         files: List<File>,
         label: String,
         carIs5120: Boolean,
-        onProgress: (Int, Int) -> Unit
+        onProgress: (Int, Int) -> Unit,
+        headers: LogHeaderConfig,
     ): EcuLogAdapter.ParsedPlsolLogs {
         val validFiles = mutableListOf<File>()
         val skipped = mutableListOf<Pair<String, String>>()
         for (file in files) {
             try {
-                Med17LogParser().parseLogFile(Med17LogParser.LogType.PLSOL, file)
+                Med17LogParser(headers.med17).parseLogFile(Med17LogParser.LogType.PLSOL, file)
                 validFiles.add(file)
             } catch (e: Exception) {
                 skipped.add(file.name to (e.message ?: e::class.simpleName ?: "unreadable"))
@@ -190,7 +194,7 @@ object Med17LogAdapter : EcuLogAdapter {
                     skipped.joinToString("; ") { "${it.first}: ${it.second}" }
             )
         }
-        val parser = Med17LogParser()
+        val parser = Med17LogParser(headers.med17)
         val values = parser.parseLogFiles(Med17LogParser.LogType.PLSOL, validFiles, onProgress)
         val warning = if (skipped.isNotEmpty()) {
             "Skipped ${skipped.size} incomplete log(s): " +
@@ -213,11 +217,12 @@ object Med17LogAdapter : EcuLogAdapter {
 
     override fun summarizeKfmiopEnvelope(
         files: List<File>,
-        currentKfmiop: Map3d?
+        currentKfmiop: Map3d?,
+        headers: LogHeaderConfig,
     ): Kfmiop.LoggedEnvelopeSummary? {
         if (files.isEmpty()) return null
         return runCatching {
-            val parser = Med17LogParser()
+            val parser = Med17LogParser(headers.med17)
             val parsed = parser.parseLogFiles(Med17LogParser.LogType.PLSOL, files) { _, _ -> }
             Kfmiop.summarizeMed17LogEnvelope(parsed, currentKfmiop)
         }.getOrNull()

@@ -396,7 +396,7 @@ class StoreCalibrationRepository(
     override fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
         findMapByStorageKey(slot.storageKey)
 
-    fun findMapByStorageKey(storageKey: String, tables: List<Pair<TableDefinition, Map3d>> = _state.value.tables): Pair<TableDefinition, Map3d>? {
+    override fun findMapByStorageKey(storageKey: String, tables: List<Pair<TableDefinition, Map3d>>): Pair<TableDefinition, Map3d>? {
         val car = currentCar() ?: return null
         return MapSlotResolver.resolve(car.setup.maps[storageKey], tables)
     }
@@ -405,7 +405,7 @@ class StoreCalibrationRepository(
         selectMapByStorageKey(slot.storageKey, definition)
     }
 
-    fun selectMapByStorageKey(storageKey: String, definition: TableDefinition) {
+    override fun selectMapByStorageKey(storageKey: String, definition: TableDefinition) {
         val car = currentCar() ?: return
         val assignment = MapAssignment(
             title = definition.tableName,
@@ -476,5 +476,129 @@ class StoreCalibrationRepository(
         if (scopeJob != null) {
             runBlocking { runCatching { scopeJob.cancelAndJoin() } }
         }
+    }
+
+    /** Non-blocking cancellation for UI threads when waiting on disk I/O is handled elsewhere. */
+    fun cancelAsync() {
+        closed = true
+        parseGeneration.incrementAndGet()
+        observeScope.cancel()
+        synchronized(parseLock) { parseJob = null }
+        scope.cancel()
+    }
+}
+
+/**
+ * Per-`CarScope` [CalibrationRepository] view over a shared [StoreCalibrationRepository] pinned to
+ * [carId].
+ *
+ * Avoids duplicating XDF/BIN disk parses while guaranteeing that a car's ViewModels and
+ * [domain.session.CarSession] never observe another car's [CalibrationState] or write map
+ * assignments into a different car during car switches. Closing this view cancels its collector
+ * immediately without blocking the Swing EDT.
+ */
+class PinnedCalibrationRepositoryView(
+    private val delegate: StoreCalibrationRepository,
+    private val controller: AppProjectController,
+    private val carId: String,
+) : CalibrationRepository, Closeable {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val _state = MutableStateFlow(snapshotIfMatching())
+    override val state: StateFlow<CalibrationState> = _state.asStateFlow()
+
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
+    init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            combine(controller.openCar, delegate.state) { open, calState ->
+                if (open?.id == carId) calState else CalibrationState()
+            }.collect { _state.value = it }
+        }
+    }
+
+    private fun snapshotIfMatching(): CalibrationState =
+        if (controller.openCar.value?.id == carId) delegate.state.value else CalibrationState()
+
+    private fun pinnedCar(): Car? = controller.cars.value.firstOrNull { it.id == carId }
+
+    override fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
+        findMapByStorageKey(slot.storageKey, _state.value.tables)
+
+    override fun findMapByStorageKey(
+        storageKey: String,
+        tables: List<Pair<TableDefinition, Map3d>>,
+    ): Pair<TableDefinition, Map3d>? {
+        val car = pinnedCar() ?: return null
+        return MapSlotResolver.resolve(car.setup.maps[storageKey], tables)
+    }
+
+    override fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition) {
+        selectMapByStorageKey(slot.storageKey, definition)
+    }
+
+    override fun selectMapByStorageKey(storageKey: String, definition: TableDefinition) {
+        val car = pinnedCar() ?: return
+        val assignment = MapAssignment(
+            title = definition.tableName,
+            description = definition.tableDescription,
+            unit = definition.zAxis.unit,
+        )
+        controller.updateCarSetup(car.id) { setup ->
+            setup.copy(maps = setup.maps + (storageKey to assignment))
+        }
+    }
+
+    override fun selectedMapAssignments(): Map<String, MapAssignment> =
+        pinnedCar()?.setup?.maps.orEmpty()
+
+    override fun kfzwSwitchMapCount(): Int =
+        pinnedCar()?.setup?.kfzwSwitchMaps?.size ?: 0
+
+    override fun kfzwSwitchMaps(): List<Pair<Int, Pair<TableDefinition, Map3d>?>> {
+        val car = pinnedCar() ?: return emptyList()
+        val tables = _state.value.tables
+        return car.setup.kfzwSwitchMaps.mapIndexed { idx, ref ->
+            idx to MapSlotResolver.resolve(MapAssignment(ref.tableName, ref.tableDescription, ref.unit), tables)
+        }
+    }
+
+    override fun addKfzwSwitchMap(definition: TableDefinition) {
+        val car = pinnedCar() ?: return
+        val ref = MapDefinitionRef(definition.tableName, definition.tableDescription, definition.zAxis.unit)
+        controller.updateCarSetup(car.id) { setup ->
+            setup.copy(kfzwSwitchMaps = setup.kfzwSwitchMaps + ref)
+        }
+    }
+
+    override fun removeKfzwSwitchMap(index: Int) {
+        val car = pinnedCar() ?: return
+        controller.updateCarSetup(car.id) { setup ->
+            if (index !in setup.kfzwSwitchMaps.indices) setup
+            else setup.copy(kfzwSwitchMaps = setup.kfzwSwitchMaps.filterIndexed { i, _ -> i != index })
+        }
+    }
+
+    override fun replaceAllKfzwSwitchMaps(definitions: List<TableDefinition>) {
+        val car = pinnedCar() ?: return
+        val refs = definitions.map { MapDefinitionRef(it.tableName, it.tableDescription, it.zAxis.unit) }
+        controller.updateCarSetup(car.id) { setup ->
+            setup.copy(kfzwSwitchMaps = refs)
+        }
+    }
+
+    override fun readTablesFromBin(
+        binFile: File,
+        definitions: List<TableDefinition>,
+    ): Result<List<Pair<TableDefinition, Map3d>>> = delegate.readTablesFromBin(binFile, definitions)
+
+    override fun findRevisionBin(carId: String, revisionNumber: Int): File? =
+        delegate.findRevisionBin(carId, revisionNumber)
+
+    override fun close() {
+        isClosed = true
+        scope.cancel()
     }
 }

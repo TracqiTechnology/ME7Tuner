@@ -49,123 +49,114 @@ class LogHeadersCarReopenReplayTest : ProjectReplayTest() {
     private val log = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20180722_131032.csv")
     private val ME7_ROWS = 7224
 
-    private fun rows() = Me7LogParser()
-        .parseLogFile(Me7LogParser.LogType.OPTIMIZER, log)[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!.size
+    private fun rows(headers: Map<Me7LogFileContract.Header, String> = Me7LogFileContract.DEFAULT_HEADERS) =
+        Me7LogParser(headers)
+            .parseLogFile(Me7LogParser.LogType.OPTIMIZER, log)[Me7LogFileContract.Header.RPM_COLUMN_HEADER]!!.size
 
     @Test
     fun `an ME7 car keeps its log column names across capture and reopen`() {
-        val headersBefore = Me7LogFileContract.Header.entries.associateWith { it.header }
-        try {
-            val store = firstStart()
-            val fx = projectFixture!!
-            fx.workspace // activate contract header synchronization
-            val customer = store.addCustomer("Customer")
-            val bin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin")
-            val car = store.createCar(
-                customerId = customer.id, name = "ME7 car", family = EcuPlatform.ME7, stockBin = bin,
-                definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
-                profileName = null, partNumber = null,
-            )
-            fx.controller.openCustomer(customer.id)
-            fx.controller.openCar(car.id)
-            assertEquals(ME7_ROWS, rows(), "the ME7 log parses to its rows when the car is first opened")
+        val store = firstStart()
+        val fx = projectFixture!!
+        val ws = fx.workspace
+        val customer = store.addCustomer("Customer")
+        val bin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin")
+        val car = store.createCar(
+            customerId = customer.id, name = "ME7 car", family = EcuPlatform.ME7, stockBin = bin,
+            definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
+            profileName = null, partNumber = null,
+        )
+        fx.controller.openCustomer(customer.id)
+        fx.controller.openCar(car.id)
+        assertEquals(ME7_ROWS, rows(ws.state.value.logHeaders), "the ME7 log parses to its rows when the car is first opened")
 
-            fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
-            fx.controller.closeCar()
-            fx.controller.openCar(car.id)
+        fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
+        fx.controller.closeCar()
+        fx.controller.openCar(car.id)
 
-            assertEquals("nmot", Me7LogFileContract.Header.RPM_COLUMN_HEADER.header)
-            assertEquals(ME7_ROWS, rows(), "the ME7 log parses to its rows after capture and reopen")
-        } finally {
-            headersBefore.forEach { (h, v) -> h.header = v }
-        }
+        assertEquals("nmot", ws.state.value.logHeaders[Me7LogFileContract.Header.RPM_COLUMN_HEADER])
+        assertEquals("nmot", Me7LogFileContract.Header.RPM_COLUMN_HEADER.header)
+        assertEquals(ME7_ROWS, rows(ws.state.value.logHeaders), "the ME7 log parses to its rows after capture and reopen")
     }
 
     /**
-     * A test (the MED9 log tests do it) sets a column name on the enum for a while without saving it. A settings save
-     * that lands meanwhile must not record that unsaved enum name into the car: reopening the car afterwards gives
-     * the ME7 defaults.
+     * Custom headers saved on another car (e.g. a MED9 car using nmot_w/ti_w) must never bleed into
+     * an ME7 car when its settings are saved and it is reopened.
      */
     @Test
-    fun `a capture while a test holds an unsaved column name leaves the car with the ME7 defaults`() {
-        val headersBefore = Me7LogFileContract.Header.entries.associateWith { it.header }
-        try {
-            val store = firstStart()
-            val fx = projectFixture!!
-            fx.workspace // activate contract header synchronization
-            val customer = store.addCustomer("Customer")
-            val car = store.createCar(
-                customerId = customer.id, name = "ME7 car", family = EcuPlatform.ME7,
-                stockBin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
-                definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
-                profileName = null, partNumber = null,
-            )
-            fx.controller.openCustomer(customer.id)
-            fx.controller.openCar(car.id)
+    fun `a capture while a sibling MED9 car holds custom column names leaves the ME7 car with ME7 defaults`() {
+        val store = firstStart()
+        val fx = projectFixture!!
+        val ws = fx.workspace
+        val customer = store.addCustomer("Customer")
+        val car = store.createCar(
+            customerId = customer.id, name = "ME7 car", family = EcuPlatform.ME7,
+            stockBin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
+            definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
+            profileName = null, partNumber = null,
+        )
+        val med9Car = store.createCar(
+            customerId = customer.id, name = "MED9 car", family = EcuPlatform.MED9,
+            stockBin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
+            definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
+            profileName = null, partNumber = null,
+        )
+        fx.controller.openCustomer(customer.id)
+        fx.controller.openCar(med9Car.id)
+        ws.setLogHeader(Me7LogFileContract.Header.RPM_COLUMN_HEADER, "nmot_w")
+        ws.setLogHeader(Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER, "ti_w")
 
-            Me7LogFileContract.Header.RPM_COLUMN_HEADER.header = "nmot_w"       // as Med9LogParserTest.setup does
-            Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER.header = "ti_w"
-            // A settings change persists car.setup.settings without scraping unsaved enum mutations.
-            val currentKfmiop = fx.settings.loadKfmiopSettings()
-            fx.settings.saveKfmiopSettings(currentKfmiop.copy(maxBoostPressure = currentKfmiop.maxBoostPressure + 1.0))
-            Me7LogFileContract.Header.entries.forEach { it.header = headersBefore.getValue(it) }   // the test's teardown
+        fx.controller.openCar(car.id)
+        val currentKfmiop = fx.settings.loadKfmiopSettings()
+        fx.settings.saveKfmiopSettings(currentKfmiop.copy(maxBoostPressure = currentKfmiop.maxBoostPressure + 1.0))
 
-            fx.controller.closeCar()
-            fx.controller.openCar(car.id)
+        fx.controller.closeCar()
+        fx.controller.openCar(car.id)
 
-            assertEquals("nmot", Me7LogFileContract.Header.RPM_COLUMN_HEADER.header)
-            assertEquals(headersBefore.getValue(Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER),
-                Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER.header)
-            assertEquals(ME7_ROWS, rows(), "the ME7 log parses to its rows after the reopen")
-        } finally {
-            headersBefore.forEach { (h, v) -> h.header = v }
-        }
+        assertEquals("nmot", ws.state.value.logHeaders[Me7LogFileContract.Header.RPM_COLUMN_HEADER])
+        assertEquals(
+            Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER.defaultHeader,
+            ws.state.value.logHeaders[Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER],
+        )
+        assertEquals(ME7_ROWS, rows(ws.state.value.logHeaders), "the ME7 log parses to its rows after the reopen")
     }
 
     @Test
     @RequiresPrivateTestData
     fun `a 404E car keeps its MED17 log column names across capture and reopen, Fuel Trim reads the DS1 logs`() {
-        val me7Before = Me7LogFileContract.Header.entries.associateWith { it.header }
-        val med17Before = Med17LogFileContract.Header.entries.associateWith { it.header }
         val expected = listOf(
             "example/med17/logs/2023-05-19_21.08.33_log.csv" to "12,000",
             "example/med17/logs/2024-05-19_00.38.06_log.csv" to "4,858",
             "example/med17/logs/2024-10-25_17.50.39_log.csv" to "1,378",
         )
-        try {
-            val store = firstStart()
-            val fx = projectFixture!!
-            fx.workspace // activate contract header synchronization
-            val customer = store.addCustomer("Customer")
-            val car = store.createCar(
-                customerId = customer.id, name = "404E car", family = EcuPlatform.MED17,
-                stockBin = PrivateTestData.file("example/med17/404E/MED17_1_62_STOCK.bin"),
-                definitions = CarDefinitions(xdf = PrivateTestData.file("example/med17/404E/404E_normal.xdf").absolutePath),
-                profileName = null, partNumber = null,
-            )
-            // The user also has an ME7 car: opening it and switching to the 404E applies the ME7 names first
-            val me7Car = store.createCar(
-                customerId = customer.id, name = "ME7 car", family = EcuPlatform.ME7,
-                stockBin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
-                definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
-                profileName = null, partNumber = null,
-            )
-            fx.controller.openCustomer(customer.id)
-            fx.controller.openCar(me7Car.id)
-            fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
-            fx.controller.closeCar()
-            fx.controller.openCar(car.id)
-            fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
-            fx.controller.closeCar()
-            fx.controller.openCar(car.id)
+        val store = firstStart()
+        val fx = projectFixture!!
+        val ws = fx.workspace
+        val customer = store.addCustomer("Customer")
+        val car = store.createCar(
+            customerId = customer.id, name = "404E car", family = EcuPlatform.MED17,
+            stockBin = PrivateTestData.file("example/med17/404E/MED17_1_62_STOCK.bin"),
+            definitions = CarDefinitions(xdf = PrivateTestData.file("example/med17/404E/404E_normal.xdf").absolutePath),
+            profileName = null, partNumber = null,
+        )
+        // The user also has an ME7 car: opening it and switching to the 404E applies the ME7 names first
+        val me7Car = store.createCar(
+            customerId = customer.id, name = "ME7 car", family = EcuPlatform.ME7,
+            stockBin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
+            definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
+            profileName = null, partNumber = null,
+        )
+        fx.controller.openCustomer(customer.id)
+        fx.controller.openCar(me7Car.id)
+        fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
+        fx.controller.closeCar()
+        fx.controller.openCar(car.id)
+        fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
+        fx.controller.closeCar()
+        fx.controller.openCar(car.id)
 
-            fuelTrimOnTheDs1Logs(expected)
-            assertEquals("nmot_w", Med17LogFileContract.Header.RPM_COLUMN_HEADER.header)
-            assertEquals("nmot", Me7LogFileContract.Header.RPM_COLUMN_HEADER.header)
-        } finally {
-            me7Before.forEach { (h, v) -> h.header = v }
-            med17Before.forEach { (h, v) -> h.header = v }
-        }
+        fuelTrimOnTheDs1Logs(expected)
+        assertEquals("nmot_w", ws.state.value.med17LogHeaders[Med17LogFileContract.Header.RPM_COLUMN_HEADER])
+        assertEquals("nmot", ws.state.value.logHeaders[Me7LogFileContract.Header.RPM_COLUMN_HEADER])
     }
 
     /**
@@ -209,45 +200,38 @@ class LogHeadersCarReopenReplayTest : ProjectReplayTest() {
     @Test
     @RequiresPrivateTestData
     fun `an ME7 profile applied before a 404E car is made does not put nmot into the MED17 columns`() {
-        val me7Before = Me7LogFileContract.Header.entries.associateWith { it.header }
-        val med17Before = Med17LogFileContract.Header.entries.associateWith { it.header }
         val expected = listOf(
             "example/med17/logs/2023-05-19_21.08.33_log.csv" to "12,000",
             "example/med17/logs/2024-05-19_00.38.06_log.csv" to "4,858",
             "example/med17/logs/2024-10-25_17.50.39_log.csv" to "1,378",
         )
-        try {
-            val store = firstStart()
-            val fx = projectFixture!!
-            fx.workspace // activate contract header synchronization
-            val customer = store.addCustomer("Customer")
-            val me7Car = store.createCar(
-                customerId = customer.id, name = "ME7 car", family = EcuPlatform.ME7,
-                stockBin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
-                definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
-                profileName = null, partNumber = null,
-            )
-            fx.controller.openCustomer(customer.id)
-            fx.controller.openCar(me7Car.id)
-            fx.applyBundledProfile("/profiles/ME7_27T_A4_A6.mxtprofile.json")
+        val store = firstStart()
+        val fx = projectFixture!!
+        val ws = fx.workspace
+        val customer = store.addCustomer("Customer")
+        val me7Car = store.createCar(
+            customerId = customer.id, name = "ME7 car", family = EcuPlatform.ME7,
+            stockBin = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
+            definitions = CarDefinitions(xdf = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf").absolutePath),
+            profileName = null, partNumber = null,
+        )
+        fx.controller.openCustomer(customer.id)
+        fx.controller.openCar(me7Car.id)
+        fx.applyBundledProfile("/profiles/ME7_27T_A4_A6.mxtprofile.json")
 
-            val car = store.createCar(
-                customerId = customer.id, name = "404E car", family = EcuPlatform.MED17,
-                stockBin = PrivateTestData.file("example/med17/404E/MED17_1_62_STOCK.bin"),
-                definitions = CarDefinitions(xdf = PrivateTestData.file("example/med17/404E/404E_normal.xdf").absolutePath),
-                profileName = null, partNumber = null,
-            )
-            fx.controller.openCar(car.id)
-            fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
-            fx.controller.closeCar()
-            fx.controller.openCar(car.id)
+        val car = store.createCar(
+            customerId = customer.id, name = "404E car", family = EcuPlatform.MED17,
+            stockBin = PrivateTestData.file("example/med17/404E/MED17_1_62_STOCK.bin"),
+            definitions = CarDefinitions(xdf = PrivateTestData.file("example/med17/404E/404E_normal.xdf").absolutePath),
+            profileName = null, partNumber = null,
+        )
+        fx.controller.openCar(car.id)
+        fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
+        fx.controller.closeCar()
+        fx.controller.openCar(car.id)
 
-            assertEquals("nmot_w", Med17LogFileContract.Header.RPM_COLUMN_HEADER.header)
-            fuelTrimOnTheDs1Logs(expected)
-        } finally {
-            me7Before.forEach { (h, v) -> h.header = v }
-            med17Before.forEach { (h, v) -> h.header = v }
-        }
+        assertEquals("nmot_w", ws.state.value.med17LogHeaders[Med17LogFileContract.Header.RPM_COLUMN_HEADER])
+        fuelTrimOnTheDs1Logs(expected)
     }
 
     /**
@@ -258,8 +242,6 @@ class LogHeadersCarReopenReplayTest : ProjectReplayTest() {
     @Test
     @RequiresPrivateTestData
     fun `a 404E car made on the New car screen after an ME7 profile keeps nmot_w`() {
-        val me7Before = Me7LogFileContract.Header.entries.associateWith { it.header }
-        val med17Before = Med17LogFileContract.Header.entries.associateWith { it.header }
         val expected = listOf(
             "example/med17/logs/2023-05-19_21.08.33_log.csv" to "12,000",
             "example/med17/logs/2024-05-19_00.38.06_log.csv" to "4,858",
@@ -270,37 +252,32 @@ class LogHeadersCarReopenReplayTest : ProjectReplayTest() {
             bin.copyTo(File(dir, bin.name)); xdf.copyTo(File(dir, xdf.name))
             return File(dir, bin.name)
         }
-        try {
-            val root = tempDir("mxt-store")
-            firstStart(root)
-            val fx = projectFixture!!
-            val chooser = FakeFileChooser()
-            lateinit var carId: String
-            app(chooser) {
-                addCustomer("Customer")
-                createCar(chooser, folder(File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
-                    File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf")), "ME7 car")
-                fx.applyBundledProfile("/profiles/ME7_27T_A4_A6.mxtprofile.json")
-                click("rail-new-car")   // the New car screen, from the open ME7 car's rail
-                chooser.queueOpen(folder(PrivateTestData.file("example/med17/404E/MED17_1_62_STOCK.bin"),
-                    PrivateTestData.file("example/med17/404E/404E_normal.xdf")))
-                click("new-car-choose-bin")
-                waitForTag("new-car-detection")
-                waitForTag("new-car-name")
-                if (exists("new-car-profile-none")) click("new-car-profile-none")   // a profile's own MED17 names would overwrite the ME7 ones
-                typeInto("new-car-name", "404E car")
-                click("new-car-create")
-                waitForTag("revisions-title")
-                carId = (fx.openCar ?: error("no car is open after Create car")).id
-                fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
-            }
-            fx.controller.closeCar()
-            fx.controller.openCar(carId)
-            assertEquals("nmot_w", Med17LogFileContract.Header.RPM_COLUMN_HEADER.header)
-            fuelTrimOnTheDs1Logs(expected)
-        } finally {
-            me7Before.forEach { (h, v) -> h.header = v }
-            med17Before.forEach { (h, v) -> h.header = v }
+        val root = tempDir("mxt-store")
+        firstStart(root)
+        val fx = projectFixture!!
+        val chooser = FakeFileChooser()
+        lateinit var carId: String
+        app(chooser) {
+            addCustomer("Customer")
+            createCar(chooser, folder(File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin"),
+                File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20190711.xdf")), "ME7 car")
+            fx.applyBundledProfile("/profiles/ME7_27T_A4_A6.mxtprofile.json")
+            click("rail-new-car")   // the New car screen, from the open ME7 car's rail
+            chooser.queueOpen(folder(PrivateTestData.file("example/med17/404E/MED17_1_62_STOCK.bin"),
+                PrivateTestData.file("example/med17/404E/404E_normal.xdf")))
+            click("new-car-choose-bin")
+            waitForTag("new-car-detection")
+            waitForTag("new-car-name")
+            if (exists("new-car-profile-none")) click("new-car-profile-none")   // a profile's own MED17 names would overwrite the ME7 ones
+            typeInto("new-car-name", "404E car")
+            click("new-car-create")
+            waitForTag("revisions-title")
+            carId = (fx.openCar ?: error("no car is open after Create car")).id
+            fx.settings.saveKfmiopSettings(fx.settings.loadKfmiopSettings())
         }
+        fx.controller.closeCar()
+        fx.controller.openCar(carId)
+        assertEquals("nmot_w", fx.workspace.state.value.med17LogHeaders[Med17LogFileContract.Header.RPM_COLUMN_HEADER])
+        fuelTrimOnTheDs1Logs(expected)
     }
 }

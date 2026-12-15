@@ -10,7 +10,12 @@ import data.sniffer.SignatureDatabase
 import data.sniffer.SniffResult
 import data.sniffer.SnifferState
 import data.writer.EcuWriter
+import data.writer.ReportExporter
+import data.writer.XdfPatchWriter
+import domain.model.optimizer.MapDelta
+import domain.model.optimizer.OptimizerCalculator
 import domain.port.A2lToolsGateway
+import domain.port.CalibrationExportGateway
 import domain.port.RamSnifferGateway
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -106,5 +111,27 @@ class DefaultRamSnifferGateway(
             description = "Sniffed basic log config",
         )
         return ecuEntries.size to cfgBasic
+    }
+}
+
+/** Concrete data-layer adapter implementing [CalibrationExportGateway]. */
+class DefaultCalibrationExportGateway : CalibrationExportGateway {
+    override fun writeXdfPatch(target: File, corrections: List<Pair<TableDefinition, MapDelta>>) {
+        XdfPatchWriter.write(target, corrections)
+    }
+
+    override fun exportOptimizerHtmlReport(
+        outputFile: File,
+        result: OptimizerCalculator.OptimizerResult,
+    ) {
+        ReportExporter.export(
+            outputFile = outputFile,
+            result = result,
+            pulls = result.pulls,
+            transients = result.transients,
+            safetyModes = result.safetyModes,
+            convergence = result.convergenceHistory,
+            kfurlResult = result.kfurlSolverResult,
+        )
     }
 }

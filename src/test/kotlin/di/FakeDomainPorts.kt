@@ -48,12 +48,16 @@ import domain.model.simulator.plant.ClosedLoopEngineSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
 import domain.model.simulator.plant.EnginePlantCalibrator
 import data.adapter.DefaultA2lToolsGateway
+import data.adapter.DefaultCalibrationExportGateway
 import data.adapter.DefaultRamSnifferGateway
+import domain.model.optimizer.MapDelta
+import domain.model.optimizer.OptimizerCalculator
 import domain.port.A2lToolsGateway
 import domain.port.AfrLogOutcome
 import domain.port.AppProjectRepository
 import domain.port.BinWriteGateway
 import domain.port.BinWriteOutcome
+import domain.port.CalibrationExportGateway
 import domain.port.CalibrationMapSlot
 import domain.port.CalibrationRepository
 import domain.port.CalibrationState
@@ -1161,6 +1165,26 @@ class FakeCarLogLibraryRepository : CarLogLibraryRepository {
     override fun clearChoices() { choices.clear(); reloads.clear(); _changes.value += 1 }
 }
 
+/** Pure in-memory [CalibrationExportGateway] fake recording XDF patch and HTML report exports. */
+class FakeCalibrationExportGateway : CalibrationExportGateway {
+    val writtenXdfPatches = mutableListOf<Pair<File, List<Pair<TableDefinition, MapDelta>>>>()
+    val exportedReports = mutableListOf<Pair<File, OptimizerCalculator.OptimizerResult>>()
+    var nextError: Exception? = null
+
+    override fun writeXdfPatch(target: File, corrections: List<Pair<TableDefinition, MapDelta>>) {
+        nextError?.let { throw it }
+        writtenXdfPatches += target to corrections
+    }
+
+    override fun exportOptimizerHtmlReport(
+        outputFile: File,
+        result: OptimizerCalculator.OptimizerResult,
+    ) {
+        nextError?.let { throw it }
+        exportedReports += outputFile to result
+    }
+}
+
 /** Builds an isolated Koin module wiring pure in-memory fakes for fast, zero-IO ViewModel tests. */
 fun fakeMxTModule(
     dispatchers: DispatcherProvider,
@@ -1172,6 +1196,7 @@ fun fakeMxTModule(
     simulator: FakeSimulationGateway = FakeSimulationGateway(),
     plotter: FakeLogPlotterRepository = FakeLogPlotterRepository(),
     loggerGateway: FakeLoggerGateway = FakeLoggerGateway(),
+    exporter: CalibrationExportGateway = FakeCalibrationExportGateway(),
     projects: AppProjectRepository = FakeAppProjectRepository(),
     logLibrary: CarLogLibraryRepository = FakeCarLogLibraryRepository(),
     uiPreferences: UiPreferencesStore = InMemoryUiPreferencesStore(),
@@ -1186,6 +1211,7 @@ fun fakeMxTModule(
     }
     single<A2lToolsGateway> { DefaultA2lToolsGateway() }
     single<RamSnifferGateway> { DefaultRamSnifferGateway() }
+    single<CalibrationExportGateway> { exporter }
     single<CalibrationRepository> { calibration }
     single<BinWriteGateway> { binWriter }
     single<CarSettingsRepository> { settings }
@@ -1209,6 +1235,7 @@ fun fakeMxTModule(
                 simulator = get(),
                 plotter = get(),
                 loggerGateway = get(),
+                exporter = get(),
                 dispatchers = get()
             )
         }

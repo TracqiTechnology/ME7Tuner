@@ -21,8 +21,6 @@ import kotlin.test.assertTrue
  * cars in [data.repository.StoreProjectWorkspaceRepository]) must leave each family with its own names.
  */
 class LogHeaderNodeCollisionTest {
-    private val me7Before = Me7LogFileContract.Header.entries.associateWith { it.header }
-    private val med17Before = Med17LogFileContract.Header.entries.associateWith { it.header }
     private val fixtures = mutableListOf<TestCarFixture>()
 
     private fun newFixture(
@@ -31,18 +29,10 @@ class LogHeaderNodeCollisionTest {
     ): TestCarFixture = TestCarFixture.unconfined(root = root, deleteRootOnClose = deleteRootOnClose)
         .also { fixtures += it }
 
-    @BeforeTest
-    fun startFromDefaults() {
-        Me7LogFileContract.Header.entries.forEach { it.header = it.defaultHeader }
-        Med17LogFileContract.Header.entries.forEach { it.header = it.defaultHeader }
-    }
-
     @AfterTest
     fun restoreHeaders() {
         fixtures.forEach { it.close() }
         fixtures.clear()
-        me7Before.forEach { (h, v) -> h.header = v }
-        med17Before.forEach { (h, v) -> h.header = v }
     }
 
     @Test
@@ -143,11 +133,12 @@ class LogHeaderNodeCollisionTest {
             workspace.setMed17LogHeader(Med17LogFileContract.Header.RPM_COLUMN_HEADER, "med17_rpm_b")
 
             // Switching back to Car A restores Car A's independent headers without Car B bleed
+            // and never mutates the immutable enum defaults.
             fixture.controller.openCar(carA.car.id)
             assertEquals("me7_rpm_a", workspace.state.value.logHeaders[Me7LogFileContract.Header.RPM_COLUMN_HEADER])
             assertEquals("med17_rpm_a", workspace.state.value.med17LogHeaders[Med17LogFileContract.Header.RPM_COLUMN_HEADER])
-            assertEquals("me7_rpm_a", Me7LogFileContract.Header.RPM_COLUMN_HEADER.header)
-            assertEquals("med17_rpm_a", Med17LogFileContract.Header.RPM_COLUMN_HEADER.header)
+            assertEquals("nmot", Me7LogFileContract.Header.RPM_COLUMN_HEADER.header)
+            assertEquals("nmot_w", Med17LogFileContract.Header.RPM_COLUMN_HEADER.header)
 
             // Persist across restart
             fixture.store.markMigratedFromPreferences()

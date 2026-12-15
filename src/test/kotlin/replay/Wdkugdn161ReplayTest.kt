@@ -195,24 +195,18 @@ class Wdkugdn161ReplayTest {
                 assertContentEquals(R3_WORDS, words(write(s, stock), WDKUGDN_Z))
             }
         }
-        // By name: this file also compiles against the code before #161, where the header does not exist.
-        val header = Me7LogFileContract.Header.valueOf("INTAKE_CAM_ANGLE_HEADER")
-        val before = header.header
-        try {
-            session(File(XDF), logs = listOf(c), configure = { s ->
-                s.fixture.workspace.setLogHeader(header, "wnwi_w") // what Setup -> Log Headers does
-            }) { s ->
-                app(s) {
-                    openWdkugdn()
-                    awaitScreen("cam 40.0 at 4000 rpm") { tagTextOrNull("wdkugdn-cam-9") == "4000: 40.0" }
-                    assertTrue(tagText("wdkugdn-cam").startsWith("cam: wnwi_w"), tagText("wdkugdn-cam"))
-                    // wnwi_w (40 °KW) gives 10.37 / 12.33 / 14.13 % at 4000 / 5000 / 6000 rpm (derive_wdkugdn_161.py, N-series at cam 40; #192).
-                    val shown = grid("wdkugdn-output", 1, 12)[0].map { it.toDouble() }
-                    assertTrue(shown[9] < R3[9] - 5 && shown[10] < R3[10] - 5 && shown[11] < R3[11] - 5, "wnwi_w gives a smaller angle: $shown")
-                }
+        val header = Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER
+        session(File(XDF), logs = listOf(c), configure = { s ->
+            s.fixture.workspace.setLogHeader(header, "wnwi_w") // what Setup -> Log Headers does
+        }) { s ->
+            app(s) {
+                openWdkugdn()
+                awaitScreen("cam 40.0 at 4000 rpm") { tagTextOrNull("wdkugdn-cam-9") == "4000: 40.0" }
+                assertTrue(tagText("wdkugdn-cam").startsWith("cam: wnwi_w"), tagText("wdkugdn-cam"))
+                // wnwi_w (40 °KW) gives 10.37 / 12.33 / 14.13 % at 4000 / 5000 / 6000 rpm (derive_wdkugdn_161.py, N-series at cam 40; #192).
+                val shown = grid("wdkugdn-output", 1, 12)[0].map { it.toDouble() }
+                assertTrue(shown[9] < R3[9] - 5 && shown[10] < R3[10] - 5 && shown[11] < R3[11] - 5, "wnwi_w gives a smaller angle: $shown")
             }
-        } finally {
-            header.header = before
         }
     }
 

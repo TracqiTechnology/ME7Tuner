@@ -19,37 +19,22 @@ import kotlin.test.*
  */
 class Med9LogParserTest {
 
-    private val parser = Me7LogParser()
+    private val med9Headers = Me7LogFileContract.DEFAULT_HEADERS + mapOf(
+        H.RPM_COLUMN_HEADER to "nmot_w",
+        H.FUEL_INJECTOR_ON_TIME_HEADER to "ti_w",
+    )
+
+    private val parser = Me7LogParser(med9Headers)
 
     private val openLoopLog = File("example/med9/logs/open_loop_log.csv")
     private val closedLoopLog = File("example/med9/logs/closed_loop_log.csv")
     private val ldrpidLog = File("example/med9/logs/ldrpid_log.csv")
-
-    // Store original header values for cleanup
-    private val originalHeaders = mutableMapOf<H, String>()
 
     @BeforeTest
     fun setup() {
         assertTrue(openLoopLog.exists(), "Open loop log fixture not found at ${openLoopLog.absolutePath}")
         assertTrue(closedLoopLog.exists(), "Closed loop log fixture not found")
         assertTrue(ldrpidLog.exists(), "LDRPID log fixture not found")
-
-        // Save original header values
-        for (header in H.entries) {
-            originalHeaders[header] = header.header
-        }
-
-        // Apply MED9 profile header overrides (same overrides StoreProjectWorkspaceRepository syncs)
-        H.RPM_COLUMN_HEADER.header = "nmot_w"
-        H.FUEL_INJECTOR_ON_TIME_HEADER.header = "ti_w"
-    }
-
-    @AfterTest
-    fun teardown() {
-        // Restore original header values to avoid polluting other tests
-        for ((header, original) in originalHeaders) {
-            header.header = original
-        }
     }
 
     // ── Open Loop Tests ────────────────────────────────────────────────

@@ -83,22 +83,17 @@ class WdkugdnCamTest {
         val cam = Me7LogFileContract.Header.INTAKE_CAM_ANGLE_HEADER
         val rpm = Me7LogFileContract.Header.RPM_COLUMN_HEADER
         val throttle = Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER
-        val before = Triple(cam.header, rpm.header, throttle.header)
-        try {
-            cam.header = "wnwi_w"
-            rpm.header = "nmot_w"
-            throttle.header = "wdkba_w"
-            val file = File.createTempFile("wdkugdn-log", ".csv").also { it.deleteOnExit() }
-            file.writeText("TimeStamp, nmot_w, wdkba_w, wnwi_w, wnwsrm_w\nsec.ms, 1/min, %, °KW, °KW\n0.0, 5000, 90, 10, 40\n")
-            val parsed = WdkugdnLogParser.parse(listOf(file))
-            assertNull(parsed.refusal)
-            val sample = parsed.logs.single().samples.single()
-            assertEquals(listOf(5000.0, 90.0, 10.0), listOf(sample.rpm, sample.throttle, sample.cam))
-        } finally {
-            cam.header = before.first
-            rpm.header = before.second
-            throttle.header = before.third
-        }
+        val customHeaders = Me7LogFileContract.DEFAULT_HEADERS + mapOf(
+            cam to "wnwi_w",
+            rpm to "nmot_w",
+            throttle to "wdkba_w",
+        )
+        val file = File.createTempFile("wdkugdn-log", ".csv").also { it.deleteOnExit() }
+        file.writeText("TimeStamp, nmot_w, wdkba_w, wnwi_w, wnwsrm_w\nsec.ms, 1/min, %, °KW, °KW\n0.0, 5000, 90, 10, 40\n")
+        val parsed = WdkugdnLogParser.parse(listOf(file), customHeaders)
+        assertNull(parsed.refusal)
+        val sample = parsed.logs.single().samples.single()
+        assertEquals(listOf(5000.0, 90.0, 10.0), listOf(sample.rpm, sample.throttle, sample.cam))
     }
 
     @Test

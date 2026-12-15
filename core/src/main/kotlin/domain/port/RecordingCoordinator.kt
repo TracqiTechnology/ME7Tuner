@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,6 +24,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.IdentityHashMap
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** What happened to the last recording: nothing yet, saved into a revision, or not saved. */
 sealed interface RecordingSaveStatus {
@@ -193,6 +193,7 @@ class RecordingCoordinator(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
     private val managers = mutableMapOf<String, LoggerManager>()
     private val watches = IdentityHashMap<LoggerManager, Watch>()
+    private val quitInProgress = AtomicBoolean(false)
 
     private val _pending = MutableStateFlow<Pending?>(null)
     val pending: StateFlow<Pending?> = _pending.asStateFlow()
@@ -258,11 +259,31 @@ class RecordingCoordinator(
         }
     }
 
-    /** Runs [action] now when nothing records, else opens the guard dialog first. */
+    @Synchronized
+    private fun hasLoggers(): Boolean = watches.isNotEmpty() || managers.isNotEmpty()
+
+    /**
+     * Runs [action] when nothing records, else opens the guard dialog first.
+     *
+     * On [Reason.QUIT], when any logger instances exist, disconnects them asynchronously on the
+     * coordinator's background scope (never blocking the Swing EDT via `runBlocking`) and then
+     * invokes [action] on [DispatcherProvider.main].
+     */
     fun request(reason: Reason, action: () -> Unit) {
         if (active().isEmpty()) {
-            if (reason == Reason.QUIT) runBlocking { disconnectAll() }
-            action()
+            if (reason == Reason.QUIT && hasLoggers()) {
+                if (!quitInProgress.compareAndSet(false, true)) return
+                scope.launch {
+                    try {
+                        disconnectAll()
+                    } finally {
+                        quitInProgress.set(false)
+                    }
+                    withContext(dispatchers.main) { action() }
+                }
+            } else {
+                action()
+            }
         } else {
             _error.value = null
             _pending.value = Pending(reason, action)
@@ -282,7 +303,7 @@ class RecordingCoordinator(
         disconnectAll()
         _pending.value = null
         _error.value = null
-        pending.action()
+        withContext(dispatchers.main) { pending.action() }
     }
 
     fun keepRecording() {

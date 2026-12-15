@@ -78,6 +78,9 @@ object MxTKoin {
                 session.close()
                 (session.logs as? Closeable)?.close()
                 (session.sharedAxes as? Closeable)?.close()
+                (session.calibration as? data.repository.PinnedCalibrationRepositoryView)?.close()
+                (session.settings as? data.repository.StoreCarSettingsRepository)?.takeIf { it.isCarPinned }?.close()
+                (session.workspace as? data.repository.StoreProjectWorkspaceRepository)?.takeIf { it.isCarPinned }?.close()
             }
         })
         return scope to session

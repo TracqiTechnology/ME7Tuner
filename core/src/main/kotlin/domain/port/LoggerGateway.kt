@@ -21,6 +21,7 @@ interface LoggerGateway {
     val openCar: StateFlow<Car?>
 
     fun canStartLogging(car: Car?): Boolean
+    fun isSerialLibraryAvailable(): Boolean = true
     fun isPcanAvailable(): Boolean
     fun inspectPcanEnvironment(): PcanEnvironmentStatus
     fun listSerialPorts(): List<String>

@@ -1,5 +1,6 @@
 package data.parser.me7log
 
+import data.contract.Me7LogFileContract
 import data.contract.Me7LogFileContract.Header as H
 import java.io.File
 import kotlin.test.*
@@ -15,22 +16,14 @@ class Me7LogRefusalTest {
     private val ldrpidLog = File("example/med9/logs/ldrpid_log.csv")
     private val openLoopLog = File("example/med9/logs/open_loop_log.csv")
 
-    private val originalHeaders = H.entries.associateWith { it.header }
-
-    @BeforeTest
-    fun setup() {
-        // The MED9 profile's header names; the rest are the defaults MED9 shares.
-        H.RPM_COLUMN_HEADER.header = "nmot_w"
-        H.FUEL_INJECTOR_ON_TIME_HEADER.header = "ti_w"
-    }
-
-    @AfterTest
-    fun teardown() {
-        originalHeaders.forEach { (header, original) -> header.header = original }
-    }
+    // The MED9 profile's header names; the rest are the defaults MED9 shares.
+    private val med9Headers = Me7LogFileContract.DEFAULT_HEADERS + mapOf(
+        H.RPM_COLUMN_HEADER to "nmot_w",
+        H.FUEL_INJECTOR_ON_TIME_HEADER to "ti_w",
+    )
 
     private fun lacking(type: Me7LogParser.LogType, log: File): Map<String, List<H>> =
-        Me7LogParser().also { it.parseLogFile(type, log) }.filesWithoutColumns
+        Me7LogParser(med9Headers).also { it.parseLogFile(type, log) }.filesWithoutColumns
 
     @Test
     fun `Optimizer records pssol_w as lacking in the LDRPID log`() {
@@ -61,7 +54,7 @@ class Me7LogRefusalTest {
             Me7LogParser.LogType.PLSOL to ldrpidLog,
             Me7LogParser.LogType.OPTIMIZER to openLoopLog,
         )) {
-            val parser = Me7LogParser()
+            val parser = Me7LogParser(med9Headers)
             val values = parser.parseLogFile(type, log)
             assertTrue(values.getValue(H.TIME_STAMP_COLUMN_HEADER).isNotEmpty(), "$type read nothing of ${log.name}")
             assertEquals(emptyMap(), parser.filesWithoutColumns, "$type on ${log.name}")
