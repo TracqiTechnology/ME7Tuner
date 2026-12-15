@@ -301,10 +301,26 @@ class KoinArchitectureAndCarScopeTest {
                 med17Scope.close()
                 assertTrue(med17Axes.isClosed, "Closing med17Scope must close CarSharedAxisWorkspace")
                 assertEquals(0, binGw.writeCommitListenerCount(), "Closing all CarScopes must leave zero dangling write listeners")
+
+                // M18: Closing a raw CarScopeOwner scope (without openCarScope's extra ScopeCallback) must still fire Koin onClose.
+                val rawScope = koin.createScope<CarScopeOwner>("raw-scope-close-check")
+                val rawAxes = rawScope.get<domain.port.SharedAxisWorkspace> { parametersOf(me7Ctx) } as data.repository.CarSharedAxisWorkspace
+                assertEquals(1, binGw.writeCommitListenerCount())
+                rawScope.close()
+                assertTrue(rawAxes.isClosed, "Koin onClose on SharedAxisWorkspace must close CarSharedAxisWorkspace")
+                assertEquals(0, binGw.writeCommitListenerCount(), "Koin onClose must detach write commit listener")
             } finally {
                 koinApp.close()
             }
             assertTrue(controller.isClosed, "Closing KoinApplication must run AppProjectController.close()")
+
+            // M16: Closing KoinApplication without ever resolving AppProjectController must STILL close it (createdAtStart = true).
+            val untouchedController = AppProjectController(ProjectStore(File(tmpDir, "untouched")))
+            val untouchedApp = MxTKoin.createApplication(
+                listOf(mxTStoreAppModule(controller = untouchedController, uiPreferences = InMemoryUiPreferencesStore()))
+            )
+            untouchedApp.close()
+            assertTrue(untouchedController.isClosed, "createdAtStart = true must ensure AppProjectController.close() fires even if never resolved")
         } finally {
             tmpDir.deleteRecursively()
         }

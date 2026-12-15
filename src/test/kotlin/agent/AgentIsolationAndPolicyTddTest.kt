@@ -256,6 +256,33 @@ class AgentIsolationAndPolicyTddTest {
                 res["native_overwrite_warning"]?.jsonPrimitive?.content?.contains("DS1") == true,
                 "Expected DS1 native overwrite warning in response: $res"
             )
+
+            // M28 + M29: non-zero map_switch and fuel_type fallback (omitting ethanol_pct) must route to the exact slot.
+            val gas1Res = engine.callTool("mxt_calibrate_med17", buildJsonObject {
+                put("calculator", "fuel_trim")
+                put("map_switch", 1)
+                put("fuel_type", "GASOLINE")
+                put("dry_run", true)
+            })
+            assertTrue(gas1Res["ok"]!!.jsonPrimitive.boolean, "Expected ok=true, got $gas1Res")
+            assertEquals(
+                listOf("Rel fuel mass fac inj type corr HO1 Gasoline 1"),
+                gas1Res["rkw_targets"]?.jsonArray?.map { it.jsonPrimitive.content },
+                "map_switch=1 + fuel_type=GASOLINE must target Gasoline 1 slot, got: $gas1Res"
+            )
+
+            val eth0Res = engine.callTool("mxt_calibrate_med17", buildJsonObject {
+                put("calculator", "fuel_trim")
+                put("map_switch", 0)
+                put("fuel_type", "ETHANOL")
+                put("dry_run", true)
+            })
+            assertTrue(eth0Res["ok"]!!.jsonPrimitive.boolean, "Expected ok=true, got $eth0Res")
+            assertEquals(
+                listOf("Rel fuel mass fac inj type corr HO1 Ethanol 0"),
+                eth0Res["rkw_targets"]?.jsonArray?.map { it.jsonPrimitive.content },
+                "fuel_type=ETHANOL without ethanol_pct must map to ethanol slot, got: $eth0Res"
+            )
         } finally {
             engine.close()
         }
@@ -324,6 +351,18 @@ class AgentIsolationAndPolicyTddTest {
             assertEquals(EcuPlatform.MED17, engine.platform, "create_draft on Car B must switch platform to MED17")
             assertEquals("B.xdf", engine.definitionFile?.name, "create_draft on Car B must switch definition to B.xdf")
             assertEquals(listOf("MAP_B_MED17"), engine.mapList.map { it.first.tableName }, "create_draft on Car B must parse Car B's maps, not Car A's ME7 maps")
+
+            // M26: standalone mxt_load_ecu must clear prior session logs, AFR files, and deltas via resetSessionState().
+            engine.loadedLogFiles.add(File(dir, "prior_log.csv"))
+            engine.loadedAfrFiles.add(File(dir, "prior_afr.csv"))
+            val standalone = engine.callTool("mxt_load_ecu", buildJsonObject {
+                put("definition_path", xdfA.absolutePath)
+                put("bin_path", binA.absolutePath)
+            })
+            assertTrue(standalone["ok"]!!.jsonPrimitive.boolean)
+            assertTrue(engine.loadedLogFiles.isEmpty(), "mxt_load_ecu must clear prior loadedLogFiles")
+            assertTrue(engine.loadedAfrFiles.isEmpty(), "mxt_load_ecu must clear prior loadedAfrFiles")
+            assertTrue(engine.latestDeltas.isEmpty(), "mxt_load_ecu must clear prior latestDeltas")
         } finally {
             engine.close()
         }

@@ -251,6 +251,65 @@ class AdversarialReviewCoreBugTddTest {
     }
 
     @Test
+    fun `StoreCalibrationRepository same-XDF BIN-A to BIN-B to BIN-A switch invalidates lastBinKey and restores BIN-A tables`(@TempDir dir: File) {
+        val sharedXdf = File(dir, "shared.xdf").also { writeSimpleXdf(it, "MAP_SHARED", "0x10") }
+        val binA = File(dir, "A.bin").also { it.writeBytes(ByteArray(64) { 11 }) }
+        val binB = File(dir, "B.bin").also { it.writeBytes(ByteArray(64) { 22 }) }
+
+        val store = ProjectStore(File(dir, "store"))
+        val controller = AppProjectController(store)
+        val gw = createStoreBinWriteGateway(controller.draftService)
+        val cal = StoreCalibrationRepository(controller, gw, asyncDispatchers)
+        try {
+            val customer = store.addCustomer("You")
+            val carA = store.createCar(customer.id, "Car A", EcuPlatform.ME7, binA, CarDefinitions(xdf = sharedXdf.absolutePath), null, null)
+            val carB = store.createCar(customer.id, "Car B", EcuPlatform.ME7, binB, CarDefinitions(xdf = sharedXdf.absolutePath), null, null)
+
+            controller.openCar(carA.id)
+            awaitCondition("Car A parsed with shared XDF") {
+                cal.state.value.tables.firstOrNull()?.second?.zAxis?.get(0)?.get(0) == 11.0
+            }
+
+            // Same XDF (dChanged == false), different BIN path (bPathChanged == true), switch A -> B -> A while parse blocked.
+            runBlocking { cal.parseMutex.lock() }
+            try {
+                controller.openCar(carB.id)
+                controller.openCar(carA.id)
+            } finally {
+                cal.parseMutex.unlock()
+            }
+
+            awaitCondition("Car A tables restored after same-XDF BIN-A->BIN-B->BIN-A switch", timeoutMs = 3_000L) {
+                cal.state.value.tables.firstOrNull()?.second?.zAxis?.get(0)?.get(0) == 11.0
+            }
+            assertEquals(11.0, cal.state.value.tables.single().second.zAxis[0][0], 1e-6)
+            assertEquals(File(carA.workingBin!!).canonicalFile, cal.state.value.mapSource?.canonicalFile)
+        } finally {
+            cal.close()
+            controller.close()
+        }
+    }
+
+    @Test
+    fun `StoreCalibrationRepository sets xdfSource when XDF parses cleanly without a BIN`(@TempDir dir: File) {
+        val xdf = File(dir, "only.xdf").also { writeSimpleXdf(it, "MAP_ONLY", "0x10") }
+        val store = ProjectStore(File(dir, "store"))
+        val controller = AppProjectController(store)
+        val gw = createStoreBinWriteGateway(controller.draftService)
+        val cal = StoreCalibrationRepository(controller, gw, unconfinedDispatchers)
+        try {
+            val customer = store.addCustomer("You")
+            val car = store.createCarWithoutBin(customer.id, "No Bin Car", EcuPlatform.ME7, null, CarDefinitions(xdf = xdf.absolutePath), null, null)
+            controller.openCar(car.id)
+            assertEquals(listOf("MAP_ONLY"), cal.state.value.xdfDefinitions.map { it.tableName })
+            assertEquals(xdf.canonicalFile, cal.state.value.xdfSource?.canonicalFile, "xdfSource must be populated when XDF parses without a BIN")
+        } finally {
+            cal.close()
+            controller.close()
+        }
+    }
+
+    @Test
     fun `shared-axis write guard refuses single-table write while newly created draft BIN is still parsing`(@TempDir dir: File) {
         val xdf = File(dir, "shared.xdf").also { writeSharedAxisXdf(it) }
         val bin = File(dir, "stock.bin").also {
@@ -390,6 +449,8 @@ class AdversarialReviewCoreBugTddTest {
             )
             settingsRepo.saveDualInjectionSettings(
                 DualInjectionSettings(
+                    portInjectorFlowRateCcMin = 185.0,
+                    directInjectorFlowRateCcMin = 1250.0,
                     portInjectorDeadTimeMs = 0.85,
                     directInjectorDeadTimeMs = 0.42,
                     krkateAlreadyPressureCompensated = true,
@@ -407,15 +468,24 @@ class AdversarialReviewCoreBugTddTest {
             assertEquals(240.0, settingsRepo.optimizerSettings.value.ldrxnTarget, 1e-6)
             assertEquals(0.12, settingsRepo.optimizerSettings.value.kfurl, 1e-6)
             assertEquals(9.765, settingsRepo.openLoopSettings.value.stoichAfr, 1e-6)
+            assertEquals(180.0, settingsRepo.openLoopSettings.value.transportLagMs, 1e-6)
             assertEquals(200.0, settingsRepo.openLoopSettings.value.mlofsKgH, 1e-6)
             assertTrue(settingsRepo.openLoopSettings.value.widebandMe75Mode)
+            assertTrue(settingsRepo.openLoopSettings.value.cleanBinning)
+            assertEquals(0.72, settingsRepo.openLoopSettings.value.tvubDeadTimeMs, 1e-6)
             assertEquals(14.5, settingsRepo.closedLoopSettings.value.mlofsKgH, 1e-6)
             assertTrue(settingsRepo.closedLoopSettings.value.useRobustEstimator)
             assertEquals(85.0, settingsRepo.plsolSettings.value.pbrints, 1e-6)
+            assertEquals(0.742, settingsRepo.primaryFuelingSettings.value.e0Density, 1e-6)
             assertEquals(14.4, settingsRepo.primaryFuelingSettings.value.e0Afr, 1e-6)
+            assertEquals(0.791, settingsRepo.primaryFuelingSettings.value.e100Density, 1e-6)
             assertEquals(8.95, settingsRepo.primaryFuelingSettings.value.e100Afr, 1e-6)
+            assertEquals(185.0, settingsRepo.dualInjectionSettings.value.portInjectorFlowRateCcMin, 1e-6)
+            assertEquals(1250.0, settingsRepo.dualInjectionSettings.value.directInjectorFlowRateCcMin, 1e-6)
             assertEquals(0.85, settingsRepo.dualInjectionSettings.value.portInjectorDeadTimeMs, 1e-6)
+            assertEquals(0.42, settingsRepo.dualInjectionSettings.value.directInjectorDeadTimeMs, 1e-6)
             assertTrue(settingsRepo.dualInjectionSettings.value.krkateAlreadyPressureCompensated)
+            assertEquals(220.0, settingsRepo.dualInjectionSettings.value.referenceDirectPressureBarAbsolute, 1e-6)
         } finally {
             settingsRepo.close()
             controller.close()
@@ -641,6 +711,78 @@ class AdversarialReviewCoreBugTddTest {
             assertEquals(3, ioSaves.get(), "Recording 2 started mid-retry must be saved (1 failed + 1 retry + 1 rec2)")
         } finally {
             ioCoordinator.close()
+        }
+
+        // Also verify Recording 2 that BOTH starts AND stops while retry is still SAVING is persisted via startedDuringSave.
+        val quickSaves = AtomicInteger(0)
+        var failQuickFirst = true
+        val enteredQuickRetry = CompletableDeferred<Unit>()
+        val releaseQuickRetry = CompletableDeferred<Unit>()
+        val quickCoordinator = RecordingCoordinator(
+            projects = controller,
+            logs = fakeLogLibrary { _, rev, _, name ->
+                val n = quickSaves.incrementAndGet()
+                if (failQuickFirst) {
+                    failQuickFirst = false
+                    ImportResult.Failed(name, "disk full")
+                } else {
+                    if (n == 2) {
+                        enteredQuickRetry.complete(Unit)
+                        runBlocking { releaseQuickRetry.await() }
+                    }
+                    ImportResult.Imported(
+                        fileName = name,
+                        log = StoredLog(car.id, rev, File(name), LogOrigin.RECORDED, name, "2026-01-01T00:00:00Z", "q$n", LogFacts(LogKind.MXT_LOGGER_CSV))
+                    )
+                }
+            },
+            dispatchers = asyncDispatchers,
+        )
+        try {
+            val quickLogger = FakeLoggerManager()
+            val quickWatch = quickCoordinator.watch(quickLogger, car)
+            quickLogger.simulateStart(sampleCount = 3, startTime = 1_700_000_000_000L)
+            awaitCondition("quick rec1 recording") { quickWatch.phase.value == RecordingCoordinator.Phase.RECORDING }
+            quickLogger.stopLogging()
+            awaitCondition("quick rec1 failed") { quickWatch.save.value is RecordingSaveStatus.Failed && quickWatch.phase.value == RecordingCoordinator.Phase.IDLE }
+
+            quickWatch.retry()
+            runBlocking { enteredQuickRetry.await() }
+            // Start AND stop Recording 2 while Recording 1 retry is still in SAVING.
+            quickLogger.simulateStart(sampleCount = 12, startTime = 1_700_000_240_000L)
+            Thread.sleep(50)
+            quickLogger.stopLogging()
+            Thread.sleep(50)
+            releaseQuickRetry.complete(Unit)
+            awaitCondition("Recording 2 started and stopped mid-retry is saved", timeoutMs = 3_000L) {
+                quickSaves.get() == 3 && quickWatch.phase.value == RecordingCoordinator.Phase.IDLE
+            }
+            assertEquals(3, quickSaves.get(), "Recording 2 started and stopped mid-retry must be saved")
+        } finally {
+            quickCoordinator.close()
+            controller.close()
+        }
+    }
+
+    @Test
+    fun `StoreCarLogLibraryRepository changes observes external RevisionLogStore imports`(@TempDir dir: File) {
+        val store = ProjectStore(File(dir, "store"))
+        val controller = AppProjectController(store)
+        val repo = StoreCarLogLibraryRepository(controller)
+        try {
+            val customer = store.addCustomer("You")
+            val bin = File(dir, "stock.bin").also { it.writeBytes(ByteArray(32)) }
+            val car = store.createCar(customer.id, "S4", EcuPlatform.ME7, bin, CarDefinitions(), null, null)
+            val logFile = File("example/me7/logs/me7/log_typical_20200825_141742.csv").copyTo(File(dir, "ext_log.csv"))
+            val before = repo.changes.value
+            val results = controller.logStore.import(car, 0, listOf(logFile))
+            assertTrue(results.first() is ImportResult.Imported, "Expected import to succeed, got: $results")
+            assertTrue(
+                repo.changes.value > before,
+                "StoreCarLogLibraryRepository.changes must increment when RevisionLogStore is mutated externally"
+            )
+        } finally {
+            repo.close()
             controller.close()
         }
     }

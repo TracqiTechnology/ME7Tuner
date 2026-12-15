@@ -134,6 +134,16 @@ class MxTCliCommandsTest {
 
             val unkRes = json.parseToJsonElement(capture(engine, "totally-unknown-cmd", "--json")).jsonObject
             assertFalse(unkRes["ok"]!!.jsonPrimitive.boolean)
+
+            // M31: cmdDyno leading boolean flag (--curves) must not swallow the positional log path.
+            val logCopy = File("example/me7/logs/me7/log_typical_20200825_141742.csv").copyTo(File(dir, "dyno_log.csv"))
+            val dynoRes = json.parseToJsonElement(
+                capture(engine, "dyno", "--curves", logCopy.absolutePath, "--json")
+            ).jsonObject
+            assertTrue(
+                dynoRes["ok"]!!.jsonPrimitive.boolean || !(dynoRes["error"]?.jsonPrimitive?.content.orEmpty().contains("No logs", ignoreCase = true)),
+                "dyno --curves <log> must pass log path positionally rather than swallowing it as --curves value, got: $dynoRes"
+            )
         } finally {
             engine.close()
         }

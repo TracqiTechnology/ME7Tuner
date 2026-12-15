@@ -155,19 +155,19 @@ class StoreProjectWorkspaceRepository(
         controller.saveProfileToFile(profile, file)
 
     override fun setLogHeader(header: Me7LogFileContract.Header, value: String) {
-        header.header = value
         controller.updateOpenCarSetup { setup ->
             val base = setup.settings ?: ConfigurationProfile()
             setup.copy(settings = base.copy(logHeaders = base.logHeaders + (header.name to value)))
         }
+        header.header = value
     }
 
     override fun setMed17LogHeader(header: Med17LogFileContract.Header, value: String) {
-        header.header = value
         controller.updateOpenCarSetup { setup ->
             val base = setup.settings ?: ConfigurationProfile()
             setup.copy(settings = base.copy(med17LogHeaders = base.med17LogHeaders + (header.name to value)))
         }
+        header.header = value
     }
 
     override fun close() {
