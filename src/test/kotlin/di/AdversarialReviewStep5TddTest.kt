@@ -233,8 +233,20 @@ class AdversarialReviewStep5TddTest {
                 val commitObservable = assertIs<data.adapter.WriteCommitObservable>(sessionA.binWriter)
                 assertTrue(commitObservable.writeCommitListenerCount() >= 1, "CarSharedAxisWorkspace listener must register through PinnedBinWriteGateway")
 
-                // Switch to Car B and open a writable draft on Car B.
+                // Switch to Car B BEFORE creating draftB: delegate now reports Car B's "Create a draft..." refusal,
+                // which PinnedBinWriteGateway.filterTarget MUST replace with "Active car changed..." (kills openCarId != carId mutant).
                 fixture.controller.openCar(carB.id)
+                val refusedBeforeDraft = assertIs<WriteTarget.Refused>(sessionA.binWriter.resolveWriteTarget())
+                assertTrue(
+                    "Active car changed" in refusedBeforeDraft.reason,
+                    "Expected inactive-car refusal reason before draftB exists, got: ${refusedBeforeDraft.reason}"
+                )
+                val flowBeforeDraft = assertIs<WriteTarget.Refused>(sessionA.binWriter.writeTargetFlow.value)
+                assertTrue(
+                    "Active car changed" in flowBeforeDraft.reason,
+                    "Expected inactive-car refusal on writeTargetFlow, got: ${flowBeforeDraft.reason}"
+                )
+
                 val draftB = fixture.controller.draftService.create(DraftCar(carB.id, fixture.controller.carDir(carB.id)), fromParent = 0)
                 val bytesBefore = draftB.binFile.readBytes()
 

@@ -118,6 +118,8 @@ class StoreCalibrationRepository(
     private val emitLock = Any()
     val parseMutex: Mutex = Mutex()
     private val parseGeneration = AtomicInteger(0)
+    private val emitSequence = java.util.concurrent.atomic.AtomicLong(0L)
+    private var lastEmittedSequence: Long = 0L
     private var lastCarId: String? = null
     private var lastDefKey: DefKey? = null
     private var cachedDefs: ParsedDefs = ParsedDefs()
@@ -163,8 +165,9 @@ class StoreCalibrationRepository(
     private fun onCarOrCommitChanged(car: Car?, writeCommit: Long, binSelectVersion: Long) {
         if (closed) return
         if (car == null) {
-            val gen = synchronized(parseLock) {
+            val (gen, seq) = synchronized(parseLock) {
                 val nextGen = parseGeneration.incrementAndGet()
+                val nextSeq = emitSequence.incrementAndGet()
                 parseJob?.cancel()
                 parseJob = null
                 lastCarId = null
@@ -178,9 +181,9 @@ class StoreCalibrationRepository(
                 cachedReadCommit = writeCommit
                 lastMapsSnapshot = null
                 lastSwitchSnapshot = null
-                nextGen
+                nextGen to nextSeq
             }
-            emitIfCurrent(gen, null, CalibrationState(writeCommit = writeCommit, readCommit = writeCommit))
+            emitIfCurrent(gen, seq, null, CalibrationState(writeCommit = writeCommit, readCommit = writeCommit))
             return
         }
 
@@ -224,6 +227,7 @@ class StoreCalibrationRepository(
             val needsReparse: Boolean,
             val defChanged: Boolean,
             val generation: Int,
+            val sequence: Long,
             val immediateSnapshot: CalibrationState,
         )
 
@@ -253,12 +257,13 @@ class StoreCalibrationRepository(
                 needsReparse = reparse,
                 defChanged = dChanged,
                 generation = gen,
+                sequence = emitSequence.incrementAndGet(),
                 immediateSnapshot = buildSnapshotLocked(binFile, a2lFile, writeCommit),
             )
         }
 
-        // Publish immediate transition state (or updated metadata/selection state) strictly ordered by generation.
-        emitIfCurrent(plan.generation, activeCarId, plan.immediateSnapshot)
+        // Publish immediate transition state (or updated metadata/selection state) strictly ordered by generation & sequence.
+        emitIfCurrent(plan.generation, plan.sequence, activeCarId, plan.immediateSnapshot)
         if (!plan.needsReparse) return
 
         val generation = plan.generation
@@ -282,7 +287,7 @@ class StoreCalibrationRepository(
                     emptyList()
                 }
 
-                val snapshot = synchronized(parseLock) {
+                val built = synchronized(parseLock) {
                     if (closed || generation != parseGeneration.get()) {
                         null
                     } else {
@@ -294,11 +299,11 @@ class StoreCalibrationRepository(
                         cachedXdfSource = if (defs.xdfError == null && defs.xdfDefs.isNotEmpty()) xdfFile else null
                         cachedBinParseError = binErr
                         cachedReadCommit = writeCommit
-                        buildSnapshotLocked(binFile, a2lFile, writeCommit)
+                        emitSequence.incrementAndGet() to buildSnapshotLocked(binFile, a2lFile, writeCommit)
                     }
                 }
-                if (snapshot != null) {
-                    emitIfCurrent(generation, activeCarId, snapshot)
+                if (built != null) {
+                    emitIfCurrent(generation, built.first, activeCarId, built.second)
                 }
             }
         }
@@ -399,9 +404,10 @@ class StoreCalibrationRepository(
             binParseError = cachedBinParseError,
         )
 
-    private fun emitIfCurrent(generation: Int, carId: String?, snapshot: CalibrationState) {
+    private fun emitIfCurrent(generation: Int, sequence: Long, carId: String?, snapshot: CalibrationState) {
         synchronized(emitLock) {
-            if (closed || generation != parseGeneration.get()) return
+            if (closed || generation != parseGeneration.get() || sequence < lastEmittedSequence) return
+            lastEmittedSequence = sequence
             _mapSource.value = snapshot.mapSource
             _xdfSource.value = snapshot.xdfSource
             _parseError.value = snapshot.binParseError
