@@ -6,6 +6,7 @@ plugins {
     kotlin("plugin.serialization")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.compose")
+    id("info.solidsoft.pitest") version "1.19.0"
 }
 
 val appVersion = project.property("app.version") as String
@@ -109,6 +110,41 @@ tasks.withType<Test> {
         if (parts.isNotEmpty() && parts[0].isNotBlank()) systemProperty("user.language", parts[0])
         if (parts.size > 1 && parts[1].isNotBlank()) systemProperty("user.country", parts[1])
     }
+}
+
+// Mutation testing with PIT, on demand only: not part of `test`, `check` or `build`, because
+// every mutant re-runs the tests that cover it. Name both the classes to mutate and the tests
+// that cover them, so the coverage pass does not run the whole suite for one class:
+//   ./gradlew pitest -Ppitest.classes=domain.model.rlsol.Rlsol -Ppitest.tests=domain.model.rlsol.RlsolTest
+// Report: build/reports/pitest/index.html. See TESTING.md, "Mutation testing".
+val pitestScopeDefault = "domain.*,data.*,cli.*"
+fun pitestScope(property: String, default: String) =
+    providers.gradleProperty(property).getOrElse(default).split(",").map { it.trim() }.toSet()
+
+pitest {
+    pitestVersion.set("1.22.1")
+    junit5PluginVersion.set("1.2.3")
+    targetClasses.set(pitestScope("pitest.classes", pitestScopeDefault))
+    targetTests.set(pitestScope("pitest.tests", "$pitestScopeDefault,zoo.*"))
+    // The same tag exclusions as the `test` task; replay, bin-sweep and fixture tests need their
+    // own tasks (own JVM, --add-opens, private data) and would not pass beside the fast suite.
+    excludedGroups.set(setOf("internal-fixture", "contributed-fixture", "replay", "bin-sweep"))
+    threads.set(providers.gradleProperty("pitest.threads").map { it.toInt() }.orElse(2))
+    verbose.set(providers.gradleProperty("pitest.verbose").map { it.toBoolean() }.orElse(false))
+    // Kotlin null-check intrinsics give survivors no test should pin.
+    avoidCallsTo.set(setOf("kotlin.jvm.internal"))
+    outputFormats.set(setOf("HTML", "XML"))
+    timestampedReports.set(false)
+    failWhenNoMutations.set(false)
+    // PIT forks its own JVMs, so nothing from the `test` task's systemProperty block reaches
+    // them. Same settings as `test`: in-memory preferences and an app-data dir under build/.
+    jvmArgs.set(
+        listOf(
+            "-Xmx1536m",
+            "-Djava.util.prefs.PreferencesFactory=support.InMemoryPreferencesFactory",
+            "-Dmxt.appDataDir=${layout.buildDirectory.dir("pitest-app-data").get().asFile.absolutePath}",
+        )
+    )
 }
 
 tasks.named<Test>("test") {
@@ -282,6 +318,8 @@ val installPrivateTestData = tasks.register("installPrivateTestData") {
 }
 
 tasks.named("processTestResources") { dependsOn(installPrivateTestData) }
+// PIT runs the same fast suite as `test`, so it needs the same private data (skipped when absent).
+tasks.named("pitest") { dependsOn(installPrivateTestData) }
 
 tasks.withType<Test>().configureEach {
     dependsOn(installPrivateTestData)

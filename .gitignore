@@ -10,7 +10,22 @@ documentation/*.md
 !documentation/calibration-guide.md
 !documentation/me7-tuning-protocol.md
 !documentation/agent-mcp-guide.md
-technical/
+!documentation/maintaining-docs.md
+
+# technical/ is private by default (the internal corpus and test data live in
+# TracqiTechnology/me7-internal). Only these technical docs are public; the README and the
+# guides link to them, so a new public one needs its exception here.
+technical/*
+!technical/a2l-ecu-pipeline.md
+!technical/me7/
+technical/me7/*
+!technical/me7/me7-kp-format.md
+!technical/med9/
+technical/med9/*
+!technical/med9/med9-tuning-workflow.md
+!technical/motronic/
+technical/motronic/*
+!technical/motronic/motronic-tuning-workflow.md
 
 # ME7 datalogs: only the logs the tests name are tracked. The full corpus is in
 # the private me7-internal repo (mxt-fixtures/me7-datalogs); see example/me7/logs/README.md.

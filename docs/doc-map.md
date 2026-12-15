@@ -1,0 +1,27 @@
+# Doc map
+
+These are the authoritative sources for this repository. The canonical agent skills read
+this file before they plan, implement or review.
+
+| Topic | Path or command | Notes |
+|---|---|---|
+| Architecture overview | [ARCHITECTURE.md](ARCHITECTURE.md) | Packages, the import graph between them, the data loop (file preferences, parser collectors, `BinParser.mapList`, screens, write events), the write path, ECU communication; the test recipe for the data loop is in [../TESTING.md](../TESTING.md#the-end-to-end-recipe-real-wiring) |
+| Boundary and layering rules | [architecture-rules.md](architecture-rules.md) | Layering (`cli` headless, `data` and `domain` UI-free, no byte writers outside `data`), the write path, data and state, test rules. `EcuPlatform` gates platform behaviour ([ADR 0002](adr/0002-ecu-platform-enum-gates-behaviour.md)); BIN writes go through `BinWriter.writeBatch` only ([ADR 0004](adr/0004-staged-validated-atomic-bin-writes.md)) |
+| ADRs | [adr/](adr/README.md) | Six retroactive records: [Compose Desktop](adr/0001-compose-desktop-on-the-jvm.md), [`EcuPlatform`](adr/0002-ecu-platform-enum-gates-behaviour.md), [definition-source priority](adr/0003-definition-sources-merge-by-priority.md), [BIN write path](adr/0004-staged-validated-atomic-bin-writes.md), [`.mxtprofile.json`](adr/0005-mxtprofile-json-configuration-profiles.md), [packaging and release](adr/0006-packaging-and-release.md). New decisions supersede an ADR, never rewrite it |
+| Contracts (API, events, DB schema, shared types) | [../README.md](../README.md#xdf-format-support), [../technical/me7/me7-kp-format.md](../technical/me7/me7-kp-format.md), [../technical/a2l-ecu-pipeline.md](../technical/a2l-ecu-pipeline.md) | XDF and WinOLS KP formats; A2L to `.ecu` pipeline; log contracts are in `src/main/kotlin/data/contract/` |
+| Domain knowledge | [../documentation/me7-calibration-guide.md](../documentation/me7-calibration-guide.md), [../documentation/med17-calibration-guide.md](../documentation/med17-calibration-guide.md), [../README.md](../README.md#platform-differences), [../technical/med9/med9-tuning-workflow.md](../technical/med9/med9-tuning-workflow.md), [../technical/motronic/motronic-tuning-workflow.md](../technical/motronic/motronic-tuning-workflow.md), [../documentation/me7-tuning-protocol.md](../documentation/me7-tuning-protocol.md), [../documentation/me7-tuning-harness.md](../documentation/me7-tuning-harness.md) | ME7 and MED17 guides; MED9 and Motronic have workflow guides under `technical/` plus the README's Platform Differences and per-platform sections |
+| Design system: overview | [design-system/overview.md](design-system/overview.md) | TracQi design system in Compose Desktop |
+| Design system: tokens | [design-system/tokens.md](design-system/tokens.md) | Source: `src/main/kotlin/ui/theme/TqTokens.kt` |
+| Design system: components | [design-system/components.md](design-system/components.md) | Source: `src/main/kotlin/ui/components/tq/` |
+| Design system: usage notes | [design-system/usage-notes.md](design-system/usage-notes.md) | |
+| Design handoffs and parity references | none | Screenshots are generated from the app: [maintaining-docs.md](../documentation/maintaining-docs.md) |
+| Testing guide | [../TESTING.md](../TESTING.md) | Tiers, the end-to-end recipe, expected values, fixtures, state hygiene |
+| Fast loop (build or typecheck, targeted tests, lint) | `./gradlew test` | One test: `./gradlew test --tests <class>`. Excludes the `replay`, `internal-fixture` and `contributed-fixture` tags |
+| Full gate | `./gradlew test replayTest` | On Linux wrap in `xvfb-run -a`. CI also runs `contributedFixtureTest` (after `python3 tools/fixtures/fetch_contributed.py`) and `internalFixtureTest` (maintainers; needs `-PmxtInternalFixtures=<me7-internal>`) |
+| Architecture and fitness checks | `./gradlew test --tests architecture.LayeringTest` | Layering rules L1 to L3 ([architecture-rules.md](architecture-rules.md)); part of `./gradlew test`, so every pull-request run. Also `./gradlew binSweepTest`: real-file write and readback sweep (`.github/workflows/real-files.yml`); needs `-PmxtInternalFixtures=<me7-internal>` |
+| Mutation tool | `./gradlew pitest -Ppitest.classes='<glob>' -Ppitest.tests='<glob>'` | PIT 1.22.1; scope flags `-Ppitest.classes` (what to mutate) and `-Ppitest.tests` (the tests that cover it); report in `build/reports/pitest/index.html`; [TESTING.md](../TESTING.md#mutation-testing) |
+| Bug-fix revert check | `scripts/verify-test-catches-bug` | Outcomes, exit codes and the `Verify-Guard:` and `Verify-Inconclusive:` markers: [TESTING.md](../TESTING.md#red-before-green-bug-fix-tests-must-catch-the-bug) |
+| Device and simulator rules | none | Desktop app; no simulators or emulators |
+| Repo tools (Skyhook, Cairn, ...) | `./gradlew screenshots` | Regenerates `documentation/images/`; flags and audit checklist in [maintaining-docs.md](../documentation/maintaining-docs.md). Also the `bin/me7-*` CLI tools ([me7-tuning-harness.md](../documentation/me7-tuning-harness.md)) and `tools/bug-zoo/` |
+| Consumers and producers in other repos | [../README.md](../README.md#private-med17-test-data) | `TracqiTechnology/me7-internal` supplies the private MED17 test data and corpus |
+| Recipes (add a feature, endpoint, entity, ...) | [../TESTING.md](../TESTING.md#the-end-to-end-recipe-real-wiring), [maintaining-docs.md](../documentation/maintaining-docs.md#adding-a-capture) | End-to-end test recipe; adding a screenshot capture |
