@@ -1,14 +1,6 @@
 package ui.screens.med17
 
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.rkw.RkwPreferences
+import domain.port.CalibrationMapSlot
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -16,7 +8,7 @@ import kotlin.test.assertTrue
 
 /**
  * Integration test: apply the MED17 profile and verify ALL screen-used
- * MapPreferences resolve non-null. This is the catch-all test that would
+ * calibration map slots resolve non-null. This is the catch-all test that would
  * have detected the KRKTE bug immediately.
  *
  * No Compose UI rendering needed — pure data-layer verification.
@@ -25,23 +17,23 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `all screen-used preferences resolve after profile apply`() {
-        // Every MapPreference that any screen reads should resolve to a real map.
+        // Every calibration map slot that any screen reads should resolve to a real map.
         // If any of these fail, the corresponding screen will show "Not configured".
-        val screenPreferences = mapOf(
-            "KRKTE PFI (KrkteScreen on MED17)" to KrktePfiPreferences,
-            "KRKTE GDI (KrkteScreen on MED17)" to KrkteGdiPreferences,
-            "KFMIOP (KfmiopScreen)" to KfmiopPreferences,
-            "KFMIRL (KfmirlScreen)" to KfmirlPreferences,
-            "KFZWOP (KfzwopScreen)" to KfzwopPreferences,
-            "KFZW (KfzwScreen)" to KfzwPreferences,
-            "KFLDRL (LdrpidScreen)" to KfldrlPreferences,
-            "KFLDIMX (LdrpidScreen)" to KfldimxPreferences,
-            "RKW (FuelTrimScreen)" to RkwPreferences,
+        val screenSlots = mapOf(
+            "KRKTE PFI (KrkteScreen on MED17)" to CalibrationMapSlot.KRKTE_PFI,
+            "KRKTE GDI (KrkteScreen on MED17)" to CalibrationMapSlot.KRKTE_GDI,
+            "KFMIOP (KfmiopScreen)" to CalibrationMapSlot.KFMIOP,
+            "KFMIRL (KfmirlScreen)" to CalibrationMapSlot.KFMIRL,
+            "KFZWOP (KfzwopScreen)" to CalibrationMapSlot.KFZWOP,
+            "KFZW (KfzwScreen)" to CalibrationMapSlot.KFZW,
+            "KFLDRL (LdrpidScreen)" to CalibrationMapSlot.KFLDRL,
+            "KFLDIMX (LdrpidScreen)" to CalibrationMapSlot.KFLDIMX,
+            "RKW (FuelTrimScreen)" to CalibrationMapSlot.RKW,
         )
 
         val failures = mutableListOf<String>()
-        for ((name, pref) in screenPreferences) {
-            val selected = pref.getSelectedMap()
+        for ((name, slot) in screenSlots) {
+            val selected = selectedMap(slot)
             if (selected == null) {
                 failures.add(name)
             }
@@ -55,7 +47,7 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `KRKTE PFI preference maps to correct table`() {
-        val selected = KrktePfiPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KRKTE_PFI)
         assertNotNull(selected, "KRKTE PFI should resolve")
         assertTrue(
             selected.first.tableName.contains("inj time", ignoreCase = true),
@@ -65,7 +57,7 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIOP preference maps to correct table`() {
-        val selected = KfmiopPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KFMIOP)
         assertNotNull(selected, "KFMIOP should resolve")
         assertTrue(
             selected.first.tableName == KFMIOP_TITLE,
@@ -88,7 +80,7 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIRL preference maps to correct table`() {
-        val selected = KfmirlPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KFMIRL)
         assertNotNull(selected, "KFMIRL should resolve")
         assertTrue(
             selected.first.tableName.contains("Tgt filling", ignoreCase = true),
@@ -98,7 +90,7 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFZWOP preference maps to correct table`() {
-        val selected = KfzwopPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KFZWOP)
         assertNotNull(selected, "KFZWOP should resolve")
         assertTrue(
             selected.first.tableName.contains("Opt model ref ignition", ignoreCase = true),
@@ -108,7 +100,7 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFZW preference maps to correct table`() {
-        val selected = KfzwPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KFZW)
         assertNotNull(selected, "KFZW should resolve")
         assertTrue(
             selected.first.tableName.contains("Ignition GDI", ignoreCase = true),
@@ -118,7 +110,7 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFLDRL preference maps to correct table`() {
-        val selected = KfldrlPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KFLDRL)
         assertNotNull(selected, "KFLDRL should resolve")
         assertTrue(
             selected.first.tableName.contains("linearize boost", ignoreCase = true),
@@ -128,7 +120,7 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFLDIMX preference maps to correct table`() {
-        val selected = KfldimxPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KFLDIMX)
         assertNotNull(selected, "KFLDIMX should resolve")
         assertTrue(
             selected.first.tableName.contains("LDR I controller", ignoreCase = true),
@@ -139,17 +131,17 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
     @Test
     fun `all 2D maps meet minimum dimension contract`() {
         val maps2d = mapOf(
-            "KFMIOP" to KfmiopPreferences,
-            "KFMIRL" to KfmirlPreferences,
-            "KFZWOP" to KfzwopPreferences,
-            "KFZW" to KfzwPreferences,
-            "KFLDRL" to KfldrlPreferences,
-            "KFLDIMX" to KfldimxPreferences,
-            "RKW" to RkwPreferences,
+            "KFMIOP" to CalibrationMapSlot.KFMIOP,
+            "KFMIRL" to CalibrationMapSlot.KFMIRL,
+            "KFZWOP" to CalibrationMapSlot.KFZWOP,
+            "KFZW" to CalibrationMapSlot.KFZW,
+            "KFLDRL" to CalibrationMapSlot.KFLDRL,
+            "KFLDIMX" to CalibrationMapSlot.KFLDIMX,
+            "RKW" to CalibrationMapSlot.RKW,
         )
 
-        for ((name, pref) in maps2d) {
-            val selected = pref.getSelectedMap()
+        for ((name, slot) in maps2d) {
+            val selected = selectedMap(slot)
             assertNotNull(selected, "$name should resolve")
             val map = selected.second
             assertTrue(map.xAxis.size > 1, "$name should be 2D (xAxis.size=${map.xAxis.size})")
@@ -159,19 +151,19 @@ class Med17ProfileIntegrationTest : Med17ScreenTestBase() {
 
     @Test
     fun `all resolved maps have non-empty data`() {
-        val screenPreferences = mapOf(
-            "KRKTE PFI" to KrktePfiPreferences,
-            "KFMIOP" to KfmiopPreferences,
-            "KFMIRL" to KfmirlPreferences,
-            "KFZWOP" to KfzwopPreferences,
-            "KFZW" to KfzwPreferences,
-            "KFLDRL" to KfldrlPreferences,
-            "KFLDIMX" to KfldimxPreferences,
-            "RKW" to RkwPreferences,
+        val screenSlots = mapOf(
+            "KRKTE PFI" to CalibrationMapSlot.KRKTE_PFI,
+            "KFMIOP" to CalibrationMapSlot.KFMIOP,
+            "KFMIRL" to CalibrationMapSlot.KFMIRL,
+            "KFZWOP" to CalibrationMapSlot.KFZWOP,
+            "KFZW" to CalibrationMapSlot.KFZW,
+            "KFLDRL" to CalibrationMapSlot.KFLDRL,
+            "KFLDIMX" to CalibrationMapSlot.KFLDIMX,
+            "RKW" to CalibrationMapSlot.RKW,
         )
 
-        for ((name, pref) in screenPreferences) {
-            val selected = pref.getSelectedMap()
+        for ((name, slot) in screenSlots) {
+            val selected = selectedMap(slot)
             assertNotNull(selected, "$name should resolve")
             val map = selected.second
             assertTrue(

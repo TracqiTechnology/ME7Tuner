@@ -84,22 +84,43 @@ class XdfParserCollectorShutdownTest {
 
     @Test
     fun `close cancels an in-flight XDF parse cleanly so nothing publishes after close`() {
-        setFileAndCatchItsParseInFlight()
+        var caughtBeforePublish = false
+        for (attempt in 0 until IN_FLIGHT_ATTEMPTS) {
+            val repo = StoreCalibrationRepository(
+                controller = controller,
+                binWriteGateway = createStoreBinWriteGateway(controller.draftService),
+                dispatchers = asyncDispatchers,
+            )
+            try {
+                if (!trySetFileAndCatchItsParseInFlight(repo, attempt)) continue
 
-        calibration.close()
-        val runningAtReturn = backgroundParseInFlight()
-        val defsAtClose = calibration.state.value.tableDefinitions
-        awaitBackgroundParse(inFlight = false)
-        // Wait past mergeDefinitions + publishState on the IO thread so any unguarded post-close publication lands.
-        Thread.sleep(QUIET_MS)
+                repo.close()
+                val runningAtReturn = backgroundParseInFlight()
+                val defsAtClose = repo.state.value.tableDefinitions
+                if (defsAtClose.isNotEmpty()) {
+                    awaitBackgroundParse(inFlight = false)
+                    continue
+                }
+                caughtBeforePublish = true
+                awaitBackgroundParse(inFlight = false)
+                // Wait past mergeDefinitions + publishState on the IO thread so any unguarded post-close publication lands.
+                Thread.sleep(QUIET_MS)
 
-        val publishedAfterClose = calibration.state.value.tableDefinitions != defsAtClose ||
-            calibration.state.value.tableDefinitions.isNotEmpty()
+                val publishedAfterClose = repo.state.value.tableDefinitions.isNotEmpty()
+                assertTrue(
+                    !runningAtReturn && !publishedAfterClose,
+                    "StoreCalibrationRepository.close() returned with parse still running ($runningAtReturn) " +
+                        "or allowed an in-flight XDF parse to publish after close " +
+                        "(at close: ${defsAtClose.size}, after background parse finished: ${repo.state.value.tableDefinitions.size})"
+                )
+                break
+            } finally {
+                repo.close()
+            }
+        }
         assertTrue(
-            !runningAtReturn && !publishedAfterClose,
-            "StoreCalibrationRepository.close() returned with parse still running ($runningAtReturn) " +
-                "or allowed an in-flight XDF parse to publish after close " +
-                "(at close: ${defsAtClose.size}, after background parse finished: ${calibration.state.value.tableDefinitions.size})"
+            caughtBeforePublish,
+            "Never caught an XDF parse in flight before publish in $IN_FLIGHT_ATTEMPTS attempts"
         )
     }
 
@@ -157,27 +178,24 @@ class XdfParserCollectorShutdownTest {
         }
 
     /**
-     * Switches to a fresh copy of the fixture as the car's XDF file and returns while its parse is
-     * in flight. Retries with fresh copies if a fast runner finishes before sampling sees it.
+     * Switches to a fresh copy of the fixture as the car's XDF file and returns true while its parse is
+     * in flight, or false if a fast runner finished before sampling saw it.
      */
-    private fun setFileAndCatchItsParseInFlight() {
-        repeat(IN_FLIGHT_ATTEMPTS) { attempt ->
-            controller.resetActiveWorkspace()
-            awaitDefinitionsCleared(calibration)
-            val copy = File(root, "in-flight-$attempt.xdf").also {
-                XDF_FILE.copyTo(it, overwrite = true)
-                extraCopies += it
-            }
-            controller.switchDefinitionFile(xdf = copy)
-            val deadline = System.nanoTime() + WAIT_LIMIT_MS * 1_000_000
-            while (!backgroundParseInFlight()) {
-                if (calibration.state.value.tableDefinitions.isNotEmpty()) return@repeat  // missed it: retry
-                check(System.nanoTime() < deadline) { "No background parse started within $WAIT_LIMIT_MS ms" }
-                Thread.onSpinWait()
-            }
-            return
+    private fun trySetFileAndCatchItsParseInFlight(repo: StoreCalibrationRepository, attempt: Int): Boolean {
+        controller.resetActiveWorkspace()
+        awaitDefinitionsCleared(repo)
+        val copy = File(root, "in-flight-$attempt.xdf").also {
+            XDF_FILE.copyTo(it, overwrite = true)
+            extraCopies += it
         }
-        error("Never caught an XDF parse in flight in $IN_FLIGHT_ATTEMPTS attempts")
+        controller.switchDefinitionFile(xdf = copy)
+        val deadline = System.nanoTime() + WAIT_LIMIT_MS * 1_000_000
+        while (!backgroundParseInFlight()) {
+            if (repo.state.value.tableDefinitions.isNotEmpty()) return false
+            check(System.nanoTime() < deadline) { "No background parse started within $WAIT_LIMIT_MS ms" }
+            Thread.onSpinWait()
+        }
+        return true
     }
 
     private fun awaitDefinitionsPublished(repo: StoreCalibrationRepository) {

@@ -1,7 +1,7 @@
 package ui.screens.med17
 
 import androidx.compose.ui.test.*
-import data.preferences.kfmiop.KfmiopPreferences
+import domain.port.CalibrationMapSlot
 import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -22,7 +22,7 @@ class Med17KfmiopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun profileResolvesKfmiopPreference() {
-        val selected = KfmiopPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KFMIOP)
         assertNotNull(selected, "Profile should resolve KFMIOP map preference")
         assertEquals(
             KFMIOP_TITLE, selected.first.tableName,
@@ -32,7 +32,7 @@ class Med17KfmiopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmiopMapIs2DOnStandardXdf() {
-        val selected = KfmiopPreferences.getSelectedMap()!!
+        val selected = selectedMap(CalibrationMapSlot.KFMIOP)!!
         val map = selected.second
         assertTrue(
             map.xAxis.isNotEmpty() && map.yAxis.isNotEmpty(),
@@ -45,20 +45,20 @@ class Med17KfmiopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmiopScreenConfiguredShowsNoNotConfigured() = runComposeUiTest {
-        setContent { ui.screens.kfmiop.KfmiopScreen() }
+        setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
         onAllNodesWithText("Not configured").assertCountEquals(0)
     }
 
     @Test
     fun kfmiopScreen2DModeShowsSelectMap() = runComposeUiTest {
-        setContent { ui.screens.kfmiop.KfmiopScreen() }
+        setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
         // 2D mode: Select Map button is visible for manual map selection
         onAllNodesWithText("Select Map").assertCountEquals(1)
     }
 
     @Test
     fun kfmiopScreen2DModeShowsPressureCalculator() = runComposeUiTest {
-        setContent { ui.screens.kfmiop.KfmiopScreen() }
+        setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
         // 2D mode shows the MAP sensor / boost pressure fields (current + target columns)
         assertTrue(
             onAllNodesWithText("MAP Sensor Max:", substring = true).fetchSemanticsNodes().isNotEmpty(),
@@ -72,16 +72,16 @@ class Med17KfmiopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmiopWriteButtonEnabledFor2DMode() = runComposeUiTest {
-        setContent { ui.screens.kfmiop.KfmiopScreen() }
+        setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
         // 2D mode: write button uses the platform-aware label
         onNodeWithText("Write KFLMIOP to R1").assertIsEnabled()
     }
 
     @Test
     fun kfmiopWriteProducesValidBinaryOutput() = runComposeUiTest {
-        setContent { ui.screens.kfmiop.KfmiopScreen() }
+        setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
 
-        val kfmiopPair = KfmiopPreferences.getSelectedMap()!!
+        val kfmiopPair = selectedMap(CalibrationMapSlot.KFMIOP)!!
 
         // Click Write KFLMIOP
         onNodeWithText("Write KFLMIOP to R1").performClick()
@@ -97,21 +97,21 @@ class Med17KfmiopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmiopScreenUnconfiguredShowsNotConfigured() = runComposeUiTest {
-        KfmiopPreferences.setSelectedMap(null)
-        setContent { ui.screens.kfmiop.KfmiopScreen() }
+        clearMap(CalibrationMapSlot.KFMIOP)
+        setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
         onNodeWithText("Not configured").assertExists()
         onNodeWithText("Write KFLMIOP to R1").assertIsNotEnabled()
     }
 
     @Test
     fun kfmiopScreenShowsDs1Banner() = runComposeUiTest {
-        setContent { ui.screens.kfmiop.KfmiopScreen() }
+        setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
         onNodeWithText("DS1 Note", substring = true).assertExists()
     }
 
     @Test
     fun kfmiopScreenShowsPlatformAwareLabel() = runComposeUiTest {
-        setContent { ui.screens.kfmiop.KfmiopScreen() }
+        setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
         // MED17 platform shows KFLMIOP in banner, write section, etc.
         val nodes = onAllNodesWithText("KFLMIOP", substring = true)
         // At least: DS1 banner mention, write prereq label, write button

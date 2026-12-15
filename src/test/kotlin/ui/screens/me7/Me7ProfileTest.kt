@@ -1,27 +1,10 @@
 package ui.screens.me7
 
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.parser.xdf.XdfParser
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfpbrk.KfpbrkPreferences
-import data.preferences.kfpbrknw.KfpbrknwPreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.preferences.kfwdkmsn.KfwdkmsnPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrktePreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.wdkugdn.WdkugdnPreferences
 import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
+import support.TestCarFixture
 import java.io.File
-import java.io.FileInputStream
 import kotlin.test.*
 
 /**
@@ -39,8 +22,6 @@ class Me7ProfileTest {
         private val XDF_FILE = File(PROJECT_ROOT, Me7TestBase.STOCK_XDF_REL)
         private val BIN_FILE = File(PROJECT_ROOT, Me7TestBase.STOCK_BIN_REL)
 
-        private val profileJson = Json { ignoreUnknownKeys = true }
-
         /** All ME7 profiles compatible with 551M ECU. */
         val PROFILES = listOf(
             "/profiles/MBox.mxtprofile.json" to "MBox",
@@ -54,54 +35,47 @@ class Me7ProfileTest {
             "KFVPDKSD", "WDKUGDN", "KFWDKMSN", "KFLDRL", "KFLDIMX", "KFPBRK"
         )
 
-        /** Preference getters by key. */
-        val PREFERENCE_GETTERS = mapOf(
-            "KRKTE" to { KrktePreferences.getSelectedMap() },
-            "MLHFM" to { MlhfmPreferences.getSelectedMap() },
-            "KFMIOP" to { KfmiopPreferences.getSelectedMap() },
-            "KFMIRL" to { KfmirlPreferences.getSelectedMap() },
-            "KFZWOP" to { KfzwopPreferences.getSelectedMap() },
-            "KFZW" to { KfzwPreferences.getSelectedMap() },
-            "KFVPDKSD" to { KfvpdksdPreferences.getSelectedMap() },
-            "WDKUGDN" to { WdkugdnPreferences.getSelectedMap() },
-            "KFWDKMSN" to { KfwdkmsnPreferences.getSelectedMap() },
-            "KFLDRL" to { KfldrlPreferences.getSelectedMap() },
-            "KFLDIMX" to { KfldimxPreferences.getSelectedMap() },
-            "KFPBRK" to { KfpbrkPreferences.getSelectedMap() },
-            "KFPBRKNW" to { KfpbrknwPreferences.getSelectedMap() },
+        /** Map slots by profile key. */
+        val SLOT_BY_KEY = mapOf(
+            "KRKTE" to CalibrationMapSlot.KRKTE,
+            "MLHFM" to CalibrationMapSlot.MLHFM,
+            "KFMIOP" to CalibrationMapSlot.KFMIOP,
+            "KFMIRL" to CalibrationMapSlot.KFMIRL,
+            "KFZWOP" to CalibrationMapSlot.KFZWOP,
+            "KFZW" to CalibrationMapSlot.KFZW,
+            "KFVPDKSD" to CalibrationMapSlot.KFVPDKSD,
+            "WDKUGDN" to CalibrationMapSlot.WDKUGDN,
+            "KFWDKMSN" to CalibrationMapSlot.KFWDKMSN,
+            "KFLDRL" to CalibrationMapSlot.KFLDRL,
+            "KFLDIMX" to CalibrationMapSlot.KFLDIMX,
+            "KFPBRK" to CalibrationMapSlot.KFPBRK,
+            "KFPBRKNW" to CalibrationMapSlot.KFPBRKNW,
         )
     }
 
-    private lateinit var savedPlatform: EcuPlatform
-    private lateinit var globalState: support.GlobalTestStateSnapshot
+    private lateinit var fixture: TestCarFixture
 
     @BeforeTest
     fun setUp() {
-        globalState = support.GlobalTestStateSnapshot.capture()
-        savedPlatform = EcuPlatformPreference.platform
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-
         assertTrue(XDF_FILE.exists(), "XDF not found: ${XDF_FILE.absolutePath}")
         assertTrue(BIN_FILE.exists(), "BIN not found: ${BIN_FILE.absolutePath}")
 
-        val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_FILE))
-        val allMaps = BinParser.parseToList(FileInputStream(BIN_FILE), defs)
-        XdfParser.setTableDefinitionsForTesting(defs)
-        BinParser.setMapListForTesting(allMaps)
+        fixture = TestCarFixture.unconfined()
+        fixture.openCar(
+            family = EcuPlatform.ME7,
+            bin = BIN_FILE,
+            xdf = XDF_FILE,
+            openDraft = false,
+        )
     }
 
     @AfterTest
     fun tearDown() {
-        globalState.restore()
+        if (::fixture.isInitialized) fixture.close()
     }
 
-    private fun loadProfile(resourcePath: String): ConfigurationProfile {
-        val stream = ProfileManager::class.java.getResourceAsStream(resourcePath)
-            ?: error("Profile not found: $resourcePath")
-        return profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-    }
+    private fun loadProfile(resourcePath: String): ConfigurationProfile =
+        TestCarFixture.loadProfileResource(resourcePath)
 
     // ── MBox profile ────────────────────────────────────────────────
 
@@ -118,11 +92,10 @@ class Me7ProfileTest {
 
     @Test
     fun `MBox - all map preferences resolve against stock XDF`() {
-        val profile = loadProfile("/profiles/MBox.mxtprofile.json")
-        ProfileManager.applyProfile(profile)
+        fixture.applyBundledProfile("/profiles/MBox.mxtprofile.json")
         for (key in REQUIRED_MAP_KEYS) {
-            val getter = PREFERENCE_GETTERS[key] ?: continue
-            val pair = getter()
+            val slot = SLOT_BY_KEY[key] ?: continue
+            val pair = fixture.findMap(slot)
             assertNotNull(pair, "MBox: '$key' should resolve against stock XDF")
             assertTrue(pair.second.zAxis.isNotEmpty(), "MBox: '$key' should have non-empty z-axis data")
         }
@@ -152,11 +125,10 @@ class Me7ProfileTest {
 
     @Test
     fun `ABox - all map preferences resolve against stock XDF`() {
-        val profile = loadProfile("/profiles/ABox.mxtprofile.json")
-        ProfileManager.applyProfile(profile)
+        fixture.applyBundledProfile("/profiles/ABox.mxtprofile.json")
         for (key in REQUIRED_MAP_KEYS) {
-            val getter = PREFERENCE_GETTERS[key] ?: continue
-            val pair = getter()
+            val slot = SLOT_BY_KEY[key] ?: continue
+            val pair = fixture.findMap(slot)
             assertNotNull(pair, "ABox: '$key' should resolve against stock XDF")
         }
     }
@@ -184,11 +156,10 @@ class Me7ProfileTest {
 
     @Test
     fun `ME7_27T - all map preferences resolve against stock XDF`() {
-        val profile = loadProfile("/profiles/ME7_27T_A4_A6.mxtprofile.json")
-        ProfileManager.applyProfile(profile)
+        fixture.applyBundledProfile("/profiles/ME7_27T_A4_A6.mxtprofile.json")
         for (key in REQUIRED_MAP_KEYS) {
-            val getter = PREFERENCE_GETTERS[key] ?: continue
-            val pair = getter()
+            val slot = SLOT_BY_KEY[key] ?: continue
+            val pair = fixture.findMap(slot)
             assertNotNull(pair, "ME7_27T: '$key' should resolve against stock XDF")
         }
     }

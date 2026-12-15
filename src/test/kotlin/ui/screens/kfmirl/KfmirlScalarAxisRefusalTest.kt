@@ -5,15 +5,17 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
-import data.parser.xdf.XdfParser
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.platform.EcuPlatformPreference
+import di.FakeCalibrationRepository
+import di.TestDispatcherProvider
 import domain.math.map.Map3d
-import support.GlobalTestStateSnapshot
+import domain.port.CalibrationMapSlot
+import domain.port.CalibrationRepository
+import domain.port.CalibrationState
+import kotlinx.coroutines.Dispatchers
+import org.koin.dsl.module
+import support.TestCarFixture
 import support.nodeText
 import support.textsContaining
 import kotlin.test.AfterTest
@@ -35,7 +37,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class KfmirlScalarAxisRefusalTest {
 
-    private lateinit var globalState: GlobalTestStateSnapshot
+    private lateinit var fixture: TestCarFixture
 
     private fun axis(id: String, address: Int, count: Int, equation: String, sizeBits: Int = 16) =
         AxisDefinition(
@@ -64,22 +66,30 @@ class KfmirlScalarAxisRefusalTest {
 
     @BeforeTest
     fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-        XdfParser.setTableDefinitionsForTesting(listOf(kfmiopDef, kfmirlDef))
-        BinParser.setMapListForTesting(listOf(kfmiopDef to kfmiopMap, kfmirlDef to kfmirlMap))
-        KfmiopPreferences.setSelectedMap(kfmiopDef)
-        KfmirlPreferences.setSelectedMap(kfmirlDef)
+        val fakeCal = FakeCalibrationRepository(
+            CalibrationState(
+                tables = listOf(kfmiopDef to kfmiopMap, kfmirlDef to kfmirlMap),
+                tableDefinitions = listOf(kfmiopDef, kfmirlDef),
+            )
+        ).apply {
+            assignSlot(CalibrationMapSlot.KFMIOP, kfmiopDef to kfmiopMap)
+            assignSlot(CalibrationMapSlot.KFMIRL, kfmirlDef to kfmirlMap)
+        }
+        fixture = TestCarFixture(
+            dispatchers = TestDispatcherProvider(Dispatchers.Unconfined),
+            extraModules = listOf(module { single<CalibrationRepository> { fakeCal } }),
+        )
+        fixture.openCar(family = EcuPlatform.MED17, bin = null, openDraft = false)
     }
 
     @AfterTest
     fun tearDown() {
-        globalState.restore()
+        if (::fixture.isInitialized) fixture.close()
     }
 
     @Test
     fun scalarPathRefusesUnencodableTorqueAxisWithReason() = runComposeUiTest {
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        setContent { fixture.ProvideKoin { ui.screens.kfmirl.KfmirlScreen() } }
         waitForIdle()
 
         // Default target = the KFMIOP scalar (400 %). Stretching the torque

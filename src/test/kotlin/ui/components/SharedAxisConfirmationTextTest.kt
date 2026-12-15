@@ -7,13 +7,14 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runComposeUiTest
 import data.parser.bin.BinParser
 import data.parser.xdf.SharedAxisQuery
+import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
+import data.writer.BinWriter
 import data.writer.SharedAxisBatch
 import data.writer.SharedAxisWriteRefusedException
 import domain.math.map.Map3d
+import domain.model.sharedaxis.SharedAxisWritePlanner
 import replay.ReplayFixtures
-import support.GlobalTestStateSnapshot
 import support.nodeText
 import java.io.File
 import java.io.FileInputStream
@@ -25,11 +26,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * The shared-axis write confirmation (#133's ui/components/SharedAxisConfirmation.kt)
- * may say the listed maps are resampled onto the new breakpoints only on a path
- * whose Confirm actually resamples them (SharedAxisBatch.build with this branch's
- * resampling body). A path that refuses or leaves a listed map out must not claim
- * it. Data: ME7 551M KFMIOP, whose load axis 0x162E8 KFZWOP and KFZWOP2 share.
+ * The shared-axis write confirmation may say the listed maps are resampled onto
+ * the new breakpoints only on a path whose Confirm actually resamples them
+ * (SharedAxisBatch.build with this branch's resampling body). A path that refuses
+ * or leaves a listed map out must not claim it. Data: ME7 551M KFMIOP, whose load
+ * axis 0x162E8 KFZWOP and KFZWOP2 share.
  */
 @OptIn(ExperimentalTestApi::class)
 class SharedAxisConfirmationTextTest {
@@ -49,20 +50,16 @@ class SharedAxisConfirmationTextTest {
         )
     }
 
-    private lateinit var state: GlobalTestStateSnapshot
+    private lateinit var tempDir: File
 
     @BeforeTest
     fun setUp() {
-        state = GlobalTestStateSnapshot.capture()
         ReplayFixtures.require(XDF)
         ReplayFixtures.require(BIN)
     }
 
-    private lateinit var tempDir: File
-
     @AfterTest
     fun tearDown() {
-        state.restore()
         if (::tempDir.isInitialized) tempDir.deleteRecursively()
     }
 
@@ -70,55 +67,101 @@ class SharedAxisConfirmationTextTest {
      * The BIN the screens write is the shown one, and the dialog only claims a resample for a batch the writer accepts
      * on it (#217): a private copy of the stock BIN is shown, as the temp-copy rule has it.
      */
-    private fun showBinCopy() {
+    private fun showBinCopy(): File {
         tempDir = kotlin.io.path.createTempDirectory("mxt-shared-axis-confirmation").toFile()
-        BinFilePreferences.setFile(BIN.copyTo(File(tempDir, BIN.name)))
+        return BIN.copyTo(File(tempDir, BIN.name))
     }
 
-    private fun kfmiopWrite(): Triple<List<SharedAxisQuery.SharedAxisImpact>, Pair<data.parser.xdf.TableDefinition, Map3d>, List<Pair<data.parser.xdf.TableDefinition, Map3d>>> {
+    private data class KfmiopWriteContext(
+        val merged: List<TableDefinition>,
+        val parsed: List<Pair<TableDefinition, Map3d>>,
+        val impacts: List<SharedAxisQuery.SharedAxisImpact>,
+        val primary: Pair<TableDefinition, Map3d>,
+        val siblings: List<Pair<TableDefinition, Map3d>>,
+    )
+
+    private fun kfmiopWrite(): KfmiopWriteContext {
         val (_, defs) = XdfParser.parseToList(FileInputStream(XDF))
         val merged = BinParser.mergeDefinitions(defs, emptyList())
         val parsed = BinParser.parseToList(FileInputStream(BIN), merged)
         val (def, current) = parsed.first { it.first.tableName == "KFMIOP" }
         val primary = def to Map3d(NEW_LOAD_AXIS, current.yAxis, current.zAxis)
         val impacts = SharedAxisQuery.affectedTables(merged, def, primary.second, current)
-        return Triple(impacts, primary, sharedAxisSiblingPairs(impacts, parsed))
+        return KfmiopWriteContext(
+            merged = merged,
+            parsed = parsed,
+            impacts = impacts,
+            primary = primary,
+            siblings = SharedAxisWritePlanner.siblingPairs(impacts, parsed),
+        )
     }
 
     @Test
     fun `a Confirm that builds the resampled batch resamples every listed map`() {
-        val (impacts, primary, siblings) = kfmiopWrite()
-        showBinCopy()
+        val ctx = kfmiopWrite()
+        val binCopy = showBinCopy()
         // #184: KFMDS (DAMOS 0x1E302) is now defined on KFMIOP's axes, so it is listed and resampled too.
-        assertEquals(setOf("KFMDS", "KFZWOP", "KFZWOP2"), impacts.flatMap { it.affectedTables }.toSet())
-        assertTrue(confirmResamplesListedMaps(impacts) { SharedAxisBatch.build(primary, siblings) })
+        assertEquals(setOf("KFMDS", "KFZWOP", "KFZWOP2"), ctx.impacts.flatMap { it.affectedTables }.toSet())
+        assertTrue(
+            SharedAxisWritePlanner.confirmResamplesListedMaps(
+                impacts = ctx.impacts,
+                tables = ctx.parsed,
+                binFile = binCopy,
+                confirmBatch = { SharedAxisBatch.build(ctx.primary, ctx.siblings) },
+                checkBatch = { f, b -> BinWriter.checkBatch(f, b, knownDefinitions = ctx.merged) },
+            )
+        )
     }
 
     @Test
     fun `a refused, partial or absent Confirm does not resample the listed maps`() {
-        val (impacts, primary, siblings) = kfmiopWrite()
-        showBinCopy()
+        val ctx = kfmiopWrite()
+        val binCopy = showBinCopy()
+        val check: (File, List<Pair<TableDefinition, Map3d>>) -> Unit = { f, b ->
+            BinWriter.checkBatch(f, b, knownDefinitions = ctx.merged)
+        }
         assertFalse(
-            confirmResamplesListedMaps(impacts) {
-                throw SharedAxisWriteRefusedException(siblings.map { it.first }, "refused")
-            },
+            SharedAxisWritePlanner.confirmResamplesListedMaps(
+                impacts = ctx.impacts,
+                tables = ctx.parsed,
+                binFile = binCopy,
+                confirmBatch = {
+                    throw SharedAxisWriteRefusedException(ctx.siblings.map { it.first }, "refused")
+                },
+                checkBatch = check,
+            ),
             "refused path"
         )
         assertFalse(
-            confirmResamplesListedMaps(impacts) {
-                SharedAxisBatch.build(primary, siblings.filter { it.first.tableName != "KFZWOP2" })
-            },
+            SharedAxisWritePlanner.confirmResamplesListedMaps(
+                impacts = ctx.impacts,
+                tables = ctx.parsed,
+                binFile = binCopy,
+                confirmBatch = {
+                    SharedAxisBatch.build(ctx.primary, ctx.siblings.filter { it.first.tableName != "KFZWOP2" })
+                },
+                checkBatch = check,
+            ),
             "KFZWOP2 left out of the batch"
         )
-        assertFalse(confirmResamplesListedMaps(impacts, null), "no batch")
+        assertFalse(
+            SharedAxisWritePlanner.confirmResamplesListedMaps(
+                impacts = ctx.impacts,
+                tables = ctx.parsed,
+                binFile = binCopy,
+                confirmBatch = { emptyList() },
+                checkBatch = check,
+            ),
+            "no batch"
+        )
     }
 
     @Test
     fun `the dialog says resampled only when the path resamples`() {
-        val (impacts, _, _) = kfmiopWrite()
+        val ctx = kfmiopWrite()
         runComposeUiTest {
             var resampled by mutableStateOf(true)
-            setContent { SharedAxisConfirmationText("Write KFMIOP?", impacts, listedMapsResampled = resampled) }
+            setContent { SharedAxisConfirmationText("Write KFMIOP?", ctx.impacts, listedMapsResampled = resampled) }
             waitForIdle()
             val yes = nodeText("shared-axis-warning")
             assertTrue(RESAMPLED in yes, yes)

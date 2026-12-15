@@ -28,7 +28,7 @@ class Med17ConfigurationScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun configurationScreenShowsMed17MapDefinitions() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.configuration.ConfigurationScreen(navState = ui.navigation.NavigationState())
         }
 
@@ -51,7 +51,7 @@ class Med17ConfigurationScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun configurationScreenHidesMe7OnlyDefinitions() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.configuration.ConfigurationScreen(navState = ui.navigation.NavigationState())
         }
 
@@ -64,7 +64,7 @@ class Med17ConfigurationScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun configurationScreenShowsMapDefinitionsSection() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.configuration.ConfigurationScreen(navState = ui.navigation.NavigationState())
         }
 
@@ -74,7 +74,7 @@ class Med17ConfigurationScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun configurationScreenShowsSelectDefinitionButtons() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.configuration.ConfigurationScreen(navState = ui.navigation.NavigationState())
         }
 

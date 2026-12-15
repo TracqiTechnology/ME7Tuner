@@ -1,5 +1,6 @@
 package ui.components
 
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -10,15 +11,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
-import androidx.compose.ui.test.ComposeUiTest
-import data.preferences.bin.BinFilePreferences
+import data.model.EcuPlatform
 import data.project.draft.DraftCar
-import data.project.draft.Drafts
 import data.project.draft.ParentLogs
 import data.project.draft.WriteTarget
 import domain.model.me7.Me7Checksum
-import support.FakeDraftProjects
-import support.GlobalTestStateSnapshot
+import support.TestCarFixture
 import support.onAllNodesWithTagExists
 import java.io.File
 import java.nio.file.Files
@@ -32,29 +30,33 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class DraftBannerTest {
-    private lateinit var snapshot: GlobalTestStateSnapshot
+    private lateinit var fixture: TestCarFixture
     private lateinit var root: File
-    private lateinit var projects: FakeDraftProjects
     private lateinit var car: DraftCar
-    private lateinit var r0: File
 
     @BeforeTest
     fun setUp() {
-        snapshot = GlobalTestStateSnapshot.capture()
         root = Files.createTempDirectory("draft_banner_").toFile()
         val source = File(root, "stock.bin").also { it.writeBytes(ByteArray(64) { i -> i.toByte() }) }
-        projects = FakeDraftProjects(File(root, "cars"))
-        Drafts.bind(projects)
-        car = projects.addCar("car-a", source)
-        r0 = projects.revisions("car-a").single().binFile
-        BinFilePreferences.setFile(r0)
+        fixture = TestCarFixture.unconfined()
+        fixture.controller.draftService.parentLogs = ParentLogs.Unavailable
+        val opened = fixture.openCar(
+            family = EcuPlatform.MED17,
+            bin = source,
+            carName = "car-a",
+            openDraft = false,
+        )
+        car = DraftCar(opened.car.id, fixture.store.carDir(opened.car.id))
+        fixture.controller.openRevision(0)
     }
 
     @AfterTest
     fun tearDown() {
-        Drafts.parentLogs = ParentLogs.Unavailable
-        root.deleteRecursively()
-        snapshot.restore()
+        if (::fixture.isInitialized) {
+            fixture.controller.draftService.parentLogs = ParentLogs.Unavailable
+            fixture.close()
+        }
+        if (::root.isInitialized) root.deleteRecursively()
     }
 
     private fun ComposeUiTest.awaitTag(tag: String, present: Boolean = true) =
@@ -62,15 +64,15 @@ class DraftBannerTest {
 
     @Test
     fun `no car shows no bar`() = runComposeUiTest {
-        projects.close()
-        setContent { DraftBanner() }
+        fixture.controller.closeCar()
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         waitForIdle()
         assertFalse(onAllNodesWithTagExists("draft-banner") || onAllNodesWithTagExists("draft-bar"))
     }
 
     @Test
     fun `without a draft the bar says why and creates one from the latest revision`() = runComposeUiTest {
-        setContent { DraftBanner() }
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         awaitTag("draft-bar")
         onNodeWithText("Create a draft from R0 to write").assertExists()
         onNodeWithText("Create draft from R0").performClick()
@@ -78,9 +80,9 @@ class DraftBannerTest {
         onNodeWithTag("draft-banner-summary").assertExists()
         onNodeWithText("R1 DRAFT · From R0").assertExists()
         assertFalse(onAllNodesWithTagExists("draft-bar"))
-        val target = Drafts.resolveWriteTarget()
+        val target = fixture.drafts.resolveWriteTarget()
         assertIs<WriteTarget.ToDraft>(target)
-        assertEquals(target.draft.binFile, BinFilePreferences.file.value)
+        assertEquals(target.draft.binFile.canonicalFile, fixture.controller.openBinFlow.value.canonicalFile)
         assertEquals(0, onLogCountNodes(), "no log count while the logs feature is not bound")
     }
 
@@ -89,21 +91,21 @@ class DraftBannerTest {
 
     @Test
     fun `the parent's logs are counted when the logs feature can read them`() = runComposeUiTest {
-        Drafts.parentLogs = object : ParentLogs {
+        fixture.controller.draftService.parentLogs = object : ParentLogs {
             override fun logsOf(car: DraftCar, revision: Int): List<File>? =
                 if (revision == 0) listOf(File("a.csv"), File("b.csv")) else null
         }
-        Drafts.create(car); Drafts.open(car)
-        setContent { DraftBanner() }
+        fixture.drafts.create(car); fixture.drafts.open(car)
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         awaitTag("draft-banner")
         onNodeWithText("R1 DRAFT · From R0 · R0's 2 logs loaded").assertExists()
     }
 
     @Test
     fun `view parent shows only when a revisions screen can take it and passes the parent`() = runComposeUiTest {
-        Drafts.create(car); Drafts.open(car)
+        fixture.drafts.create(car); fixture.drafts.open(car)
         var viewed: Int? = null
-        setContent { DraftBanner(onViewRevision = { viewed = it }) }
+        setContent { fixture.ProvideKoin { DraftBanner(onViewRevision = { viewed = it }) } }
         awaitTag("draft-banner")
         onNodeWithText("View R0").performClick()
         assertEquals(0, viewed)
@@ -111,8 +113,8 @@ class DraftBannerTest {
 
     @Test
     fun `finish needs a name, closes the draft into the next revision and offers mark flashed`() = runComposeUiTest {
-        Drafts.create(car); Drafts.open(car)
-        setContent { DraftBanner() }
+        fixture.drafts.create(car); fixture.drafts.open(car)
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         awaitTag("draft-banner")
         onNodeWithText("Finish R1").performClick()
         onNodeWithTag("draft-finish-confirm").assertIsNotEnabled()
@@ -124,12 +126,16 @@ class DraftBannerTest {
         awaitTag("draft-bar")
         assertFalse(onAllNodesWithTagExists("draft-banner"))
         onNodeWithText("Create a draft from R1 to write").assertExists()
-        assertEquals("Stage one", projects.revisions("car-a").single { it.number == 1 }.name)
-        assertEquals(projects.revisions("car-a").single { it.number == 1 }.binFile, BinFilePreferences.file.value)
+        val r1 = fixture.openCar!!.revisions.single { it.number == 1 }
+        assertEquals("Stage one", r1.name)
+        assertEquals(
+            fixture.store.revisionBin(car.id, 1).canonicalFile,
+            fixture.controller.openBinFlow.value.canonicalFile
+        )
 
         onNodeWithText("Mark R1 flashed").performClick()
         awaitTag("draft-mark-flashed", present = false)
-        assertEquals(1, projects.onTheCar("car-a"))
+        assertEquals(1, fixture.controller.draftProjects.onTheCar(car.id))
         onNodeWithText("Create draft from R1").performClick()
         awaitTag("draft-banner")
         onNodeWithText("R2 DRAFT · From R1").assertExists()
@@ -137,21 +143,21 @@ class DraftBannerTest {
 
     @Test
     fun `an existing draft that is not the open file is continued from the bar`() = runComposeUiTest {
-        Drafts.create(car)
-        BinFilePreferences.setFile(r0)
-        setContent { DraftBanner() }
+        fixture.drafts.create(car)
+        fixture.controller.openRevision(0)
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         awaitTag("draft-bar")
         onNodeWithText("Open the draft R1 to write").assertExists()
         onNodeWithText("Continue R1").performClick()
         awaitTag("draft-banner")
-        assertTrue(Drafts.resolveWriteTarget() is WriteTarget.ToDraft)
+        assertTrue(fixture.drafts.resolveWriteTarget() is WriteTarget.ToDraft)
     }
 
     @Test
     fun `an unreadable draft is reported and offers no create`() = runComposeUiTest {
-        Drafts.create(car)
+        fixture.drafts.create(car)
         File(File(car.dir, "draft"), "draft.json").writeText("{ broken")
-        setContent { DraftBanner() }
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         awaitTag("draft-bar")
         onNodeWithTag("draft-bar-reason").assertExists()
         assertFalse(onAllNodesWithTagExists("draft-create"))
@@ -160,8 +166,8 @@ class DraftBannerTest {
 
     @Test
     fun `non-ME7 draft hides ME7 checksum pill and finish dialog warning`() = runComposeUiTest {
-        Drafts.create(car); Drafts.open(car)
-        setContent { DraftBanner() }
+        fixture.drafts.create(car); fixture.drafts.open(car)
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         awaitTag("draft-banner")
         assertFalse(onAllNodesWithTagExists("draft-checksum-status"))
         assertFalse(onAllNodesWithTagExists("draft-checksum-fix"))
@@ -174,11 +180,10 @@ class DraftBannerTest {
     fun `ME7 draft shows valid checksum status, detects corruption, and fixes via banner and finish dialog`() = runComposeUiTest {
         val stockMe7 = File("example/me7/bin/8D0907551M-0002.bin")
         assertTrue(stockMe7.isFile, "Missing ME7 stock fixture")
-        val me7Car = projects.addCar("me7-s4", stockMe7)
-        Drafts.create(me7Car); Drafts.open(me7Car)
-        val draftBin = (Drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
+        fixture.openCar(family = EcuPlatform.ME7, bin = stockMe7, carName = "me7-s4", openDraft = true)
+        val draftBin = (fixture.drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
 
-        setContent { DraftBanner() }
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         awaitTag("draft-banner")
         awaitTag("draft-checksum-status")
         onNodeWithTag("draft-checksum-status").assertTextEquals("CS 68/68 OK")
@@ -197,9 +202,8 @@ class DraftBannerTest {
         draftBin.writeBytes(mutated)
         assertFalse(Me7Checksum.verifyFile(draftBin).allValid)
         // Re-open the draft via a second draft-car session to observe fresh bad state in the banner
-        val badCar = projects.addCar("me7-bad", draftBin)
-        Drafts.create(badCar); Drafts.open(badCar)
-        val badDraftBin = (Drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
+        fixture.openCar(family = EcuPlatform.ME7, bin = draftBin, carName = "me7-bad", openDraft = true)
+        val badDraftBin = (fixture.drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
         waitUntil(timeoutMillis = 5_000) { onAllNodesWithTagExists("draft-checksum-fix") }
         onNodeWithTag("draft-checksum-status").assertTextEquals("CS 2 bad")
 
@@ -218,9 +222,8 @@ class DraftBannerTest {
 
         // Also test direct 1-click Fix CS button in the banner itself
         val badBin2 = File(root, "me7-bad2.bin").also { it.writeBytes(mutated) }
-        val badCar2 = projects.addCar("me7-bad2", badBin2)
-        Drafts.create(badCar2); Drafts.open(badCar2)
-        val badDraftBin2 = (Drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
+        fixture.openCar(family = EcuPlatform.ME7, bin = badBin2, carName = "me7-bad2", openDraft = true)
+        val badDraftBin2 = (fixture.drafts.resolveWriteTarget() as WriteTarget.ToDraft).draft.binFile
         awaitTag("draft-checksum-fix")
         onNodeWithTag("draft-checksum-fix").performClick()
         awaitTag("draft-checksum-fix", present = false)
@@ -235,10 +238,9 @@ class DraftBannerTest {
             for (i in 0x1F800 until 0x1F880) b[i] = ((i * 37) and 0x7F).toByte()
         }
         val rsaFile = File(root, "rsa-me7.bin").also { it.writeBytes(rsaBytes) }
-        val rsaCar = projects.addCar("me7-rsa", rsaFile)
-        Drafts.create(rsaCar); Drafts.open(rsaCar)
+        fixture.openCar(family = EcuPlatform.ME7, bin = rsaFile, carName = "me7-rsa", openDraft = true)
 
-        setContent { DraftBanner() }
+        setContent { fixture.ProvideKoin { DraftBanner() } }
         awaitTag("draft-checksum-status")
         onNodeWithTag("draft-checksum-status").assertTextEquals("CS manual")
         assertFalse(onAllNodesWithTagExists("draft-checksum-fix"))

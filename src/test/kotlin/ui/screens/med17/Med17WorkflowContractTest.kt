@@ -1,18 +1,16 @@
 package ui.screens.med17
 
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.rkw.RkwPreferences
-import domain.model.kfmirl.KfmirlInverse
+import data.parser.bin.BinParser
+import data.parser.xdf.XdfParser
+import data.profile.ProfileCatalog
 import domain.math.RescaleAxis
+import domain.model.calibration.MapSlotResolver
 import domain.model.kfmiop.Kfmiop
+import domain.model.kfmirl.KfmirlInverse
 import domain.model.kfzw.Kfzw
+import domain.port.CalibrationMapSlot
+import java.io.File
+import java.io.FileInputStream
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -21,7 +19,7 @@ import kotlin.test.assertTrue
 /**
  * Workflow-level integration test for MED17.
  *
- * Validates the full pipeline: profile apply → preference resolve → dimension
+ * Validates the full pipeline: profile apply → slot resolve → dimension
  * contract → mode detection → compute validity. This catches bugs where a map
  * resolves non-null but points to the wrong table (Bug 1), or a 2D map is
  * falsely detected as a DS1 scalar (Bug 5).
@@ -32,7 +30,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIOP is 2D with at least 14 load columns and 14 RPM rows`() {
-        val kfmiop = KfmiopPreferences.getSelectedMap()
+        val kfmiop = selectedMap(CalibrationMapSlot.KFMIOP)
         assertNotNull(kfmiop, "KFMIOP should resolve")
         assertTrue(kfmiop.second.xAxis.size >= 14,
             "KFMIOP should have >=14 load columns, got ${kfmiop.second.xAxis.size}")
@@ -42,7 +40,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIOP xAxis values are load range and yAxis values are RPM range`() {
-        val kfmiop = KfmiopPreferences.getSelectedMap()!!
+        val kfmiop = selectedMap(CalibrationMapSlot.KFMIOP)!!
         val xMin = kfmiop.second.xAxis.min()
         val xMax = kfmiop.second.xAxis.max()
         val yMin = kfmiop.second.yAxis.min()
@@ -59,8 +57,8 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIRL has same row and col count as KFMIOP`() {
-        val kfmiop = KfmiopPreferences.getSelectedMap()!!
-        val kfmirl = KfmirlPreferences.getSelectedMap()
+        val kfmiop = selectedMap(CalibrationMapSlot.KFMIOP)!!
+        val kfmirl = selectedMap(CalibrationMapSlot.KFMIRL)
         assertNotNull(kfmirl, "KFMIRL should resolve")
 
         assertTrue(kfmirl.second.xAxis.size == kfmiop.second.xAxis.size,
@@ -71,7 +69,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFZWOP is 2D with load x RPM axes`() {
-        val kfzwop = KfzwopPreferences.getSelectedMap()
+        val kfzwop = selectedMap(CalibrationMapSlot.KFZWOP)
         assertNotNull(kfzwop, "KFZWOP should resolve")
         assertTrue(kfzwop.second.xAxis.size > 1 && kfzwop.second.yAxis.size > 1,
             "KFZWOP should be 2D, got x=${kfzwop.second.xAxis.size} y=${kfzwop.second.yAxis.size}")
@@ -79,7 +77,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFZW is 2D ignition table`() {
-        val kfzw = KfzwPreferences.getSelectedMap()
+        val kfzw = selectedMap(CalibrationMapSlot.KFZW)
         assertNotNull(kfzw, "KFZW should resolve")
         assertTrue(kfzw.second.xAxis.size > 1 && kfzw.second.yAxis.size > 1,
             "KFZW should be 2D, got x=${kfzw.second.xAxis.size} y=${kfzw.second.yAxis.size}")
@@ -87,7 +85,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFLDRL is 2D with RPM x pressure axes`() {
-        val kfldrl = KfldrlPreferences.getSelectedMap()
+        val kfldrl = selectedMap(CalibrationMapSlot.KFLDRL)
         assertNotNull(kfldrl, "KFLDRL should resolve")
         assertTrue(kfldrl.second.xAxis.size > 1 && kfldrl.second.yAxis.size > 1,
             "KFLDRL should be 2D, got x=${kfldrl.second.xAxis.size} y=${kfldrl.second.yAxis.size}")
@@ -95,7 +93,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFLDIMX is 2D with RPM x pressure axes`() {
-        val kfldimx = KfldimxPreferences.getSelectedMap()
+        val kfldimx = selectedMap(CalibrationMapSlot.KFLDIMX)
         assertNotNull(kfldimx, "KFLDIMX should resolve")
         assertTrue(kfldimx.second.xAxis.size > 1 && kfldimx.second.yAxis.size > 1,
             "KFLDIMX should be 2D, got x=${kfldimx.second.xAxis.size} y=${kfldimx.second.yAxis.size}")
@@ -103,7 +101,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `RKW is 2D with load x RPM axes`() {
-        val rkw = RkwPreferences.getSelectedMap()
+        val rkw = selectedMap(CalibrationMapSlot.RKW)
         assertNotNull(rkw, "RKW should resolve")
         assertTrue(rkw.second.xAxis.size > 1 && rkw.second.yAxis.size > 1,
             "RKW should be 2D, got x=${rkw.second.xAxis.size} y=${rkw.second.yAxis.size}")
@@ -111,7 +109,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KRKTE PFI is 1D or scalar`() {
-        val krktePfi = KrktePfiPreferences.getSelectedMap()
+        val krktePfi = selectedMap(CalibrationMapSlot.KRKTE_PFI)
         assertNotNull(krktePfi, "KRKTE PFI should resolve")
         // KRKTE is a 1D curve or scalar — xAxis should be small
         assertTrue(krktePfi.second.xAxis.size <= 1 || krktePfi.second.yAxis.size <= 1,
@@ -120,7 +118,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KRKTE GDI is 1D or scalar`() {
-        val krkteGdi = KrkteGdiPreferences.getSelectedMap()
+        val krkteGdi = selectedMap(CalibrationMapSlot.KRKTE_GDI)
         assertNotNull(krkteGdi, "KRKTE GDI should resolve")
         assertTrue(krkteGdi.second.xAxis.size <= 1 || krkteGdi.second.yAxis.size <= 1,
             "KRKTE GDI should be 1D/scalar, got x=${krkteGdi.second.xAxis.size} y=${krkteGdi.second.yAxis.size}")
@@ -130,7 +128,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIOP is NOT detected as scalar`() {
-        val kfmiop = KfmiopPreferences.getSelectedMap()!!
+        val kfmiop = selectedMap(CalibrationMapSlot.KFMIOP)!!
         assertFalse(
             kfmiop.second.xAxis.isEmpty() && kfmiop.second.yAxis.isEmpty(),
             "KFMIOP must NOT be scalar — wrong map selected if scalar"
@@ -139,7 +137,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIRL is NOT detected as scalar`() {
-        val kfmirl = KfmirlPreferences.getSelectedMap()!!
+        val kfmirl = selectedMap(CalibrationMapSlot.KFMIRL)!!
         assertFalse(
             kfmirl.second.xAxis.isEmpty() && kfmirl.second.yAxis.isEmpty(),
             "KFMIRL must NOT be scalar"
@@ -148,7 +146,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFZWOP is NOT detected as scalar`() {
-        val kfzwop = KfzwopPreferences.getSelectedMap()!!
+        val kfzwop = selectedMap(CalibrationMapSlot.KFZWOP)!!
         assertFalse(
             kfzwop.second.xAxis.isEmpty() && kfzwop.second.yAxis.isEmpty(),
             "KFZWOP must NOT be scalar"
@@ -158,17 +156,17 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
     @Test
     fun `DS1 scalar detection is false for all 2D maps`() {
         val maps2d = mapOf(
-            "KFMIOP" to KfmiopPreferences,
-            "KFMIRL" to KfmirlPreferences,
-            "KFZWOP" to KfzwopPreferences,
-            "KFZW" to KfzwPreferences,
-            "KFLDRL" to KfldrlPreferences,
-            "KFLDIMX" to KfldimxPreferences,
-            "RKW" to RkwPreferences,
+            "KFMIOP" to CalibrationMapSlot.KFMIOP,
+            "KFMIRL" to CalibrationMapSlot.KFMIRL,
+            "KFZWOP" to CalibrationMapSlot.KFZWOP,
+            "KFZW" to CalibrationMapSlot.KFZW,
+            "KFLDRL" to CalibrationMapSlot.KFLDRL,
+            "KFLDIMX" to CalibrationMapSlot.KFLDIMX,
+            "RKW" to CalibrationMapSlot.RKW,
         )
 
-        for ((name, pref) in maps2d) {
-            val selected = pref.getSelectedMap()!!
+        for ((name, slot) in maps2d) {
+            val selected = selectedMap(slot)!!
             val isScalar = selected.second.xAxis.isEmpty() && selected.second.yAxis.isEmpty()
             assertFalse(isScalar, "$name must NOT be detected as DS1 scalar")
         }
@@ -178,7 +176,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIOP rescale produces output with same dimensions as input`() {
-        val pair = KfmiopPreferences.getSelectedMap()!!
+        val pair = selectedMap(CalibrationMapSlot.KFMIOP)!!
         val input = pair.second
         // Loads from the FR relation rl = (p * 1.016 * 1.016 - 70 * 1030 / 1013) * 0.106 * ftbr(tans 0, tmot 96 = 0.914386),
         // re-derived by hand for the PLSOL FR fix (me7-raw.txt l.54322, l.130334-130343), not computed by Rlsol.
@@ -199,7 +197,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIOP rescale output values are physically valid`() {
-        val pair = KfmiopPreferences.getSelectedMap()!!
+        val pair = selectedMap(CalibrationMapSlot.KFMIOP)!!
         // Loads from the FR relation rl = (p * 1.016 * 1.016 - 70 * 1030 / 1013) * 0.106 * ftbr(tans 0, tmot 96 = 0.914386),
         // re-derived by hand for the PLSOL FR fix (me7-raw.txt l.54322, l.130334-130343), not computed by Rlsol.
         val maxMapLoad = 343.281   // 3500 mbar: (3500 * 1.032256 - 70 * 1030 / 1013) * 0.096925
@@ -218,8 +216,8 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIRL inverse of KFMIOP produces valid output`() {
-        val kfmiopPair = KfmiopPreferences.getSelectedMap()!!
-        val kfmirlPair = KfmirlPreferences.getSelectedMap()!!
+        val kfmiopPair = selectedMap(CalibrationMapSlot.KFMIOP)!!
+        val kfmirlPair = selectedMap(CalibrationMapSlot.KFMIRL)!!
 
         val inverse = KfmirlInverse.calculate(kfmiopPair.second, kfmirlPair.second)
         for (row in inverse.zAxis) {
@@ -232,8 +230,8 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFMIRL inverse preserves first column from original`() {
-        val kfmiopPair = KfmiopPreferences.getSelectedMap()!!
-        val kfmirlPair = KfmirlPreferences.getSelectedMap()!!
+        val kfmiopPair = selectedMap(CalibrationMapSlot.KFMIOP)!!
+        val kfmirlPair = selectedMap(CalibrationMapSlot.KFMIRL)!!
 
         // Bug: KFMIRL used the cubic, index-paired Inverse plus a manual col-0 copy;
         // KfmirlInverse preserves column 0 (empirical 0 % torque column) internally.
@@ -251,7 +249,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFZWOP rescale produces timing values in valid range`() {
-        val pair = KfzwopPreferences.getSelectedMap()!!
+        val pair = selectedMap(CalibrationMapSlot.KFZWOP)!!
         val input = pair.second
         val rescaledXAxis = RescaleAxis.rescaleAxis(input.xAxis, 300.0)
         val newZAxis = Kfzw.generateKfzw(input.xAxis, input.zAxis, rescaledXAxis)
@@ -268,7 +266,7 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `KFZW rescale produces timing values in valid range`() {
-        val pair = KfzwPreferences.getSelectedMap()!!
+        val pair = selectedMap(CalibrationMapSlot.KFZW)!!
         val input = pair.second
         val rescaledXAxis = RescaleAxis.rescaleAxis(input.xAxis, 300.0)
         val newZAxis = Kfzw.generateKfzw(input.xAxis, input.zAxis, rescaledXAxis)
@@ -287,19 +285,20 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
 
     @Test
     fun `all 6 MED17 variants resolve KFMIOP as 2D with consistent dimensions`() {
+        val projectRoot = File(System.getProperty("user.dir"))
         for (variant in Med17MultiVariantTest.VARIANTS) {
-            val xdfFile = java.io.File(java.io.File(System.getProperty("user.dir")), variant.xdfPath)
-            val binFile = java.io.File(java.io.File(System.getProperty("user.dir")), variant.binPath)
+            val xdfFile = File(projectRoot, variant.xdfPath)
+            val binFile = File(projectRoot, variant.binPath)
             if (!xdfFile.exists() || !binFile.exists()) continue
 
-            val (_, defs) = data.parser.xdf.XdfParser.parseToList(java.io.FileInputStream(xdfFile))
-            val maps = data.parser.bin.BinParser.parseToList(java.io.FileInputStream(binFile), defs)
+            val (_, defs) = FileInputStream(xdfFile).use { XdfParser.parseToList(it) }
+            val maps = FileInputStream(binFile).use { BinParser.parseToList(it, defs) }
+            val resolved = ProfileCatalog.resolveProfileMaps(profile, defs)
+            val kfmiop = MapSlotResolver.resolve(
+                resolved.resolvedMaps[CalibrationMapSlot.KFMIOP.storageKey],
+                maps
+            )
 
-            data.parser.xdf.XdfParser.setTableDefinitionsForTesting(defs)
-            data.parser.bin.BinParser.setMapListForTesting(maps)
-            data.profile.ProfileManager.applyProfile(profile)
-
-            val kfmiop = KfmiopPreferences.getSelectedMap()
             assertNotNull(kfmiop, "${variant.name}: KFMIOP should resolve")
             assertFalse(
                 kfmiop.second.xAxis.isEmpty() && kfmiop.second.yAxis.isEmpty(),
@@ -310,10 +309,5 @@ class Med17WorkflowContractTest : Med17ScreenTestBase() {
             assertTrue(kfmiop.second.yAxis.size >= 10,
                 "${variant.name}: KFMIOP should have >=10 RPM rows, got ${kfmiop.second.yAxis.size}")
         }
-
-        // Restore 404E fixtures for other tests
-        data.parser.xdf.XdfParser.setTableDefinitionsForTesting(tableDefs)
-        data.parser.bin.BinParser.setMapListForTesting(allMaps)
-        data.profile.ProfileManager.applyProfile(profile)
     }
 }

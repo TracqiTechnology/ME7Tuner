@@ -1,37 +1,22 @@
 package ui.screens.med17
 
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzw.KfzwSwitchMapPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.rkw.RkwPreferences
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.krkte.KrkteCalculator
 import domain.model.pfi.PfiShareCalculator
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
 import java.io.File
-import java.io.FileInputStream
 import kotlin.test.*
-import support.GlobalTestStateSnapshot
 import support.RequiresPrivateTestData
+import support.TestCarFixture
 
 /**
  * MED17 screen-level calculation pipeline tests.
  *
  * Validates that domain calculators produce plausible values,
- * profile-driven map preferences resolve correctly from the
+ * profile-driven calibration map slots resolve correctly from the
  * 404E XDF/BIN pair, and BinWriter identity writes produce
  * valid binary output with no stray byte mutations.
  */
@@ -42,46 +27,34 @@ class Med17ScreenWorkflowTest {
         private val PROJECT_ROOT = File(System.getProperty("user.dir"))
         private val XDF_FILE = File(PROJECT_ROOT, "example/med17/404E/404E_normal.xdf")
         private val BIN_FILE = File(PROJECT_ROOT, "example/med17/404E/MED17_1_62_STOCK.bin")
-        private val profileJson = Json { ignoreUnknownKeys = true }
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
+    private lateinit var fixture: TestCarFixture
     private lateinit var tempBinFile: File
     private lateinit var stockBinCopy: File
     private lateinit var allMaps: List<Pair<TableDefinition, Map3d>>
 
     @BeforeTest
     fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-
-        val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_FILE))
-        allMaps = BinParser.parseToList(FileInputStream(BIN_FILE), defs)
-
-        XdfParser.setTableDefinitionsForTesting(defs)
-        BinParser.setMapListForTesting(allMaps)
-
-        tempBinFile = File.createTempFile("med17_screen_", ".bin")
-        BIN_FILE.copyTo(tempBinFile, overwrite = true)
-        BinFilePreferences.setFile(tempBinFile)
-
+        fixture = TestCarFixture.unconfined()
+        val opened = fixture.openCar(
+            family = EcuPlatform.MED17,
+            bin = BIN_FILE,
+            xdf = XDF_FILE,
+            openDraft = true,
+        )
+        tempBinFile = opened.draft!!.binFile
         stockBinCopy = File.createTempFile("med17_stock_", ".bin")
         BIN_FILE.copyTo(stockBinCopy, overwrite = true)
 
-        val stream = ProfileManager::class.java.getResourceAsStream(
-            "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json"
-        ) ?: error("MED17 profile not found")
-        val profile = profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
+        allMaps = fixture.tables
+        fixture.applyBundledProfile("/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json")
     }
 
     @AfterTest
     fun tearDown() {
-        if (::tempBinFile.isInitialized && tempBinFile.exists()) tempBinFile.delete()
         if (::stockBinCopy.isInitialized && stockBinCopy.exists()) stockBinCopy.delete()
-        if (::globalState.isInitialized) globalState.restore()
+        if (::fixture.isInitialized) fixture.close()
     }
 
     private fun resetBin() {
@@ -115,8 +88,8 @@ class Med17ScreenWorkflowTest {
 
     @Test
     fun `KFMIOP and KFMIRL preferences resolve from profile`() {
-        val kfmiop = KfmiopPreferences.getSelectedMap()
-        val kfmirl = KfmirlPreferences.getSelectedMap()
+        val kfmiop = fixture.findMap(CalibrationMapSlot.KFMIOP)
+        val kfmirl = fixture.findMap(CalibrationMapSlot.KFMIRL)
         assertNotNull(kfmiop, "KFMIOP should resolve from profile")
         assertNotNull(kfmirl, "KFMIRL should resolve from profile")
     }
@@ -124,10 +97,10 @@ class Med17ScreenWorkflowTest {
     @Test
     fun `KFMIOP write produces valid binary output`() {
         resetBin()
-        val kfmiopPair = KfmiopPreferences.getSelectedMap()
+        val kfmiopPair = fixture.findMap(CalibrationMapSlot.KFMIOP)
             ?: fail("KFMIOP not resolved from profile")
         // Identity write: write existing map data back
-        BinWriter.write(tempBinFile, kfmiopPair.first, kfmiopPair.second)
+        BinWriter.write(tempBinFile, kfmiopPair.first, kfmiopPair.second, knownDefinitions = fixture.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(
             stockBinCopy, tempBinFile, kfmiopPair.first, requireChanges = false
         )
@@ -136,9 +109,9 @@ class Med17ScreenWorkflowTest {
     @Test
     fun `KFMIRL write produces valid binary output`() {
         resetBin()
-        val kfmirlPair = KfmirlPreferences.getSelectedMap()
+        val kfmirlPair = fixture.findMap(CalibrationMapSlot.KFMIRL)
             ?: fail("KFMIRL not resolved from profile")
-        BinWriter.write(tempBinFile, kfmirlPair.first, kfmirlPair.second)
+        BinWriter.write(tempBinFile, kfmirlPair.first, kfmirlPair.second, knownDefinitions = fixture.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(
             stockBinCopy, tempBinFile, kfmirlPair.first, requireChanges = false
         )
@@ -148,15 +121,15 @@ class Med17ScreenWorkflowTest {
 
     @Test
     fun `KFZWOP and KFZW preferences resolve from profile`() {
-        val kfzwop = KfzwopPreferences.getSelectedMap()
-        val kfzw = KfzwPreferences.getSelectedMap()
+        val kfzwop = fixture.findMap(CalibrationMapSlot.KFZWOP)
+        val kfzw = fixture.findMap(CalibrationMapSlot.KFZW)
         assertNotNull(kfzwop, "KFZWOP should resolve from profile")
         assertNotNull(kfzw, "KFZW should resolve from profile")
     }
 
     @Test
     fun `KFZWOP timing values are within physical bounds`() {
-        val kfzwopPair = KfzwopPreferences.getSelectedMap()
+        val kfzwopPair = fixture.findMap(CalibrationMapSlot.KFZWOP)
             ?: fail("KFZWOP not resolved from profile")
         for (row in kfzwopPair.second.zAxis) {
             for (v in row) {
@@ -171,9 +144,9 @@ class Med17ScreenWorkflowTest {
     @Test
     fun `KFZW write produces valid binary output`() {
         resetBin()
-        val kfzwPair = KfzwPreferences.getSelectedMap()
+        val kfzwPair = fixture.findMap(CalibrationMapSlot.KFZW)
             ?: fail("KFZW not resolved from profile")
-        BinWriter.write(tempBinFile, kfzwPair.first, kfzwPair.second)
+        BinWriter.write(tempBinFile, kfzwPair.first, kfzwPair.second, knownDefinitions = fixture.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(
             stockBinCopy, tempBinFile, kfzwPair.first, requireChanges = false
         )
@@ -181,12 +154,12 @@ class Med17ScreenWorkflowTest {
 
     @Test
     fun `KFZW switch maps from profile resolve in XDF`() {
-        val switchCount = KfzwSwitchMapPreferences.count
+        val switchCount = fixture.calibration.kfzwSwitchMapCount()
         assertTrue(
             switchCount >= 6,
             "Profile should load >= 6 KFZW switch maps, got $switchCount"
         )
-        val switchMaps = KfzwSwitchMapPreferences.getAllSelectedMaps()
+        val switchMaps = fixture.calibration.kfzwSwitchMaps()
         for ((idx, pair) in switchMaps) {
             assertNotNull(pair, "Switch map $idx should resolve")
             val map = pair!!.second
@@ -198,8 +171,8 @@ class Med17ScreenWorkflowTest {
 
     @Test
     fun `KRKTE PFI and GDI preferences resolve from profile`() {
-        val pfi = KrktePfiPreferences.getSelectedMap()
-        val gdi = KrkteGdiPreferences.getSelectedMap()
+        val pfi = fixture.findMap(CalibrationMapSlot.KRKTE_PFI)
+        val gdi = fixture.findMap(CalibrationMapSlot.KRKTE_GDI)
         assertNotNull(pfi, "KRKTE_PFI should resolve from profile")
         assertNotNull(gdi, "KRKTE_GDI should resolve from profile")
     }
@@ -241,9 +214,9 @@ class Med17ScreenWorkflowTest {
     @Test
     fun `KRKTE PFI write produces valid binary output`() {
         resetBin()
-        val pfiPair = KrktePfiPreferences.getSelectedMap()
+        val pfiPair = fixture.findMap(CalibrationMapSlot.KRKTE_PFI)
             ?: fail("KRKTE_PFI not resolved from profile")
-        BinWriter.write(tempBinFile, pfiPair.first, pfiPair.second)
+        BinWriter.write(tempBinFile, pfiPair.first, pfiPair.second, knownDefinitions = fixture.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(
             stockBinCopy, tempBinFile, pfiPair.first, requireChanges = false
         )
@@ -253,7 +226,7 @@ class Med17ScreenWorkflowTest {
 
     @Test
     fun `RKW default resolves to Gasoline 0 variant`() {
-        val rkw = RkwPreferences.getSelectedMap()
+        val rkw = fixture.findMap(CalibrationMapSlot.RKW)
         assertNotNull(rkw, "rk_w should resolve from profile")
         assertTrue(
             rkw.first.tableName.contains("Gasoline 0", ignoreCase = true),

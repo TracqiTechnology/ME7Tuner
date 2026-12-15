@@ -1,9 +1,11 @@
 package ui.screens.kfmirl
 
-import data.preferences.SharedAxisPreferences
+import data.repository.CarSharedAxisWorkspace
 import domain.math.AxisRescaler
 import domain.model.kfmirl.KfmirlInverse
 import domain.math.map.Map3d
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -224,39 +226,43 @@ class KfmirlYAxisEditTest {
 
     @Test
     fun `axis sync transfers Y-axis from KFMIOP to KFMIRL`() {
-        // Simulate the SharedAxisPreferences sync flow
-        val kfmiopYAxis = arrayOf(1000.0, 2000.0, 3000.0, 4000.0, 5000.0)
+        // Exercise the CarSharedAxisWorkspace sync flow
+        CarSharedAxisWorkspace().use { workspace ->
+            val kfmiopYAxis = arrayOf(1000.0, 2000.0, 3000.0, 4000.0, 5000.0)
 
-        // Emit KFMIOP's edited Y-axis
-        SharedAxisPreferences.setKfmiopEditedYAxis(kfmiopYAxis)
+            // Emit KFMIOP's edited Y-axis
+            workspace.setKfmiopEditedYAxis(kfmiopYAxis)
+            val syncedYAxis = runBlocking { workspace.kfmiopEditedYAxis.first() }
+            assertNotNull(syncedYAxis, "CarSharedAxisWorkspace should expose KFMIOP's edited Y-axis")
 
-        // Build original KFMIRL with different RPM axis
-        val kfmirlOriginal = Map3d(
-            arrayOf(10.0, 25.0, 40.0),
-            arrayOf(1000.0, 3000.0, 5000.0),
-            arrayOf(
-                arrayOf(50.0, 100.0, 150.0),
-                arrayOf(50.0, 100.0, 150.0),
-                arrayOf(50.0, 100.0, 150.0)
+            // Build original KFMIRL with different RPM axis
+            val kfmirlOriginal = Map3d(
+                arrayOf(10.0, 25.0, 40.0),
+                arrayOf(1000.0, 3000.0, 5000.0),
+                arrayOf(
+                    arrayOf(50.0, 100.0, 150.0),
+                    arrayOf(50.0, 100.0, 150.0),
+                    arrayOf(50.0, 100.0, 150.0)
+                )
             )
-        )
 
-        // Apply the synced Y-axis to KFMIRL
-        val result = AxisRescaler.rescaleYAxis(kfmirlOriginal, kfmiopYAxis)
+            // Apply the synced Y-axis to KFMIRL
+            val result = AxisRescaler.rescaleYAxis(kfmirlOriginal, syncedYAxis)
 
-        val map = result.rescaledMap
-        assertEquals(5, map.yAxis.size, "KFMIRL should adopt KFMIOP's 5-point RPM axis")
+            val map = result.rescaledMap
+            assertEquals(5, map.yAxis.size, "KFMIRL should adopt KFMIOP's 5-point RPM axis")
 
-        // Verify the Y-axis values match the synced axis
-        for (i in kfmiopYAxis.indices) {
-            assertEquals(kfmiopYAxis[i], map.yAxis[i], 1e-9,
-                "Y-axis breakpoint $i should match synced value")
+            // Verify the Y-axis values match the synced axis
+            for (i in kfmiopYAxis.indices) {
+                assertEquals(kfmiopYAxis[i], map.yAxis[i], 1e-9,
+                    "Y-axis breakpoint $i should match synced value")
+            }
+
+            // Original grid points should be preserved
+            assertEquals(50.0, map.zAxis[0][0], 1e-9, "Original (10, 1000) preserved")
+            assertEquals(150.0, map.zAxis[2][2], 1e-9, "Original (40, 3000) preserved")
+            assertEquals(100.0, map.zAxis[4][1], 1e-9, "Original (25, 5000) preserved")
         }
-
-        // Original grid points should be preserved
-        assertEquals(50.0, map.zAxis[0][0], 1e-9, "Original (10, 1000) preserved")
-        assertEquals(150.0, map.zAxis[2][2], 1e-9, "Original (40, 3000) preserved")
-        assertEquals(100.0, map.zAxis[4][1], 1e-9, "Original (25, 5000) preserved")
     }
 
     @Test

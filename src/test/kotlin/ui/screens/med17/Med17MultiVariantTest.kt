@@ -1,41 +1,35 @@
 package ui.screens.med17
 
-import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.platform.EcuPlatformPreference
 import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
+import data.profile.ProfileCatalog
+import data.project.MapAssignment
 import data.writer.BinWriter
-import domain.model.kfmirl.KfmirlInverse
+import data.writer.SharedAxisBatch
+import data.writer.SharedAxisWriteRefusedException
 import domain.math.RescaleAxis
 import domain.math.map.Map3d
+import domain.model.calibration.MapSlotResolver
 import domain.model.kfmiop.Kfmiop
+import domain.model.kfmirl.KfmirlInverse
 import domain.model.kfzw.Kfzw
 import domain.model.krkte.KrkteCalculator
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
 import java.io.File
 import java.io.FileInputStream
 import kotlin.test.*
 import support.RequiresPrivateTestData
+import support.TestCarFixture
 
 /**
  * Multi-variant end-to-end write tests for all MED17 XDF/BIN pairs.
  *
  * For each XDF/BIN pair:
  * 1. Parse XDF + BIN
- * 2. Apply the MED17 profile
- * 3. Verify all map preferences resolve
+ * 2. Resolve the MED17 profile via [ProfileCatalog] + [MapSlotResolver]
+ * 3. Verify all map slots resolve
  * 4. For each writable map: compute output → write → binary diff
  *
  * Binary diff asserts that ONLY the expected address range was modified.
@@ -49,9 +43,17 @@ class Med17MultiVariantTest {
         val binPath: String
     )
 
+    private data class LoadedVariant(
+        val defs: List<TableDefinition>,
+        val allMaps: List<Pair<TableDefinition, Map3d>>,
+        val resolvedMaps: Map<String, MapAssignment>,
+    ) {
+        fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
+            MapSlotResolver.resolve(resolvedMaps[slot.storageKey], allMaps)
+    }
+
     companion object {
         private val PROJECT_ROOT = File(System.getProperty("user.dir"))
-        private val profileJson = Json { ignoreUnknownKeys = true }
 
         /** XDFs without the profile's "Ignition GDI ... (MAIN) Gasoline 0" table. */
         private val NO_GDI_MAIN = setOf("404H", "404L")
@@ -65,69 +67,42 @@ class Med17MultiVariantTest {
             Variant("404L", "example/med17/404L/404L_normal.xdf", "example/med17/404L/MED17_1_62_8S0907404L__0001_STOCK.bin")
         )
 
-        private fun loadProfile(): ConfigurationProfile {
-            val stream = ProfileManager::class.java.getResourceAsStream(
-                "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json"
-            ) ?: error("MED17 profile not found on classpath")
-            return profileJson.decodeFromString(
-                ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-            )
-        }
+        private fun loadProfile(): ConfigurationProfile =
+            TestCarFixture.loadProfileResource("/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json")
     }
 
-    private lateinit var savedPlatform: EcuPlatform
-    private lateinit var globalState: support.GlobalTestStateSnapshot
     private lateinit var tempBinFile: File
     private lateinit var stockBinCopy: File
 
-    @BeforeTest
-    fun setUp() {
-        globalState = support.GlobalTestStateSnapshot.capture()
-        savedPlatform = EcuPlatformPreference.platform
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-    }
-
     @AfterTest
     fun tearDown() {
-        globalState.restore()
         if (::tempBinFile.isInitialized && tempBinFile.exists()) tempBinFile.delete()
         if (::stockBinCopy.isInitialized && stockBinCopy.exists()) stockBinCopy.delete()
     }
 
     /**
-     * Load XDF + BIN, apply profile, populate singletons,
+     * Load XDF + BIN, resolve MED17 profile map slots, and
      * create temp BIN for writing and stock copy for diffing.
      */
-    private fun loadVariant(variant: Variant): List<Pair<TableDefinition, Map3d>> {
+    private fun loadVariant(variant: Variant): LoadedVariant {
         val xdfFile = File(PROJECT_ROOT, variant.xdfPath)
         val binFile = File(PROJECT_ROOT, variant.binPath)
         assertTrue(xdfFile.exists(), "${variant.name}: XDF not found: ${xdfFile.absolutePath}")
         assertTrue(binFile.exists(), "${variant.name}: BIN not found: ${binFile.absolutePath}")
 
-        val (_, defs) = XdfParser.parseToList(FileInputStream(xdfFile))
+        val (_, defs) = FileInputStream(xdfFile).use { XdfParser.parseToList(it) }
         assertTrue(defs.isNotEmpty(), "${variant.name}: XDF produced no table definitions")
 
-        val allMaps = BinParser.parseToList(FileInputStream(binFile), defs)
-
-        XdfParser.setTableDefinitionsForTesting(defs)
-        BinParser.setMapListForTesting(allMaps)
+        val allMaps = FileInputStream(binFile).use { BinParser.parseToList(it, defs) }
 
         tempBinFile = File.createTempFile("med17_mv_", ".bin")
         binFile.copyTo(tempBinFile, overwrite = true)
-        BinFilePreferences.setFile(tempBinFile)
 
         stockBinCopy = File.createTempFile("med17_stock_", ".bin")
         binFile.copyTo(stockBinCopy, overwrite = true)
 
-        val profile = loadProfile()
-        ProfileManager.applyProfile(profile)
-
-        return allMaps
-    }
-
-    private fun resetBin(variant: Variant) {
-        val binFile = File(PROJECT_ROOT, variant.binPath)
-        binFile.copyTo(tempBinFile, overwrite = true)
+        val resolved = ProfileCatalog.resolveProfileMaps(loadProfile(), defs)
+        return LoadedVariant(defs, allMaps, resolved.resolvedMaps)
     }
 
     // ── Profile Resolution Tests ─────────────────────────────────────
@@ -140,15 +115,15 @@ class Med17MultiVariantTest {
     @Test fun `404L - profile resolves all preferences`() = verifyProfileResolution(VARIANTS[5])
 
     private fun verifyProfileResolution(variant: Variant) {
-        loadVariant(variant)
+        val loaded = loadVariant(variant)
 
-        val kfmiop = KfmiopPreferences.getSelectedMap()
-        val kfmirl = KfmirlPreferences.getSelectedMap()
-        val kfzwop = KfzwopPreferences.getSelectedMap()
-        val kfzw = KfzwPreferences.getSelectedMap()
-        val krktePfi = KrktePfiPreferences.getSelectedMap()
-        val kfldrl = KfldrlPreferences.getSelectedMap()
-        val kfldimx = KfldimxPreferences.getSelectedMap()
+        val kfmiop = loaded.findMap(CalibrationMapSlot.KFMIOP)
+        val kfmirl = loaded.findMap(CalibrationMapSlot.KFMIRL)
+        val kfzwop = loaded.findMap(CalibrationMapSlot.KFZWOP)
+        val kfzw = loaded.findMap(CalibrationMapSlot.KFZW)
+        val krktePfi = loaded.findMap(CalibrationMapSlot.KRKTE_PFI)
+        val kfldrl = loaded.findMap(CalibrationMapSlot.KFLDRL)
+        val kfldimx = loaded.findMap(CalibrationMapSlot.KFLDIMX)
 
         assertNotNull(kfmiop, "${variant.name}: KFMIOP should resolve")
         assertNotNull(kfmirl, "${variant.name}: KFMIRL should resolve")
@@ -192,8 +167,8 @@ class Med17MultiVariantTest {
     @Test fun `404L - KRKTE PFI write only modifies expected bytes`() = verifyKrktePfiWrite(VARIANTS[5])
 
     private fun verifyKrktePfiWrite(variant: Variant) {
-        loadVariant(variant)
-        val pair = KrktePfiPreferences.getSelectedMap() ?: fail("${variant.name}: KRKTE PFI not resolved")
+        val loaded = loadVariant(variant)
+        val pair = loaded.findMap(CalibrationMapSlot.KRKTE_PFI) ?: fail("${variant.name}: KRKTE PFI not resolved")
         val tableDef = pair.first
 
         // Compute KRKTE from profile parameters
@@ -204,7 +179,7 @@ class Med17MultiVariantTest {
             pair.second.zAxis.map { row -> row.map { krkte }.toTypedArray() }.toTypedArray()
         )
 
-        BinWriter.write(tempBinFile, tableDef, outputMap)
+        BinWriter.write(tempBinFile, tableDef, outputMap, knownDefinitions = loaded.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(stockBinCopy, tempBinFile, tableDef)
     }
 
@@ -218,8 +193,8 @@ class Med17MultiVariantTest {
     @Test fun `404L - KFMIOP write only modifies expected bytes`() = verifyKfmiopWrite(VARIANTS[5])
 
     private fun verifyKfmiopWrite(variant: Variant) {
-        loadVariant(variant)
-        val pair = KfmiopPreferences.getSelectedMap() ?: fail("${variant.name}: KFMIOP not resolved")
+        val loaded = loadVariant(variant)
+        val pair = loaded.findMap(CalibrationMapSlot.KFMIOP) ?: fail("${variant.name}: KFMIOP not resolved")
         val tableDef = pair.first
         val inputMap = pair.second
 
@@ -231,7 +206,7 @@ class Med17MultiVariantTest {
         val result = Kfmiop.calculateKfmiop(inputMap, maxMapLoad, maxBoostLoad)
         assertNotNull(result, "${variant.name}: KFMIOP calculator returned null")
 
-        BinWriter.write(tempBinFile, tableDef, result.outputKfmiop)
+        BinWriter.write(tempBinFile, tableDef, result.outputKfmiop, knownDefinitions = loaded.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(stockBinCopy, tempBinFile, tableDef)
     }
 
@@ -245,16 +220,16 @@ class Med17MultiVariantTest {
     @Test fun `404L - KFMIRL write only modifies expected bytes`() = verifyKfmirlWrite(VARIANTS[5])
 
     private fun verifyKfmirlWrite(variant: Variant) {
-        loadVariant(variant)
-        val kfmiopPair = KfmiopPreferences.getSelectedMap() ?: fail("${variant.name}: KFMIOP not resolved")
-        val kfmirlPair = KfmirlPreferences.getSelectedMap() ?: fail("${variant.name}: KFMIRL not resolved")
+        val loaded = loadVariant(variant)
+        val kfmiopPair = loaded.findMap(CalibrationMapSlot.KFMIOP) ?: fail("${variant.name}: KFMIOP not resolved")
+        val kfmirlPair = loaded.findMap(CalibrationMapSlot.KFMIRL) ?: fail("${variant.name}: KFMIRL not resolved")
         val tableDef = kfmirlPair.first
 
         // Bug: KFMIRL used the cubic, index-paired Inverse plus a manual col-0 copy;
         // the screen now uses the ECU-style KfmirlInverse (col 0 preserved inside).
         val inverse = KfmirlInverse.calculate(kfmiopPair.second, kfmirlPair.second)
 
-        BinWriter.write(tempBinFile, tableDef, inverse)
+        BinWriter.write(tempBinFile, tableDef, inverse, knownDefinitions = loaded.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(stockBinCopy, tempBinFile, tableDef)
     }
 
@@ -268,8 +243,8 @@ class Med17MultiVariantTest {
     @Test fun `404L - KFZWOP write only modifies expected bytes`() = verifyKfzwopWrite(VARIANTS[5])
 
     private fun verifyKfzwopWrite(variant: Variant) {
-        loadVariant(variant)
-        val pair = KfzwopPreferences.getSelectedMap() ?: fail("${variant.name}: KFZWOP not resolved")
+        val loaded = loadVariant(variant)
+        val pair = loaded.findMap(CalibrationMapSlot.KFZWOP) ?: fail("${variant.name}: KFZWOP not resolved")
         val tableDef = pair.first
         val input = pair.second
 
@@ -281,7 +256,7 @@ class Med17MultiVariantTest {
         // Shared-axis resample fix (ME7 KFZWOP/KFZWOP2): the confirmed batch now
         // resamples the siblings' z onto the new breakpoints, so their regions may
         // change too.
-        val written = writeWithSharedAxisBatch(tableDef, output)
+        val written = writeWithSharedAxisBatch(loaded, tableDef, output)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(stockBinCopy, tempBinFile, written)
     }
 
@@ -293,23 +268,23 @@ class Med17MultiVariantTest {
      * batch wrote are returned for the on-disk diff.
      */
     private fun writeWithSharedAxisBatch(
-        tableDef: data.parser.xdf.TableDefinition,
+        loaded: LoadedVariant,
+        tableDef: TableDefinition,
         output: Map3d
-    ): List<data.parser.xdf.TableDefinition> =
+    ): List<TableDefinition> =
         try {
-            BinWriter.write(tempBinFile, tableDef, output)
+            BinWriter.write(tempBinFile, tableDef, output, knownDefinitions = loaded.defs)
             listOf(tableDef)
-        } catch (e: data.writer.SharedAxisWriteRefusedException) {
+        } catch (e: SharedAxisWriteRefusedException) {
             assertTrue(e.missing.isNotEmpty(), "refusal must name the missing sibling tables")
-            val mapList = data.parser.bin.BinParser.mapList.value
             // Resolve each missing map by definition: same-title maps (e.g. the two
             // 'Ignition closed charge flap/exh cam control' maps) are separate maps.
             val siblings = e.missing.mapNotNull { def ->
-                mapList.find { it.first == def }
+                loaded.allMaps.find { it.first == def }
             }
             assertEquals(e.missing.size, siblings.size, "every missing sibling must be parsed")
-            val batch = data.writer.SharedAxisBatch.build(tableDef to output, siblings)
-            BinWriter.writeBatch(tempBinFile, batch)
+            val batch = SharedAxisBatch.build(tableDef to output, siblings)
+            BinWriter.writeBatch(tempBinFile, batch, knownDefinitions = loaded.defs)
             batch.map { it.first }
         }
 
@@ -323,8 +298,8 @@ class Med17MultiVariantTest {
     @Test fun `404L - KFZW write only modifies expected bytes`() = verifyKfzwWrite(VARIANTS[5])
 
     private fun verifyKfzwWrite(variant: Variant) {
-        loadVariant(variant)
-        val pair = KfzwPreferences.getSelectedMap()
+        val loaded = loadVariant(variant)
+        val pair = loaded.findMap(CalibrationMapSlot.KFZW)
         if (variant.name in NO_GDI_MAIN) {
             // These XDFs name their MAIN map "GDI+-PFI", which the profile does not name: the user picks it, and
             // ConfigurationW6ReplayTest writes it. Changed by the fix for the name-prefix match, which used to
@@ -342,7 +317,7 @@ class Med17MultiVariantTest {
 
         // Bug #15: shared-axis change requires the sibling batch (see
         // writeWithSharedAxisBatch); the resampled siblings' regions may change.
-        val written = writeWithSharedAxisBatch(tableDef, output)
+        val written = writeWithSharedAxisBatch(loaded, tableDef, output)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(stockBinCopy, tempBinFile, written)
     }
 
@@ -356,11 +331,11 @@ class Med17MultiVariantTest {
     @Test fun `404L - KFLDRL write only modifies expected bytes`() = verifyKfldrlWrite(VARIANTS[5])
 
     private fun verifyKfldrlWrite(variant: Variant) {
-        loadVariant(variant)
-        val pair = KfldrlPreferences.getSelectedMap() ?: fail("${variant.name}: KFLDRL not resolved")
+        val loaded = loadVariant(variant)
+        val pair = loaded.findMap(CalibrationMapSlot.KFLDRL) ?: fail("${variant.name}: KFLDRL not resolved")
         val tableDef = pair.first
         // Write the identity (existing map data back) to verify address range
-        BinWriter.write(tempBinFile, tableDef, pair.second)
+        BinWriter.write(tempBinFile, tableDef, pair.second, knownDefinitions = loaded.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(stockBinCopy, tempBinFile, tableDef, requireChanges = false)
     }
 
@@ -374,10 +349,10 @@ class Med17MultiVariantTest {
     @Test fun `404L - KFLDIMX write only modifies expected bytes`() = verifyKfldimxWrite(VARIANTS[5])
 
     private fun verifyKfldimxWrite(variant: Variant) {
-        loadVariant(variant)
-        val pair = KfldimxPreferences.getSelectedMap() ?: fail("${variant.name}: KFLDIMX not resolved")
+        val loaded = loadVariant(variant)
+        val pair = loaded.findMap(CalibrationMapSlot.KFLDIMX) ?: fail("${variant.name}: KFLDIMX not resolved")
         val tableDef = pair.first
-        BinWriter.write(tempBinFile, tableDef, pair.second)
+        BinWriter.write(tempBinFile, tableDef, pair.second, knownDefinitions = loaded.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(stockBinCopy, tempBinFile, tableDef, requireChanges = false)
     }
 }

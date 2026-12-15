@@ -1,8 +1,8 @@
 package ui.screens.med17
 
 import androidx.compose.ui.test.*
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
+import data.logs.ImportResult
+import domain.port.CalibrationMapSlot
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertNotNull
@@ -13,7 +13,7 @@ import kotlin.test.assertTrue
  * End-to-end Compose UI test for the LDRPID screen on MED17.
  *
  * Verifies:
- *  - Profile application resolves both KfldrlPreferences and KfldimxPreferences
+ *  - Profile application resolves both KFLDRL and KFLDIMX calibration slots
  *  - Screen renders without "Not configured" when both maps are set
  *  - Write buttons (KFLDRL + KFLDIMX) are present
  *  - Unconfigured state correctly shows "Not configured"
@@ -28,8 +28,8 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun profileResolvesBothPreferences() {
-        val kfldrl = KfldrlPreferences.getSelectedMap()
-        val kfldimx = KfldimxPreferences.getSelectedMap()
+        val kfldrl = selectedMap(CalibrationMapSlot.KFLDRL)
+        val kfldimx = selectedMap(CalibrationMapSlot.KFLDIMX)
         assertNotNull(kfldrl, "Profile should resolve KFLDRL map preference")
         assertNotNull(kfldimx, "Profile should resolve KFLDIMX map preference")
         assertTrue(
@@ -40,7 +40,7 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun ldrpidScreenConfiguredShowsNoNotConfigured() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.ldrpid.LdrpidScreen()
         }
 
@@ -51,7 +51,7 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun ldrpidScreenShowsWriteButtons() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.ldrpid.LdrpidScreen()
         }
 
@@ -61,7 +61,7 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun ldrpidWriteKfldrlRequiresMeasuredLogData() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.ldrpid.LdrpidScreen()
         }
 
@@ -72,7 +72,7 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun ldrpidWriteKfldimxRequiresMeasuredLogData() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.ldrpid.LdrpidScreen()
         }
 
@@ -83,10 +83,10 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun ldrpidScreenUnconfiguredShowsNotConfigured() = runComposeUiTest {
-        KfldrlPreferences.setSelectedMap(null)
-        KfldimxPreferences.setSelectedMap(null)
+        clearMap(CalibrationMapSlot.KFLDRL)
+        clearMap(CalibrationMapSlot.KFLDIMX)
 
-        setContent {
+        setFixtureContent {
             ui.screens.ldrpid.LdrpidScreen()
         }
 
@@ -99,8 +99,7 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun ldrpidScreenShowsTheCarsLogs() = runComposeUiTest {
-        replay.CarLogs.open(emptyList())
-        setContent {
+        setFixtureContent {
             ui.screens.ldrpid.LdrpidScreen()
         }
 
@@ -111,7 +110,7 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun ldrpidScreenShowsBoostTabs() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.ldrpid.LdrpidScreen()
         }
 
@@ -126,7 +125,7 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun mockWotLogRendersMeasuredBoostAndIndependentDiagnostics() {
-        val kfldrl = KfldrlPreferences.getSelectedMap()!!.second
+        val kfldrl = selectedMap(CalibrationMapSlot.KFLDRL)!!.second
         val row = kfldrl.yAxis.indices.first { kfldrl.yAxis[it] >= 2000.0 }
         val col = kfldrl.xAxis.indices.first { kfldrl.xAxis[it] > 0.0 }
         val logDir = File.createTempFile("mxt-ldrpid-ui-", "")
@@ -151,9 +150,14 @@ class Med17LdrpidScreenTest : Med17ScreenTestBase() {
         )
 
         try {
-            replay.CarLogs.open(logDir.listFiles()!!.filter { it.isFile }.sortedBy { it.name })
+            val car = fixture.openCar!!
+            val rev = fixture.logLibrary.defaultRevision(car)!!.number
+            val logFiles = logDir.listFiles()!!.filter { it.isFile }.sortedBy { it.name }
+            val imported = fixture.logLibrary.import(car, rev, logFiles)
+            assertTrue(imported.all { it is ImportResult.Imported }, "Expected WOT log import to succeed: $imported")
+
             runComposeUiTest {
-                setContent {
+                setFixtureContent {
                     ui.screens.ldrpid.LdrpidScreen()
                 }
 

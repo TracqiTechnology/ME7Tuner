@@ -13,10 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.preferences.kfmiop.KfmiopPreferences
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -96,32 +93,9 @@ internal object KfmiopScreenRoundTrip {
     }
 }
 
-private class SavedKfmiopPressures {
-    private val map = KfmiopPreferences.maxMapPressure
-    private val boost = KfmiopPreferences.maxBoostPressure
-    fun restore() {
-        KfmiopPreferences.maxMapPressure = map
-        KfmiopPreferences.maxBoostPressure = boost
-    }
-}
-
 /** 404E MED17 (example/med17/404E/404E_normal.xdf + MED17_1_62_STOCK.bin), KFMIOP = "Opt eng tq". */
 @OptIn(ExperimentalTestApi::class)
 class Med17KfmiopPressureRoundTripE2ETest : Med17ScreenTestBase() {
-
-    private lateinit var saved: SavedKfmiopPressures
-
-    @BeforeTest
-    override fun setUp() {
-        super.setUp()
-        saved = SavedKfmiopPressures()
-    }
-
-    @AfterTest
-    override fun tearDown() {
-        if (::saved.isInitialized) saved.restore()
-        super.tearDown()
-    }
 
     @Test
     fun `typing 5200 mbar on 404E shows 5200 mbar in Boost Rescaled`() = with(KfmiopScreenRoundTrip) {
@@ -131,7 +105,7 @@ class Med17KfmiopPressureRoundTripE2ETest : Med17ScreenTestBase() {
         // zero height and the "mbar abs" chip cannot be clicked; a taller surface
         // keeps every control on screen.
         runSkikoComposeUiTest(size = Size(1800f, 1400f)) {
-            setContent { KfmiopScreen() }
+            setFixtureContent { KfmiopScreen() }
             waitForIdle()
             typeTargetPressures("5200")
             assertTypedEqualsShown(readBoostRescaledMbar(), "MED17 404E")
@@ -143,24 +117,10 @@ class Med17KfmiopPressureRoundTripE2ETest : Med17ScreenTestBase() {
 @OptIn(ExperimentalTestApi::class)
 class Me7KfmiopPressureRoundTripE2ETest : Me7TestBase() {
 
-    private lateinit var saved: SavedKfmiopPressures
-
-    @BeforeTest
-    override fun setUp() {
-        super.setUp()
-        saved = SavedKfmiopPressures()
-    }
-
-    @AfterTest
-    override fun tearDown() {
-        if (::saved.isInitialized) saved.restore()
-        super.tearDown()
-    }
-
     @Test
     fun `typing 5200 mbar on ME7 551M shows 5200 mbar in Boost Rescaled`() = with(KfmiopScreenRoundTrip) {
         runComposeUiTest {
-            setContent { KfmiopScreen() }
+            setFixtureContent { KfmiopScreen() }
             waitForIdle()
             typeTargetPressures("5200")
             assertTypedEqualsShown(readBoostRescaledMbar(), "ME7 551M")

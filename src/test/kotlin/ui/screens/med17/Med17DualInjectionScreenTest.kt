@@ -1,7 +1,6 @@
 package ui.screens.med17
 
 import androidx.compose.ui.test.*
-import data.preferences.dualinjection.DualInjectionPreferences
 import java.io.File
 import kotlin.test.Test
 
@@ -13,7 +12,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun dualInjectionScreenRendersWithTabs() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen()
         }
 
@@ -25,7 +24,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun portInjectorTabShowsFields() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen()
         }
 
@@ -46,7 +45,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun directInjectorTabRenders() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen()
         }
 
@@ -60,7 +59,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun directInjectorTabHasNoDeadTimeFields() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen()
         }
 
@@ -82,7 +81,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun portInjectorTabStillHasDeadTimeFields() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen()
         }
 
@@ -94,7 +93,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun directInjectorTabShowsAbsolutePressureLabels() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen()
         }
 
@@ -110,7 +109,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun splitCalculatorTabRenders() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen()
         }
 
@@ -124,7 +123,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun presetsSection() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen()
         }
 
@@ -134,7 +133,9 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun mockPfiLogDrivesExactOnTimeAndReverseTableValues() {
-        DualInjectionPreferences.krkateAlreadyPressureCompensated = true
+        fixture.settings.saveDualInjectionSettings(
+            fixture.settings.loadDualInjectionSettings().copy(krkateAlreadyPressureCompensated = true)
+        )
         val logFile = File.createTempFile("mxt-pfi-ui-", ".csv")
         logFile.writeText(
             buildString {
@@ -151,7 +152,7 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
         try {
             runComposeUiTest {
-                setContent {
+                setFixtureContent {
                     ui.screens.dualinjection.DualInjectionScreen(
                         initialTab = 2,
                         initialKrktePfi = "0.0307",
@@ -193,8 +194,10 @@ class Med17DualInjectionScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun invalidKrkteIsRejectedInTheRenderedWorkflow() = runComposeUiTest {
-        DualInjectionPreferences.krkateAlreadyPressureCompensated = true
-        setContent {
+        fixture.settings.saveDualInjectionSettings(
+            fixture.settings.loadDualInjectionSettings().copy(krkateAlreadyPressureCompensated = true)
+        )
+        setFixtureContent {
             ui.screens.dualinjection.DualInjectionScreen(
                 initialTab = 2,
                 initialKrktePfi = "-0.0307",

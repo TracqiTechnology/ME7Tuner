@@ -1,27 +1,20 @@
 package ui.screens.med9
 
-import data.preferences.krkte.KrktePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
+import domain.port.CalibrationMapSlot
 import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
  * Validates that applying the MED9 profile resolves all screen-used
- * map preferences against the 1K090711S XDF + stock BIN.
+ * map slots against the 1K090711S XDF + stock BIN.
  */
 class Med9ProfileIntegrationTest : Med9ScreenTestBase() {
 
     @Test
     fun `MED9 profile resolves KRKATE via KrktePreferences`() {
-        val sel = KrktePreferences.getSelectedMap()
-        assertNotNull(sel, "KRKATE should resolve via KrktePreferences")
+        val sel = selectedMap(CalibrationMapSlot.KRKTE)
+        assertNotNull(sel, "KRKATE should resolve via KRKTE slot")
         assertTrue(
             sel.first.tableName.contains("KRKATE", ignoreCase = true),
             "Expected table name containing KRKATE, got: ${sel.first.tableName}"
@@ -30,7 +23,7 @@ class Med9ProfileIntegrationTest : Med9ScreenTestBase() {
 
     @Test
     fun `MED9 profile resolves KFMIOP`() {
-        val sel = KfmiopPreferences.getSelectedMap()
+        val sel = selectedMap(CalibrationMapSlot.KFMIOP)
         assertNotNull(sel, "KFMIOP should resolve")
         assertTrue(
             sel.first.tableName.contains("KFMIOP", ignoreCase = true),
@@ -40,7 +33,7 @@ class Med9ProfileIntegrationTest : Med9ScreenTestBase() {
 
     @Test
     fun `MED9 profile resolves KFMIRL`() {
-        val sel = KfmirlPreferences.getSelectedMap()
+        val sel = selectedMap(CalibrationMapSlot.KFMIRL)
         assertNotNull(sel, "KFMIRL should resolve")
         assertTrue(
             sel.first.tableName.contains("KFMIRL", ignoreCase = true),
@@ -50,7 +43,7 @@ class Med9ProfileIntegrationTest : Med9ScreenTestBase() {
 
     @Test
     fun `MED9 profile resolves KFZWOP to Min Ignition Angle`() {
-        val sel = KfzwopPreferences.getSelectedMap()
+        val sel = selectedMap(CalibrationMapSlot.KFZWOP)
         assertNotNull(sel, "KFZWOP should resolve (mapped to Min Ignition Angle)")
         assertTrue(
             sel.first.tableName.contains("Ignition", ignoreCase = true) ||
@@ -61,7 +54,7 @@ class Med9ProfileIntegrationTest : Med9ScreenTestBase() {
 
     @Test
     fun `MED9 profile resolves KFZW`() {
-        val sel = KfzwPreferences.getSelectedMap()
+        val sel = selectedMap(CalibrationMapSlot.KFZW)
         assertNotNull(sel, "KFZW should resolve")
         assertTrue(
             sel.first.tableName.contains("Ignition", ignoreCase = true),
@@ -71,7 +64,7 @@ class Med9ProfileIntegrationTest : Med9ScreenTestBase() {
 
     @Test
     fun `MED9 profile resolves KFLDRL`() {
-        val sel = KfldrlPreferences.getSelectedMap()
+        val sel = selectedMap(CalibrationMapSlot.KFLDRL)
         assertNotNull(sel, "KFLDRL should resolve")
         assertTrue(
             sel.first.tableName.contains("Boost", ignoreCase = true) ||
@@ -82,14 +75,14 @@ class Med9ProfileIntegrationTest : Med9ScreenTestBase() {
 
     @Test
     fun `MED9 profile resolves KFLDIMX`() {
-        val sel = KfldimxPreferences.getSelectedMap()
+        val sel = selectedMap(CalibrationMapSlot.KFLDIMX)
         assertNotNull(sel, "KFLDIMX should resolve")
     }
 
     @Test
     fun `MED9 profile resolves KFVPDKLD via KfvpdksdPreferences`() {
-        val sel = KfvpdksdPreferences.getSelectedMap()
-        assertNotNull(sel, "KFVPDKLD should resolve via KfvpdksdPreferences")
+        val sel = selectedMap(CalibrationMapSlot.KFVPDKSD)
+        assertNotNull(sel, "KFVPDKLD should resolve via KFVPDKSD slot")
         assertTrue(
             sel.first.tableName.contains("KFVPDKLD", ignoreCase = true) ||
                 sel.first.tableName.contains("Pressure Ratio", ignoreCase = true),

@@ -3,33 +3,19 @@ package ui.screens.med17
 import data.contract.Med17LogFileContract
 import data.contract.Me7LogFileContract
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.med17log.Med17LogAdapter
 import data.parser.med17log.Med17LogParser
-import data.parser.xdf.TableDefinition
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.rkw.RkwPreferences
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimAnalyzer
 import domain.model.ldrpid.LdrpidCalculator
 import domain.model.optimizer.OptimizerCalculator
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
 import java.io.File
-import java.io.FileInputStream
-import kotlin.math.abs
 import kotlin.test.*
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
+import support.TestCarFixture
 
 /**
  * End-to-end log-driven workflow tests for MED17.
@@ -47,7 +33,6 @@ class Med17LogWorkflowTest {
         private val PROJECT_ROOT = File(System.getProperty("user.dir"))
         private val XDF_FILE = File(PROJECT_ROOT, "example/med17/404E/404E_normal.xdf")
         private val BIN_FILE = File(PROJECT_ROOT, "example/med17/404E/MED17_1_62_STOCK.bin")
-        private val profileJson = Json { ignoreUnknownKeys = true }
 
         val LOG_FILES = listOf(
             "2023-05-19_21.08.33_log.csv",
@@ -56,43 +41,30 @@ class Med17LogWorkflowTest {
         )
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
+    private lateinit var fixture: TestCarFixture
     private lateinit var tempBinFile: File
     private lateinit var stockBinCopy: File
-    private lateinit var allMaps: List<Pair<TableDefinition, Map3d>>
 
     @BeforeTest
     fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-
-        val (_, defs) = XdfParser.parseToList(FileInputStream(XDF_FILE))
-        allMaps = BinParser.parseToList(FileInputStream(BIN_FILE), defs)
-
-        XdfParser.setTableDefinitionsForTesting(defs)
-        BinParser.setMapListForTesting(allMaps)
-
-        tempBinFile = File.createTempFile("med17_log_", ".bin")
-        BIN_FILE.copyTo(tempBinFile, overwrite = true)
-        BinFilePreferences.setFile(tempBinFile)
-
+        fixture = TestCarFixture.unconfined()
+        val opened = fixture.openCar(
+            family = EcuPlatform.MED17,
+            bin = BIN_FILE,
+            xdf = XDF_FILE,
+            openDraft = true,
+        )
+        tempBinFile = opened.draft!!.binFile
         stockBinCopy = File.createTempFile("med17_stock_", ".bin")
         BIN_FILE.copyTo(stockBinCopy, overwrite = true)
 
-        val stream = ProfileManager::class.java.getResourceAsStream(
-            "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json"
-        ) ?: error("MED17 profile not found")
-        val profile = profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
+        fixture.applyBundledProfile("/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json")
     }
 
     @AfterTest
     fun tearDown() {
-        if (::tempBinFile.isInitialized && tempBinFile.exists()) tempBinFile.delete()
         if (::stockBinCopy.isInitialized && stockBinCopy.exists()) stockBinCopy.delete()
-        if (::globalState.isInitialized) globalState.restore()
+        if (::fixture.isInitialized) fixture.close()
     }
 
     private fun resetBin() {
@@ -122,7 +94,7 @@ class Med17LogWorkflowTest {
     private fun verifyFuelTrimWorkflow(logName: String) {
         resetBin()
         val logFile = loadLog(logName)
-        val rkwPair = RkwPreferences.getSelectedMap()
+        val rkwPair = fixture.findMap(CalibrationMapSlot.RKW)
             ?: fail("rk_w preference not resolved")
         val inputRkw = rkwPair.second
 
@@ -167,7 +139,7 @@ class Med17LogWorkflowTest {
         }
 
         // 4. Write to BIN
-        BinWriter.write(tempBinFile, rkwPair.first, output)
+        BinWriter.write(tempBinFile, rkwPair.first, output, knownDefinitions = fixture.defs)
 
         // 5. Binary diff — only rk_w bytes should change
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(
@@ -210,9 +182,9 @@ class Med17LogWorkflowTest {
 
     private fun verifyLdrpidKfldrlWorkflow(logName: String, expectChanges: Boolean = true) {
         resetBin()
-        val kfldrlPair = KfldrlPreferences.getSelectedMap()
+        val kfldrlPair = fixture.findMap(CalibrationMapSlot.KFLDRL)
             ?: fail("KFLDRL preference not resolved")
-        val kfldimxPair = KfldimxPreferences.getSelectedMap()
+        val kfldimxPair = fixture.findMap(CalibrationMapSlot.KFLDIMX)
             ?: fail("KFLDIMX preference not resolved")
 
         val values = parseLdrpidFromLog(logName)
@@ -229,7 +201,7 @@ class Med17LogWorkflowTest {
             assertTrue(result.kfldrlSampleCounts.all { row -> row.all { it == 0 } })
             assertEquals(kfldrlPair.second, result.kfldrl)
         }
-        BinWriter.write(tempBinFile, kfldrlPair.first, result.kfldrl)
+        BinWriter.write(tempBinFile, kfldrlPair.first, result.kfldrl, knownDefinitions = fixture.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(
             stockBinCopy, tempBinFile, kfldrlPair.first, requireChanges = expectChanges
         )
@@ -238,9 +210,9 @@ class Med17LogWorkflowTest {
 
     private fun verifyLdrpidKfldimxWorkflow(logName: String, expectChanges: Boolean = true) {
         resetBin()
-        val kfldrlPair = KfldrlPreferences.getSelectedMap()
+        val kfldrlPair = fixture.findMap(CalibrationMapSlot.KFLDRL)
             ?: fail("KFLDRL preference not resolved")
-        val kfldimxPair = KfldimxPreferences.getSelectedMap()
+        val kfldimxPair = fixture.findMap(CalibrationMapSlot.KFLDIMX)
             ?: fail("KFLDIMX preference not resolved")
 
         val values = parseLdrpidFromLog(logName)
@@ -250,7 +222,7 @@ class Med17LogWorkflowTest {
             assertTrue(result.kfldimxSampleCounts.all { row -> row.all { it == 0 } })
             assertEquals(kfldimxPair.second, result.kfldimx)
         }
-        BinWriter.write(tempBinFile, kfldimxPair.first, result.kfldimx)
+        BinWriter.write(tempBinFile, kfldimxPair.first, result.kfldimx, knownDefinitions = fixture.defs)
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(
             stockBinCopy, tempBinFile, kfldimxPair.first, requireChanges = expectChanges
         )
@@ -287,11 +259,11 @@ class Med17LogWorkflowTest {
         // Adapt to ME7 optimizer format
         val me7Values = Med17LogAdapter.toMe7OptimizerFormat(med17Values)
 
-        // Resolve maps from preferences (may be null if profile doesn't map them)
-        val kfldrlMap = KfldrlPreferences.getSelectedMap()?.second
-        val kfldimxMap = KfldimxPreferences.getSelectedMap()?.second
-        val kfmiopMap = KfmiopPreferences.getSelectedMap()?.second
-        val kfmirlMap = KfmirlPreferences.getSelectedMap()?.second
+        // Resolve maps from profile slots (may be null if profile doesn't map them)
+        val kfldrlMap = fixture.findMap(CalibrationMapSlot.KFLDRL)?.second
+        val kfldimxMap = fixture.findMap(CalibrationMapSlot.KFLDIMX)?.second
+        val kfmiopMap = fixture.findMap(CalibrationMapSlot.KFMIOP)?.second
+        val kfmirlMap = fixture.findMap(CalibrationMapSlot.KFMIRL)?.second
 
         val result = OptimizerCalculator.analyzeMed17(
             me7Values, kfldrlMap, kfldimxMap, kfmiopMap, kfmirlMap

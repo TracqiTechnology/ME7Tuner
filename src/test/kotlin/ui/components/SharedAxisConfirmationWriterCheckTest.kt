@@ -5,12 +5,11 @@ import data.parser.kp.KpHintParser
 import data.parser.xdf.SharedAxisQuery
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
 import data.writer.BinWriter
 import data.writer.SharedAxisBatch
 import domain.math.map.Map3d
+import domain.model.sharedaxis.SharedAxisWritePlanner
 import replay.ReplayFixtures
-import support.GlobalTestStateSnapshot
 import java.io.File
 import java.io.FileInputStream
 import kotlin.test.AfterTest
@@ -23,9 +22,9 @@ import kotlin.test.assertTrue
 
 /**
  * #217: the shared-axis dialog may say Confirm resamples the listed maps only for a batch the writer accepts.
- * [confirmResamplesListedMaps] used to look at the batch's contents alone, so a batch the writer then refuses for
- * conflicting bytes (#216) still got the claim. The data is the 16-bit KFZW BIN with the 2019 XDF and KP, whose load
- * axis 0x10032 the XDF reads at 0.023438 per count and the KP's "KFZW2 16" at 0.0234375.
+ * [SharedAxisWritePlanner.confirmResamplesListedMaps] verifies the batch against the writer so a batch the writer
+ * refuses for conflicting bytes (#216) does not get the claim. The data is the 16-bit KFZW BIN with the 2019 XDF
+ * and KP, whose load axis 0x10032 the XDF reads at 0.023438 per count and the KP's "KFZW2 16" at 0.0234375.
  */
 class SharedAxisConfirmationWriterCheckTest {
 
@@ -36,12 +35,10 @@ class SharedAxisConfirmationWriterCheckTest {
         const val LOAD_AXIS = 0x10032
     }
 
-    private lateinit var state: GlobalTestStateSnapshot
     private lateinit var tempDir: File
 
     @BeforeTest
     fun setUp() {
-        state = GlobalTestStateSnapshot.capture()
         ReplayFixtures.require(XDF)
         ReplayFixtures.require(KP)
         ReplayFixtures.require(BIN)
@@ -50,14 +47,15 @@ class SharedAxisConfirmationWriterCheckTest {
 
     @AfterTest
     fun tearDown() {
-        state.restore()
         tempDir.deleteRecursively()
     }
 
     /** A private copy of the BIN, which the dialog's check and the write may read and write; the screens write the shown BIN. */
-    private fun shownBin(): File = BIN.copyTo(File(tempDir, "shown.bin")).also { BinFilePreferences.setFile(it) }
+    private fun shownBin(): File = BIN.copyTo(File(tempDir, "shown.bin"))
 
     private class KfzwLoadWrite(
+        val merged: List<TableDefinition>,
+        val parsed: List<Pair<TableDefinition, Map3d>>,
         val impacts: List<SharedAxisQuery.SharedAxisImpact>,
         val primary: Pair<TableDefinition, Map3d>,
         val siblings: List<Pair<TableDefinition, Map3d>>
@@ -70,11 +68,21 @@ class SharedAxisConfirmationWriterCheckTest {
         val parsed = BinParser.parseToList(FileInputStream(BIN), merged)
         val (def, current) = parsed.first { it.first.tableName == "KFZW" && it.first.xAxis?.address == LOAD_AXIS }
         val primary = def to Map3d(current.xAxis.copyOf().also { it[2] = 33.0 }, current.yAxis, current.zAxis)
-        // The dialog resolves the listed maps through the app's map list (every map the app parsed from this BIN).
-        BinParser.setMapListForTesting(parsed)
         val impacts = SharedAxisQuery.affectedTables(merged, def, primary.second, current)
-        return KfzwLoadWrite(impacts, primary, sharedAxisSiblingPairs(impacts, parsed))
+        return KfzwLoadWrite(merged, parsed, impacts, primary, SharedAxisWritePlanner.siblingPairs(impacts, parsed))
     }
+
+    private fun confirmResamples(
+        write: KfzwLoadWrite,
+        binFile: File?,
+        confirmBatch: () -> List<Pair<TableDefinition, Map3d>>,
+    ): Boolean = SharedAxisWritePlanner.confirmResamplesListedMaps(
+        impacts = write.impacts,
+        tables = write.parsed,
+        binFile = binFile,
+        confirmBatch = confirmBatch,
+        checkBatch = { f, b -> BinWriter.checkBatch(f, b, knownDefinitions = write.merged) },
+    )
 
     @Test
     fun `a batch the writer refuses for conflicting bytes does not resample the listed maps`() {
@@ -92,10 +100,12 @@ class SharedAxisConfirmationWriterCheckTest {
         assertEquals(
             listed, refused.drop(1).map { it.first.tableName }.toSet(), "premise: every listed map is in the batch"
         )
-        val refusal = assertFailsWith<IllegalArgumentException> { BinWriter.writeBatch(bin, refused) }
+        val refusal = assertFailsWith<IllegalArgumentException> {
+            BinWriter.writeBatch(bin, refused, knownDefinitions = write.merged)
+        }
         assertTrue("encode conflicting bytes at 0x10036" in refusal.message.orEmpty(), refusal.message)
 
-        assertFalse(confirmResamplesListedMaps(write.impacts) { refused }, "the writer refuses this batch")
+        assertFalse(confirmResamples(write, bin) { refused }, "the writer refuses this batch")
     }
 
     @Test
@@ -104,8 +114,8 @@ class SharedAxisConfirmationWriterCheckTest {
         val bin = shownBin()
         val batch = SharedAxisBatch.build(write.primary, write.siblings)
 
-        assertTrue(confirmResamplesListedMaps(write.impacts) { batch }, "the dialog may claim the resample")
-        BinWriter.writeBatch(bin, batch) // accepted: nothing is thrown
+        assertTrue(confirmResamples(write, bin) { batch }, "the dialog may claim the resample")
+        BinWriter.writeBatch(bin, batch, knownDefinitions = write.merged) // accepted: nothing is thrown
     }
 
     @Test
@@ -113,9 +123,9 @@ class SharedAxisConfirmationWriterCheckTest {
         val write = kfzwLoadWrite()
         val batch = SharedAxisBatch.build(write.primary, write.siblings)
 
-        BinFilePreferences.setFile(File(tempDir, "missing.bin"))
+        val missing = File(tempDir, "missing.bin")
 
-        assertFalse(confirmResamplesListedMaps(write.impacts) { batch }, "there is no BIN to write")
+        assertFalse(confirmResamples(write, missing) { batch }, "there is no BIN to write")
     }
 
     @Test
@@ -126,7 +136,7 @@ class SharedAxisConfirmationWriterCheckTest {
         val batch = SharedAxisBatch.build(write.primary, write.siblings)
         val commits = BinWriter.commitCount.value
 
-        assertTrue(confirmResamplesListedMaps(write.impacts) { batch })
+        assertTrue(confirmResamples(write, bin) { batch })
 
         assertTrue(stock.contentEquals(bin.readBytes()), "the dialog's check must not write")
         assertEquals(commits, BinWriter.commitCount.value, "nor count as a write")

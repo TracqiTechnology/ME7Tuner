@@ -86,56 +86,69 @@ class BinParserCollectorShutdownTest {
 
     @Test
     fun `close cancels an in-flight BIN parse started by a BIN or definition change so nothing publishes after close`() {
-        val calibration = StoreCalibrationRepository(
-            controller = controller,
-            binWriteGateway = binWriter,
-            dispatchers = asyncDispatchers,
-        )
-        try {
-            catchBinParseInFlight(calibration)
-
-            calibration.close()
-            val runningAtReturn = backgroundBinParseInFlight()
-            val tablesAtClose = calibration.state.value.tables.size
-            awaitBackgroundBinParse(inFlight = false)
-            Thread.sleep(QUIET_MS)
-
-            val tablesAfterClose = calibration.state.value.tables.size
-            assertTrue(
-                !runningAtReturn && tablesAfterClose == tablesAtClose && tablesAfterClose == 0,
-                "StoreCalibrationRepository.close() returned with BIN parse still running ($runningAtReturn) " +
-                    "or allowed an in-flight BIN parse to publish after close " +
-                    "(tables at close: $tablesAtClose, after: $tablesAfterClose)"
+        var caughtBeforePublish = false
+        for (attempt in 0 until IN_FLIGHT_ATTEMPTS) {
+            val calibration = StoreCalibrationRepository(
+                controller = controller,
+                binWriteGateway = binWriter,
+                dispatchers = asyncDispatchers,
             )
-        } finally {
-            calibration.close()
+            try {
+                if (!tryCatchBinParseInFlight(calibration, attempt)) continue
+
+                calibration.close()
+                val runningAtReturn = backgroundBinParseInFlight()
+                val tablesAtClose = calibration.state.value.tables.size
+                if (tablesAtClose != 0) {
+                    // Warm JIT finished publishing in the gap between stack sampling and close(); retry.
+                    awaitBackgroundBinParse(inFlight = false)
+                    continue
+                }
+                caughtBeforePublish = true
+                awaitBackgroundBinParse(inFlight = false)
+                Thread.sleep(QUIET_MS)
+
+                val tablesAfterClose = calibration.state.value.tables.size
+                assertTrue(
+                    !runningAtReturn && tablesAfterClose == 0,
+                    "StoreCalibrationRepository.close() returned with BIN parse still running ($runningAtReturn) " +
+                        "or allowed an in-flight BIN parse to publish after close " +
+                        "(tables at close: $tablesAtClose, after: $tablesAfterClose)"
+                )
+                break
+            } finally {
+                calibration.close()
+            }
         }
+        assertTrue(
+            caughtBeforePublish,
+            "Never caught a BIN parse in flight before publish in $IN_FLIGHT_ATTEMPTS attempts"
+        )
     }
 
     @Test
     fun `close cancels an in-flight re-parse started by a committed write so nothing publishes after close`() {
-        val calibration = StoreCalibrationRepository(
-            controller = controller,
-            binWriteGateway = binWriter,
-            dispatchers = asyncDispatchers,
-        )
-        try {
-            controller.openCar(carId)
-            val dc = DraftCar(carId, store.carDir(carId))
-            val draft = controller.draftService.create(dc)
-            controller.draftService.open(dc)
+        var caughtBeforePublish = false
+        for (attempt in 0 until IN_FLIGHT_ATTEMPTS) {
+            val calibration = StoreCalibrationRepository(
+                controller = controller,
+                binWriteGateway = binWriter,
+                dispatchers = asyncDispatchers,
+            )
+            try {
+                controller.openCar(carId)
+                val dc = DraftCar(carId, store.carDir(carId))
+                val draft = controller.draftService.draftOf(dc) ?: controller.draftService.create(dc)
+                controller.draftService.open(dc)
 
-            awaitState(calibration) { s ->
-                s.tables.isNotEmpty() && s.mapSource?.canonicalFile == draft.binFile.canonicalFile
-            }
-            val (kfzwDef, kfzwMap) = calibration.state.value.tables.first { it.first.tableName == "KFZW" }
-            val values = Map3d(kfzwMap.xAxis, kfzwMap.yAxis, kfzwMap.zAxis)
+                awaitState(calibration) { s ->
+                    s.tables.isNotEmpty() && s.mapSource?.canonicalFile == draft.binFile.canonicalFile
+                }
+                val (kfzwDef, kfzwMap) = calibration.state.value.tables.first { it.first.tableName == "KFZW" }
+                val values = Map3d(kfzwMap.xAxis, kfzwMap.yAxis, kfzwMap.zAxis)
 
-            var caught = false
-            var commitBeforeWrite = 0L
-            for (attempt in 0 until IN_FLIGHT_ATTEMPTS) {
                 awaitBackgroundBinParse(inFlight = false)
-                commitBeforeWrite = calibration.state.value.readCommit
+                val commitBeforeWrite = calibration.state.value.readCommit
                 val outcome = binWriter.writeToDraft(kfzwDef, values)
                 assertEquals(BinWriteOutcome.Success, outcome, "draft write should succeed")
 
@@ -149,28 +162,34 @@ class BinParserCollectorShutdownTest {
                     check(System.nanoTime() < deadline) { "No write-triggered BIN re-parse started within $WAIT_LIMIT_MS ms" }
                     Thread.onSpinWait()
                 }
-                if (!finishedBeforeSample) {
-                    caught = true
-                    break
+                if (finishedBeforeSample) continue
+
+                calibration.close()
+                val runningAtReturn = backgroundBinParseInFlight()
+                val readCommitAtClose = calibration.state.value.readCommit
+                if (readCommitAtClose != commitBeforeWrite) {
+                    awaitBackgroundBinParse(inFlight = false)
+                    continue
                 }
+                caughtBeforePublish = true
+                awaitBackgroundBinParse(inFlight = false)
+                Thread.sleep(QUIET_MS)
+
+                val readCommitAfterClose = calibration.state.value.readCommit
+                assertTrue(
+                    !runningAtReturn && readCommitAfterClose == commitBeforeWrite,
+                    "StoreCalibrationRepository.close() returned with write-triggered re-parse still running ($runningAtReturn) " +
+                        "or allowed it to publish after close (readCommit at close: $readCommitAtClose, after: $readCommitAfterClose)"
+                )
+                break
+            } finally {
+                calibration.close()
             }
-            assertTrue(caught, "Never caught a write-triggered BIN re-parse in flight in $IN_FLIGHT_ATTEMPTS attempts")
-
-            calibration.close()
-            val runningAtReturn = backgroundBinParseInFlight()
-            val readCommitAtClose = calibration.state.value.readCommit
-            awaitBackgroundBinParse(inFlight = false)
-            Thread.sleep(QUIET_MS)
-
-            val readCommitAfterClose = calibration.state.value.readCommit
-            assertTrue(
-                !runningAtReturn && readCommitAfterClose == readCommitAtClose && readCommitAfterClose == commitBeforeWrite,
-                "StoreCalibrationRepository.close() returned with write-triggered re-parse still running ($runningAtReturn) " +
-                    "or allowed it to publish after close (readCommit at close: $readCommitAtClose, after: $readCommitAfterClose)"
-            )
-        } finally {
-            calibration.close()
         }
+        assertTrue(
+            caughtBeforePublish,
+            "Never caught a write-triggered BIN re-parse in flight before publish in $IN_FLIGHT_ATTEMPTS attempts"
+        )
     }
 
     @Test
@@ -200,49 +219,34 @@ class BinParserCollectorShutdownTest {
         }
     }
 
-    private fun catchBinParseInFlight(repo: StoreCalibrationRepository) {
-        // First parse the XDF once with no BIN so the XDF stays cached and setting a BIN goes straight into BinParser.parseToList.
+    private fun tryCatchBinParseInFlight(repo: StoreCalibrationRepository, attempt: Int): Boolean {
+        // Parse the XDF once with no BIN so the XDF stays cached and setting a BIN goes straight into BinParser.parseToList.
         val customer = store.customers.value.first()
-        val xdfOnlyCar = store.createCarWithoutBin(
+        val emptyCar = store.createCarWithoutBin(
             customerId = customer.id,
-            name = "XDF-only ME7",
+            name = "Reset-$attempt",
             family = EcuPlatform.ME7,
             workingBin = null,
             definitions = CarDefinitions(xdf = tmpXdf.absolutePath),
             profileName = null,
             partNumber = null,
         )
-        controller.openCar(xdfOnlyCar.id)
+        controller.openCar(emptyCar.id)
         awaitState(repo) { it.tableDefinitions.any { d -> d.tableName == "KFZW" } && it.tables.isEmpty() }
 
-        repeat(IN_FLIGHT_ATTEMPTS) { attempt ->
-            val emptyCar = store.createCarWithoutBin(
-                customerId = customer.id,
-                name = "Reset-$attempt",
-                family = EcuPlatform.ME7,
-                workingBin = null,
-                definitions = CarDefinitions(xdf = tmpXdf.absolutePath),
-                profileName = null,
-                partNumber = null,
-            )
-            controller.openCar(emptyCar.id)
-            awaitState(repo) { it.tableDefinitions.isNotEmpty() && it.tables.isEmpty() }
-
-            val copy = File(root, "in-flight-$attempt.bin").also {
-                BIN_FILE.copyTo(it, overwrite = true)
-                extraBins += it
-            }
-            controller.setWorkingBin(copy)
-
-            val deadline = System.nanoTime() + WAIT_LIMIT_MS * 1_000_000
-            while (!backgroundBinParseInFlight()) {
-                if (repo.state.value.tables.isNotEmpty()) return@repeat // fast runner finished before sample: retry
-                check(System.nanoTime() < deadline) { "No background BIN parse started within $WAIT_LIMIT_MS ms" }
-                Thread.onSpinWait()
-            }
-            return
+        val copy = File(root, "in-flight-$attempt.bin").also {
+            BIN_FILE.copyTo(it, overwrite = true)
+            extraBins += it
         }
-        error("Never caught a BIN parse in flight in $IN_FLIGHT_ATTEMPTS attempts")
+        controller.setWorkingBin(copy)
+
+        val deadline = System.nanoTime() + WAIT_LIMIT_MS * 1_000_000
+        while (!backgroundBinParseInFlight()) {
+            if (repo.state.value.tables.isNotEmpty()) return false
+            check(System.nanoTime() < deadline) { "No background BIN parse started within $WAIT_LIMIT_MS ms" }
+            Thread.onSpinWait()
+        }
+        return true
     }
 
     private fun backgroundBinParseInFlight(): Boolean =

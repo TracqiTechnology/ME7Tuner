@@ -1,9 +1,9 @@
 package ui.screens.med17
 
 import androidx.compose.ui.test.*
-import data.preferences.fueltrim.FuelTrimPreferences
-import data.preferences.rkw.RkwPreferences
+import data.logs.ImportResult
 import domain.model.fueltrim.FuelTrimSettings
+import domain.port.CalibrationMapSlot
 import java.io.File
 import replay.gridCellText
 import replay.selectGridCell
@@ -24,7 +24,7 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun profileResolvesRkwPreference() {
-        val rkw = RkwPreferences.getSelectedMap()
+        val rkw = selectedMap(CalibrationMapSlot.RKW)
         assertNotNull(rkw, "Profile should resolve rk_w map preference")
         assertTrue(
             rkw.first.tableName.contains("Rel fuel mass", ignoreCase = true),
@@ -34,7 +34,7 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun rkwMapIs2d() {
-        val selected = RkwPreferences.getSelectedMap()!!
+        val selected = selectedMap(CalibrationMapSlot.RKW)!!
         val map = selected.second
         assertTrue(map.xAxis.size > 1 && map.yAxis.size > 1,
             "rk_w should be a 2D map, got x=${map.xAxis.size} y=${map.yAxis.size}")
@@ -42,8 +42,7 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun fuelTrimScreenRendersEmptyState() = runComposeUiTest {
-        replay.CarLogs.open(emptyList())
-        setContent {
+        setFixtureContent {
             ui.screens.fueltrim.FuelTrimScreen()
         }
 
@@ -64,7 +63,7 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun fuelTrimScreenShowsInputTable() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.fueltrim.FuelTrimScreen()
         }
 
@@ -74,9 +73,9 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun fuelTrimScreenUnconfiguredShowsNotConfigured() = runComposeUiTest {
-        RkwPreferences.setSelectedMap(null)
+        clearMap(CalibrationMapSlot.RKW)
 
-        setContent {
+        setFixtureContent {
             ui.screens.fueltrim.FuelTrimScreen()
         }
 
@@ -86,7 +85,7 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun mockLogRendersExactTwentyPercentCorrectionInOutputCell() {
-        FuelTrimPreferences.save(
+        fixture.settings.saveFuelTrimSettings(
             FuelTrimSettings(
                 trimThresholdPercent = 3.0,
                 minimumSamples = 3,
@@ -96,7 +95,7 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
                 maximumLambdaDeviation = 0.05
             )
         )
-        val input = RkwPreferences.getSelectedMap()!!.second
+        val input = selectedMap(CalibrationMapSlot.RKW)!!.second
         val row = input.yAxis.indices.first { input.yAxis[it] > 0.0 }
         val col = input.xAxis.indices.first { input.xAxis[it] > 0.0 }
         val logFile = File.createTempFile("mxt-fuel-trim-ui-", ".csv")
@@ -118,9 +117,11 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
         )
 
         try {
-            replay.CarLogs.open(listOf(logFile))
+            fixture.logLibrary.import(fixture.openCar!!, 0, listOf(logFile)).forEach {
+                check(it is ImportResult.Imported) { "Expected log import to succeed, got $it" }
+            }
             runComposeUiTest {
-                setContent { ui.screens.fueltrim.FuelTrimScreen() }
+                setFixtureContent { ui.screens.fueltrim.FuelTrimScreen() }
 
                 waitUntil(timeoutMillis = 10_000) {
                     onAllNodesWithTag("fuel-trim-status")
@@ -152,8 +153,8 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun reactionThresholdCanBeRaisedThroughUiToSuppressTheSameMockTrim() {
-        FuelTrimPreferences.save(FuelTrimSettings())
-        val input = RkwPreferences.getSelectedMap()!!.second
+        fixture.settings.saveFuelTrimSettings(FuelTrimSettings())
+        val input = selectedMap(CalibrationMapSlot.RKW)!!.second
         val row = input.yAxis.indices.first { input.yAxis[it] > 0.0 }
         val col = input.xAxis.indices.first { input.xAxis[it] > 0.0 }
         val logFile = File.createTempFile("mxt-fuel-trim-threshold-ui-", ".csv")
@@ -175,9 +176,11 @@ class Med17FuelTrimScreenTest : Med17ScreenTestBase() {
         )
 
         try {
-            replay.CarLogs.open(listOf(logFile))
+            fixture.logLibrary.import(fixture.openCar!!, 0, listOf(logFile)).forEach {
+                check(it is ImportResult.Imported) { "Expected log import to succeed, got $it" }
+            }
             runComposeUiTest {
-                setContent { ui.screens.fueltrim.FuelTrimScreen() }
+                setFixtureContent { ui.screens.fueltrim.FuelTrimScreen() }
                 waitUntil(timeoutMillis = 10_000) {
                     onAllNodesWithTag("fuel-trim-status")
                         .fetchSemanticsNodes().isNotEmpty()

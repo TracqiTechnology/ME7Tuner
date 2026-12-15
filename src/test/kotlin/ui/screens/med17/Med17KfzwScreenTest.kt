@@ -1,8 +1,7 @@
 package ui.screens.med17
 
 import androidx.compose.ui.test.*
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfzw.KfzwPreferences
+import domain.port.CalibrationMapSlot
 import java.text.DecimalFormat
 import kotlin.test.Test
 import kotlin.test.assertNotNull
@@ -21,8 +20,8 @@ class Med17KfzwScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun profileResolvesBothPreferences() {
-        val kfzw = KfzwPreferences.getSelectedMap()
-        val kfmiop = KfmiopPreferences.getSelectedMap()
+        val kfzw = selectedMap(CalibrationMapSlot.KFZW)
+        val kfmiop = selectedMap(CalibrationMapSlot.KFMIOP)
         assertNotNull(kfzw, "Profile should resolve KFZW map preference")
         assertNotNull(kfmiop, "Profile should resolve KFMIOP map preference")
         assertTrue(
@@ -33,7 +32,7 @@ class Med17KfzwScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwMapIs2dOnMed17() {
-        val selected = KfzwPreferences.getSelectedMap()!!
+        val selected = selectedMap(CalibrationMapSlot.KFZW)!!
         val map = selected.second
         assertTrue(map.xAxis.size > 1 && map.yAxis.size > 1,
             "KFZW should be a 2D map, got x=${map.xAxis.size} y=${map.yAxis.size}")
@@ -41,13 +40,13 @@ class Med17KfzwScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwScreenConfiguredShowsNoNotConfigured() = runComposeUiTest {
-        setContent { ui.screens.kfzw.KfzwScreen() }
+        setFixtureContent { ui.screens.kfzw.KfzwScreen() }
         onAllNodesWithText("Not configured").assertCountEquals(0)
     }
 
     @Test
     fun kfzwScreenShowsSelectMap() = runComposeUiTest {
-        setContent { ui.screens.kfzw.KfzwScreen() }
+        setFixtureContent { ui.screens.kfzw.KfzwScreen() }
         // 2D mode: Select Map buttons are visible for KFZW and KFMIOP
         val selectMapNodes = onAllNodesWithText("Select Map").fetchSemanticsNodes()
         assertTrue(
@@ -58,15 +57,15 @@ class Med17KfzwScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwWriteButtonEnabled() = runComposeUiTest {
-        setContent { ui.screens.kfzw.KfzwScreen() }
+        setFixtureContent { ui.screens.kfzw.KfzwScreen() }
         onNodeWithText("Write KFZW to R1").assertIsEnabled()
     }
 
     @Test
     fun kfzwWriteProducesValidBinaryOutput() = runComposeUiTest {
-        setContent { ui.screens.kfzw.KfzwScreen() }
+        setFixtureContent { ui.screens.kfzw.KfzwScreen() }
 
-        KfzwPreferences.getSelectedMap()!!
+        selectedMap(CalibrationMapSlot.KFZW)!!
 
         // Click Write
         onNodeWithText("Write KFZW to R1").performClick()
@@ -86,9 +85,9 @@ class Med17KfzwScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwScreenUnconfiguredShowsNotConfigured() = runComposeUiTest {
-        KfzwPreferences.setSelectedMap(null)
-        KfmiopPreferences.setSelectedMap(null)
-        setContent { ui.screens.kfzw.KfzwScreen() }
+        clearMap(CalibrationMapSlot.KFZW)
+        clearMap(CalibrationMapSlot.KFMIOP)
+        setFixtureContent { ui.screens.kfzw.KfzwScreen() }
 
         val notConfiguredNodes = onAllNodesWithText("Not configured").fetchSemanticsNodes()
         assertTrue(
@@ -100,18 +99,18 @@ class Med17KfzwScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwScreenShowsDs1Banner() = runComposeUiTest {
-        setContent { ui.screens.kfzw.KfzwScreen() }
+        setFixtureContent { ui.screens.kfzw.KfzwScreen() }
         onNodeWithText("DS1 Note", substring = true).assertExists()
     }
 
     @Test
     fun nativeAxesAndIdentityRescaleRenderExactInputAndOutputValues() = runComposeUiTest {
-        val input = KfzwPreferences.getSelectedMap()!!.second
+        val input = selectedMap(CalibrationMapSlot.KFZW)!!.second
         val expectedCell = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(input.zAxis[0][0])
         // #187: a zero breakpoint reads "0.00", the old "#.00" pattern showed ".00".
         val expectedAxis = DecimalFormat("0.00", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(input.xAxis[0])
 
-        setContent { ui.screens.kfzw.KfzwScreen() }
+        setFixtureContent { ui.screens.kfzw.KfzwScreen() }
 
         onNodeWithTag("kfzw-input-x_cell_0_0").assertTextEquals(expectedAxis)
         onNodeWithTag("kfzw-input-cell-0-0").assertTextEquals(expectedCell)

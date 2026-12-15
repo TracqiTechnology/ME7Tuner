@@ -2,9 +2,8 @@ package ui.screens.med17
 
 import androidx.compose.ui.test.*
 import androidx.compose.runtime.mutableStateOf
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
 import domain.model.kfmiop.Kfmiop
+import domain.port.CalibrationMapSlot
 import java.text.DecimalFormat
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -27,8 +26,8 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun profileResolvesBothPreferences() {
-        val kfmiop = KfmiopPreferences.getSelectedMap()
-        val kfmirl = KfmirlPreferences.getSelectedMap()
+        val kfmiop = selectedMap(CalibrationMapSlot.KFMIOP)
+        val kfmirl = selectedMap(CalibrationMapSlot.KFMIRL)
         assertNotNull(kfmiop, "Profile should resolve KFMIOP map preference")
         assertNotNull(kfmirl, "Profile should resolve KFMIRL map preference")
         assertTrue(
@@ -39,7 +38,7 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmirlMapIs2dOnMed17() {
-        val selected = KfmirlPreferences.getSelectedMap()!!
+        val selected = selectedMap(CalibrationMapSlot.KFMIRL)!!
         val map = selected.second
         assertTrue(map.xAxis.size > 1 && map.yAxis.size > 1,
             "KFMIRL should be a 2D map, got x=${map.xAxis.size} y=${map.yAxis.size}")
@@ -47,13 +46,13 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmirlScreenConfiguredShowsNoNotConfigured() = runComposeUiTest {
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        setFixtureContent { ui.screens.kfmirl.KfmirlScreen() }
         onAllNodesWithText("Not configured").assertCountEquals(0)
     }
 
     @Test
     fun kfmirlScreenShowsSelectMap() = runComposeUiTest {
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        setFixtureContent { ui.screens.kfmirl.KfmirlScreen() }
         // 2D mode: Select Map buttons are visible for KFMIOP and KFMIRL
         val selectMapNodes = onAllNodesWithText("Select Map").fetchSemanticsNodes()
         assertTrue(
@@ -64,15 +63,15 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmirlWriteButtonEnabled() = runComposeUiTest {
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        setFixtureContent { ui.screens.kfmirl.KfmirlScreen() }
         onNodeWithText("Write KFLMIRL to R1").assertIsEnabled()
     }
 
     @Test
     fun kfmirlWriteProducesValidBinaryOutput() = runComposeUiTest {
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        setFixtureContent { ui.screens.kfmirl.KfmirlScreen() }
 
-        val kfmirlPair = KfmirlPreferences.getSelectedMap()!!
+        val kfmirlPair = selectedMap(CalibrationMapSlot.KFMIRL)!!
 
         // Click Write
         onNodeWithText("Write KFLMIRL to R1").performClick()
@@ -88,9 +87,9 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmirlScreenUnconfiguredShowsNotConfigured() = runComposeUiTest {
-        KfmiopPreferences.setSelectedMap(null)
-        KfmirlPreferences.setSelectedMap(null)
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        clearMap(CalibrationMapSlot.KFMIOP)
+        clearMap(CalibrationMapSlot.KFMIRL)
+        setFixtureContent { ui.screens.kfmirl.KfmirlScreen() }
 
         val notConfiguredNodes = onAllNodesWithText("Not configured").fetchSemanticsNodes()
         assertTrue(
@@ -102,13 +101,13 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfmirlScreenShowsDs1Banner() = runComposeUiTest {
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        setFixtureContent { ui.screens.kfmirl.KfmirlScreen() }
         onNodeWithText("DS1 Note", substring = true).assertExists()
     }
 
     @Test
     fun kfmirlScreenShowsPlatformAwareLabel() = runComposeUiTest {
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        setFixtureContent { ui.screens.kfmirl.KfmirlScreen() }
         // MED17 platform should show KFLMIRL consistently
         onAllNodesWithText("KFLMIRL", substring = true)
             .fetchSemanticsNodes().isNotEmpty().let {
@@ -118,10 +117,11 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun calculatedKfmiopCanBeHandedOffWithExactValuesWithoutWritingBin() = runComposeUiTest {
-        val input = KfmiopPreferences.getSelectedMap()!!.second
+        val input = selectedMap(CalibrationMapSlot.KFMIOP)!!.second
         // The RS3 profile's 3500 / 2800 mbar as loads from the FR relation, by hand (see Med17WorkflowContractTest).
-        assertEquals(3500.0, KfmiopPreferences.maxMapPressure, "premise: the profile's MAP sensor max")
-        assertEquals(2800.0, KfmiopPreferences.maxBoostPressure, "premise: the profile's boost max")
+        val kfmiopSettings = fixture.settings.loadKfmiopSettings()
+        assertEquals(3500.0, kfmiopSettings.maxMapPressure, "premise: the profile's MAP sensor max")
+        assertEquals(2800.0, kfmiopSettings.maxBoostPressure, "premise: the profile's boost max")
         val maxMapLoad = 343.281
         val maxBoostLoad = 273.245
         val calculated = Kfmiop.calculateKfmiop(input, maxMapLoad, maxBoostLoad)!!
@@ -129,11 +129,17 @@ class Med17KfmirlScreenTest : Med17ScreenTestBase() {
         val expected = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(calculated.zAxis[0][0])
         val showKfmirl = mutableStateOf(false)
 
-        setContent {
-            if (showKfmirl.value) {
-                ui.screens.kfmirl.KfmirlScreen()
-            } else {
-                ui.screens.kfmiop.KfmiopScreen()
+        val activeCar = fixture.openCar!!
+        setFixtureContent {
+            di.ProvideCarScope(
+                carContext = data.project.CarContext.forCar(activeCar),
+                scopeKey = "car-${activeCar.id}-${activeCar.hack5120}"
+            ) {
+                if (showKfmirl.value) {
+                    ui.screens.kfmirl.KfmirlScreen()
+                } else {
+                    ui.screens.kfmiop.KfmiopScreen()
+                }
             }
         }
 

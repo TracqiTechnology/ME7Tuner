@@ -1,7 +1,7 @@
 package ui.screens.med17
 
 import androidx.compose.ui.test.*
-import data.preferences.kfzwop.KfzwopPreferences
+import domain.port.CalibrationMapSlot
 import java.text.DecimalFormat
 import kotlin.test.Test
 import kotlin.test.assertNotNull
@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
  * End-to-end Compose UI test for the KFZWOP screen on MED17.
  *
  * Verifies:
- *  - Profile application resolves KfzwopPreferences
+ *  - Profile application resolves CalibrationMapSlot.KFZWOP
  *  - Screen renders without "Not configured" when profile is applied
  *  - Write button is enabled when prerequisites are met
  *  - Clicking Write + Yes performs a corruption-free identity write
@@ -22,7 +22,7 @@ class Med17KfzwopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun profileResolvesKfzwopPreference() {
-        val selected = KfzwopPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KFZWOP)
         assertNotNull(selected, "Profile should resolve KFZWOP map preference")
         assertTrue(
             selected.first.tableName.contains("Opt model ref ignition", ignoreCase = true),
@@ -32,7 +32,7 @@ class Med17KfzwopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwopScreenConfiguredShowsNoNotConfigured() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.kfzwop.KfzwopScreen()
         }
 
@@ -41,7 +41,7 @@ class Med17KfzwopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwopWriteButtonIsEnabledWhenConfigured() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.kfzwop.KfzwopScreen()
         }
 
@@ -51,11 +51,11 @@ class Med17KfzwopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwopWriteProducesValidBinaryOutput() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.kfzwop.KfzwopScreen()
         }
 
-        KfzwopPreferences.getSelectedMap()!!
+        selectedMap(CalibrationMapSlot.KFZWOP)!!
 
         // Click Write
         onNodeWithText("Write KFZWOP to R1").performClick()
@@ -75,9 +75,9 @@ class Med17KfzwopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwopScreenUnconfiguredShowsNotConfigured() = runComposeUiTest {
-        KfzwopPreferences.setSelectedMap(null)
+        clearMap(CalibrationMapSlot.KFZWOP)
 
-        setContent {
+        setFixtureContent {
             ui.screens.kfzwop.KfzwopScreen()
         }
 
@@ -87,7 +87,7 @@ class Med17KfzwopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun kfzwopScreenShowsDs1Banner() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.kfzwop.KfzwopScreen()
         }
 
@@ -96,12 +96,12 @@ class Med17KfzwopScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun nativeAxesAndIdentityRescaleRenderExactInputAndOutputValues() = runComposeUiTest {
-        val input = KfzwopPreferences.getSelectedMap()!!.second
+        val input = selectedMap(CalibrationMapSlot.KFZWOP)!!.second
         val expectedCell = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(input.zAxis[0][0])
         // #187: a zero breakpoint reads "0.00", the old "#.00" pattern showed ".00".
         val expectedAxis = DecimalFormat("0.00", java.text.DecimalFormatSymbols(java.util.Locale.ROOT)).format(input.xAxis[0])
 
-        setContent { ui.screens.kfzwop.KfzwopScreen() }
+        setFixtureContent { ui.screens.kfzwop.KfzwopScreen() }
 
         onNodeWithTag("kfzwop-output-x_cell_0_0").assertTextEquals(expectedAxis)
         onNodeWithTag("kfzwop-input-cell-0-0").assertTextEquals(expectedCell)

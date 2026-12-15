@@ -7,8 +7,8 @@ import data.parser.xdf.XdfParser
 import data.writer.BinWriter
 import data.writer.SharedAxisBatch
 import domain.math.map.Map3d
+import domain.model.sharedaxis.SharedAxisWritePlanner
 import replay.ReplayFixtures
-import support.GlobalTestStateSnapshot
 import java.io.File
 import java.io.FileInputStream
 import kotlin.test.AfterTest
@@ -27,12 +27,10 @@ class SharedAxisBreakpointSweepTest {
     private val xdf = ReplayFixtures.file("example/me7/xdf/8D0907551M-20190711.xdf")
     private val kp = ReplayFixtures.file("example/me7/kp/8D0907551M-20190711.kp")
     private val bin = ReplayFixtures.file("example/me7/bin/8D0907551M-0002 (16Bit KFZW).bin")
-    private lateinit var state: GlobalTestStateSnapshot
     private lateinit var tempDir: File
 
     @BeforeTest
     fun setUp() {
-        state = GlobalTestStateSnapshot.capture()
         ReplayFixtures.require(xdf)
         ReplayFixtures.require(kp)
         ReplayFixtures.require(bin)
@@ -41,7 +39,6 @@ class SharedAxisBreakpointSweepTest {
 
     @AfterTest
     fun tearDown() {
-        state.restore()
         tempDir.deleteRecursively()
     }
 
@@ -49,7 +46,6 @@ class SharedAxisBreakpointSweepTest {
         val (_, xdfDefs) = XdfParser.parseToList(FileInputStream(xdf))
         val merged = BinParser.mergeDefinitions(xdfDefs, emptyList(), KpHintParser.parseFileDefinitions(kp))
         val parsed = BinParser.parseToList(FileInputStream(bin), merged)
-        BinParser.setMapListForTesting(parsed)
         val copy = bin.copyTo(File(tempDir, "shown-$loadAxis.bin"))
         val (def, current) = parsed.first { it.first.tableName == "KFZW" && it.first.xAxis?.address == 0x10032 }
         val axis = if (loadAxis) current.xAxis else current.yAxis
@@ -71,8 +67,8 @@ class SharedAxisBreakpointSweepTest {
                 val primary = def to if (loadAxis) Map3d(moved, current.yAxis, current.zAxis)
                     else Map3d(current.xAxis, moved, current.zAxis)
                 val impacts = SharedAxisQuery.affectedTables(merged, def, primary.second, current)
-                val batch = SharedAxisBatch.build(primary, sharedAxisSiblingPairs(impacts, parsed))
-                runCatching { BinWriter.checkBatch(copy, batch) }.onFailure {
+                val batch = SharedAxisBatch.build(primary, SharedAxisWritePlanner.siblingPairs(impacts, parsed))
+                runCatching { BinWriter.checkBatch(copy, batch, knownDefinitions = merged) }.onFailure {
                     // A value that stores a neighbour's counts is refused by the writer's own strictly-increasing
                     // rule, whatever the siblings do: not part of this bug.
                     if (it.message?.contains("must be strictly increasing") != true) {

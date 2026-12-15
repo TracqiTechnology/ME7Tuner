@@ -1,7 +1,6 @@
 package ui.screens.med9
 
 import data.model.EcuPlatform
-import data.preferences.platform.EcuPlatformPreference
 import ui.navigation.CalibrationTab
 import kotlin.test.Test
 import kotlin.test.assertEquals

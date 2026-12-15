@@ -2,7 +2,7 @@ package ui.screens.med17
 
 import androidx.compose.ui.test.*
 import data.model.EcuPlatform
-import data.preferences.platform.EcuPlatformPreference
+import support.TestCarFixture
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
@@ -14,7 +14,7 @@ class Med17PlsolScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun plsolScreenRendersWithTabs() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.plsol.PlsolScreen()
         }
 
@@ -26,7 +26,7 @@ class Med17PlsolScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun plsolScreenShowsMed17Label() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.plsol.PlsolScreen()
         }
 
@@ -39,7 +39,7 @@ class Med17PlsolScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun plsolScreenShowsParameterFields() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.plsol.PlsolScreen()
         }
 
@@ -52,7 +52,7 @@ class Med17PlsolScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun plsolScreenTabSwitchWorks() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.plsol.PlsolScreen()
         }
 
@@ -70,18 +70,19 @@ class Med17PlsolScreenTest : Med17ScreenTestBase() {
     }
 
     @Test
-    fun plsolScreenShowsKfurlForMe7() = runComposeUiTest {
-        // Temporarily switch to ME7
-        EcuPlatformPreference.platform = EcuPlatform.ME7
+    fun plsolScreenShowsKfurlForMe7() {
+        TestCarFixture.unconfined().use { me7 ->
+            me7.openCar(family = EcuPlatform.ME7, bin = null)
+            runComposeUiTest {
+                setContent {
+                    me7.ProvideKoin {
+                        ui.screens.plsol.PlsolScreen()
+                    }
+                }
 
-        setContent {
-            ui.screens.plsol.PlsolScreen()
+                // ME7 label should be "KFURL:" not "fupsrl_w"
+                onNodeWithText("KFURL:", substring = true).assertExists()
+            }
         }
-
-        // ME7 label should be "KFURL:" not "fupsrl_w"
-        onNodeWithText("KFURL:", substring = true).assertExists()
-
-        // Restore MED17 for other tests
-        EcuPlatformPreference.platform = EcuPlatform.MED17
     }
 }

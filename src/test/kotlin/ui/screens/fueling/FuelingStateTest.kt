@@ -2,33 +2,76 @@ package ui.screens.fueling
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
-import data.parser.bin.BinParser
-import data.preferences.mlhfm.MlhfmPreferences
+import data.model.EcuPlatform
+import data.parser.xdf.TableDefinition
+import data.project.MapAssignment
+import di.FakeCalibrationRepository
+import di.TestDispatcherProvider
 import domain.math.map.Map3d
+import domain.model.calibration.MapSlotResolver
+import domain.port.CalibrationMapSlot
+import domain.port.CalibrationRepository
+import domain.port.CalibrationState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.koin.dsl.module
+import support.TestCarFixture
 import ui.screens.me7.Me7TestBase
 import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class FuelingStateTest : Me7TestBase() {
+
+    private class ResolvingFakeCalibration(
+        val delegate: FakeCalibrationRepository,
+    ) : CalibrationRepository by delegate {
+        private val assignments = mutableMapOf<CalibrationMapSlot, MapAssignment>()
+
+        override fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
+            MapSlotResolver.resolve(assignments[slot], state.value.tables)
+
+        override fun selectMap(slot: CalibrationMapSlot, definition: TableDefinition) {
+            assignments[slot] = MapAssignment(
+                title = definition.tableName,
+                description = definition.tableDescription,
+                unit = definition.zAxis.unit,
+            )
+            delegate.updateState { it.copy(mapSelectionVersion = it.mapSelectionVersion + 1) }
+        }
+
+        fun clearSlot(slot: CalibrationMapSlot) {
+            assignments.remove(slot)
+            delegate.updateState { it.copy(mapSelectionVersion = it.mapSelectionVersion + 1) }
+        }
+    }
+
     @Test
     fun `invalid horizontal voltage labels explain why correction is unavailable`() = runComposeUiTest {
-        val original = MlhfmPreferences.getSelectedMap()!!
+        val original = selectedMap(CalibrationMapSlot.MLHFM)!!
         val invalid = Map3d(arrayOf(0.0, 0.0), emptyArray(), arrayOf(arrayOf(10.0, 20.0)))
-        BinParser.setMapListForTesting(listOf(original.first to invalid))
-        replay.CarLogs.open(emptyList())
-        setContent { ui.screens.closedloop.ClosedLoopScreen() }
-        onNodeWithText("MLHFM voltage breakpoints must be finite and strictly increasing. Check for missing XDF labels.").assertExists()
-        assertEquals("No logs in R0 yet", with(replay.RevisionLogsInteractions) { toolLogsLabel() })
-        onNodeWithText("Correction").assertIsNotEnabled()
+        val fakeCal = FakeCalibrationRepository(
+            CalibrationState(
+                tables = listOf(original.first to invalid),
+                tableDefinitions = listOf(original.first),
+            )
+        ).apply { assignSlot(CalibrationMapSlot.MLHFM, original.first to invalid) }
+        TestCarFixture(
+            dispatchers = TestDispatcherProvider(Dispatchers.Unconfined),
+            extraModules = listOf(module { single<CalibrationRepository> { fakeCal } }),
+        ).use { customFixture ->
+            customFixture.openCar(family = EcuPlatform.ME7, bin = binFile, openDraft = false)
+            setContent { customFixture.ProvideKoin { ui.screens.closedloop.ClosedLoopScreen() } }
+            onNodeWithText("MLHFM voltage breakpoints must be finite and strictly increasing. Check for missing XDF labels.").assertExists()
+            assertEquals("No logs in R0 yet", with(replay.RevisionLogsInteractions) { toolLogsLabel() })
+            onNodeWithText("Correction").assertIsNotEnabled()
+        }
     }
 
     @Test
     fun `closed loop opens with a configured map before logs are loaded`() = runComposeUiTest {
-        replay.CarLogs.open(emptyList())
-        setContent { ui.screens.closedloop.ClosedLoopScreen() }
+        setFixtureContent { ui.screens.closedloop.ClosedLoopScreen() }
         assertEquals("No logs in R0 yet", with(replay.RevisionLogsInteractions) { toolLogsLabel() })
         onNodeWithTag("tool-logs-import").assertExists()
         onNodeWithText("Correction").assertIsNotEnabled()
@@ -36,8 +79,8 @@ class FuelingStateTest : Me7TestBase() {
 
     @Test
     fun `open loop explains missing map and keeps logs accessible`() = runComposeUiTest {
-        MlhfmPreferences.clear()
-        setContent { ui.screens.openloop.OpenLoopScreen() }
+        clearMap(CalibrationMapSlot.MLHFM)
+        setFixtureContent { ui.screens.openloop.OpenLoopScreen() }
         onNodeWithText("ME7 Logs").assertIsEnabled()
         onNodeWithText("Load a BIN and select its MLHFM map in Configuration → Map Definitions.").assertExists()
     }
@@ -85,19 +128,33 @@ class FuelingStateTest : Me7TestBase() {
 
     @Test
     fun `map selection observes exact definition and refreshed BIN values`() = runComposeUiTest {
-        val original = MlhfmPreferences.getSelectedMap()!!
+        val original = selectedMap(CalibrationMapSlot.MLHFM)!!
         // Same title, different description: resolving by title alone selects the wrong map.
         val other = original.first.copy(tableDescription = "Other sensor") to Map3d(original.second)
-        BinParser.setMapListForTesting(listOf(original, other))
-        var selected: Pair<data.parser.xdf.TableDefinition, Map3d>? = null
-        setContent { selected = rememberMlhfmMap().value }
-        waitUntil { selected == original }
-        runOnIdle { MlhfmPreferences.setSelectedMap(other.first) }
-        waitUntil { selected == other }
-        val refreshed = other.first to Map3d(other.second).apply { zAxis[0][0] += 1.0 }
-        runOnIdle { BinParser.setMapListForTesting(listOf(original, refreshed)) }
-        waitUntil { selected == refreshed }
-        runOnIdle { MlhfmPreferences.clear() }
-        waitUntil { selected == null }
+        val fakeDelegate = FakeCalibrationRepository(
+            CalibrationState(
+                tables = listOf(original, other),
+                tableDefinitions = listOf(original.first, other.first),
+            )
+        )
+        val fakeCal = ResolvingFakeCalibration(fakeDelegate).apply {
+            selectMap(CalibrationMapSlot.MLHFM, original.first)
+        }
+        TestCarFixture(
+            dispatchers = TestDispatcherProvider(Dispatchers.Unconfined),
+            extraModules = listOf(module { single<CalibrationRepository> { fakeCal } }),
+        ).use { customFixture ->
+            customFixture.openCar(family = EcuPlatform.ME7, bin = null, openDraft = false)
+            var selected: Pair<TableDefinition, Map3d>? = null
+            setContent { customFixture.ProvideKoin { selected = rememberMlhfmMap().value } }
+            waitUntil { selected == original }
+            runOnIdle { fakeCal.selectMap(CalibrationMapSlot.MLHFM, other.first) }
+            waitUntil { selected == other }
+            val refreshed = other.first to Map3d(other.second).apply { zAxis[0][0] += 1.0 }
+            runOnIdle { fakeDelegate.updateState { it.copy(tables = listOf(original, refreshed)) } }
+            waitUntil { selected == refreshed }
+            runOnIdle { fakeCal.clearSlot(CalibrationMapSlot.MLHFM) }
+            waitUntil { selected == null }
+        }
     }
 }

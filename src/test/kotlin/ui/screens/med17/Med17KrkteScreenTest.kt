@@ -1,10 +1,7 @@
 package ui.screens.med17
 
 import androidx.compose.ui.test.*
-import data.preferences.krkte.KrktePfiPreferences
-import data.writer.BinWriter
-import domain.math.map.Map3d
-import domain.model.krkte.KrkteCalculator
+import domain.port.CalibrationMapSlot
 import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -13,7 +10,7 @@ import kotlin.test.assertTrue
  * End-to-end Compose UI test for the KRKTE screen on MED17.
  *
  * Verifies:
- *  - Profile application resolves KrktePfiPreferences
+ *  - Profile application resolves KRKTE_PFI calibration slot
  *  - Screen renders without "Not configured" when profile is applied
  *  - Write button is enabled when prerequisites are met
  *  - Clicking Write + Yes writes to BIN and changes bytes
@@ -24,7 +21,7 @@ class Med17KrkteScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun profileResolvesKrktePfiPreference() {
-        val selected = KrktePfiPreferences.getSelectedMap()
+        val selected = selectedMap(CalibrationMapSlot.KRKTE_PFI)
         assertNotNull(selected, "Profile should resolve KRKTE PFI map preference")
         assertTrue(
             selected.first.tableName.contains("inj time", ignoreCase = true),
@@ -34,7 +31,7 @@ class Med17KrkteScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun krkteScreenConfiguredShowsNoNotConfigured() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.krkte.KrkteScreen()
         }
 
@@ -50,7 +47,7 @@ class Med17KrkteScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun krkteWriteButtonIsEnabledWhenConfigured() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.krkte.KrkteScreen()
         }
 
@@ -59,11 +56,11 @@ class Med17KrkteScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun krkteWriteProducesValidBinaryOutput() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.krkte.KrkteScreen()
         }
 
-        val krktePair = KrktePfiPreferences.getSelectedMap()!!
+        val krktePair = selectedMap(CalibrationMapSlot.KRKTE_PFI)!!
 
         // Click Write KRKATE button
         onNodeWithText("Write KRKATE to R1").performScrollTo().performClick()
@@ -80,9 +77,9 @@ class Med17KrkteScreenTest : Med17ScreenTestBase() {
     @Test
     fun krkteScreenUnconfiguredShowsNotConfigured() = runComposeUiTest {
         // Clear the KRKTE preference to simulate unconfigured state
-        KrktePfiPreferences.setSelectedMap(null)
+        clearMap(CalibrationMapSlot.KRKTE_PFI)
 
-        setContent {
+        setFixtureContent {
             ui.screens.krkte.KrkteScreen()
         }
 
@@ -95,7 +92,7 @@ class Med17KrkteScreenTest : Med17ScreenTestBase() {
 
     @Test
     fun krkteScreenShowsCalculatedValue() = runComposeUiTest {
-        setContent {
+        setFixtureContent {
             ui.screens.krkte.KrkteScreen()
         }
 
@@ -112,7 +109,7 @@ class Med17KrkteScreenTest : Med17ScreenTestBase() {
     @Test
     fun fuelingScreenShowsKrkateTabOnMed17() = runComposeUiTest {
         // Platform is MED17 (set by Med17ScreenTestBase)
-        setContent {
+        setFixtureContent {
             ui.screens.fueling.FuelingScreen()
         }
 

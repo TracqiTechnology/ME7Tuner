@@ -1,17 +1,10 @@
 package ui.screens.me7
 
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import domain.model.kfmirl.KfmirlInverse
 import domain.math.RescaleAxis
 import domain.model.kfmiop.Kfmiop
+import domain.model.kfmirl.KfmirlInverse
 import domain.model.kfzw.Kfzw
+import domain.port.CalibrationMapSlot
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -20,7 +13,7 @@ import kotlin.test.assertTrue
 /**
  * Workflow-level integration test for ME7.
  *
- * Validates the full pipeline for ME7: profile apply → preference resolve →
+ * Validates the full pipeline for ME7: profile apply → slot resolve →
  * dimension contract → mode detection → compute validity. Mirrors
  * [Med17WorkflowContractTest] for parity.
  */
@@ -30,7 +23,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `KFMIOP is 2D with RPM x load axes`() {
-        val kfmiop = KfmiopPreferences.getSelectedMap()
+        val kfmiop = selectedMap(CalibrationMapSlot.KFMIOP)
         assertNotNull(kfmiop, "KFMIOP should resolve")
         assertTrue(kfmiop.second.xAxis.size > 1, "KFMIOP should be 2D (x)")
         assertTrue(kfmiop.second.yAxis.size > 1, "KFMIOP should be 2D (y)")
@@ -38,7 +31,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `KFMIRL is 2D`() {
-        val kfmirl = KfmirlPreferences.getSelectedMap()
+        val kfmirl = selectedMap(CalibrationMapSlot.KFMIRL)
         assertNotNull(kfmirl, "KFMIRL should resolve")
         assertTrue(kfmirl.second.xAxis.size > 1, "KFMIRL should be 2D (x)")
         assertTrue(kfmirl.second.yAxis.size > 1, "KFMIRL should be 2D (y)")
@@ -46,7 +39,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `KFZWOP is 2D ignition table`() {
-        val kfzwop = KfzwopPreferences.getSelectedMap()
+        val kfzwop = selectedMap(CalibrationMapSlot.KFZWOP)
         assertNotNull(kfzwop, "KFZWOP should resolve")
         assertTrue(kfzwop.second.xAxis.size > 1 && kfzwop.second.yAxis.size > 1,
             "KFZWOP should be 2D")
@@ -54,7 +47,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `KFZW is 2D ignition table`() {
-        val kfzw = KfzwPreferences.getSelectedMap()
+        val kfzw = selectedMap(CalibrationMapSlot.KFZW)
         assertNotNull(kfzw, "KFZW should resolve")
         assertTrue(kfzw.second.xAxis.size > 1 && kfzw.second.yAxis.size > 1,
             "KFZW should be 2D")
@@ -62,7 +55,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `MLHFM resolves and has data`() {
-        val mlhfm = MlhfmPreferences.getSelectedMap()
+        val mlhfm = selectedMap(CalibrationMapSlot.MLHFM)
         assertNotNull(mlhfm, "MLHFM should resolve")
         val map = mlhfm.second
         // MLHFM is a 1D curve: yAxis=voltage, zAxis[i][0]=kg/h per voltage point
@@ -72,7 +65,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `MLHFM is monotonically increasing`() {
-        val mlhfm = MlhfmPreferences.getSelectedMap()!!
+        val mlhfm = selectedMap(CalibrationMapSlot.MLHFM)!!
         // Each zAxis row has a single value — extract the column
         val values = mlhfm.second.zAxis.map { it[0] }
         for (i in 1 until values.size) {
@@ -83,7 +76,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `KFVPDKSD is 2D throttle transition map`() {
-        val kfvpdksd = KfvpdksdPreferences.getSelectedMap()
+        val kfvpdksd = selectedMap(CalibrationMapSlot.KFVPDKSD)
         assertNotNull(kfvpdksd, "KFVPDKSD should resolve")
         assertTrue(kfvpdksd.second.xAxis.size > 1 && kfvpdksd.second.yAxis.size > 1,
             "KFVPDKSD should be 2D")
@@ -91,8 +84,8 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `LDRPID maps resolve`() {
-        val kfldrl = KfldrlPreferences.getSelectedMap()
-        val kfldimx = KfldimxPreferences.getSelectedMap()
+        val kfldrl = selectedMap(CalibrationMapSlot.KFLDRL)
+        val kfldimx = selectedMap(CalibrationMapSlot.KFLDIMX)
         assertNotNull(kfldrl, "KFLDRL should resolve")
         assertNotNull(kfldimx, "KFLDIMX should resolve")
         assertTrue(kfldrl.second.xAxis.size > 1, "KFLDRL should be 2D")
@@ -104,16 +97,16 @@ class Me7WorkflowContractTest : Me7TestBase() {
     @Test
     fun `no map is falsely detected as DS1 scalar`() {
         val maps = mapOf(
-            "KFMIOP" to KfmiopPreferences,
-            "KFMIRL" to KfmirlPreferences,
-            "KFZWOP" to KfzwopPreferences,
-            "KFZW" to KfzwPreferences,
-            "KFLDRL" to KfldrlPreferences,
-            "KFLDIMX" to KfldimxPreferences,
+            "KFMIOP" to CalibrationMapSlot.KFMIOP,
+            "KFMIRL" to CalibrationMapSlot.KFMIRL,
+            "KFZWOP" to CalibrationMapSlot.KFZWOP,
+            "KFZW" to CalibrationMapSlot.KFZW,
+            "KFLDRL" to CalibrationMapSlot.KFLDRL,
+            "KFLDIMX" to CalibrationMapSlot.KFLDIMX,
         )
 
-        for ((name, pref) in maps) {
-            val selected = pref.getSelectedMap()!!
+        for ((name, slot) in maps) {
+            val selected = selectedMap(slot)!!
             val isScalar = selected.second.xAxis.isEmpty() && selected.second.yAxis.isEmpty()
             assertFalse(isScalar, "$name should NOT be detected as DS1 scalar on ME7")
         }
@@ -123,7 +116,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `KFMIOP rescale produces valid output`() {
-        val pair = KfmiopPreferences.getSelectedMap()!!
+        val pair = selectedMap(CalibrationMapSlot.KFMIOP)!!
         // Loads from the FR relation rl = (p * 1.016 * 1.016 - 70 * 1013 / 1013) * 0.106 * ftbr(tans 0, tmot 96 = 0.914386),
         // re-derived by hand for the PLSOL FR fix (me7-raw.txt l.54322, l.130334-130343), not computed by Rlsol.
         val maxMapLoad = 248.346   // 2550 mbar: (2550 * 1.032256 - 70) * 0.096925
@@ -142,8 +135,8 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `KFMIRL inverse is mathematically valid`() {
-        val kfmiopPair = KfmiopPreferences.getSelectedMap()!!
-        val kfmirlPair = KfmirlPreferences.getSelectedMap()!!
+        val kfmiopPair = selectedMap(CalibrationMapSlot.KFMIOP)!!
+        val kfmirlPair = selectedMap(CalibrationMapSlot.KFMIRL)!!
 
         // Bug: KFMIRL used the cubic, index-paired Inverse; the screen now uses the
         // ECU-style KfmirlInverse (linear, rpm-paired, base-preserving).
@@ -158,7 +151,7 @@ class Me7WorkflowContractTest : Me7TestBase() {
 
     @Test
     fun `KFZW rescale values in valid range`() {
-        val pair = KfzwPreferences.getSelectedMap()!!
+        val pair = selectedMap(CalibrationMapSlot.KFZW)!!
         val input = pair.second
         val rescaledXAxis = RescaleAxis.rescaleAxis(input.xAxis, 200.0)
         val newZAxis = Kfzw.generateKfzw(input.xAxis, input.zAxis, rescaledXAxis)
@@ -178,19 +171,19 @@ class Me7WorkflowContractTest : Me7TestBase() {
     @Test
     fun `MBox profile resolves all expected preferences`() {
         // Already loaded via base class — just verify
-        assertNotNull(KfmiopPreferences.getSelectedMap(), "MBox: KFMIOP")
-        assertNotNull(KfmirlPreferences.getSelectedMap(), "MBox: KFMIRL")
-        assertNotNull(KfzwopPreferences.getSelectedMap(), "MBox: KFZWOP")
-        assertNotNull(KfzwPreferences.getSelectedMap(), "MBox: KFZW")
-        assertNotNull(MlhfmPreferences.getSelectedMap(), "MBox: MLHFM")
-        assertNotNull(KfldrlPreferences.getSelectedMap(), "MBox: KFLDRL")
-        assertNotNull(KfldimxPreferences.getSelectedMap(), "MBox: KFLDIMX")
+        assertNotNull(selectedMap(CalibrationMapSlot.KFMIOP), "MBox: KFMIOP")
+        assertNotNull(selectedMap(CalibrationMapSlot.KFMIRL), "MBox: KFMIRL")
+        assertNotNull(selectedMap(CalibrationMapSlot.KFZWOP), "MBox: KFZWOP")
+        assertNotNull(selectedMap(CalibrationMapSlot.KFZW), "MBox: KFZW")
+        assertNotNull(selectedMap(CalibrationMapSlot.MLHFM), "MBox: MLHFM")
+        assertNotNull(selectedMap(CalibrationMapSlot.KFLDRL), "MBox: KFLDRL")
+        assertNotNull(selectedMap(CalibrationMapSlot.KFLDIMX), "MBox: KFLDIMX")
     }
 
     @Test
     fun `dimension contracts hold across MBox profile`() {
-        val kfmiop = KfmiopPreferences.getSelectedMap()!!
-        val kfmirl = KfmirlPreferences.getSelectedMap()!!
+        val kfmiop = selectedMap(CalibrationMapSlot.KFMIOP)!!
+        val kfmirl = selectedMap(CalibrationMapSlot.KFMIRL)!!
 
         assertTrue(kfmiop.second.xAxis.size > 1 && kfmiop.second.yAxis.size > 1,
             "MBox KFMIOP should be 2D")
