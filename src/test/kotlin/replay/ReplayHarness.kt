@@ -1,97 +1,66 @@
 package replay
 
+import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.xdf.XdfFilePreferences
-import data.writer.BinWriter
+import data.profile.ConfigurationProfile
+import data.project.CarSetup
 import domain.math.map.Map3d
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.junit.jupiter.api.Assumptions
+import support.TestCarFixture
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.prefs.Preferences
 import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Session replay harness: drives the app's REAL data wiring, the way a user
- * session does, with no test-only state shortcuts.
- *
- *  - The XDF and BIN are loaded by setting the file preferences, exactly like the
- *    Configuration screen does. [XdfParser.init] and [BinParser.init] run their
- *    background collectors; nothing is injected with setMapListForTesting or
- *    setTableDefinitionsForTesting.
- *  - Writes go through [BinWriter.write], whose write event triggers the
- *    background re-parse. The harness waits until what the screens would show
- *    ([BinParser.mapList]) matches what is actually on disk.
- *  - Checks are the three replay oracles: the after-BIN bytes, typed value ==
- *    shown value, and no spill outside the written table.
- *
- * The harness deliberately uses only APIs that have existed since March 2026 so
- * the bug zoo can overlay it onto old commits (see tools/bug-zoo).
- *
- * The harness holds BinParser's parse lock while it writes or decodes for its own
- * oracle, so its own GraalJS use never overlaps the app's background re-parse.
- * The app's concurrency is still exercised; the harness just does not add races
- * of its own.
+ * Pure store-backed session replay harness driving MxT's real [di.mxTStoreAppModule] wiring
+ * (`AppProjectController` + `StoreCalibrationRepository` + `FileBinWriteGateway` on async IO
+ * dispatchers) with zero legacy singletons, zero `BinParser.init()` / `XdfParser.init()`
+ * collectors, and zero OS preferences mutation.
  */
 object ReplayHarness {
-    private val initialized = AtomicBoolean(false)
-    private val prefsSnapshotted = AtomicBoolean(false)
-    private val prefNodes = listOf(BinFilePreferences::class.java.name, XdfFilePreferences::class.java.name)
-    private val savedPrefs = mutableMapOf<String, Map<String, String>>()
-
     const val DEFAULT_TIMEOUT_MS = 180_000L
 
-    /**
-     * Starts the app's background parsers, as Main.kt does. Normally once per JVM;
-     * a test base that stops the collectors in teardown (ReplayTestBase) reports
-     * that through [notifyCollectorsStopped], after which the next call restarts
-     * them — so harness/zoo tests and stop-in-teardown tests can share one JVM in
-     * either order. The preferences snapshot and its restoring shutdown hook are
-     * still installed exactly once.
-     */
-    fun ensureStarted() {
-        if (prefsSnapshotted.compareAndSet(false, true)) {
-            snapshotPrefs()
-            Runtime.getRuntime().addShutdownHook(Thread { restorePrefs() })
-        }
-        if (!initialized.compareAndSet(false, true)) return
-        XdfParser.init()
-        BinParser.init()
+    @Volatile
+    var activeFixture: TestCarFixture? = null
+        private set
+
+    fun currentFixture(): TestCarFixture =
+        activeFixture ?: error("No active ReplayHarness TestCarFixture — open a ReplaySession, DraftSessions, LogsCar, or ProjectReplayTest first")
+
+    fun setActiveFixture(fixture: TestCarFixture?) {
+        activeFixture = fixture
     }
 
-    /**
-     * Called by a test base whose teardown stopped XdfParser/BinParser collectors
-     * (stopCollectorsForTesting()), so the next [ensureStarted] starts them again.
-     */
-    internal fun notifyCollectorsStopped() {
-        initialized.set(false)
-    }
+    /** No-op retained for call-site compatibility during migration; each [TestCarFixture] owns its own scopes. */
+    fun ensureStarted() {}
+
+    internal fun notifyCollectorsStopped() {}
 
     /**
-     * Opens a session on private copies of [xdf] and [bin] (the originals are
-     * never written). [xdfTransform] lets a test replay a file as the user had it
-     * (e.g. re-encoded). [expectNamesFrom] is the XDF whose table names prove the
-     * load finished; it defaults to [xdf].
+     * Opens a session on private copies of [xdf] and [bin] (the originals are never written),
+     * backed by an isolated async [TestCarFixture].
      */
     fun open(
         xdf: File,
         bin: File,
         xdfTransform: ((ByteArray) -> ByteArray)? = null,
         expectNamesFrom: File = xdf,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        family: EcuPlatform = EcuPlatform.ME7,
+        openDraft: Boolean = false,
+        setup: CarSetup = CarSetup(),
+        deleteStoreOnClose: Boolean = true,
     ): ReplaySession {
         ReplayFixtures.require(xdf)
         ReplayFixtures.require(bin)
-        ensureStarted()
         val dir = Files.createTempDirectory("mxt-replay").toFile()
         val xdfCopy = File(dir, xdf.name)
         val binCopy = File(dir, bin.name)
@@ -104,60 +73,36 @@ object ReplayHarness {
         if (hidden.isNotEmpty()) {
             println("FINDING: ${xdf.name} repeats ${hidden.size} table names (ignoring case); the app shows one of each: ${hidden.take(3)}")
         }
-        return ReplaySession(dir, xdfCopy, binCopy, expectedNames, timeoutMs).also { it.load() }
+        val fixture = TestCarFixture(deleteRootOnClose = deleteStoreOnClose)
+        val opened = fixture.openCar(
+            family = family,
+            bin = binCopy,
+            xdf = xdfCopy,
+            setup = setup,
+            openDraft = openDraft,
+            awaitParse = false,
+            awaitDefinitions = false,
+            timeoutMs = timeoutMs,
+        )
+        val activeBin = if (openDraft) opened.draft!!.binFile else binCopy
+        return ReplaySession(
+            dir = dir,
+            xdfFile = xdfCopy,
+            binFile = activeBin,
+            expectedNames = expectedNames,
+            timeoutMs = timeoutMs,
+            fixture = fixture,
+            ownsFixture = true,
+        ).also { it.load() }
     }
 
-    internal fun parseMutex(): Mutex? = runCatching {
-        val field = BinParser::class.java.getDeclaredField("parseMutex")
-        field.isAccessible = true
-        field.get(BinParser) as Mutex
-    }.getOrNull()
+    internal fun parseMutex(): Mutex? = activeFixture?.storeCalibration?.parseMutex
 
-    /** The BIN the app's map list was read from, or null on commits whose BinParser does not say. */
-    @Suppress("UNCHECKED_CAST")
-    internal fun mapSource(): StateFlow<File?>? = runCatching {
-        BinParser::class.java.getMethod("getMapSource").invoke(BinParser) as StateFlow<File?>
-    }.getOrNull()
+    internal fun mapSource(): StateFlow<File?>? = activeFixture?.storeCalibration?.mapSourceFlow
 
-    /**
-     * The XDF [XdfParser] parsed the shown tables from, and the tables, or null on commits that do not tag them.
-     * Read from the private flow by name, so this file keeps compiling where the bug zoo overlays it.
-     */
-    internal fun xdfDefinitionsWithSource(): Pair<File?, List<TableDefinition>>? = runCatching {
-        val field = XdfParser::class.java.getDeclaredField("_definitionsWithSource")
-        field.isAccessible = true
-        val value = (field.get(XdfParser) as StateFlow<*>).value!!
-        val getFile = value.javaClass.getMethod("getFile")
-        val getDefinitions = value.javaClass.getMethod("getDefinitions")
-        @Suppress("UNCHECKED_CAST")
-        (getFile.invoke(value) as File?) to (getDefinitions.invoke(value) as List<TableDefinition>)
-    }.getOrNull()
+    internal fun xdfSource(): StateFlow<File?>? = activeFixture?.storeCalibration?.xdfSourceFlow
 
-    /** The XDF the app's map list was decoded with, or null on commits whose BinParser does not say. */
-    @Suppress("UNCHECKED_CAST")
-    internal fun xdfSource(): StateFlow<File?>? = runCatching {
-        val field = BinParser::class.java.getDeclaredField("_xdfSource")
-        field.isAccessible = true
-        field.get(BinParser) as StateFlow<File?>
-    }.getOrNull()
-
-    private fun snapshotPrefs() {
-        for (node in prefNodes) {
-            val p = Preferences.userRoot().node(node)
-            savedPrefs[node] = p.keys().associateWith { p.get(it, "") }
-        }
-    }
-
-    private fun restorePrefs() {
-        for ((node, values) in savedPrefs) {
-            runCatching {
-                val p = Preferences.userRoot().node(node)
-                p.clear()
-                values.forEach { (k, v) -> p.put(k, v) }
-                p.flush()
-            }
-        }
-    }
+    internal fun parseError(): StateFlow<String?>? = activeFixture?.storeCalibration?.parseErrorFlow
 }
 
 /** Where the replay fixtures live. Default: the repository root (Gradle's test working dir). */
@@ -200,18 +145,44 @@ class ReplaySession internal constructor(
     val xdfFile: File,
     val binFile: File,
     private val expectedNames: List<String>,
-    private val timeoutMs: Long
+    private val timeoutMs: Long,
+    var fixture: TestCarFixture,
+    private val ownsFixture: Boolean = true,
 ) : AutoCloseable {
+
+    internal constructor(
+        dir: File,
+        xdfFile: File,
+        binFile: File,
+        expectedNames: List<String>,
+        timeoutMs: Long,
+    ) : this(
+        dir = dir,
+        xdfFile = xdfFile,
+        binFile = binFile,
+        expectedNames = expectedNames,
+        timeoutMs = timeoutMs,
+        fixture = ReplayHarness.currentFixture(),
+        ownsFixture = false,
+    )
+
+    private val previousFixture: TestCarFixture? = ReplayHarness.activeFixture
+
+    init {
+        if (ownsFixture) {
+            ReplayHarness.setActiveFixture(fixture)
+        }
+    }
 
     /** False when the app never produced the XDF's table definitions (load failed). */
     var xdfLoaded: Boolean = false
         private set
 
-    /** The table definitions the app parsed from the XDF, as the screens see them. */
-    val definitions: List<TableDefinition> get() = XdfParser.tableDefinitions.value
+    /** The table definitions the app parsed from the XDF/KP/A2L, as the screens see them. */
+    val definitions: List<TableDefinition> get() = fixture.calibration.state.value.tableDefinitions
 
     /** What the screens show right now. */
-    val shown: List<Pair<TableDefinition, Map3d>> get() = BinParser.mapList.value
+    val shown: List<Pair<TableDefinition, Map3d>> get() = fixture.calibration.state.value.tables
 
     fun shown(def: TableDefinition): Map3d =
         shown.firstOrNull { it.first == def }?.second
@@ -229,18 +200,27 @@ class ReplaySession internal constructor(
      */
     fun restore(bytes: ByteArray) = withParseLock { binFile.writeBytes(bytes) }
 
+    fun applyBundledProfile(resourcePath: String): ConfigurationProfile =
+        fixture.applyBundledProfile(resourcePath)
+
+    fun applyProfile(profile: ConfigurationProfile): String? =
+        fixture.applyProfile(profile)
+
     internal fun load() {
-        XdfFilePreferences.setFile(xdfFile)
         val wantedXdf = xdfFile.canonicalFile
         xdfLoaded = waitUntil(timeoutMs) {
-            // Two XDFs of one family have the same table names, so the names alone are also satisfied by the
-            // previous XDF's tables: they must have been parsed from the selected XDF (#259).
-            val tagged = ReplayHarness.xdfDefinitionsWithSource()
-            if (tagged != null) tagged.first?.canonicalFile == wantedXdf && tagged.second.map { it.tableName } == expectedNames
-            else definitions.map { it.tableName } == expectedNames
+            val state = fixture.calibration.state.value
+            val defs = state.tableDefinitions
+            if (xdfFile.extension.equals("xdf", ignoreCase = true)) {
+                val parsed = state.xdfDefinitions
+                val matchesNames = parsed.map { it.tableName } == expectedNames
+                val sourceOk = state.xdfSource == null || state.xdfSource?.canonicalFile == wantedXdf
+                matchesNames && sourceOk && state.xdfParseError == null
+            } else {
+                defs.map { it.tableName } == expectedNames
+            }
         }
         if (!xdfLoaded) return
-        BinFilePreferences.setFile(binFile)
         awaitShownMatchesDisk()
     }
 
@@ -251,46 +231,38 @@ class ReplaySession internal constructor(
     }
 
     /**
-     * Waits until the app's map list was read from [binFile], contains every XDF table and
+     * Waits until the app's map list was read from [binFile], contains every expected table and
      * every table of [only], and, for [only] (default: everything shown), equals what is on
-     * disk now. The source matters: another pair's list over an identical BIN holds the same
-     * names and values.
+     * disk now.
      */
     fun awaitShownMatchesDisk(only: List<TableDefinition>? = null) {
         val deadline = System.currentTimeMillis() + timeoutMs
         var lastChecked: Any? = null
         var lastProblem = "the map list stayed empty"
-        val source = ReplayHarness.mapSource()
         val wanted = binFile.canonicalFile
-        // A list decoded with another XDF's tables holds the same names (#259); only for a session on an XDF.
-        val xdfSource = ReplayHarness.xdfSource().takeIf {
-            xdfFile.extension.equals("xdf", ignoreCase = true) && XdfFilePreferences.file.value.canonicalFile == xdfFile.canonicalFile
-        }
+        val checkXdfSource = xdfFile.extension.equals("xdf", ignoreCase = true) &&
+            fixture.openCar?.definitions?.xdf?.let { runCatching { File(it).canonicalFile }.getOrNull() } == xdfFile.canonicalFile
         val wantedXdf = xdfFile.canonicalFile
         while (System.currentTimeMillis() < deadline) {
-            val readFrom = source?.value
-            val current = shown
-            // Read the source on both sides of the list, so the two belong together.
-            val ours = source == null || (source.value == readFrom && readFrom?.canonicalFile == wanted)
+            val state = fixture.calibration.state.value
+            val readFrom = state.mapSource
+            val current = state.tables
+            val ours = readFrom?.canonicalFile == wanted && state.readCommit == state.writeCommit
             if (!ours && current.isNotEmpty()) {
-                lastProblem = "the map list (${current.size} shown) is not from $binFile but from ${readFrom ?: "no file"}"
+                lastProblem = "the map list (${current.size} shown) is not up to date for $binFile " +
+                    "(mapSource=${readFrom ?: "none"}, readCommit=${state.readCommit}, writeCommit=${state.writeCommit})"
             }
-            val decodedWith = xdfSource?.value
-            val xdfOurs = xdfSource == null || decodedWith == null || decodedWith.canonicalFile == wantedXdf
+            val decodedWith = state.xdfSource
+            val xdfOurs = !checkXdfSource || decodedWith == null || decodedWith.canonicalFile == wantedXdf
             if (ours && !xdfOurs && current.isNotEmpty()) {
                 lastProblem = "the map list (${current.size} shown) was decoded with the tables of $decodedWith, not of $xdfFile"
             }
             if (ours && xdfOurs && current !== lastChecked && current.isNotEmpty()) {
                 lastChecked = current
-                // The app keeps one table per name, ignoring case (BinParser.mergeDefinitions),
-                // so an XDF that repeats a name in another case shows it once.
                 val names = current.mapTo(HashSet()) { it.first.tableName.lowercase() }
                 val missing = expectedNames.filter { it.lowercase() !in names }
-                // A table that is not shown cannot be said to match the disk.
                 val absent = only.orEmpty().filter { def -> current.none { it.first == def } }
                 if (missing.isEmpty() && absent.isEmpty()) {
-                    // Decode the same full list the app decoded: a table can borrow an axis
-                    // from another table, so decoding a subset alone can differ.
                     val disk = decodeFromDisk(current.map { it.first })
                     val differing = current.indices.filter { i ->
                         (only == null || only.any { it == current[i].first }) && current[i].second != disk[i]
@@ -324,15 +296,15 @@ class ReplaySession internal constructor(
         return "'$name' ${where ?: "equal content, unequal objects"} (shown vs disk)"
     }
 
-    /** Writes through the app's BinWriter and waits for the background re-parse to show it. */
+    /** Writes through the fixture's [domain.port.BinWriteGateway] and waits for the background re-parse to show it. */
     fun write(def: TableDefinition, map: Map3d) {
-        withParseLock { BinWriter.write(binFile, def, map) }
+        withParseLock { fixture.binWriter.writeBatchToFile(binFile, listOf(def to map)) }
         awaitShownMatchesDisk(listOf(def))
     }
 
     /** Writes several tables back to back, as bulk apply does, then waits for the re-parse. */
     fun writeAll(writes: List<Pair<TableDefinition, Map3d>>) {
-        for ((def, map) in writes) withParseLock { BinWriter.write(binFile, def, map) }
+        for ((def, map) in writes) withParseLock { fixture.binWriter.writeBatchToFile(binFile, listOf(def to map)) }
         awaitShownMatchesDisk(writes.map { it.first })
     }
 
@@ -345,7 +317,7 @@ class ReplaySession internal constructor(
         val failures = mutableListOf<String>()
         val succeeded = mutableListOf<TableDefinition>()
         for ((def, map) in writes) {
-            runCatching { withParseLock { BinWriter.write(binFile, def, map) } }
+            runCatching { withParseLock { fixture.binWriter.writeBatchToFile(binFile, listOf(def to map)) } }
                 .onSuccess { succeeded += def }
                 .onFailure { failures += "'${def.tableName}': ${it.message}" }
         }
@@ -354,11 +326,27 @@ class ReplaySession internal constructor(
     }
 
     private fun <T> withParseLock(block: () -> T): T {
-        val mutex = ReplayHarness.parseMutex() ?: return block()
+        val mutex = fixture.storeCalibration.parseMutex
         return runBlocking { mutex.withLock { block() } }
     }
 
+    internal fun swapFixture(newFixture: TestCarFixture) {
+        val old = fixture
+        runCatching { old.koinApp.close() }
+        fixture = newFixture
+        if (ReplayHarness.activeFixture === old) {
+            ReplayHarness.setActiveFixture(newFixture)
+        }
+    }
+
     override fun close() {
+        if (ownsFixture) {
+            val current = fixture
+            if (ReplayHarness.activeFixture === current) {
+                ReplayHarness.setActiveFixture(previousFixture)
+            }
+            current.close()
+        }
         dir.deleteRecursively()
     }
 
@@ -431,7 +419,6 @@ object ReplayOracles {
         return problems
     }
 
-    /** Upper bound on how many bytes a write of [def] may change. */
     /**
      * Splits the changed bytes of an unchanged write into one-raw-count rounding drift
      * inside the table's own z cells (the open round-trip bug class) and anything else.

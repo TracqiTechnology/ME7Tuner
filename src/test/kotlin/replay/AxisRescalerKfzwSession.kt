@@ -19,12 +19,7 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import data.model.EcuPlatform
-import data.preferences.SharedAxisPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
 import java.io.File
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
@@ -100,28 +95,22 @@ object AxisRescalerKfzwSession {
     fun table(v: Double): String = tableFormat.format(v)
     fun axis(v: Double): String = axisFormat.format(v)
 
-    private val profileJson = Json { ignoreUnknownKeys = true }
-
     /**
-     * Opens a session the way the app does: platform first (the parsers read it), the files through
-     * the preferences, then the profile the user applies on the Configuration screen.
+     * Opens a session the way the app does: isolated car of [layout.platform] with open draft,
+     * then optionally the profile the user applies on the Setup screen.
      */
     fun open(layout: Layout, xdf: File, bin: File, applyProfile: Boolean = true): ReplaySession {
-        SharedAxisPreferences.clear()
-        EcuPlatformPreference.platform = layout.platform
-        val session = DraftSessions.open(xdf, bin)
+        val session = DraftSessions.open(xdf, bin, family = layout.platform)
         if (applyProfile) {
-            val stream = ProfileManager::class.java.getResourceAsStream(layout.profile)
-                ?: error("Profile not found on classpath: ${layout.profile}")
-            ProfileManager.applyProfile(
-                profileJson.decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
-            )
+            session.applyBundledProfile(layout.profile)
         }
         return session
     }
 
     /** The definition the KFZW screen reads, as the profile selected it. */
-    fun kfzwDefinition() = KfzwPreferences.getSelectedMap()?.first ?: fail("no KFZW map is selected by the profile")
+    fun kfzwDefinition() =
+        ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFZW)?.first
+            ?: fail("no KFZW map is selected by the profile")
 
     /** TSV as TunerPro copies a table: leading tab + x row, then `y<TAB>z...` rows. */
     fun tsv(x: Array<Double>, y: Array<Double>, z: Array<Array<Double>>): String = buildString {

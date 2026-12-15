@@ -82,7 +82,9 @@ data class CalibrationState(
     val a2lDefinitionsSourceFile: File? = null,
     val a2lParseError: String? = null,
     val xdfDefinitions: List<TableDefinition> = emptyList(),
+    val xdfSource: File? = null,
     val xdfParseError: String? = null,
+    val binParseError: String? = null,
 ) {
     val binLoaded: Boolean get() = binFile != null && binFile.exists() && binFile.isFile
     val isReading: Boolean get() = binLoaded && mapSource != binFile

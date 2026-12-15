@@ -5,8 +5,8 @@ import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.project.Car
 import data.project.CarDefinitions
-import data.project.CurrentProject
 import data.project.ProjectStore
+import data.repository.AppProjectController
 import domain.math.map.Map3d
 import ecu.api.EcuPhysicsModel
 import ecu.registry.EcuModules
@@ -28,14 +28,15 @@ import java.io.File
 class AgentIsolationAndPolicyTddTest {
 
     @Test
-    fun `MxTAgentEngine uses instance-scoped ProjectStore and DraftService without clobbering global CurrentProject`(@TempDir dir: File) {
+    fun `MxTAgentEngine uses instance-scoped ProjectStore and DraftService without clobbering UI AppProjectController`(@TempDir dir: File) {
         val uiStore = ProjectStore(File(dir, "ui-store"))
         val agentStoreDir = File(dir, "agent-store")
         val bin = File(dir, "stock.bin").apply { writeBytes(ByteArray(256) { it.toByte() }) }
         val xdf = File(dir, "def.xdf").apply { writeText("<XDFFORMAT></XDFFORMAT>") }
 
-        val uiCustomer = uiStore.addCustomer("UI Tuner")
-        val uiCar = uiStore.createCar(
+        val uiController = AppProjectController(uiStore)
+        val uiCustomer = uiController.addCustomer("UI Tuner")
+        val uiCar = uiController.createCar(
             customerId = uiCustomer.id,
             name = "UI S4",
             family = EcuPlatform.ME7,
@@ -58,8 +59,7 @@ class AgentIsolationAndPolicyTddTest {
             partNumber = null
         )
 
-        CurrentProject.useStore(uiStore)
-        CurrentProject.openCar(uiCar.id)
+        uiController.openCar(uiCar.id)
         try {
             val engine = MxTAgentEngine(storeRoot = agentStoreDir)
             val listRes = engine.callTool("mxt_project", buildJsonObject { put("action", "list_cars") })
@@ -77,10 +77,11 @@ class AgentIsolationAndPolicyTddTest {
             val discardRes = engine.callTool("mxt_project", buildJsonObject { put("action", "discard_draft") })
             assertTrue(discardRes["ok"]!!.jsonPrimitive.boolean)
 
-            assertSame(uiStore, CurrentProject.store.value, "MxTAgentEngine must never replace global CurrentProject.store")
-            assertEquals(uiCar.id, CurrentProject.car.value?.id, "MxTAgentEngine must never clear or overwrite CurrentProject.car")
+            assertSame(uiStore, uiController.store, "MxTAgentEngine must never replace the UI controller's ProjectStore")
+            assertEquals(uiCar.id, uiController.openCar.value?.id, "MxTAgentEngine must never clear or overwrite UI openCar")
+            assertEquals(listOf(uiCar.id), uiStore.cars.value.map { it.id }, "UI store must remain isolated from agent store")
         } finally {
-            CurrentProject.resetForTesting()
+            uiController.close()
         }
     }
 

@@ -2,6 +2,8 @@ package replay
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -87,11 +89,20 @@ class FakeFileChooser(
     }
 }
 
-/** Sets [content] with [chooser] installed as the screens' file picker. */
+/** Sets [content] with [chooser] installed as the screens' file picker and an isolated Koin scope. */
 @OptIn(ExperimentalTestApi::class)
 fun ComposeUiTest.setContentWithChooser(chooser: FileChooser, content: @Composable () -> Unit) {
+    val active = ReplayHarness.activeFixture
     setContent {
-        CompositionLocalProvider(LocalFileChooser provides chooser) { content() }
+        val fixture = active ?: remember { support.TestCarFixture() }
+        if (active == null) {
+            DisposableEffect(fixture) {
+                onDispose { fixture.close() }
+            }
+        }
+        fixture.ProvideKoin {
+            CompositionLocalProvider(LocalFileChooser provides chooser) { content() }
+        }
     }
 }
 

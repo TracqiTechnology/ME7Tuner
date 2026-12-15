@@ -1,12 +1,7 @@
 package replay
 
 import data.model.EcuPlatform
-import data.preferences.SharedAxisPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
+import data.project.CarSetup
 import replay.TunerSession404e.Grid
 import replay.TunerSession404e.Region
 import java.io.File
@@ -430,49 +425,24 @@ object Me7SessionW5 {
 
     // ── the session ───────────────────────────────────────────────────────
 
-    private val profileJson = Json { ignoreUnknownKeys = true }
-
     /**
-     * A user session: platform first (the parsers read it), the files through the preferences, then the
-     * profile applied on the Configuration screen. Leaves the shared preferences as it found them.
+     * A user session: ME7 car with open draft on private copies of [pair], then the profile
+     * applied on the Setup screen. Isolated in its own [support.TestCarFixture].
      */
-    fun <T> session(pair: BinPair, block: (ReplaySession) -> T): T {
-        val platform = EcuPlatformPreference.platform
-        val mapPressure = KfmiopPreferences.maxMapPressure
-        val boostPressure = KfmiopPreferences.maxBoostPressure
-        try {
-            SharedAxisPreferences.reset()
-            EcuPlatformPreference.platform = EcuPlatform.ME7
-            return DraftSessions.open(pair.xdf, pair.bin).use { s ->
-                if (!s.xdfLoaded) fail("$pair: the app never finished loading ${pair.xdf.name}")
-                val stream = ProfileManager::class.java.getResourceAsStream(PROFILE) ?: fail("Profile not found: $PROFILE")
-                ProfileManager.applyProfile(
-                    profileJson.decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
-                )
-                block(s)
-            }
-        } finally {
-            SharedAxisPreferences.reset()
-            KfmiopPreferences.maxMapPressure = mapPressure
-            KfmiopPreferences.maxBoostPressure = boostPressure
-            EcuPlatformPreference.platform = platform
+    fun <T> session(pair: BinPair, block: (ReplaySession) -> T): T =
+        DraftSessions.open(pair.xdf, pair.bin, family = EcuPlatform.ME7).use { s ->
+            if (!s.xdfLoaded) fail("$pair: the app never finished loading ${pair.xdf.name}")
+            s.applyBundledProfile(PROFILE)
+            block(s)
         }
-    }
 
-    /** Restarting the app on the written BIN: the preferences persist, no profile is applied again. */
+    /** Restarting the app on the written BIN: the car's saved setup persists, no profile is applied again. */
     fun <T> reopened(pair: BinPair, written: File, block: (ReplaySession) -> T): T {
-        val platform = EcuPlatformPreference.platform
-        try {
-            SharedAxisPreferences.reset()
-            EcuPlatformPreference.platform = EcuPlatform.ME7
-            return DraftSessions.open(pair.xdf, written).use { fresh ->
-                if (!fresh.xdfLoaded) fail("$pair: the reopened session never loaded")
-                assertContentEquals(written.readBytes(), fresh.bytes(), "$pair: the reopened BIN is the written one")
-                block(fresh)
-            }
-        } finally {
-            SharedAxisPreferences.reset()
-            EcuPlatformPreference.platform = platform
+        val inheritedSetup = ReplayHarness.activeFixture?.openCar?.setup ?: CarSetup()
+        return DraftSessions.open(pair.xdf, written, family = EcuPlatform.ME7, setup = inheritedSetup).use { fresh ->
+            if (!fresh.xdfLoaded) fail("$pair: the reopened session never loaded")
+            assertContentEquals(written.readBytes(), fresh.bytes(), "$pair: the reopened BIN is the written one")
+            block(fresh)
         }
     }
 }

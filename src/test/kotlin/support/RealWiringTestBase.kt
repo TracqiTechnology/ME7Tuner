@@ -1,31 +1,30 @@
 package support
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
 import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.SharedAxisPreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
 import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
+import replay.ReplayHarness
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.security.MessageDigest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 
 /**
- * Base for real-wiring end-to-end tests (bug #15 TESTS requirement): the XDF
- * and BIN are loaded the way the app loads them — through
- * [XdfFilePreferences]/[BinFilePreferences] with [XdfParser.init] and
- * [BinParser.init] collectors running. No `set*ForTesting` anywhere.
+ * Base for real-wiring end-to-end tests (bug #15 TESTS requirement): the XDF and BIN are loaded
+ * the way the app loads them — through [di.mxTStoreAppModule] (`AppProjectController` +
+ * `StoreCalibrationRepository` + `FileBinWriteGateway`) on real async IO dispatchers.
  *
  * Subclasses must be tagged `@Tag("replay")`.
  */
@@ -54,56 +53,38 @@ abstract class RealWiringTestBase(
         const val ME7_BIN = "example/me7/bin/8D0907551M-0002.bin"
         const val ME7_PROFILE = "/profiles/MBox.mxtprofile.json"
 
-        private val profileJson = Json { ignoreUnknownKeys = true }
-
         const val DEFAULT_TIMEOUT_MS = 120_000L
 
-        // Table names each XDF parses to, computed once per JVM (a 6 MB XDF
-        // takes seconds to parse) and used to recognise when the app's own
-        // collector has published THIS file's definitions.
         private val expectedNamesByXdf = mutableMapOf<String, List<String>>()
 
         private fun expectedTableNames(xdf: File): List<String> = synchronized(expectedNamesByXdf) {
             expectedNamesByXdf.getOrPut(xdf.canonicalPath) {
-                XdfParser.parseToList(java.io.ByteArrayInputStream(xdf.readBytes())).second.map { it.tableName }
+                XdfParser.parseToList(ByteArrayInputStream(xdf.readBytes())).second.map { it.tableName }
             }
         }
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
+    protected lateinit var fixture: TestCarFixture
     /** The open car's draft BIN: every write of the session lands here; R0 stays at [stockBinCopy]'s bytes. */
     protected lateinit var tempBinFile: File
-    private var draftCar: DraftTestCar? = null
+    protected var draftCar: DraftTestCar? = null
+        private set
     protected lateinit var stockBinCopy: File
     protected lateinit var profile: ConfigurationProfile
 
     protected val xdfFile get() = File(PROJECT_ROOT, xdfRelPath)
     protected val stockBinFile get() = File(PROJECT_ROOT, binRelPath)
 
-    /**
-     * Waits for any in-flight background re-parse: a parse already running
-     * when the previous test ended would otherwise publish a stale mapList
-     * into this test (see BinParser.stopCollectorsForTesting's rationale).
-     */
     private fun awaitParseQuiescence() {
-        val mutex = replay.ReplayHarness.parseMutex() ?: return
+        if (!::fixture.isInitialized) return
+        val mutex = fixture.storeCalibration.parseMutex
         runBlocking { mutex.withLock { } }
     }
 
     @BeforeTest
     open fun setUp() {
-        awaitParseQuiescence()
-        globalState = GlobalTestStateSnapshot.capture()
-        SharedAxisPreferences.clear()
-        EcuPlatformPreference.platform = platform
-
-        // MED17 fixtures are private (#122): resolve through PrivateTestData so a
-        // missing install skips (or fails when CI requires it) instead of
-        // asserting on raw files. ME7 fixtures are still in-repo.
         val resolvedXdf = if (xdfRelPath.startsWith("example/med17/")) PrivateTestData.file(xdfRelPath)
             else xdfFile.also { replay.ReplayFixtures.require(it) }
-        // MXT_REPLAY_MED17_BIN=/abs/path.bin replays the MED17 suite on another
-        // 404E BIN (e.g. a tuned file from the private me7-internal corpus).
         val med17BinOverride = System.getenv("MXT_REPLAY_MED17_BIN")?.takeIf { it.isNotBlank() }
         val resolvedBin = when {
             binRelPath.startsWith("example/med17/") && med17BinOverride != null ->
@@ -117,87 +98,78 @@ abstract class RealWiringTestBase(
         stockBinCopy = File.createTempFile("replay_stock_", ".bin")
         resolvedBin.copyTo(stockBinCopy, overwrite = true)
 
-        // Drive the app's own wiring: file preferences + init() collectors.
-        // ReplayHarness (#125) owns the once-per-JVM init so the bug-zoo and
-        // these tests never start duplicate collectors.
-        XdfFilePreferences.setFile(resolvedXdf)
-        draftCar = DraftTestCar.start(source)
-        source.delete()
-        tempBinFile = draftCar!!.draftBin
-        replay.ReplayHarness.ensureStarted()
+        fixture = TestCarFixture()
+        ReplayHarness.setActiveFixture(fixture)
 
-        // Await THIS XDF's parse, then apply the profile so map preferences
-        // resolve against it. The parser's StateFlow does not re-emit a list
-        // equal to the current one, and the previous test (a #125 replay/zoo
-        // session, or another platform) may have left other definitions, so
-        // wait for exactly this XDF's table names rather than "non-empty".
+        val opened = fixture.openCar(
+            family = platform,
+            bin = source,
+            xdf = resolvedXdf,
+            openDraft = true,
+            awaitParse = false,
+            awaitDefinitions = false,
+            timeoutMs = DEFAULT_TIMEOUT_MS,
+        )
+        source.delete()
+        draftCar = DraftTestCar.fromFixture(fixture, opened)
+        tempBinFile = opened.draft!!.binFile
+
         val expectedNames = expectedTableNames(resolvedXdf)
         awaitTableDefinitions { defs -> defs.map { it.tableName } == expectedNames }
-        val stream = ProfileManager::class.java.getResourceAsStream(profileResource)
-            ?: error("Profile not found on classpath: $profileResource")
-        profile = profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
+        profile = fixture.applyBundledProfile(profileResource)
 
-        // Await the app adopting this test's BIN before any screen is
-        // composed. A map list left by the previous session can be EQUAL to
-        // this one (same stock BIN), and an equal list is never re-emitted, so
-        // identity cannot prove the parse landed: wait until the parser's
-        // collector has switched to this file, let its parse finish, then
-        // require the shown probe table to match the bytes on disk.
-        awaitCondition("BinParser to adopt ${tempBinFile.path}") {
-            currentParserBinFile()?.canonicalPath == tempBinFile.canonicalPath
-        }
-        awaitParseQuiescence()
-        val probeDef = XdfParser.tableDefinitions.value.first { it.tableName == probeTable }
+        val probeDef = fixture.calibration.state.value.tableDefinitions.first { it.tableName == probeTable }
         val probeOnDisk = decodeFromDisk(tempBinFile, probeDef)
         awaitMapList { maps ->
-            maps.any { it.first == probeDef && it.second == probeOnDisk && it.second.zAxis.isNotEmpty() }
+            TestCarFixture.sameFile(fixture.calibration.state.value.mapSource, tempBinFile) &&
+                maps.any { it.first == probeDef && it.second == probeOnDisk && it.second.zAxis.isNotEmpty() }
         }
     }
 
-    /** The BIN file BinParser's collector currently parses (private state, read like ReplayHarness reads parseMutex). */
-    private fun currentParserBinFile(): File? = runCatching {
-        val field = BinParser::class.java.getDeclaredField("binaryFile")
-        field.isAccessible = true
-        field.get(BinParser) as File
-    }.getOrNull()
-
-    /** Decodes [def] from [file] with the app's own parser, under its parse lock. */
     private fun decodeFromDisk(file: File, def: TableDefinition): Map3d {
         val bytes = file.readBytes()
-        val decode = { BinParser.parseToList(java.io.ByteArrayInputStream(bytes), listOf(def)).single().second }
-        val mutex = replay.ReplayHarness.parseMutex() ?: return decode()
-        return runBlocking { mutex.withLock { decode() } }
-    }
-
-    private fun awaitCondition(what: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (condition()) return
-            Thread.sleep(25)
+        val mutex = fixture.storeCalibration.parseMutex
+        return runBlocking {
+            mutex.withLock {
+                BinParser.parseToList(ByteArrayInputStream(bytes), listOf(def)).single().second
+            }
         }
-        if (!condition()) throw AssertionError("Timed out after ${timeoutMs}ms waiting for $what")
     }
 
     @AfterTest
     open fun tearDown() {
-        // Let any re-parse started by this test's writes finish before the
-        // global state is restored, so it cannot publish into the next test.
         awaitParseQuiescence()
-        draftCar?.close()
         draftCar = null
+        if (::fixture.isInitialized) {
+            if (ReplayHarness.activeFixture === fixture) {
+                ReplayHarness.setActiveFixture(null)
+            }
+            fixture.close()
+        }
         if (::stockBinCopy.isInitialized && stockBinCopy.exists()) stockBinCopy.delete()
-        if (::globalState.isInitialized) globalState.restore()
-        awaitParseQuiescence()
     }
+
+    @OptIn(ExperimentalTestApi::class)
+    protected fun ComposeUiTest.setFixtureContent(content: @Composable () -> Unit) {
+        setContent { fixture.ProvideKoin(content) }
+    }
+
+    protected fun selectedMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
+        fixture.findMap(slot)
+
+    protected fun selectMap(slot: CalibrationMapSlot, def: TableDefinition) =
+        fixture.selectMap(slot, def)
+
+    protected fun clearMap(slot: CalibrationMapSlot) =
+        fixture.clearMap(slot)
 
     protected fun awaitTableDefinitions(
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         predicate: (List<TableDefinition>) -> Boolean
     ): List<TableDefinition> = runBlocking {
-        withTimeout(timeoutMs) { XdfParser.tableDefinitions.first { predicate(it) } }
+        withTimeout(timeoutMs) {
+            fixture.calibration.state.first { predicate(it.tableDefinitions) }.tableDefinitions
+        }
     }
 
     protected fun awaitMapList(
@@ -205,25 +177,27 @@ abstract class RealWiringTestBase(
         predicate: (List<Pair<TableDefinition, Map3d>>) -> Boolean
     ): List<Pair<TableDefinition, Map3d>> = try {
         runBlocking {
-            withTimeout(timeoutMs) { BinParser.mapList.first { predicate(it) } }
+            withTimeout(timeoutMs) {
+                fixture.calibration.state.first { predicate(it.tables) }.tables
+            }
         }
     } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-        val current = BinParser.mapList.value
-        val bin = BinFilePreferences.file.value
-        val xdf = XdfFilePreferences.file.value
+        val state = fixture.calibration.state.value
+        val bin = fixture.controller.openBinFlow.value
+        val xdf = fixture.openCar?.definitions?.xdf
         throw AssertionError(
-            "awaitMapList timed out after ${timeoutMs}ms. mapList=${current.size} tables " +
-                "(first: ${current.take(2).map { it.first.tableName }}), " +
-                "bin=${bin.path} exists=${bin.exists()}, xdf=${xdf.path} exists=${xdf.exists()}, " +
-                "xdfDefs=${XdfParser.tableDefinitions.value.size}, " +
-                "xdfParseError=${XdfParser.parseError.value}",
+            "awaitMapList timed out after ${timeoutMs}ms. mapList=${state.tables.size} tables " +
+                "(first: ${state.tables.take(2).map { it.first.tableName }}), " +
+                "bin=${bin.path} exists=${bin.exists()}, xdf=$xdf, " +
+                "xdfDefs=${state.tableDefinitions.size}, " +
+                "xdfParseError=${state.xdfParseError}",
             e
         )
     }
 
     /** The currently parsed map for an exact table title, or null. */
     protected fun parsedMap(title: String): Pair<TableDefinition, Map3d>? =
-        BinParser.mapList.value.find { it.first.tableName == title }
+        fixture.tables.find { it.first.tableName == title }
 
     /** Await the app's own re-parse after a write until [predicate] holds for [title]. */
     protected fun awaitParsedMap(
@@ -232,8 +206,11 @@ abstract class RealWiringTestBase(
         predicate: (Map3d) -> Boolean
     ): Map3d = runBlocking {
         withTimeout(timeoutMs) {
-            BinParser.mapList
-                .first { list -> list.find { it.first.tableName == title }?.second?.let(predicate) == true }
+            fixture.calibration.state
+                .first { state ->
+                    state.tables.find { it.first.tableName == title }?.second?.let(predicate) == true
+                }
+                .tables
                 .find { it.first.tableName == title }!!.second
         }
     }

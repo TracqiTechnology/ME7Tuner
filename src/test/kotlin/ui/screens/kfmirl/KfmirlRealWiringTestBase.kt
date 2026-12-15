@@ -1,25 +1,19 @@
 package ui.screens.kfmirl
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
 import data.model.EcuPlatform
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
+import replay.DraftSessions
+import replay.ReplaySession
 import java.io.File
 import java.io.RandomAccessFile
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
-import replay.DraftSessions
-import replay.ReplayHarness
-import replay.ReplaySession
 
 /**
- * Real-wiring base for the KFMIRL E2E tests, built on the session replay
- * harness (PR #125): the XDF and BIN load through the file preferences with
- * XdfParser.init() / BinParser.init() collecting, exactly like Main.kt — no
- * setMapListForTesting / setTableDefinitionsForTesting. The screen under test
- * reads the parsed maps and writes to the session's private BIN copy; the
- * harness's own re-parse wait is available via [session].
+ * Real-wiring base for the KFMIRL E2E tests, built on the pure store-backed [DraftSessions]
+ * harness (`di.mxTStoreAppModule` with real async IO dispatchers, zero legacy singletons).
  */
 abstract class KfmirlRealWiringTestBase(
     private val platform: EcuPlatform,
@@ -27,33 +21,25 @@ abstract class KfmirlRealWiringTestBase(
     private val binProvider: () -> File,
     private val profileResource: String
 ) {
-    companion object {
-        private val profileJson = Json { ignoreUnknownKeys = true }
-    }
-
     protected lateinit var session: ReplaySession
     protected val tempBinFile: File get() = session.binFile
     protected lateinit var stockBinFile: File
 
     @BeforeTest
     fun setUpRealWiring() {
-        EcuPlatformPreference.platform = platform
         stockBinFile = binProvider()
-        session = DraftSessions.open(xdfProvider(), stockBinFile)
-
-        // The app's own map selection mechanism: apply the bundled profile
-        // (session.load already waited for the XDF definitions).
-        val stream = ProfileManager::class.java.getResourceAsStream(profileResource)
-            ?: error("Profile not found on classpath: $profileResource")
-        val profile = profileJson.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
+        session = DraftSessions.open(xdfProvider(), stockBinFile, family = platform)
+        session.applyBundledProfile(profileResource)
     }
 
     @AfterTest
     fun tearDownRealWiring() {
         if (::session.isInitialized) session.close()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    protected fun ComposeUiTest.setFixtureContent(content: @Composable () -> Unit) {
+        setContent { session.fixture.ProvideKoin(content) }
     }
 
     /** Raw little-endian u16s read from [file] at [offset]. */

@@ -80,6 +80,13 @@ class StoreCalibrationRepository(
         val merged: List<TableDefinition> = emptyList(),
     )
 
+    private data class BinKey(
+        val path: String?,
+        val lastModified: Long,
+        val writeCommit: Long,
+        val selectVersion: Long,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val observeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val selectionTick = AtomicInteger(0)
@@ -88,33 +95,51 @@ class StoreCalibrationRepository(
     private val _state = MutableStateFlow(CalibrationState())
     override val state: StateFlow<CalibrationState> = _state.asStateFlow()
 
+    private val _mapSource = MutableStateFlow<File?>(null)
+    val mapSourceFlow: StateFlow<File?> = _mapSource.asStateFlow()
+
+    private val _xdfSource = MutableStateFlow<File?>(null)
+    val xdfSourceFlow: StateFlow<File?> = _xdfSource.asStateFlow()
+
+    private val _parseError = MutableStateFlow<String?>(null)
+    val parseErrorFlow: StateFlow<String?> = _parseError.asStateFlow()
+
     @Volatile
     private var closed: Boolean = false
     private val parseLock = Any()
-    private val parseMutex = Mutex()
+    val parseMutex: Mutex = Mutex()
     private val parseGeneration = AtomicInteger(0)
     private var lastDefKey: DefKey? = null
     private var cachedDefs: ParsedDefs = ParsedDefs()
-    private var lastBinKey: Triple<String?, Long, Long>? = null
+    private var lastBinKey: BinKey? = null
     private var cachedTables: List<Pair<TableDefinition, Map3d>> = emptyList()
     private var cachedMapSource: File? = null
+    private var cachedXdfSource: File? = null
+    private var cachedBinParseError: String? = null
     private var cachedReadCommit: Long = 0L
     private var parseJob: Job? = null
 
     private var lastMapsSnapshot: Map<String, MapAssignment>? = null
     private var lastSwitchSnapshot: List<MapDefinitionRef>? = null
 
+    private data class Trigger(val car: Car?, val writeCommit: Long, val binSelectVersion: Long)
+
     init {
         observeScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            combine(controller.openCar, controller.cars, binWriteGateway.commitCount) { openCar, allCars, writeCommit ->
+            combine(
+                controller.openCar,
+                controller.cars,
+                binWriteGateway.commitCount,
+                controller.binSelectVersion,
+            ) { openCar, allCars, writeCommit, selectVersion ->
                 val targetCar = if (pinnedCarId != null) {
                     allCars.firstOrNull { it.id == pinnedCarId }
                 } else {
                     openCar
                 }
-                targetCar to writeCommit
-            }.collect { (car, writeCommit) ->
-                onCarOrCommitChanged(car, writeCommit)
+                Trigger(targetCar, writeCommit, selectVersion)
+            }.collect { (car, writeCommit, selectVersion) ->
+                onCarOrCommitChanged(car, writeCommit, selectVersion)
             }
         }
     }
@@ -125,7 +150,7 @@ class StoreCalibrationRepository(
         controller.openCar.value
     }
 
-    private fun onCarOrCommitChanged(car: Car?, writeCommit: Long) {
+    private fun onCarOrCommitChanged(car: Car?, writeCommit: Long, binSelectVersion: Long) {
         if (closed) return
         if (car == null) {
             parseGeneration.incrementAndGet()
@@ -137,12 +162,14 @@ class StoreCalibrationRepository(
                 lastBinKey = null
                 cachedTables = emptyList()
                 cachedMapSource = null
+                cachedXdfSource = null
+                cachedBinParseError = null
                 cachedReadCommit = writeCommit
                 lastMapsSnapshot = null
                 lastSwitchSnapshot = null
             }
             if (!closed) {
-                _state.value = CalibrationState(writeCommit = writeCommit, readCommit = writeCommit)
+                emitSnapshot(CalibrationState(writeCommit = writeCommit, readCommit = writeCommit))
             }
             return
         }
@@ -174,14 +201,28 @@ class StoreCalibrationRepository(
             a2lPath = a2lFile?.absolutePath,
             a2lMod = a2lFile?.lastModified() ?: 0L,
         )
-        val binKey = Triple(
-            binFile?.takeIf { it.isFile }?.absolutePath,
-            binFile?.takeIf { it.isFile }?.lastModified() ?: 0L,
-            writeCommit,
+        val binKey = BinKey(
+            path = binFile?.takeIf { it.isFile }?.absolutePath,
+            lastModified = binFile?.takeIf { it.isFile }?.lastModified() ?: 0L,
+            writeCommit = writeCommit,
+            selectVersion = binSelectVersion,
         )
 
-        val needsReparse = synchronized(parseLock) {
-            defKey != lastDefKey || binKey != lastBinKey
+        val (needsReparse, defChanged, binPathChanged) = synchronized(parseLock) {
+            val dChanged = defKey != lastDefKey
+            val bPathChanged = binKey.path != lastBinKey?.path
+            val reparse = dChanged || binKey != lastBinKey
+            if (reparse && (dChanged || bPathChanged)) {
+                // #160 / #200: never show the previous BIN's or previous definition's maps while a new file is read.
+                cachedTables = emptyList()
+                cachedMapSource = null
+                cachedXdfSource = null
+                cachedBinParseError = null
+                if (dChanged) {
+                    cachedDefs = ParsedDefs()
+                }
+            }
+            Triple(reparse, dChanged, bPathChanged)
         }
 
         if (!needsReparse) {
@@ -196,13 +237,18 @@ class StoreCalibrationRepository(
         val runParse: () -> Unit = {
             if (!closed && generation == parseGeneration.get()) {
                 val defs = synchronized(parseLock) {
-                    if (defKey == lastDefKey) cachedDefs else null
+                    if (!defChanged && defKey == lastDefKey) cachedDefs else null
                 } ?: parseDefinitions(xdfFile, csvFile, kpFile, a2lFile)
 
+                var binErr: String? = null
                 val parsedTables = if (!closed && generation == parseGeneration.get() && binFile != null && binFile.isFile && defs.merged.isNotEmpty()) {
-                    runCatching {
+                    try {
                         BinParser.parseToList(ByteArrayInputStream(binFile.readBytes()), defs.merged)
-                    }.getOrDefault(emptyList())
+                    } catch (e: Throwable) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        binErr = e.message ?: e.javaClass.simpleName
+                        emptyList()
+                    }
                 } else {
                     emptyList()
                 }
@@ -215,13 +261,15 @@ class StoreCalibrationRepository(
                         cachedDefs = defs
                         lastBinKey = binKey
                         cachedTables = parsedTables
-                        cachedMapSource = if (binFile != null && binFile.isFile) binFile else null
+                        cachedMapSource = if (binErr == null && binFile != null && binFile.isFile && parsedTables.isNotEmpty()) binFile else null
+                        cachedXdfSource = if (binErr == null && parsedTables.isNotEmpty()) xdfFile else null
+                        cachedBinParseError = binErr
                         cachedReadCommit = writeCommit
                         buildSnapshotLocked(binFile, a2lFile, writeCommit)
                     }
                 }
                 if (snapshot != null && !closed && generation == parseGeneration.get()) {
-                    _state.value = snapshot
+                    emitSnapshot(snapshot)
                 }
             }
         }
@@ -317,8 +365,17 @@ class StoreCalibrationRepository(
             a2lDefinitionsSourceFile = cachedDefs.a2lSourceFile,
             a2lParseError = cachedDefs.a2lError,
             xdfDefinitions = cachedDefs.xdfDefs,
+            xdfSource = cachedXdfSource,
             xdfParseError = cachedDefs.xdfError,
+            binParseError = cachedBinParseError,
         )
+
+    private fun emitSnapshot(snapshot: CalibrationState) {
+        _mapSource.value = snapshot.mapSource
+        _xdfSource.value = snapshot.xdfSource
+        _parseError.value = snapshot.binParseError
+        _state.value = snapshot
+    }
 
     private fun publishState(binFile: File?, a2lFile: File?, writeCommit: Long) {
         if (closed) return
@@ -327,7 +384,7 @@ class StoreCalibrationRepository(
             buildSnapshotLocked(binFile, a2lFile, writeCommit)
         }
         if (!closed) {
-            _state.value = snapshot
+            emitSnapshot(snapshot)
         }
     }
 

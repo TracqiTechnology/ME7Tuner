@@ -15,20 +15,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.preferences.fueltrim.FuelTrimPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimBulkApply
 import domain.model.fueltrim.FuelTrimSettings
 import domain.model.fueltrim.RkwTableWithData
-import kotlinx.serialization.json.Json
 import replay.DraftSessions
-import replay.ReplayHarness
 import replay.ReplaySession
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import java.io.File
 import java.nio.file.Files
@@ -106,7 +98,6 @@ abstract class FuelTrimRealWiringE2EBase {
         val cellFormat = DecimalFormat("#.##", java.text.DecimalFormatSymbols(java.util.Locale.ROOT))
     }
 
-    protected lateinit var globalState: GlobalTestStateSnapshot
     protected lateinit var session: ReplaySession
     protected lateinit var tempBin: File
     protected lateinit var stockBin: File
@@ -115,7 +106,6 @@ abstract class FuelTrimRealWiringE2EBase {
 
     @BeforeTest
     fun setUp() {
-        globalState = GlobalTestStateSnapshot.capture()
     }
 
     @AfterTest
@@ -124,33 +114,28 @@ abstract class FuelTrimRealWiringE2EBase {
             if (::session.isInitialized) session.close()
         } finally {
             tempDirs.forEach { it.deleteRecursively() }
-            data.project.CurrentProject.resetForTesting()
-            globalState.restore()
         }
     }
 
     /**
-     * Wire the app exactly like Main.kt, against a temp copy of [binSource]:
-     * the replay harness sets the file preferences and waits until the app's
-     * own background parse shows every 404E table with what is on disk.
+     * Wire the app through [di.mxTStoreAppModule] against a temp copy of [binSource]:
+     * opens an isolated MED17 car with open draft and waits until the app's own background
+     * parse shows every 404E table with what is on disk.
      */
     protected fun wireApp(binSource: File) {
-        EcuPlatformPreference.platform = EcuPlatform.MED17
         stockBin = binSource
-        session = DraftSessions.open(PrivateTestData.file("example/med17/404E/404E_normal.xdf"), binSource)
+        session = DraftSessions.open(
+            PrivateTestData.file("example/med17/404E/404E_normal.xdf"),
+            binSource,
+            family = EcuPlatform.MED17,
+        )
         assertTrue(session.xdfLoaded, "the app must load the 404E XDF")
         tempBin = session.binFile
-        rkwTables = FuelTrimBulkApply.enumerateRkwTables(BinParser.mapList.value)
+        rkwTables = FuelTrimBulkApply.enumerateRkwTables(session.shown)
         assertTrue(rkwTables.size > 1, "404E must expose multiple rk_w tables")
 
-        val stream = ProfileManager::class.java.getResourceAsStream(
-            "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json"
-        ) ?: error("MED17 profile not found on classpath")
-        val profile = Json { ignoreUnknownKeys = true }.decodeFromString(
-            ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-        )
-        ProfileManager.applyProfile(profile)
-        FuelTrimPreferences.save(FuelTrimSettings())
+        session.applyBundledProfile("/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json")
+        session.fixture.settings.saveFuelTrimSettings(FuelTrimSettings())
     }
 
     protected fun logFile(name: String): File = PrivateTestData.resource("logs/$name")
@@ -178,7 +163,7 @@ abstract class FuelTrimRealWiringE2EBase {
      * can borrow an axis from another), then the rk_w tables are picked out.
      */
     protected fun decodeRkwTablesFromDisk(): Map<String, Map3d> {
-        val defs = BinParser.mapList.value.map { it.first }
+        val defs = session.shown.map { it.first }
         val decoded = defs.zip(session.decodeFromDisk(defs)).associate { (def, map) -> def.tableName to map }
         return rkwTables.associate { it.metadata.tableName to decoded.getValue(it.metadata.tableName) }
     }
@@ -257,7 +242,7 @@ abstract class FuelTrimRealWiringE2EBase {
 
         replay.CarLogs.open(listOf(log))
         runComposeUiTest {
-            setContent { FuelTrimScreen() }
+            setContent { session.fixture.ProvideKoin { FuelTrimScreen() } }
 
             waitUntil(timeoutMillis = 120_000) {
                 onAllNodesWithTag("fuel-trim-status").fetchSemanticsNodes().any { node ->

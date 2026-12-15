@@ -28,10 +28,13 @@ object OptimizerKfmiopWrites {
     }
 
     /** KFMIOP's and KFMIRL's z blocks of the open car, as its definitions place them (MED17: no hand address of KFMIRL). */
-    fun torqueRegions(): List<IntRange> = listOfNotNull(
-        data.preferences.kfmiop.KfmiopPreferences.getSelectedMap()?.first,
-        data.preferences.kfmirl.KfmirlPreferences.getSelectedMap()?.first
-    ).map { region(it) }
+    fun torqueRegions(): List<IntRange> {
+        val fixture = ReplayHarness.currentFixture()
+        return listOfNotNull(
+            fixture.findMap(domain.port.CalibrationMapSlot.KFMIOP)?.first,
+            fixture.findMap(domain.port.CalibrationMapSlot.KFMIRL)?.first
+        ).map { region(it) }
+    }
 
     /** The oracle's rows: some fit and are scaled, some are scaled and do not fit, the rest are not scaled. */
     val scaledAndFit get() = OptimizerKfmiopLiterals.kfmiop.filter { it.scaled && it.fits }

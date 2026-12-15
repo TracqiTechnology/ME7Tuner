@@ -17,25 +17,17 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.preferences.MapPreferenceManager
-import data.preferences.a2l.A2lFilePreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.csv.WinOlsCsvFilePreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
-import data.profile.ProfileManager
 import data.project.Car
-import data.project.CurrentProject
 import data.project.ProjectStore
+import support.TestCarFixture
 import ui.components.FileChooser
 import ui.components.LocalFileChooser
 import ui.navigation.MxTApp
 import ui.navigation.NavigationState
 import java.io.File
 import java.nio.file.Files
+import java.util.UUID
+import java.util.prefs.Preferences
 import kotlin.test.AfterTest
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -43,9 +35,9 @@ import kotlin.time.Duration.Companion.minutes
 
 /**
  * Base of the customer / car / revision replay tests: the app is started the way `Main.main()` starts
- * it ([CurrentProject.startup] on a store root of the test's own), the user clicks through the real
- * screens with a [FakeFileChooser] for the file dialogs, and a restart is a new [ProjectStore] on the
- * same root.
+ * it ([data.repository.AppProjectController.startup] on a store root of the test's own), the user
+ * clicks through the real screens with a [FakeFileChooser] for the file dialogs, and a restart is a
+ * fresh [TestCarFixture] on the same root.
  */
 @OptIn(ExperimentalTestApi::class)
 abstract class ProjectReplayTest : ReplayTestBase() {
@@ -56,46 +48,60 @@ abstract class ProjectReplayTest : ReplayTestBase() {
     }
 
     private val temps = mutableListOf<File>()
+    private val tempPrefNodes = mutableListOf<Preferences>()
+
+    protected var projectFixture: TestCarFixture? = null
+        private set
 
     protected fun tempDir(prefix: String = "mxt-project"): File =
         Files.createTempDirectory(prefix).toFile().also { temps += it }
 
+    /** Creates an isolated temporary `java.util.prefs.Preferences` root node cleaned up in teardown. */
+    protected fun isolatedPrefsRoot(prefix: String = "mxt_proj_replay"): Preferences {
+        val path = "com/tracqi/mxt/test/${prefix}_${UUID.randomUUID().toString().replace("-", "")}"
+        return Preferences.userRoot().node(path).also { tempPrefNodes += it }
+    }
+
     @AfterTest
     fun removeProjectTemps() {
+        projectFixture?.close()
+        projectFixture = null
+        tempPrefNodes.forEach { node ->
+            runCatching { node.removeNode() }
+        }
+        runCatching { Preferences.userRoot().flush() }
+        tempPrefNodes.clear()
         temps.forEach { dir -> dir.walkBottomUp().forEach { it.setWritable(true); it.delete() } }
         temps.clear()
     }
 
-    /** What no file and no assignment looks like to the app (a first start). */
-    protected fun clearAllPreferences() {
-        ProfileManager.defaultProfiles   // registers the map preferences
-        MapPreferenceManager.clear()
-        XdfFilePreferences.clear()
-        BinFilePreferences.clear()
-        KpFilePreferences.clear()
-        A2lFilePreferences.clear()
-        WinOlsCsvFilePreferences.clear()
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-    }
+    /** A first start: empty isolated preferences, a store root of its own, nothing open. */
+    protected fun firstStart(root: File = tempDir("mxt-store")): ProjectStore =
+        restart(root, legacyPrefsRoot = isolatedPrefsRoot("empty"))
 
-    /** A first start: nothing in the preferences, a store root of its own, nothing open. */
-    protected fun firstStart(root: File = tempDir("mxt-store")): ProjectStore {
-        clearAllPreferences()
-        return restart(root)
-    }
-
-    /** A restart: a new store on the same root, then what `Main.main()` does before the window. */
-    protected fun restart(root: File): ProjectStore {
-        val store = ProjectStore(root)
-        CurrentProject.startup(store)
-        return store
+    /** A restart: a fresh [TestCarFixture] on the same store root, then `controller.startup(...)`. */
+    protected fun restart(
+        root: File,
+        legacyPrefsRoot: Preferences = isolatedPrefsRoot("empty"),
+    ): ProjectStore {
+        projectFixture?.let { prev ->
+            runCatching { prev.koinApp.close() }
+        }
+        val fresh = TestCarFixture(root = root, deleteRootOnClose = false)
+        projectFixture = fresh
+        ReplayHarness.setActiveFixture(fresh)
+        fresh.controller.startup(legacyPrefsRoot = legacyPrefsRoot)
+        return fresh.store
     }
 
     protected fun app(chooser: FileChooser, window: Size = WINDOW, test: SkikoComposeUiTest.() -> Unit) {
+        val active = projectFixture ?: ReplayHarness.currentFixture()
         val navState = NavigationState()
         runSkikoComposeUiTest(size = window, testTimeout = 10.minutes) {
             setContent {
-                CompositionLocalProvider(LocalFileChooser provides chooser) { MxTApp(navState) }
+                active.ProvideKoin {
+                    CompositionLocalProvider(LocalFileChooser provides chooser) { MxTApp(navState) }
+                }
             }
             waitForIdle()
             test()
@@ -122,10 +128,6 @@ abstract class ProjectReplayTest : ReplayTestBase() {
         waitUntil(timeoutMillis = timeoutMs) { exists(tag) }
     }
 
-    /**
-     * The words the node shows, once. The shared uppercase labels (chips, kickers, buttons) carry their
-     * source text on a node whose only child draws the same word in capitals; that child is not a second word.
-     */
     protected fun SkikoComposeUiTest.text(tag: String): String {
         fun own(n: SemanticsNode): String =
             n.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }.orEmpty() +
@@ -171,6 +173,7 @@ abstract class ProjectReplayTest : ReplayTestBase() {
     protected fun SkikoComposeUiTest.createCar(
         chooser: FakeFileChooser, bin: File, name: String, chooseProfileOption: Int? = null,
     ): Car {
+        val active = projectFixture ?: ReplayHarness.currentFixture()
         click("customer-home-new-car")
         chooser.queueOpen(bin)
         click("new-car-choose-bin")
@@ -180,12 +183,13 @@ abstract class ProjectReplayTest : ReplayTestBase() {
         typeInto("new-car-name", name)
         click("new-car-create")
         waitForTag("revisions-title")
-        return CurrentProject.car.value ?: error("no car is open after Create car")
+        return active.openCar ?: error("no car is open after Create car")
     }
 
     protected fun SkikoComposeUiTest.waitForMap(title: String, check: (data.parser.xdf.TableDefinition, domain.math.map.Map3d) -> Boolean) {
+        val active = projectFixture ?: ReplayHarness.currentFixture()
         waitUntil(timeoutMillis = WAIT_MS) {
-            BinParser.mapList.value.any { (def, map) -> def.tableName == title && check(def, map) }
+            active.calibration.state.value.tables.any { (def, map) -> def.tableName == title && check(def, map) }
         }
     }
 

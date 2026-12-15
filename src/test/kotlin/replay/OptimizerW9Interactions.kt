@@ -20,13 +20,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.preferences.kfurl.KfurlPreferences
-import data.preferences.optimizer.OptimizerPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
+import domain.port.OptimizerSettings
 import org.apache.commons.csv.CSVFormat
 import java.io.File
 import java.nio.file.Files
@@ -40,15 +35,12 @@ object OptimizerW9Interactions {
 
     private const val TIMEOUT_MS = 180_000L
 
-    /** The platform preference and the profile the user applies on the Configuration screen, and the KFURL table the setup names. */
+    /** Applies the profile on the Setup screen, resets Optimizer settings to defaults, and assigns KFURL if requested. */
     fun applyProfile(pair: OptimizerW9.Pair, assignKfurl: Boolean = true) {
-        val stream = ProfileManager::class.java.getResourceAsStream(pair.profile) ?: error("no profile ${pair.profile}")
-        EcuPlatformPreference.platform = pair.platform
-        ProfileManager.applyProfile(
-            Json { ignoreUnknownKeys = true }
-                .decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
-        )
-        if (assignKfurl) assignKfurl(pair) else KfurlPreferences.clear()
+        val fixture = ReplayHarness.currentFixture()
+        fixture.applyBundledProfile(pair.profile)
+        fixture.settings.saveOptimizerSettings(OptimizerSettings())
+        if (assignKfurl) assignKfurl(pair) else fixture.clearMap(CalibrationMapSlot.KFURL)
     }
 
     /**
@@ -59,35 +51,24 @@ object OptimizerW9Interactions {
      */
     fun assignKfurl(pair: OptimizerW9.Pair) {
         if (pair.platform != EcuPlatform.ME7) return
+        val fixture = ReplayHarness.currentFixture()
         val doubled = "5120" in pair.bin
-        val table = BinParser.mapList.value.map { it.first }
+        val table = fixture.tables.map { it.first }
             .single { it.tableName == "KFURL" && ("2x value" in it.tableDescription) == doubled }
-        KfurlPreferences.setSelectedMap(table)
+        fixture.selectMap(CalibrationMapSlot.KFURL, table)
     }
 
-    /** Runs [block] with the Optimizer's own parameters at their defaults, then puts the user's back. */
+    /** Runs [block] with the active car's Optimizer parameters at their defaults, restoring them afterwards if active. */
     fun <T> withDefaultParameters(block: () -> T): T {
-        val tolerance = OptimizerPreferences.mapToleranceMbar
-        val ldrxn = OptimizerPreferences.ldrxnTarget
-        val overhead = OptimizerPreferences.kfldimxOverheadPercent
-        val throttle = OptimizerPreferences.minThrottleAngle
-        val kfurl = OptimizerPreferences.kfurl
-        val directory = OptimizerPreferences.lastDirectory
-        try {
-            OptimizerPreferences.mapToleranceMbar = 30.0
-            OptimizerPreferences.ldrxnTarget = 191.0
-            OptimizerPreferences.kfldimxOverheadPercent = 8.0
-            OptimizerPreferences.minThrottleAngle = 80.0
-            OptimizerPreferences.kfurl = 0.106
-            OptimizerPreferences.lastDirectory = ""
-            return block()
+        val active = ReplayHarness.activeFixture
+        val before = active?.settings?.optimizerSettings?.value
+        active?.settings?.saveOptimizerSettings(OptimizerSettings())
+        return try {
+            block()
         } finally {
-            OptimizerPreferences.mapToleranceMbar = tolerance
-            OptimizerPreferences.ldrxnTarget = ldrxn
-            OptimizerPreferences.kfldimxOverheadPercent = overhead
-            OptimizerPreferences.minThrottleAngle = throttle
-            OptimizerPreferences.kfurl = kfurl
-            OptimizerPreferences.lastDirectory = directory
+            if (active != null && before != null) {
+                active.settings.saveOptimizerSettings(before)
+            }
         }
     }
 

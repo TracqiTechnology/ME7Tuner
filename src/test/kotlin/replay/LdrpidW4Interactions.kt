@@ -18,10 +18,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
 import ui.components.LocalFileChooser
 import ui.navigation.NavigationState
 import ui.screens.axisrescaler.InMemoryClipboard
@@ -36,15 +32,9 @@ object LdrpidW4Interactions {
 
     private const val LOAD_TIMEOUT_MS = 180_000L
 
-    /** The platform preference and the profile the user applies on the Configuration screen. */
+    /** Applies the profile the user chooses on the Setup screen. */
     fun applyProfile(pair: LdrpidW4.Pair) {
-        val resource = pair.platform.profile
-        val stream = ProfileManager::class.java.getResourceAsStream(resource) ?: error("no profile $resource")
-        EcuPlatformPreference.platform = pair.platform.ecu
-        ProfileManager.applyProfile(
-            Json { ignoreUnknownKeys = true }
-                .decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
-        )
+        ReplayHarness.currentFixture().applyBundledProfile(pair.platform.profile)
     }
 
     /** A temporary directory holding copies of [logs]: what the tuner picks in the load dialog. */

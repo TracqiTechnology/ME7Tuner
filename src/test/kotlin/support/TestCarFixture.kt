@@ -137,6 +137,7 @@ class TestCarFixture(
         setup: CarSetup = CarSetup(),
         openDraft: Boolean = false,
         awaitParse: Boolean = bin != null && (xdf != null || kp != null || a2l != null || winOlsCsv != null),
+        awaitDefinitions: Boolean = (xdf != null || kp != null || a2l != null || winOlsCsv != null),
         timeoutMs: Long = 60_000L,
     ): OpenedCar {
         val customer = ensureCustomer(customerName)
@@ -198,7 +199,7 @@ class TestCarFixture(
             awaitCalibrationState(timeoutMs) { s ->
                 s.tables.isNotEmpty() && (expectedBin == null || sameFile(s.mapSource, expectedBin))
             }
-        } else if (xdf != null || kp != null || a2l != null || winOlsCsv != null) {
+        } else if (awaitDefinitions) {
             awaitCalibrationState(timeoutMs) { s -> s.tableDefinitions.isNotEmpty() }
         }
 

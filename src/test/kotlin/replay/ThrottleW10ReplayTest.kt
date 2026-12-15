@@ -23,20 +23,7 @@ import androidx.compose.ui.test.runSkikoComposeUiTest
 import androidx.compose.ui.test.waitUntilExactlyOneExists
 import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
-import data.preferences.SharedAxisPreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.parser.bin.BinParser
-import data.preferences.kfprg.KfprgPreferences
-import data.preferences.kfurl.KfurlPreferences
-import data.preferences.kfwdkmsn.KfwdkmsnPreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.wdkugdn.WdkugdnPreferences
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.grid
 import replay.AxisRescalerKfzwSession.openRail
@@ -88,8 +75,10 @@ class ThrottleW10ReplayTest {
         const val WDK_QUESTION = "Are you sure you want to write WDKUGDN to the binary?"
         const val SD_QUESTION = "Are you sure you want to write KFVPDKSD to the binary?"
         const val NO_SUGGESTION = "Load log data to generate suggestions"
-        val profileJson = Json { ignoreUnknownKeys = true }
     }
+
+    @Volatile
+    private var currentPlatform: EcuPlatform = EcuPlatform.ME7
 
     // ── the ME7 session ───────────────────────────────────────────────────
 
@@ -201,7 +190,7 @@ class ThrottleW10ReplayTest {
                     fresh.bytes().copyOfRange(ThrottleW10.MLHFM, ThrottleW10.MLHFM + 1024),
                     "MLHFM bytes after the session"
                 )
-                val mlhfm = fresh.shown(selected(MlhfmPreferences.getSelectedMap()?.first, "MLHFM")).zAxis
+                val mlhfm = fresh.shown(selected(fresh.fixture.findMap(CalibrationMapSlot.MLHFM)?.first, "MLHFM")).zAxis
                 assertEquals(1213.1, mlhfm[511][0], 1e-9, "MLHFM[511]: word 12131 x 0.1 kg/h")
                 assertEquals(0.3, mlhfm[5][0], 1e-9, "MLHFM[5]: word 3 x 0.1 kg/h")
             }
@@ -246,11 +235,12 @@ class ThrottleW10ReplayTest {
     private fun assignKfurlAndKfprg() {
         fun factor(def: TableDefinition) = Regex("^[0-9.eE+-]+").find(def.zAxis.equation.trim())?.value?.toDouble()
             ?: fail("no factor in ${def.zAxis.equation}")
-        val maps = BinParser.mapList.value.map { it.first }
+        val fixture = ReplayHarness.currentFixture()
+        val maps = fixture.tables.map { it.first }
         val urls = maps.filter { it.tableName.startsWith("KFURL") }
         val prgs = maps.filter { it.tableName.startsWith("KFPRG") }
-        KfurlPreferences.setSelectedMap(urls.maxByOrNull { factor(it) } ?: fail("no KFURL"))
-        KfprgPreferences.setSelectedMap(prgs.minByOrNull { factor(it) } ?: fail("no KFPRG"))
+        fixture.selectMap(CalibrationMapSlot.KFURL, urls.maxByOrNull { factor(it) } ?: fail("no KFURL"))
+        fixture.selectMap(CalibrationMapSlot.KFPRG, prgs.minByOrNull { factor(it) } ?: fail("no KFPRG"))
     }
 
     private fun assertStoredWdkugdn(
@@ -305,15 +295,15 @@ class ThrottleW10ReplayTest {
             if (bad != null) fail("$name[$bad]: the app reads ${shown[bad]}, DAMOS decodes word ${raw[bad]} x ${entry.perCount}")
         }
         // 0.001526 vs 100/65536: 0.008 % apart.
-        check("WDKUGDN", selected(WdkugdnPreferences.getSelectedMap()?.first, "WDKUGDN"), 1.0, 1e-4)
+        check("WDKUGDN", selected(s.fixture.findMap(CalibrationMapSlot.WDKUGDN)?.first, "WDKUGDN"), 1.0, 1e-4)
         // 0.003053 vs 100 x 2/65536: 0.04 % apart. 0.000031 vs 2/65536: 1.6 % apart.
         val display = if (pair.kfvpdkFactor > 0.001) 100.0 else 1.0
         val tolerance = if (pair.kfvpdkFactor > 0.001) 5e-4 else 0.016
-        check("KFVPDKSD", selected(KfvpdksdPreferences.getSelectedMap()?.first, "KFVPDKSD"), display, tolerance)
+        check("KFVPDKSD", selected(s.fixture.findMap(CalibrationMapSlot.KFVPDKSD)?.first, "KFVPDKSD"), display, tolerance)
         check("KFVPDKSE", definition(s, ThrottleW10.KFVPDKSE_Z), display, tolerance)
-        check("MLHFM", selected(MlhfmPreferences.getSelectedMap()?.first, "MLHFM"), 1.0, 1e-9)
+        check("MLHFM", selected(s.fixture.findMap(CalibrationMapSlot.MLHFM)?.first, "MLHFM"), 1.0, 1e-9)
         assertEquals(ThrottleW10.PSPVDKUG, ThrottleW10.damos(dam, "PSPVDKUG").offset, "PSPVDKUG address")
-        assertEquals(0x1BEF6, selected(KfwdkmsnPreferences.getSelectedMap()?.first, "KFWDKMSN").zAxis.address)
+        assertEquals(0x1BEF6, selected(s.fixture.findMap(CalibrationMapSlot.KFWDKMSN)?.first, "KFWDKMSN").zAxis.address)
     }
 
     // ── the KP on its own ─────────────────────────────────────────────────
@@ -329,17 +319,16 @@ class ThrottleW10ReplayTest {
     fun `ME7 session on the 2019 KP alone - WDKUGDN is computed from the KFURL and KFPRG the KP offers, written and reopened`() =
         onPlatform(EcuPlatform.ME7) {
             ConfigurationW6.withOwnPreferences {
-                ReplayTestBase.startUnstoppableCollectorsOnce()
                 val pair = ThrottleW10.KP_PAIR
                 val kp = ReplayFixtures.file(pair.xdfPath)
                 val dam = PrivateTestData.file(ThrottleW10.DAMOS)
-                ConfigurationW6.openKp(kp, PrivateTestData.file(pair.binPath)).use { s ->
-                    applyProfile(ME7_PROFILE)
+                ConfigurationW6.openKp(kp, PrivateTestData.file(pair.binPath), family = EcuPlatform.ME7).use { s ->
+                    s.applyBundledProfile(ME7_PROFILE)
                     val stock = s.bytes()
                     assertEquals(emptyList(), ThrottleW10.premise(stock), "the BIN is not the one the expected values are derived from")
                     val wdkugdn = ThrottleW10.damos(dam, "WDKUGDN")
-                    assertEquals(wdkugdn.offset, selected(WdkugdnPreferences.getSelectedMap()?.first, "WDKUGDN").zAxis.address)
-                    assertEquals(0x1BEF6, selected(KfwdkmsnPreferences.getSelectedMap()?.first, "KFWDKMSN").zAxis.address)
+                    assertEquals(wdkugdn.offset, selected(s.fixture.findMap(CalibrationMapSlot.WDKUGDN)?.first, "WDKUGDN").zAxis.address)
+                    assertEquals(0x1BEF6, selected(s.fixture.findMap(CalibrationMapSlot.KFWDKMSN)?.first, "KFWDKMSN").zAxis.address)
                     // The RS4-noted maps, at the DAMOS's addresses and the stock scales (the 5120 copies of the names are not offered).
                     val kfurl = s.shown.map { it.first }.single { it.tableName == "KFURL" }
                     val kfprg = s.shown.map { it.first }.single { it.tableName == "KFPRG" }
@@ -505,7 +494,7 @@ class ThrottleW10ReplayTest {
             val logs = logDirectory(ThrottleW10.ME7_LOGS.map(::File))
             openMe7(pair, PrivateTestData.file(pair.xdfPath), PrivateTestData.file(pair.binPath)).use { s ->
                 val stock = s.bytes()
-                KfvpdksdPreferences.setSelectedMap(null) // the screen opens with nothing selected
+                s.fixture.clearMap(CalibrationMapSlot.KFVPDKSD) // the screen opens with nothing selected
                 val chooser = FakeFileChooser()
                 app(chooser) {
                     openRail("Calibration")
@@ -658,24 +647,18 @@ class ThrottleW10ReplayTest {
     // ── opening and driving the app ───────────────────────────────────────
 
     private fun onPlatform(platform: EcuPlatform, block: () -> Unit) {
-        val platformBefore = EcuPlatformPreference.platform
-        val directoryBefore = KfvpdksdPreferences.lastDirectory
-        SharedAxisPreferences.clear()
-        EcuPlatformPreference.platform = platform
+        val previous = currentPlatform
+        currentPlatform = platform
         try {
             block()
         } finally {
-            EcuPlatformPreference.platform = platformBefore
-            KfvpdksdPreferences.lastDirectory = directoryBefore
-            // #161: the WDKUGDN steps assign KFURL and KFPRG as the car's setup does; no later test inherits them.
-            KfurlPreferences.setSelectedMap(null)
-            KfprgPreferences.setSelectedMap(null)
+            currentPlatform = previous
         }
     }
 
-    /** The files through the preferences, then the profile the user applies on the Configuration screen. */
+    /** Opens an isolated store-backed session for [currentPlatform], then applies [profile]. */
     private fun open(xdf: File, bin: File, profile: String, ready: (ReplaySession) -> Boolean = { true }): ReplaySession {
-        val s = DraftSessions.open(xdf, bin)
+        val s = DraftSessions.open(xdf, bin, family = currentPlatform)
         assertTrue(s.xdfLoaded, "the app never finished loading ${xdf.name}")
         val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
         while (!ready(s)) {
@@ -683,15 +666,8 @@ class ThrottleW10ReplayTest {
             Thread.sleep(50)
         }
         s.awaitShownMatchesDisk()
-        applyProfile(profile)
+        s.applyBundledProfile(profile)
         return s
-    }
-
-    private fun applyProfile(profile: String) {
-        val stream = ProfileManager::class.java.getResourceAsStream(profile) ?: error("Profile not found: $profile")
-        ProfileManager.applyProfile(
-            profileJson.decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
-        )
     }
 
     /** Two ME7 definitions can list the same table names, so wait for this one's KFVPDKSD scale. */

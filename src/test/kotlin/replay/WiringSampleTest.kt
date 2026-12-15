@@ -1,5 +1,6 @@
 package replay
 
+import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
 import org.junit.jupiter.api.Tag
@@ -42,17 +43,25 @@ class WiringSampleTest {
         }
     }
 
-    /** A KP is opened on its own, through the KP preference; its maps must not stay behind for the next pair. */
+    private fun ecuFamily(pair: BinPair): EcuPlatform = when (pair.platform) {
+        "ME7" -> EcuPlatform.ME7
+        "MED17" -> EcuPlatform.MED17
+        "MED9" -> EcuPlatform.MED9
+        "Motronic" -> EcuPlatform.MOTRONIC
+        else -> EcuPlatform.ME7
+    }
+
+    /** A KP is opened on its own, in an isolated session; its maps must not stay behind for the next pair. */
     private fun onPair(pair: BinPair, block: (ReplaySession) -> Unit) {
+        val family = ecuFamily(pair)
         if (!pair.isKp) {
-            DraftSessions.open(pair.xdf, pair.bin).use { s ->
+            DraftSessions.open(pair.xdf, pair.bin, family = family).use { s ->
                 assertTrue(s.xdfLoaded, "$pair: the app never finished loading ${pair.xdf.name}")
                 block(s)
             }
             return
         }
-        ReplayTestBase.startUnstoppableCollectorsOnce()
-        ConfigurationW6.withOwnPreferences { ConfigurationW6.openKp(pair.xdf, pair.bin).use(block) }
+        ConfigurationW6.withOwnPreferences { ConfigurationW6.openKp(pair.xdf, pair.bin, family = family).use(block) }
     }
 
     private fun session(pair: BinPair, s: ReplaySession) {

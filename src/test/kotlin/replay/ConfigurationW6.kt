@@ -1,21 +1,6 @@
 package replay
 
 import data.model.EcuPlatform
-import data.parser.kp.KpHintParser
-import data.parser.xdf.XdfParser
-import data.preferences.MapPreferenceManager
-import data.preferences.SharedAxisPreferences
-import data.preferences.a2l.A2lFilePreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.csv.WinOlsCsvFilePreferences
-import data.preferences.filechooser.BinFileChooserPreferences
-import data.preferences.filechooser.XdfFileChooserPreferences
-import data.preferences.kfzw.KfzwSwitchMapPreferences
-import data.preferences.kp.KpFileChooserPreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.logheaderdefinition.LogHeaderPreference
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -351,45 +336,32 @@ internal object ConfigurationW6 {
 
     /** The window menu's "Reset Preferences" (Main.kt), which lives outside [ui.navigation.MxTApp]. */
     fun resetPreferences() {
-        MapPreferenceManager.clear()
-        LogHeaderPreference.loadHeaders()
-        XdfFilePreferences.clear()
-        BinFilePreferences.clear()
-        XdfFileChooserPreferences.clear()
-        BinFileChooserPreferences.clear()
-        KpFilePreferences.clear()
-        KpFileChooserPreferences.clear()
+        ReplayHarness.activeFixture?.let { f ->
+            f.controller.resetActiveWorkspace()
+            f.uiPrefs.clearLastDirectories()
+        }
     }
 
-    /** Runs [block] as a user with nothing else loaded, and puts this machine's preferences back afterwards. */
+    /** Runs [block] in an isolated fixture context with nothing loaded, cleaning up on exit. */
     fun <T> withOwnPreferences(block: () -> T): T {
-        val maps = MapPreferenceManager.snapshot()
-        val platform = EcuPlatformPreference.platform
-        val kp = KpFilePreferences.getStoredFile()
-        val a2l = A2lFilePreferences.getStoredFile()
-        val csv = WinOlsCsvFilePreferences.getStoredFile()
-        try {
-            A2lFilePreferences.clear()
-            WinOlsCsvFilePreferences.clear()
-            KfzwSwitchMapPreferences.clear()
-            SharedAxisPreferences.clear()
-            resetPreferences()
-            return block()
+        val previous = ReplayHarness.activeFixture
+        ReplayHarness.setActiveFixture(null)
+        return try {
+            block()
         } finally {
-            KfzwSwitchMapPreferences.clear()
-            KpFilePreferences.clear()
-            MapPreferenceManager.restore(maps)
-            EcuPlatformPreference.platform = platform
-            if (kp.path.isNotEmpty()) KpFilePreferences.setFile(kp)
-            if (a2l.path.isNotEmpty()) A2lFilePreferences.setFile(a2l)
-            if (csv.path.isNotEmpty()) WinOlsCsvFilePreferences.setFile(csv)
+            val current = ReplayHarness.activeFixture
+            if (current != null && current !== previous) {
+                current.close()
+            }
+            ReplayHarness.setActiveFixture(previous)
         }
     }
 
     /** Waits until the app's KP parser has published [kp]'s maps and nothing it does not hold. */
     fun awaitKpDefinitions(kp: File) {
         val names = kpNames(kp)
-        fun published() = KpHintParser.definitions.value.mapTo(HashSet()) { it.name }
+        val fixture = ReplayHarness.currentFixture()
+        fun published() = fixture.calibration.state.value.kpDefinitions.mapTo(HashSet()) { it.name }
         val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
         while (published().let { now -> !now.containsAll(names.present) || names.absent.any { it in now } }) {
             assertTrue(
@@ -401,31 +373,29 @@ internal object ConfigurationW6 {
     }
 
     /**
-     * A KP opened on its own with [bin], through the preferences the Configuration screen's cards set. The
-     * caller has started the app's parsers (see [ReplayTestBase]).
+     * A KP opened on its own with [bin] in an isolated store-backed session.
      */
-    fun openKp(kp: File, bin: File): ReplaySession {
+    fun openKp(kp: File, bin: File, family: EcuPlatform = EcuPlatform.ME7): ReplaySession {
         ReplayFixtures.require(kp)
         ReplayFixtures.require(bin)
-        ReplayHarness.ensureStarted()
         val dir = Files.createTempDirectory("mxt-replay-kp").toFile()
         val kpCopy = kp.copyTo(File(dir, kp.name))
         val binCopy = bin.copyTo(File(dir, bin.name))
-        XdfFilePreferences.clear()
-        // The closed XDF's definitions win over a KP's, so the BIN is not chosen while the app still holds them.
-        val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while (XdfParser.tableDefinitions.value.isNotEmpty()) {
-            assertTrue(System.currentTimeMillis() < deadline, "the app kept the closed XDF's definitions")
-            Thread.sleep(50)
-        }
-        KpFilePreferences.setFile(kpCopy)
-        awaitKpDefinitions(kp)
-        // The BIN is the source of a car and the session works on its draft (see DraftSessions).
         val origin = DraftSessions.startCar(
-            dir, binCopy, data.project.CarDefinitions(kp = kpCopy.absolutePath), EcuPlatformPreference.platform,
+            dir, binCopy, data.project.CarDefinitions(kp = kpCopy.absolutePath), family,
         )
+        awaitKpDefinitions(kp)
         return DraftSessions.adopt(
-            ReplaySession(dir, kpCopy, origin.draft.binFile, kpNames(kp).present, ReplayHarness.DEFAULT_TIMEOUT_MS), origin,
+            ReplaySession(
+                dir = dir,
+                xdfFile = kpCopy,
+                binFile = origin.draft.binFile,
+                expectedNames = kpNames(kp).present,
+                timeoutMs = ReplayHarness.DEFAULT_TIMEOUT_MS,
+                fixture = origin.fixture,
+                ownsFixture = true,
+            ),
+            origin,
         ).also { it.awaitShownMatchesDisk() }
     }
 }

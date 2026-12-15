@@ -7,15 +7,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import data.contract.Me7LogFileContract
 import data.model.EcuPlatform
-import data.preferences.MapPreferenceManager
-import data.preferences.closedloopfueling.ClosedLoopFuelingLogPreferences
-import data.preferences.logheaderdefinition.LogHeaderPreference
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
 import replay.AxisRescalerKfzwSession.tagText
 import java.awt.FileDialog
 import java.awt.Window
@@ -200,35 +192,25 @@ object ClosedOpenLoopW8 {
 
     // ── session state ─────────────────────────────────────────────────────
 
-    private val profileJson = Json { ignoreUnknownKeys = true }
+    @Volatile
+    private var currentPlatform: EcuPlatform = EcuPlatform.ME7
 
-    /** Runs [block] on [platform] and puts back the preferences a profile and this session change. */
+    /** Runs [block] with [platform] as the default platform for [open]. */
     fun onPlatform(platform: EcuPlatform, block: () -> Unit) {
-        val platformBefore = EcuPlatformPreference.platform
-        val profileBefore = ProfileManager.exportCurrentProfile("w8-before")
-        val mapsBefore = MapPreferenceManager.snapshot()
-        val headersBefore = Me7LogFileContract.Header.entries.associateWith { LogHeaderPreference.getHeader(it) }
-        val directoryBefore = ClosedLoopFuelingLogPreferences.lastDirectory
-        EcuPlatformPreference.platform = platform
+        val previous = currentPlatform
+        currentPlatform = platform
         try {
             block()
         } finally {
-            EcuPlatformPreference.platform = platformBefore
-            ProfileManager.applyProfile(profileBefore)
-            headersBefore.forEach { (header, value) -> LogHeaderPreference.setHeader(header, value) }
-            MapPreferenceManager.restore(mapsBefore)
-            ClosedLoopFuelingLogPreferences.lastDirectory = directoryBefore
+            currentPlatform = previous
         }
     }
 
-    /** The files through the preferences, then the profile the user applies on the Configuration screen. */
-    fun open(xdf: File, bin: File, profile: String): ReplaySession {
-        val session = DraftSessions.open(xdf, bin)
+    /** Opens an isolated store-backed session for [family] and applies [profile]. */
+    fun open(xdf: File, bin: File, profile: String, family: EcuPlatform = currentPlatform): ReplaySession {
+        val session = DraftSessions.open(xdf, bin, family = family)
         assertTrue(session.xdfLoaded, "the app never finished loading ${xdf.name}")
-        val stream = ProfileManager::class.java.getResourceAsStream(profile) ?: error("Profile not found: $profile")
-        ProfileManager.applyProfile(
-            profileJson.decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
-        )
+        session.applyBundledProfile(profile)
         return session
     }
 

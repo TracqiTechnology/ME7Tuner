@@ -73,6 +73,9 @@ class AppProjectController(
     private val _profileVersion = MutableStateFlow(0)
     val profileVersion: StateFlow<Int> = _profileVersion.asStateFlow()
 
+    private val _binSelectVersion = MutableStateFlow(0L)
+    val binSelectVersion: StateFlow<Long> = _binSelectVersion.asStateFlow()
+
     val logStore: RevisionLogStore = RevisionLogStore(store)
 
     val draftProjects: StoreBackedDraftProjects = StoreBackedDraftProjects(
@@ -405,15 +408,21 @@ class AppProjectController(
 
     override fun clearKpFile() {
         val openId = _openCar.value?.id ?: return
-        store.updateCar(openId) { c ->
+        val updated = store.updateCar(openId) { c ->
             c.copy(definitions = c.definitions.copy(kp = null).normalized())
+        }
+        if (_openCar.value?.id == openId) {
+            _openCar.value = updated
         }
     }
 
     override fun clearWinOlsCsvFile() {
         val openId = _openCar.value?.id ?: return
-        store.updateCar(openId) { c ->
+        val updated = store.updateCar(openId) { c ->
             c.copy(definitions = c.definitions.copy(winOlsCsv = null).normalized())
+        }
+        if (_openCar.value?.id == openId) {
+            _openCar.value = updated
         }
     }
 
@@ -424,6 +433,7 @@ class AppProjectController(
             _openCar.value = updated
             syncOpenBinFromCar(updated)
         }
+        _binSelectVersion.update { it + 1 }
     }
 
     override fun setVin(raw: String?) {
@@ -512,7 +522,12 @@ class AppProjectController(
             c.copy(
                 workingBin = null,
                 definitions = CarDefinitions(),
-                setup = c.setup.copy(maps = emptyMap(), kfzwSwitchMaps = emptyList()),
+                setup = c.setup.copy(
+                    maps = emptyMap(),
+                    kfzwSwitchMaps = emptyList(),
+                    settings = c.setup.settings?.copy(logHeaders = emptyMap()),
+                ),
+                definitionLibrary = emptyList(),
             )
         }
         if (_openCar.value?.id == openId) {

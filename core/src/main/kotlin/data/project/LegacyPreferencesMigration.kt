@@ -37,26 +37,38 @@ object LegacyPreferencesMigration {
         val setup: CarSetup,
     )
 
-    private fun rootNode(root: Preferences): Preferences = root.node("data/preferences")
+    private fun rootNodeOrNull(root: Preferences): Preferences? =
+        runCatching { if (root.nodeExists("data/preferences")) root.node("data/preferences") else null }.getOrNull()
 
-    private fun childOrNull(parent: Preferences, name: String): Preferences? =
-        runCatching { if (parent.nodeExists(name)) parent.node(name) else null }.getOrNull()
+    private fun childOrNull(parent: Preferences?, name: String): Preferences? {
+        if (parent == null) return null
+        return runCatching { if (parent.nodeExists(name)) parent.node(name) else null }.getOrNull()
+    }
 
     private fun nonEmptyPath(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotEmpty() }?.let { File(it).absolutePath }
 
+    private fun legacyFilePath(
+        userRoot: Preferences,
+        base: Preferences?,
+        dottedNodeName: String,
+        nestedNodeName: String,
+        key: String,
+    ): String? {
+        val fromDotted = childOrNull(userRoot, dottedNodeName)?.get(key, "")
+        val fromNested = childOrNull(base, nestedNodeName)?.get(key, "")
+        return nonEmptyPath(fromDotted?.takeIf { it.isNotBlank() } ?: fromNested)
+    }
+
     /** True when any legacy v1/v2 file path preference (BIN, XDF, KP, A2L, WinOLS CSV) is populated. */
     fun hasLegacyState(userRoot: Preferences = Preferences.userRoot()): Boolean {
-        val base = runCatching {
-            if (userRoot.nodeExists("data/preferences")) rootNode(userRoot) else null
-        }.getOrNull() ?: return false
-
+        val base = rootNodeOrNull(userRoot)
         val paths = listOf(
-            childOrNull(base, "bin")?.get("file_path_key", ""),
-            childOrNull(base, "xdf")?.get("file_path_key", ""),
-            childOrNull(base, "kp")?.get("kp_file_path_key", ""),
-            childOrNull(base, "a2l")?.get("file_path_key", ""),
-            childOrNull(base, "csv")?.get("winols_csv_file_path_key", ""),
+            legacyFilePath(userRoot, base, "data.preferences.bin.BinFilePreferences", "bin", "file_path_key"),
+            legacyFilePath(userRoot, base, "data.preferences.xdf.XdfFilePreferences", "xdf", "file_path_key"),
+            legacyFilePath(userRoot, base, "data.preferences.kp.KpFilePreferences", "kp", "kp_file_path_key"),
+            legacyFilePath(userRoot, base, "data.preferences.a2l.A2lFilePreferences", "a2l", "file_path_key"),
+            legacyFilePath(userRoot, base, "data.preferences.csv.WinOlsCsvFilePreferences", "csv", "winols_csv_file_path_key"),
         )
         return paths.any { !it.isNullOrBlank() }
     }
@@ -67,13 +79,13 @@ object LegacyPreferencesMigration {
      */
     fun readSnapshot(carName: String? = null, userRoot: Preferences = Preferences.userRoot()): LegacySnapshot? {
         if (!hasLegacyState(userRoot)) return null
-        val base = rootNode(userRoot)
+        val base = rootNodeOrNull(userRoot)
 
-        val binPath = nonEmptyPath(childOrNull(base, "bin")?.get("file_path_key", ""))
-        val xdfPath = nonEmptyPath(childOrNull(base, "xdf")?.get("file_path_key", ""))
-        val kpPath = nonEmptyPath(childOrNull(base, "kp")?.get("kp_file_path_key", ""))
-        val a2lPath = nonEmptyPath(childOrNull(base, "a2l")?.get("file_path_key", ""))
-        val csvPath = nonEmptyPath(childOrNull(base, "csv")?.get("winols_csv_file_path_key", ""))
+        val binPath = legacyFilePath(userRoot, base, "data.preferences.bin.BinFilePreferences", "bin", "file_path_key")
+        val xdfPath = legacyFilePath(userRoot, base, "data.preferences.xdf.XdfFilePreferences", "xdf", "file_path_key")
+        val kpPath = legacyFilePath(userRoot, base, "data.preferences.kp.KpFilePreferences", "kp", "kp_file_path_key")
+        val a2lPath = legacyFilePath(userRoot, base, "data.preferences.a2l.A2lFilePreferences", "a2l", "file_path_key")
+        val csvPath = legacyFilePath(userRoot, base, "data.preferences.csv.WinOlsCsvFilePreferences", "csv", "winols_csv_file_path_key")
 
         val definitions = CarDefinitions(xdf = xdfPath, kp = kpPath, a2l = a2lPath, winOlsCsv = csvPath)
         val firstDef = listOfNotNull(xdfPath, kpPath, a2lPath, csvPath).firstOrNull()?.let(::File)
@@ -84,16 +96,18 @@ object LegacyPreferencesMigration {
 
         // Read persisted map-slot assignments from data/preferences (MapPreference node)
         val maps = linkedMapOf<String, MapAssignment>()
-        for (slot in CalibrationMapSlot.entries) {
-            val prefix = slot.storageKey.removeSuffix("_title_preference")
-            val titleKey = slot.storageKey
-            val descKey = "${prefix}_description_preference"
-            val unitKey = "${prefix}_unit_preference"
-            val t = base.get(titleKey, null)
-            val d = base.get(descKey, null)
-            val u = base.get(unitKey, null)
-            if (t != null || d != null || u != null) {
-                maps[titleKey] = MapAssignment(t, d, u)
+        if (base != null) {
+            for (slot in CalibrationMapSlot.entries) {
+                val prefix = slot.storageKey.removeSuffix("_title_preference")
+                val titleKey = slot.storageKey
+                val descKey = "${prefix}_description_preference"
+                val unitKey = "${prefix}_unit_preference"
+                val t = base.get(titleKey, null)
+                val d = base.get(descKey, null)
+                val u = base.get(unitKey, null)
+                if (t != null || d != null || u != null) {
+                    maps[titleKey] = MapAssignment(t, d, u)
+                }
             }
         }
 
@@ -101,12 +115,14 @@ object LegacyPreferencesMigration {
         val kfzwSwitchMaps = mutableListOf<MapDefinitionRef>()
         val kfzwNode = childOrNull(base, "kfzw")
         val switchCount = kfzwNode?.getInt("kfzw_switch_count", 0) ?: 0
-        for (i in 0 until switchCount) {
-            val t = base.get("kfzw_switch_${i}_title", "")
-            val d = base.get("kfzw_switch_${i}_description", "")
-            val u = base.get("kfzw_switch_${i}_unit", "")
-            if (t.isNotEmpty() || d.isNotEmpty()) {
-                kfzwSwitchMaps += MapDefinitionRef(tableName = t, tableDescription = d, unit = u)
+        if (base != null) {
+            for (i in 0 until switchCount) {
+                val t = base.get("kfzw_switch_${i}_title", "")
+                val d = base.get("kfzw_switch_${i}_description", "")
+                val u = base.get("kfzw_switch_${i}_unit", "")
+                if (t.isNotEmpty() || d.isNotEmpty()) {
+                    kfzwSwitchMaps += MapDefinitionRef(tableName = t, tableDescription = d, unit = u)
+                }
             }
         }
 

@@ -2,14 +2,13 @@ package replay
 
 import data.model.EcuPlatform
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
 import data.project.CarDefinitions
-import data.project.CurrentProject
+import data.project.CarSetup
 import data.project.ProjectStore
 import data.project.draft.Draft
 import data.project.draft.DraftCar
-import data.project.draft.Drafts
+import support.DraftR0Guard
+import support.TestCarFixture
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
@@ -18,18 +17,23 @@ import java.util.Collections
 import java.util.IdentityHashMap
 
 /**
- * The real-wiring sessions on the draft flow. [open] does what [ReplayHarness.open] does (private
- * copies of the XDF and BIN, the app's own parse), but the BIN is the source of a car: it becomes
- * the car's R0 through the project store, a draft is created from R0 and opened, and the returned
- * [ReplaySession] works on the DRAFT's BIN. Every write of the session lands there; R0 keeps the
- * fixture's bytes, which [support.DraftR0Guard] proves when the test ends.
+ * Pure store-backed real-wiring sessions on the draft flow, backed by [TestCarFixture].
  *
- * [ReplayHarness] itself is untouched: tools/bug-zoo/run-zoo.sh copies it onto old commits.
+ * The source BIN becomes the car's R0 through [ProjectStore], a draft is created from R0 and
+ * opened, and the returned [ReplaySession] works on the draft's BIN. R0 keeps the fixture's
+ * bytes, verified by [DraftR0Guard] when the test ends.
  */
 object DraftSessions {
 
-    /** What a session started from: the car, its R0 and the hash of the bytes R0 was made from. */
-    class Origin(val draft: Draft, val car: DraftCar, val r0: File, val sourceSha256: String, val store: ProjectStore)
+    /** What a session started from: the car, its R0, its hash, and its store/fixture. */
+    class Origin(
+        val draft: Draft,
+        val car: DraftCar,
+        val r0: File,
+        val sourceSha256: String,
+        val store: ProjectStore,
+        val fixture: TestCarFixture,
+    )
 
     private val origins: MutableMap<ReplaySession, Origin> = Collections.synchronizedMap(IdentityHashMap())
 
@@ -39,11 +43,11 @@ object DraftSessions {
         xdfTransform: ((ByteArray) -> ByteArray)? = null,
         expectNamesFrom: File = xdf,
         timeoutMs: Long = ReplayHarness.DEFAULT_TIMEOUT_MS,
-        family: EcuPlatform = EcuPlatformPreference.platform,
+        family: EcuPlatform = EcuPlatform.ME7,
+        setup: CarSetup = CarSetup(),
     ): ReplaySession {
         ReplayFixtures.require(xdf)
         ReplayFixtures.require(bin)
-        ReplayHarness.ensureStarted()
         val dir = Files.createTempDirectory("mxt-replay").toFile()
         val xdfCopy = File(dir, xdf.name)
         val source = File(dir, bin.name)
@@ -53,40 +57,58 @@ object DraftSessions {
         val expectedNames = XdfParser.parseToList(ByteArrayInputStream(expectNamesFrom.readBytes()))
             .second.map { it.tableName }
 
-        val origin = startCar(dir, source, CarDefinitions(xdf = xdfCopy.absolutePath), family)
-        return ReplaySession(dir, xdfCopy, origin.draft.binFile, expectedNames, timeoutMs).also {
+        val origin = startCar(dir, source, CarDefinitions(xdf = xdfCopy.absolutePath), family, setup)
+        return ReplaySession(
+            dir = dir,
+            xdfFile = xdfCopy,
+            binFile = origin.draft.binFile,
+            expectedNames = expectedNames,
+            timeoutMs = timeoutMs,
+            fixture = origin.fixture,
+            ownsFixture = true,
+        ).also {
             origins[it] = origin
             it.load()
         }
     }
 
     /**
-     * A car whose R0 is a copy of [source] (deleted afterwards), under [dir]'s own store, with its draft
-     * created and open: the draft's BIN is what the preferences hold from here on. The setup of the car
-     * is what the preferences hold now (map assignments, settings): a session opens its BIN under the
-     * user's current setup, as ReplayHarness.open left the preferences alone.
+     * A car whose R0 is a copy of [source] (deleted afterwards), under its own [TestCarFixture],
+     * with its draft created and open. R0 cleanup is delegated to [DraftR0Guard] so closing the
+     * session never deletes R0 before the end-of-test hash check.
      */
-    fun startCar(dir: File, source: File, definitions: CarDefinitions, family: EcuPlatform): Origin {
-        // The store lives beside the session's folder, not in it: closing the session removes its folder,
-        // and R0 must still be there when the test ends (support.DraftR0Guard checks it then).
+    fun startCar(
+        dir: File,
+        source: File,
+        definitions: CarDefinitions,
+        family: EcuPlatform = EcuPlatform.ME7,
+        setup: CarSetup = CarSetup(),
+    ): Origin {
         val storeRoot = Files.createTempDirectory("mxt-replay-store").toFile()
-        val store = ProjectStore(File(storeRoot, "store"))
-        CurrentProject.useStore(store)
-        val customer = store.addCustomer("You")
-        val car = store.createCar(
-            customerId = customer.id, name = "Session car", family = family, stockBin = source,
-            definitions = definitions, profileName = null, partNumber = null,
-            setup = data.project.PrefsBridge.captureSetup("Session car"),
+        val storeDir = File(storeRoot, "store")
+        val fixture = TestCarFixture(root = storeDir, deleteRootOnClose = false)
+        val customer = fixture.ensureCustomer("You")
+        val car = fixture.controller.createCar(
+            customerId = customer.id,
+            name = "Session car",
+            family = family,
+            stockBin = source,
+            definitions = definitions,
+            profileName = null,
+            partNumber = null,
+            setup = setup,
         )
-        CurrentProject.openCustomer(customer.id)
-        CurrentProject.openCar(car.id)
-        val draftCar = DraftCar(car.id, store.carDir(car.id))
-        val draft = Drafts.create(draftCar)
-        Drafts.open(draftCar)
+        fixture.controller.openCustomer(customer.id)
+        fixture.controller.openCar(car.id)
+        val draftCar = DraftCar(car.id, fixture.store.carDir(car.id))
+        val draft = fixture.drafts.create(draftCar)
+        fixture.drafts.open(draftCar)
         val sha = sha256(source)
         source.delete()
-        support.DraftR0Guard.register(store.revisionBin(car.id, 0), cleanup = storeRoot)
-        return Origin(draft, draftCar, store.revisionBin(car.id, 0), sha, store)
+        val r0 = fixture.store.revisionBin(car.id, 0)
+        DraftR0Guard.register(r0, cleanup = storeRoot)
+        ReplayHarness.setActiveFixture(fixture)
+        return Origin(draft, draftCar, r0, sha, fixture.store, fixture)
     }
 
     /** Registers [session] (built by a caller that loads its definitions its own way) as started from [origin]. */
@@ -96,16 +118,18 @@ object DraftSessions {
         origins[session] ?: error("This session was not opened through DraftSessions")
 
     /**
-     * The app restarted on the same car: the car is opened again from a new store on the same root, as
-     * `Main.main()` does. The car's record says the draft is its BIN, so the preferences point at the draft.
-     * (The preferences are not cleared first: that would be recorded into the car as "no BIN".)
+     * The app restarted on the same car: the car is opened again from a fresh [TestCarFixture]
+     * on the same store root, as `Main.main()` does.
      */
     fun reopenSameCar(session: ReplaySession) {
         val origin = originOf(session)
-        CurrentProject.startup(ProjectStore(origin.store.root))
-        check(CurrentProject.car.value?.id == origin.car.id) { "the car is not open after the restart" }
-        check(BinFilePreferences.getStoredFile().canonicalFile == origin.draft.binFile.canonicalFile) {
-            "after the restart the open BIN must be the draft: ${BinFilePreferences.getStoredFile()}"
+        val newFixture = TestCarFixture(root = origin.store.root, deleteRootOnClose = false)
+        session.swapFixture(newFixture)
+        newFixture.controller.startup()
+        check(newFixture.openCar?.id == origin.car.id) { "the car is not open after the restart" }
+        val openBin = newFixture.controller.openBinFlow.value
+        check(openBin.canonicalFile == origin.draft.binFile.canonicalFile) {
+            "after the restart the open BIN must be the draft: $openBin"
         }
         session.awaitShownMatchesDisk()
     }

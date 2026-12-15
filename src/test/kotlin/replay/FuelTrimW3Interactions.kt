@@ -13,13 +13,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
-import data.model.EcuPlatform
-import data.preferences.fueltrim.FuelTrimPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import domain.model.fueltrim.FuelTrimSettings
-import kotlinx.serialization.json.Json
 import support.PrivateTestData
 import java.io.File
 
@@ -182,16 +176,9 @@ object FuelTrimW3 {
 
     /** The bundled MED17 profile (rk_w selection) with the screen's default analysis settings. */
     fun applyProfile() {
-        val stream = ProfileManager::class.java.getResourceAsStream(
-            "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json"
-        ) ?: error("MED17 profile not found on classpath")
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-        ProfileManager.applyProfile(
-            Json { ignoreUnknownKeys = true }.decodeFromString(
-                ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-            )
-        )
-        FuelTrimPreferences.save(FuelTrimSettings())
+        val fixture = ReplayHarness.currentFixture()
+        fixture.applyBundledProfile("/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json")
+        fixture.settings.saveFuelTrimSettings(FuelTrimSettings())
     }
 }
 
