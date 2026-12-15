@@ -25,23 +25,13 @@ import androidx.compose.ui.text.AnnotatedString
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.rkw.RkwPreferences
-import data.project.CurrentProject
-import data.writer.BinWriter
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import androidx.compose.ui.test.isEnabled
 import replay.RevisionLogsInteractions.importOnTool
 import replay.TunerSession404e.allTexts
 import replay.TunerSession404e.sha256
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.components.FileChooser
@@ -52,8 +42,6 @@ import ui.screens.axisrescaler.InMemoryClipboard
 import java.io.File
 import java.io.FileInputStream
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -82,31 +70,22 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
         val PROJECT_ROOT = File(System.getProperty("user.dir"))
     }
 
-    private lateinit var snapshot: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobals() {
-        snapshot = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobals() {
-        snapshot.restore()
-    }
-
     private fun appWithClipboard(
         chooser: FileChooser,
         clipboard: InMemoryClipboard,
         window: Size = ROUNDTRIP_WINDOW,
         test: SkikoComposeUiTest.() -> Unit
     ) {
+        val active = projectFixture ?: ReplayHarness.currentFixture()
         val navState = NavigationState()
         runSkikoComposeUiTest(size = window, testTimeout = 10.minutes) {
             setContent {
-                CompositionLocalProvider(
-                    LocalFileChooser provides chooser,
-                    LocalClipboardManager provides clipboard
-                ) { MxTApp(navState) }
+                active.ProvideKoin {
+                    CompositionLocalProvider(
+                        LocalFileChooser provides chooser,
+                        LocalClipboardManager provides clipboard
+                    ) { MxTApp(navState) }
+                }
             }
             waitForIdle()
             test()
@@ -139,7 +118,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: () -> Boolean) {
         waitUntil(timeoutMillis = WAIT_MS) {
-            BinParser.mapList.value.isNotEmpty() && predicate()
+            projectFixture!!.tables.isNotEmpty() && predicate()
         }
         waitForIdle()
     }
@@ -219,7 +198,8 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
 
     /** Clicks the Write button matching [buttonTextSubstring], confirms dialog(s), and waits for the BIN commit + BinParser re-read. */
     private fun SkikoComposeUiTest.writeAndWaitForCommit(buttonTextSubstring: String) {
-        val beforeCommit = BinWriter.commitCount.value
+        val f = projectFixture!!
+        val beforeCommit = f.binWriter.commitCount.value
         val matcher = hasText(buttonTextSubstring, substring = true) and hasClickAction() and isEnabled()
         waitUntil(timeoutMillis = WAIT_MS) {
             onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
@@ -239,7 +219,8 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
         }
         waitForIdle()
         waitUntil(timeoutMillis = WAIT_MS) {
-            BinWriter.commitCount.value > beforeCommit && BinParser.readCommit.value >= BinWriter.commitCount.value
+            val commit = f.binWriter.commitCount.value
+            commit > beforeCommit && f.calibration.state.value.readCommit >= commit
         }
         waitForIdle()
     }
@@ -291,7 +272,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             createDraftAndWait()
             openSection("Calibration")
             openTab("KFZW")
-            awaitMapParsed { KfzwPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null }
 
             // 1A. Open inline editor on kfzw-input-cell-0-0 (originally 25.5), then paste 2x2 TSV while editor is open,
             //     then press Enter -> pasted values MUST survive (stale editText must NOT overwrite (0,0)!)
@@ -352,20 +333,20 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
         appWithClipboard(chooser, clipboard) {
             addCustomer("R3Customer")
             createCar(chooser, bin, "RoundTrip S4")
-            val carId = CurrentProject.car.value!!.id
-            val r0Bin = CurrentProject.store.value.revisionBin(carId, 0)
+            val carId = projectFixture!!.openCar!!.id
+            val r0Bin = projectFixture!!.store.revisionBin(carId, 0)
             createDraftAndWait()
-            val r1Bin = BinFilePreferences.file.value
+            val r1Bin = projectFixture!!.controller.openBinFlow.value
             assertTrue(r1Bin.isFile && r1Bin.canonicalFile != r0Bin.canonicalFile, "Draft BIN must be open and distinct from R0")
 
             openSection("Calibration")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null &&
-                    KfzwopPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap() != null &&
-                    KfldrlPreferences.getSelectedMap() != null &&
-                    KfldimxPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZWOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFLDRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX) != null
             }
 
             // ── A. KFMIOP: edit target pressure + editable RPM axis -> displayed output == disk BIN ──
@@ -373,7 +354,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             waitForTag("kfmiop-target-boost-pressure")
             typeInto("kfmiop-target-map-pressure", "2550")
             typeInto("kfmiop-target-boost-pressure", "2250")
-            val kfmiopDef = assertNotNull(KfmiopPreferences.getSelectedMap()).first
+            val kfmiopDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)).first
             val kfmiopRows = kfmiopDef.zAxis.rowCount
             val kfmiopCols = kfmiopDef.zAxis.columnCount
             editAxisCell("kfmiop-output-y", kfmiopRows - 1, "6800")
@@ -396,7 +377,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             openTab("KFMIOP (Input)")
             pasteTsvIntoCell(clipboard, "kfmirl-input", 0, 0, "14.5\t18.25\n15.0\t19.0")
             openTab("KFMIRL (Comparison)")
-            val kfmirlDef = assertNotNull(KfmirlPreferences.getSelectedMap()).first
+            val kfmirlDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFMIRL)).first
             val kfmirlShown = readDisplayedTable("kfmirl-calculated", kfmirlDef.zAxis.rowCount, kfmirlDef.zAxis.columnCount)
             writeAndWaitForCommit("Write KFMIRL")
 
@@ -408,7 +389,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             openTab("KFZWOP (Input)")
             editCell("kfzwop-input", 0, 0, "24.0")
             openTab("KFZWOP (Comparison)")
-            val kfzwopDef = assertNotNull(KfzwopPreferences.getSelectedMap()).first
+            val kfzwopDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFZWOP)).first
             val kfzwopShown = readDisplayedTable("kfzwop-calculated", kfzwopDef.zAxis.rowCount, kfzwopDef.zAxis.columnCount)
             writeAndWaitForCommit("Write KFZWOP")
 
@@ -420,7 +401,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             openTab("KFZW (Input)")
             pasteTsvIntoCell(clipboard, "kfzw-input", 0, 0, "-3.75\t-1.5\n0.75\t6.0")
             openTab("KFZW (Comparison)")
-            val kfzwDef = assertNotNull(KfzwPreferences.getSelectedMap()).first
+            val kfzwDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFZW)).first
             val kfzwShown = readDisplayedTable("kfzw-calculated", kfzwDef.zAxis.rowCount, kfzwDef.zAxis.columnCount)
             writeAndWaitForCommit("Write KFZW")
 
@@ -436,18 +417,18 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             editCell("ldrpid-nonlinear", 4, 2, "10.5")
 
             openTab("KFLDRL")
-            val kfldrlDef = assertNotNull(KfldrlPreferences.getSelectedMap()).first
+            val kfldrlDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFLDRL)).first
             val kfldrlShown = readDisplayedTable("ldrpid-kfldrl", kfldrlDef.zAxis.rowCount, kfldrlDef.zAxis.columnCount)
             writeAndWaitForCommit("Write KFLDRL")
             val kfldrlDisk = parseMapFromDisk(r1Bin, xdf, kfldrlDef)
             assertTableMatchesDisplayed("ME7 KFLDRL z", kfldrlShown, kfldrlDisk, tolerance = 0.05)
 
-            // After writing KFLDRL, BinParser re-reads R1.bin and LDRPID drops tables until Reload
+            // After writing KFLDRL, re-read updates R1.bin and LDRPID drops tables until Reload
             onNodeWithTag("tool-logs-reload").performClick()
             waitForIdle()
             openTab("KFLDIMX")
             waitForTag("ldrpid-kfldimx-root", timeoutMs = WAIT_MS)
-            val kfldimxDef = assertNotNull(KfldimxPreferences.getSelectedMap()).first
+            val kfldimxDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX)).first
             val kfldimxShown = readDisplayedTable("ldrpid-kfldimx", kfldimxDef.zAxis.rowCount, kfldimxDef.zAxis.columnCount)
             val kfldimxShownX = readDisplayedAxis("ldrpid-kfldimx-x", kfldimxDef.zAxis.columnCount)
             writeAndWaitForCommit("Write KFLDIMX")
@@ -478,18 +459,18 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
         appWithClipboard(chooser, clipboard) {
             addCustomer("R3Customer")
             createCar(chooser, bin, "RoundTrip RS3", chooseProfileOption = 0)
-            val carId = CurrentProject.car.value!!.id
-            val r0Bin = CurrentProject.store.value.revisionBin(carId, 0)
+            val carId = projectFixture!!.openCar!!.id
+            val r0Bin = projectFixture!!.store.revisionBin(carId, 0)
             createDraftAndWait()
-            val r1Bin = BinFilePreferences.file.value
+            val r1Bin = projectFixture!!.controller.openBinFlow.value
             assertTrue(r1Bin.isFile && r1Bin.canonicalFile != r0Bin.canonicalFile, "Draft BIN must be open and distinct from R0")
 
             openSection("Calibration")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap() != null &&
-                    RkwPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.RKW) != null
             }
 
             // ── A. MED17 KFLMIOP: edit target max boost + RPM axis -> displayed output == disk BIN ──
@@ -497,7 +478,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             waitForTag("kfmiop-target-boost-pressure")
             typeInto("kfmiop-target-map-pressure", "3500")
             typeInto("kfmiop-target-boost-pressure", "3100")
-            val kfmiopDef = assertNotNull(KfmiopPreferences.getSelectedMap()).first
+            val kfmiopDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)).first
             editAxisCell("kfmiop-output-y", kfmiopDef.zAxis.rowCount - 1, "7200")
             val kfmiopShownZ = readDisplayedTable("kfmiop-output", kfmiopDef.zAxis.rowCount, kfmiopDef.zAxis.columnCount)
             val kfmiopShownX = readDisplayedAxis("kfmiop-shared-x", kfmiopDef.zAxis.columnCount)
@@ -518,7 +499,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             openTab("KFLMIOP (Input)")
             pasteTsvIntoCell(clipboard, "kfmirl-input", 0, 0, "16.0\t22.5\n17.5\t24.0")
             openTab("KFLMIRL (Comparison)")
-            val kfmirlDef = assertNotNull(KfmirlPreferences.getSelectedMap()).first
+            val kfmirlDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFMIRL)).first
             val kfmirlShown = readDisplayedTable("kfmirl-calculated", kfmirlDef.zAxis.rowCount, kfmirlDef.zAxis.columnCount)
             writeAndWaitForCommit("Write KFLMIRL")
 
@@ -530,7 +511,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             openTab("KFZW (Input)")
             pasteTsvIntoCell(clipboard, "kfzw-input", 0, 0, "-4.5\t-2.25\n1.5\t5.25")
             openTab("KFZW (Comparison)")
-            val kfzwDef = assertNotNull(KfzwPreferences.getSelectedMap()).first
+            val kfzwDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFZW)).first
             val kfzwShown = readDisplayedTable("kfzw-calculated", kfzwDef.zAxis.rowCount, kfzwDef.zAxis.columnCount)
             writeAndWaitForCommit("Write KFZW")
 
@@ -544,7 +525,7 @@ class DisplayedVsWrittenRoundTripReplayTest : ProjectReplayTest() {
             waitUntil(timeoutMillis = WAIT_MS) {
                 exists("fuel-trim-status") && text("fuel-trim-status").contains("Loaded", ignoreCase = true)
             }
-            val rkwDef = assertNotNull(RkwPreferences.getSelectedMap()).first
+            val rkwDef = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.RKW)).first
             val rkwBeforeDisk = parseMapFromDisk(r1Bin, xdf, rkwDef)
             writeAndWaitForCommit("to R1 draft")
             val rkwAfterDisk = parseMapFromDisk(r1Bin, xdf, rkwDef)

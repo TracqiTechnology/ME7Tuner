@@ -16,13 +16,8 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import data.parser.xdf.XdfParser
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfzw.KfzwSwitchMapPreferences
-import data.project.CurrentProject
-import data.preferences.bin.BinFilePreferences
 import data.project.draft.DraftCar
-import data.project.draft.Drafts
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import support.Med17RealWiringTestBase
 import support.nodeText
@@ -31,7 +26,6 @@ import ui.navigation.MxTApp
 import ui.navigation.NavigationState
 import ui.screens.kfzw.KfzwScreen
 import ui.theme.MxTTheme
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
@@ -48,14 +42,9 @@ class ReplayKfzwErrorAndNoDraftLayoutTest : Med17RealWiringTestBase() {
     private val switch0 = "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 0"
     private val switch1 = "Ignition GDI ex cam control/std valve lift (MAIN) Gasoline 1"
 
-    @AfterTest
-    fun clearSwitchMaps() {
-        KfzwSwitchMapPreferences.clear()
-    }
-
     private fun finishDraft() {
-        val car = CurrentProject.car.value!!
-        Drafts.finish(DraftCar(car.id, CurrentProject.store.value.carDir(car.id)), "Layout check")
+        val car = fixture.openCar!!
+        fixture.drafts.finish(DraftCar(car.id, fixture.store.carDir(car.id)), "Layout check")
     }
 
     private fun ComposeUiTest.rowHeightOf(buttonTag: String): Int =
@@ -79,9 +68,8 @@ class ReplayKfzwErrorAndNoDraftLayoutTest : Med17RealWiringTestBase() {
 
     /** [inShell]: the screen as the user has it, inside the car shell with its navigation rail (less width than the bare screen). */
     private fun refusedWriteThenFinish(width: Int, height: Int, darkTheme: Boolean, inShell: Boolean = false) {
-        if (inShell) CurrentProject.captureNow()
         runDesktopComposeUiTest(width = width, height = height) {
-            setContent {
+            setFixtureContent {
                 MxTTheme(darkTheme = darkTheme) {
                     if (inShell) {
                         val navigation = androidx.compose.runtime.remember {
@@ -131,11 +119,14 @@ class ReplayKfzwErrorAndNoDraftLayoutTest : Med17RealWiringTestBase() {
     }
 
     private fun enterDs1MultiSwitchMode() {
-        val defs = XdfParser.tableDefinitions.value
-        KfmiopPreferences.setSelectedMap(defs.first { it.tableName == "Maximum engine torque" })
-        KfzwSwitchMapPreferences.clear()
-        KfzwSwitchMapPreferences.addMap(defs.first { it.tableName == switch0 })
-        KfzwSwitchMapPreferences.addMap(defs.first { it.tableName == switch1 })
+        val defs = fixture.defs
+        selectMap(CalibrationMapSlot.KFMIOP, defs.first { it.tableName == "Maximum engine torque" })
+        fixture.calibration.replaceAllKfzwSwitchMaps(
+            listOf(
+                defs.first { it.tableName == switch0 },
+                defs.first { it.tableName == switch1 },
+            )
+        )
     }
 
     /**
@@ -147,11 +138,11 @@ class ReplayKfzwErrorAndNoDraftLayoutTest : Med17RealWiringTestBase() {
     private fun switchRowWithNoDraft(width: Int, height: Int, darkTheme: Boolean) {
         enterDs1MultiSwitchMode()
         runDesktopComposeUiTest(width = width, height = height) {
-            setContent { MxTTheme(darkTheme = darkTheme) { KfzwScreen() } }
+            setFixtureContent { MxTTheme(darkTheme = darkTheme) { KfzwScreen() } }
             waitForIdle()
             val rowBefore = rowHeightOf("kfzw-switch-write-button")
-            val car = CurrentProject.car.value!!
-            BinFilePreferences.setFile(CurrentProject.store.value.revisionBin(car.id, 0))
+            val car = fixture.openCar!!
+            fixture.controller.setWorkingBin(fixture.store.revisionBin(car.id, 0))
             // Changing the BIN drops the DS1 setup; the user's setup is applied again.
             enterDs1MultiSwitchMode()
             waitUntil(timeoutMillis = 30_000) { onAllNodesWithTag("kfzw-switch-write-button").fetchSemanticsNodes().isNotEmpty() }

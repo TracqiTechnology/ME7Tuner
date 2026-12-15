@@ -7,12 +7,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.onNodeWithTag
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.xdf.XdfFilePreferences
 import data.project.Car
-import data.project.CurrentProject
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import java.io.File
 import kotlin.test.Test
@@ -33,7 +29,8 @@ class CustomerCarSwitchReplayTest : ProjectReplayTest() {
     private val binB = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002 (16Bit KFZW).bin")
     private val xdfB = File(PROJECT_ROOT, "example/me7/xdf/8D0907551M-20170411-16bit-kfzw.xdf")
 
-    private fun title() = KfmiopPreferences.snapshotState().title
+    private fun title(): String? =
+        projectFixture!!.openCar?.setup?.maps?.get(CalibrationMapSlot.KFMIOP.storageKey)?.title
 
     private fun folder(vararg files: File): File = tempDir("mxt-user-folder").also { dir ->
         files.forEach { it.copyTo(File(dir, it.name)) }
@@ -53,40 +50,40 @@ class CustomerCarSwitchReplayTest : ProjectReplayTest() {
             // Setup applies the car's profile: KFMIOP is assigned on this car only
             openSection("Setup")
             waitUntil(timeoutMillis = WAIT_MS) { title() == "KFMIOP" }
-            assertEquals(File(a, xdfA.name).absolutePath, XdfFilePreferences.getStoredFile().absolutePath)
+            assertEquals(File(a, xdfA.name).absolutePath, projectFixture!!.workspace.state.value.xdfFile.absolutePath)
 
             // Another customer, another car
             click("rail-customer")
             addCustomer("Customer C")
             carB = createCar(chooser, File(b, binB.name), "Test car 551M 16 bit")
             assertNotEquals(carA.id, carB.id)
-            assertEquals(File(b, binB.name).absolutePath, BinFilePreferences.getStoredFile().absolutePath, "the BIN is the new car's")
-            assertEquals(File(b, xdfB.name).absolutePath, XdfFilePreferences.getStoredFile().absolutePath, "the XDF is the new car's")
+            assertEquals(File(b, binB.name).absolutePath, projectFixture!!.workspace.state.value.binFile.absolutePath, "the BIN is the new car's")
+            assertEquals(File(b, xdfB.name).absolutePath, projectFixture!!.workspace.state.value.xdfFile.absolutePath, "the XDF is the new car's")
             assertTrue(title().isNullOrEmpty(), "car A's KFMIOP assignment did not follow the user to car B: '${title()}'")
             assertText("rail-customer-name", "Customer C")
             assertTrue(!exists("rail-car-${carA.id}"), "Customer B's car is not in Customer C's rail")
 
             // Back to Customer B's car through Choose customer and the customer's home
             click("rail-customer")
-            val customerB = CurrentProject.store.value.customers.value.first { it.name == "Customer B" }
+            val customerB = projectFixture!!.store.customers.value.first { it.name == "Customer B" }
             click("customer-row-${customerB.id}")
             waitForTag("customer-home-title")
             assertText("customer-home-title", "Customer B")
             click("car-card-${carA.id}")
             waitForTag("revisions-title")
             assertText("revisions-title", "Test car 551M")
-            assertEquals(File(a, binA.name).absolutePath, BinFilePreferences.getStoredFile().absolutePath)
-            assertEquals(File(a, xdfA.name).absolutePath, XdfFilePreferences.getStoredFile().absolutePath)
+            assertEquals(File(a, binA.name).absolutePath, projectFixture!!.workspace.state.value.binFile.absolutePath)
+            assertEquals(File(a, xdfA.name).absolutePath, projectFixture!!.workspace.state.value.xdfFile.absolutePath)
             assertEquals("KFMIOP", title(), "car A's assignment is back")
-            assertEquals(carA.id, CurrentProject.car.value?.id)
+            assertEquals(carA.id, projectFixture!!.openCar?.id)
 
             // The other car again, from the rail of its customer
             click("rail-customer")
-            val customerC = CurrentProject.store.value.customers.value.first { it.name == "Customer C" }
+            val customerC = projectFixture!!.store.customers.value.first { it.name == "Customer C" }
             click("customer-row-${customerC.id}")
             click("car-card-${carB.id}")
             waitForTag("revisions-title")
-            assertEquals(File(b, xdfB.name).absolutePath, XdfFilePreferences.getStoredFile().absolutePath)
+            assertEquals(File(b, xdfB.name).absolutePath, projectFixture!!.workspace.state.value.xdfFile.absolutePath)
             assertTrue(title().isNullOrEmpty(), "still nothing assigned on car B: '${title()}'")
         }
     }
@@ -103,15 +100,15 @@ class CustomerCarSwitchReplayTest : ProjectReplayTest() {
             carA = createCar(chooser, File(a, binA.name), "Test car 551M")
             openSection("Setup")
             typeInto("setup-vin", " wvwzzz1jzxw000001 ")
-            assertEquals("WVWZZZ1JZXW000001", CurrentProject.store.value.cars.value.single().vin, "recorded trimmed and upper-case")
+            assertEquals("WVWZZZ1JZXW000001", projectFixture!!.store.cars.value.single().vin, "recorded trimmed and upper-case")
 
             click("rail-customer")
             addCustomer("Customer C")
             createCar(chooser, File(b, binB.name), "Test car 551M 16 bit")
 
             click("rail-customer")
-            val customerB = CurrentProject.store.value.customers.value.first { it.name == "Customer B" }
-            val customerC = CurrentProject.store.value.customers.value.first { it.name == "Customer C" }
+            val customerB = projectFixture!!.store.customers.value.first { it.name == "Customer B" }
+            val customerC = projectFixture!!.store.customers.value.first { it.name == "Customer C" }
             assertTrue(exists("customer-row-${customerB.id}") && exists("customer-row-${customerC.id}"), "both listed with no search")
 
             typeInto("customer-search", "zzz1jzxw000001")   // part of the VIN, in the case the user types it
@@ -150,8 +147,8 @@ class CustomerCarSwitchReplayTest : ProjectReplayTest() {
             customer.id, longCar, data.model.EcuPlatform.ME7, File(dir, binA.name),
             data.project.CarDefinitions(xdf = File(dir, xdfA.name).absolutePath), null, null,
         )
-        CurrentProject.openCustomer(customer.id)
-        CurrentProject.openCar(car.id)
+        projectFixture!!.controller.openCustomer(customer.id)
+        projectFixture!!.controller.openCar(car.id)
         app(FakeFileChooser(), window) {
             waitForTag("revisions-title")
             val railRight = onNodeWithTag("project-rail").fetchSemanticsNode().boundsInRoot.right
@@ -192,14 +189,14 @@ class CustomerCarSwitchReplayTest : ProjectReplayTest() {
             addCustomer("Customer B")
             val car = createCar(chooser, File(a, binA.name), "Test car 551M")
             // a calibration screen edits a numeric setting: it has no flow, so only a capture records it
-            val before = data.preferences.plsol.PlsolPreferences.rpm
-            val edited = before + 250
-            data.preferences.plsol.PlsolPreferences.rpm = edited
+            val before = projectFixture!!.settings.loadPlsolSettings()
+            val edited = before.rpm + 250
+            projectFixture!!.settings.savePlsolSettings(before.copy(rpm = edited))
 
             click("rail-car-${car.id}")   // the rail opens the car that is already open
 
-            assertEquals(edited, data.preferences.plsol.PlsolPreferences.rpm, "the edit is still in the preferences")
-            assertEquals(edited, CurrentProject.car.value!!.setup.settings?.plsol?.rpm, "and in the car record")
+            assertEquals(edited, projectFixture!!.settings.loadPlsolSettings().rpm, "the edit is still in the settings")
+            assertEquals(edited, projectFixture!!.openCar!!.setup.settings?.plsol?.rpm, "and in the car record")
         }
     }
 }

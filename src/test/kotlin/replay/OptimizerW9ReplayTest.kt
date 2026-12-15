@@ -1,14 +1,12 @@
 package replay
 
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.optimizer.OptimizerPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.OptimizerW9Interactions.applyProfile
 import replay.OptimizerW9Interactions.assertBoostChannel
@@ -32,10 +30,9 @@ import replay.OptimizerW9Interactions.openTab
 import replay.OptimizerW9Interactions.suggestedDuty
 import replay.OptimizerW9Interactions.uncheckExport
 import replay.OptimizerW9Interactions.writeKfldimx
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
-import ui.components.LocalFileChooser
+import support.TestCarFixture
 import ui.screens.optimizer.OptimizerScreen
 import java.io.File
 import java.nio.file.Files
@@ -70,7 +67,6 @@ class OptimizerW9ReplayTest {
      * so, and row E no longer tracks, so its cell keeps the BIN's value.
      */
     private fun withoutPvdg1(pair: OptimizerW9.Pair, file: (String) -> File) {
-        val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null
         try {
@@ -82,7 +78,7 @@ class OptimizerW9ReplayTest {
                 val stock = open.bytes()
                 OptimizerW9Interactions.openCarWithLogs(directory)
                 runComposeUiTest(testTimeout = 5.minutes) {
-                    setContent { OptimizerScreen() }
+                    setContent { open.fixture.ProvideKoin { OptimizerScreen() } }
                     waitForIdle()
                     awaitAnalysis(OptimizerW9.PVDG1_LOG_WOT_ROWS)
                     assertLogsBar(1, OptimizerW9.PVDG1_LOG_WOT_ROWS)
@@ -100,7 +96,6 @@ class OptimizerW9ReplayTest {
                 session?.close()
             } finally {
                 logs?.deleteRecursively()
-                globalState.restore()
             }
         }
     }
@@ -119,7 +114,6 @@ class OptimizerW9ReplayTest {
     }
 
     private fun session(pair: OptimizerW9.Pair, file: (String) -> File) {
-        val globalState = GlobalTestStateSnapshot.capture()
         val snapshots = Files.createTempDirectory("mxt-w9").toFile()
         var logs: File? = null
         var session: ReplaySession? = null
@@ -129,18 +123,23 @@ class OptimizerW9ReplayTest {
                 var open = DraftSessions.open(xdf, file(pair.bin), family = pair.platform).also { session = it }
                 assertTrue(open.xdfLoaded, "the app must load ${xdf.name}")
                 applyProfile(pair)
-                assertEquals(pair.z, KfldimxPreferences.getSelectedMap()?.first?.zAxis?.address, "the profile's KFLDIMX")
+                assertEquals(pair.z, open.fixture.findMap(CalibrationMapSlot.KFLDIMX)?.first?.zAxis?.address, "the profile's KFLDIMX")
                 val stock = open.bytes()
                 assertStockWords(pair, stock)
 
                 val directory = OptimizerW9Interactions.logDirectory(pair.logs.map(file)).also { logs = it }
                 OptimizerW9Interactions.openCarWithLogs(directory)
                 val generation = mutableStateOf(0)
+                val activeFixture = mutableStateOf<TestCarFixture?>(open.fixture)
                 // The screen reads the car's logs as soon as it shows: it starts with the overhead the test types.
-                OptimizerPreferences.kfldimxOverheadPercent = 0.0
+                open.fixture.settings.saveOptimizerSettings(
+                    open.fixture.settings.optimizerSettings.value.copy(kfldimxOverheadPercent = 0.0)
+                )
                 runComposeUiTest(testTimeout = 10.minutes) {
                     setContent {
-                        key(generation.value) { OptimizerScreen() }
+                        activeFixture.value?.let { f ->
+                            key(generation.value) { f.ProvideKoin { OptimizerScreen() } }
+                        }
                     }
                     waitForIdle()
 
@@ -214,9 +213,12 @@ class OptimizerW9ReplayTest {
                     )
                     for ((label, image, raw) in writes) {
                         val copy = File(snapshots, "$label-${File(pair.bin).name}").apply { writeBytes(image) }
+                        activeFixture.value = null
+                        waitForIdle()
                         open.close()
                         open = DraftSessions.open(xdf, copy, family = pair.platform).also { session = it }
                         applyProfile(pair)
+                        activeFixture.value = open.fixture
                         generation.value++
                         waitForIdle()
                         // A fresh session is a new car: its R0 gets the same logs, read again with this BIN
@@ -235,7 +237,6 @@ class OptimizerW9ReplayTest {
             } finally {
                 logs?.deleteRecursively()
                 snapshots.deleteRecursively()
-                globalState.restore()
             }
         }
     }

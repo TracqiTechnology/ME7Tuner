@@ -13,12 +13,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
-import data.parser.bin.BinParser
-import data.preferences.bin.BinFilePreferences
-import data.project.CurrentProject
 import data.project.ProjectStore
 import data.project.draft.DraftCar
-import data.project.draft.Drafts
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.ClosedOpenLoopW8.openMlhfmTab
 import replay.ComposeInteractions.editCell
@@ -84,19 +81,6 @@ class DraftFlowReplayTest : ProjectReplayTest() {
     private class Irl(val tab: String, val label: String, val yAt: Int, val zAt: Int, val rows: Int, val cols: Int, val bigEndian: Boolean)
 
     private val cell = "kfmiop-output-y_cell_0_12"
-
-    // The Motronic chain sets the ME7 injector column on the Setup screen: the ME7 log columns must not leak into the next test
-    private lateinit var globalState: support.GlobalTestStateSnapshot
-
-    @kotlin.test.BeforeTest
-    fun snapshotGlobalState() {
-        globalState = support.GlobalTestStateSnapshot.capture()
-    }
-
-    @kotlin.test.AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
 
     private fun me7(label: String, binName: String) = Case(
         label = label,
@@ -178,7 +162,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
     private fun SkikoComposeUiTest.openWriteTab(case: Case) {
         // Setup applies the car's profile: the maps are assigned before Calibration shows them
         openSection("Setup")
-        waitUntil(timeoutMillis = WAIT_MS) { data.preferences.kfmiop.KfmiopPreferences.getSelectedMap() != null }
+        waitUntil(timeoutMillis = WAIT_MS) { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
         openSection("Calibration")
         openTab(case.tab)
         waitUntil(timeoutMillis = WAIT_MS) { exists(cell) }
@@ -353,9 +337,9 @@ class DraftFlowReplayTest : ProjectReplayTest() {
     ) {
         // (d) reopen: a new store on the same root; the draft is open and shows the written value
         val restarted = restart(root)
-        assertEquals(carId, assertNotNull(CurrentProject.car.value, "the car is open after a restart").id)
+        assertEquals(carId, assertNotNull(projectFixture!!.openCar, "the car is open after a restart").id)
         val draft = draftBin(restarted, carId, 1)
-        assertEquals(draft.canonicalFile, BinFilePreferences.getStoredFile().canonicalFile, "the draft is the open BIN again")
+        assertEquals(draft.canonicalFile, projectFixture!!.controller.openBinFlow.value.canonicalFile, "the draft is the open BIN again")
         app(chooser) {
             showWritten()
             assertEquals("R1 DRAFT · From R0", text("draft-banner-summary"))
@@ -377,7 +361,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
             val r1 = restarted.revisionBin(carId, 1)
             assertContentEquals(draftBytes, r1.readBytes(), "R1 is the draft's bytes")
             assertFalse(File(restarted.carDir(carId), "draft").exists(), "no draft remains")
-            val revision = CurrentProject.car.value!!.revisions.single { it.number == 1 }
+            val revision = projectFixture!!.openCar!!.revisions.single { it.number == 1 }
             assertEquals("Stage 1 tune", revision.name)
             assertEquals(0, revision.parent)
             assertFalse(revision.onTheCar)
@@ -388,8 +372,8 @@ class DraftFlowReplayTest : ProjectReplayTest() {
 
             // Mark R1 flashed: it is on the car
             click("draft-mark-flashed")
-            waitUntil(timeoutMillis = WAIT_MS) { CurrentProject.car.value!!.revisions.single { it.number == 1 }.onTheCar }
-            assertNotNull(CurrentProject.car.value!!.revisions.single { it.number == 1 }.flashedOn)
+            waitUntil(timeoutMillis = WAIT_MS) { projectFixture!!.openCar!!.revisions.single { it.number == 1 }.onTheCar }
+            assertNotNull(projectFixture!!.openCar!!.revisions.single { it.number == 1 }.flashedOn)
 
             // The next draft starts from R1
             waitForTag("draft-create")
@@ -433,14 +417,11 @@ class DraftFlowReplayTest : ProjectReplayTest() {
         fun SkikoComposeUiTest.openClosedLoop() {
             // The profile the user applies on the Configuration screen (no profile fits this BIN at New car);
             // the car records what it sets, as it does after a restart
-            val stream = data.profile.ProfileManager::class.java.getResourceAsStream(ClosedOpenLoopW8.MOTRONIC_PROFILE)
-                ?: error("Profile not found: ${ClosedOpenLoopW8.MOTRONIC_PROFILE}")
-            data.profile.ProfileManager.applyProfile(
-                kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-                    .decodeFromString(data.profile.ConfigurationProfile.serializer(), stream.bufferedReader().readText())
-            )
+            val active = projectFixture!!
+            active.awaitDefs { it.any { d -> d.tableName == "MLHFM" } }
+            active.applyBundledProfile(ClosedOpenLoopW8.MOTRONIC_PROFILE)
             openSection("Setup")
-            waitUntil(timeoutMillis = WAIT_MS) { data.preferences.mlhfm.MlhfmPreferences.getSelectedMap() != null }
+            waitUntil(timeoutMillis = WAIT_MS) { active.findMap(CalibrationMapSlot.MLHFM) != null }
             openSection("Calibration")
             openTab("Closed Loop")
         }
@@ -460,7 +441,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
             typeInto("new-car-name", "Motronic car")
             click("new-car-create")
             waitForTag("revisions-title")
-            val car = assertNotNull(CurrentProject.car.value, "no car is open after Create car")
+            val car = assertNotNull(projectFixture!!.openCar, "no car is open after Create car")
             carId = car.id
             val r0 = store.revisionBin(car.id, 0)
             openClosedLoop()
@@ -560,7 +541,7 @@ class DraftFlowReplayTest : ProjectReplayTest() {
             editCell(cell, case.firstText)
             clickWrite(case)
             // The dialog is open; the draft is finished behind it
-            val finished = Drafts.finish(DraftCar(car.id, store.carDir(car.id)), "Early")
+            val finished = projectFixture!!.drafts.finish(DraftCar(car.id, store.carDir(car.id)), "Early")
             assertEquals(1, finished.number)
             val r1 = store.revisionBin(car.id, 1)
             val r1Before = r1.readBytes()

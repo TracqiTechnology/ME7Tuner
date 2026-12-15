@@ -9,10 +9,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import androidx.compose.ui.unit.dp
-import data.preferences.MapPreference
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.ldrpid.LdrpidPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.ComposeInteractions.editCell
 import replay.LdrpidW4.DRL_COLS
@@ -32,7 +29,6 @@ import replay.LdrpidW4Interactions.showApp
 import replay.LdrpidW4Interactions.textUnder
 import replay.LdrpidW4Interactions.texts
 import replay.LdrpidW4Interactions.write
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.io.File
@@ -68,8 +64,6 @@ class LdrpidW4ReplayTest {
     @RequiresPrivateTestData
     fun `LDRPID refusals in the app's window leave both reasons and the boost tables readable`() {
         val pair = LdrpidW4.med17Pairs().first()
-        val globalState = GlobalTestStateSnapshot.capture()
-        val lastDirectory = LdrpidPreferences.lastDirectory
         var logs: File? = null
         var session: ReplaySession? = null
         try {
@@ -77,7 +71,6 @@ class LdrpidW4ReplayTest {
             applyProfile(pair)
             val directory = LdrpidW4Interactions.logDirectory(pair.platform.logs.map(PrivateTestData::file))
                 .also { logs = it }
-            LdrpidPreferences.lastDirectory = ""
             val chooser = FakeFileChooser()
             runSkikoComposeUiTest(size = APP_WINDOW, testTimeout = 5.minutes) {
                 showApp(chooser, mutableStateOf(0))
@@ -105,8 +98,6 @@ class LdrpidW4ReplayTest {
                 session?.close()
             } finally {
                 logs?.deleteRecursively()
-                LdrpidPreferences.lastDirectory = lastDirectory
-                globalState.restore()
             }
         }
     }
@@ -129,8 +120,6 @@ class LdrpidW4ReplayTest {
 
     private fun session(pair: LdrpidW4.Pair, file: (String) -> File) {
         val expected = pair.expected
-        val globalState = GlobalTestStateSnapshot.capture()
-        val lastDirectory = LdrpidPreferences.lastDirectory
         val snapshots = Files.createTempDirectory("mxt-w4").toFile()
         var logs: File? = null
         var session: ReplaySession? = null
@@ -144,7 +133,6 @@ class LdrpidW4ReplayTest {
             assertStockWords(pair, stock)
 
             val directory = LdrpidW4Interactions.logDirectory(pair.platform.logs.map(file)).also { logs = it }
-            LdrpidPreferences.lastDirectory = ""
             val chooser = FakeFileChooser()
             val generation = mutableStateOf(0)
             val button = pair.platform.loadButton
@@ -272,8 +260,6 @@ class LdrpidW4ReplayTest {
             } finally {
                 logs?.deleteRecursively()
                 snapshots.deleteRecursively()
-                LdrpidPreferences.lastDirectory = lastDirectory
-                globalState.restore()
             }
         }
     }
@@ -564,12 +550,13 @@ class LdrpidW4ReplayTest {
     /** The profile selects the maps the literals were derived for. */
     private fun assertSelectedMaps(pair: LdrpidW4.Pair) {
         val platform = pair.platform
-        fun addresses(preference: MapPreference): List<Int?> {
-            val definition = preference.getSelectedMap()?.first
+        val active = ReplayHarness.currentFixture()
+        fun addresses(slot: CalibrationMapSlot): List<Int?> {
+            val definition = active.findMap(slot)?.first
             return listOf(definition?.zAxis?.address, definition?.xAxis?.address, definition?.yAxis?.address)
         }
-        assertEquals(listOf(platform.drlZ, platform.drlX, platform.rpmAxis), addresses(KfldrlPreferences), "KFLDRL")
-        assertEquals(listOf(platform.imxZ, platform.imxX, platform.rpmAxis), addresses(KfldimxPreferences), "KFLDIMX")
+        assertEquals(listOf(platform.drlZ, platform.drlX, platform.rpmAxis), addresses(CalibrationMapSlot.KFLDRL), "KFLDRL")
+        assertEquals(listOf(platform.imxZ, platform.imxX, platform.rpmAxis), addresses(CalibrationMapSlot.KFLDIMX), "KFLDIMX")
     }
 
     // ── what the screen should write ──────────────────────────────────────

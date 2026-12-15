@@ -2,15 +2,10 @@ package replay
 
 import androidx.compose.ui.test.ExperimentalTestApi
 import data.model.EcuPlatform
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
-import data.profile.ProfileManager
 import data.project.CarDefinitions
-import data.project.CurrentProject
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
+import support.TestCarFixture
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -19,8 +14,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The app starts over a car record and preferences that disagree (an older record, preferences another
- * build or a hard kill left behind): the car record wins, before any screen reads the preferences.
+ * The app starts over a car record and legacy preferences that disagree (an older record, preferences another
+ * build or a hard kill left behind): the car record wins, before any screen reads the state.
  */
 @OptIn(ExperimentalTestApi::class)
 @Tag("replay")
@@ -35,7 +30,8 @@ class RestartReconcileReplayTest : ProjectReplayTest() {
         for (f in listOf(me7Bin, otherBin, me7Xdf, otherXdf)) f.copyTo(File(it, f.name))
     }
 
-    private fun title() = KfmiopPreferences.snapshotState().title
+    private fun kfmiopTitle(): String? =
+        projectFixture!!.openCar?.setup?.maps?.get(CalibrationMapSlot.KFMIOP.storageKey)?.title
 
     @Test
     fun `the car record wins over preferences that say something else`() {
@@ -49,34 +45,33 @@ class RestartReconcileReplayTest : ProjectReplayTest() {
             customer.id, "Test car 551M", EcuPlatform.ME7, bin,
             CarDefinitions(xdf = xdf.absolutePath), profileName = null, partNumber = "8D0907551M",
         )
-        CurrentProject.openCustomer(customer.id)
-        CurrentProject.openCar(car.id)
+        projectFixture!!.controller.openCustomer(customer.id)
+        projectFixture!!.controller.openCar(car.id)
         // The profile resolves its maps against the parsed XDF, which the app reads when the car is opened
-        val deadline = System.currentTimeMillis() + WAIT_MS
-        while (XdfParser.tableDefinitions.value.none { it.tableName == "KFMIOP" }) {
-            assertTrue(System.currentTimeMillis() < deadline, "the app never parsed ${xdf.name}")
-            Thread.sleep(50)
+        projectFixture!!.awaitDefs(WAIT_MS) { defs -> defs.any { it.tableName == "KFMIOP" } }
+        val profile = projectFixture!!.controller.defaultProfiles.value.first { it.name.startsWith("Audi B5 S4 2.7T") }
+        assertNull(projectFixture!!.applyProfile(profile))
+        assertEquals("KFMIOP", kfmiopTitle())
+
+        // The app is gone; legacy preferences are left holding another car's state
+        val dirtyPrefs = isolatedPrefsRoot("dirty_other_car").apply {
+            node("data.preferences.bin.BinFilePreferences").put("file_path_key", File(folder, otherBin.name).absolutePath)
+            node("data.preferences.xdf.XdfFilePreferences").put("file_path_key", File(folder, otherXdf.name).absolutePath)
+            node("data/preferences/platform").put("ecu_platform", EcuPlatform.MED17.name)
+            flush()
         }
-        val profile = ProfileManager.defaultProfiles.value.first { it.name.startsWith("Audi B5 S4 2.7T") }
-        assertNull(CurrentProject.applyProfile(profile))
-        assertEquals("KFMIOP", title())
 
-        // The app is gone; the preferences are left holding another car's state
-        CurrentProject.resetForTesting()
-        BinFilePreferences.setFile(File(folder, otherBin.name))
-        XdfFilePreferences.setFile(File(folder, otherXdf.name))
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-        KfmiopPreferences.clear()
-        assertEquals("", title() ?: "")
+        restart(root, legacyPrefsRoot = dirtyPrefs)
 
-        restart(root)
-
-        assertEquals(bin.absolutePath, BinFilePreferences.getStoredFile().absolutePath, "the BIN is the car's")
-        assertEquals(xdf.absolutePath, XdfFilePreferences.getStoredFile().absolutePath, "the XDF is the car's")
-        assertEquals(EcuPlatform.ME7, EcuPlatformPreference.platform, "the family is the car's")
-        assertEquals("KFMIOP", title(), "the KFMIOP assignment is the car's")
-        assertEquals(car.id, CurrentProject.car.value?.id)
-        assertEquals(EcuPlatform.ME7, CurrentProject.ecuFamily.value)
+        val reopened = assertNotNull(projectFixture!!.openCar)
+        assertEquals(bin.absolutePath, reopened.workingBin, "the BIN is the car's")
+        assertEquals(xdf.absolutePath, reopened.definitions.xdf, "the XDF is the car's")
+        assertEquals(EcuPlatform.ME7, reopened.family, "the family is the car's")
+        assertEquals("KFMIOP", kfmiopTitle(), "the KFMIOP assignment is the car's")
+        assertEquals(car.id, reopened.id)
+        assertEquals(EcuPlatform.ME7, projectFixture!!.controller.openEcuFamily.value)
+        projectFixture!!.awaitTables(WAIT_MS) { tables -> tables.any { it.first.tableName == "KFMIOP" } }
+        assertEquals("KFMIOP", projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.first?.tableName, "the resolved KFMIOP is the car's")
 
         // and the screen the user sees agrees
         app(FakeFileChooser()) {
@@ -97,18 +92,18 @@ class RestartReconcileReplayTest : ProjectReplayTest() {
             customer.id, "Test car 551M", EcuPlatform.ME7, File(folder, me7Bin.name),
             CarDefinitions(xdf = File(folder, me7Xdf.name).absolutePath), null, null,
         )
-        CurrentProject.openCustomer(customer.id)
-        CurrentProject.openCar(car.id)
+        projectFixture!!.controller.openCustomer(customer.id)
+        projectFixture!!.controller.openCar(car.id)
 
-        XdfFilePreferences.setFile(File(folder, otherXdf.name))   // what choosing another XDF on Setup does
+        val switchedXdf = File(folder, otherXdf.name)
+        projectFixture!!.controller.switchDefinitionFile(xdf = switchedXdf)   // what choosing another XDF on Setup does
 
         val recorded = store.cars.value.single().definitions.xdf
-        assertEquals(File(folder, otherXdf.name).absolutePath, recorded, "no restart or close was needed")
+        assertEquals(switchedXdf.absolutePath, recorded, "no restart or close was needed")
         // (a hard kill right now) the next start finds it
-        CurrentProject.resetForTesting()
-        XdfFilePreferences.clear()
         restart(root)
-        assertEquals(File(folder, otherXdf.name).absolutePath, XdfFilePreferences.getStoredFile().absolutePath)
+        assertEquals(switchedXdf.absolutePath, projectFixture!!.openCar?.definitions?.xdf)
+        projectFixture!!.awaitCalibrationState(WAIT_MS) { TestCarFixture.sameFile(it.xdfSource, switchedXdf) }
     }
 
     @Test
@@ -119,14 +114,13 @@ class RestartReconcileReplayTest : ProjectReplayTest() {
         val store = firstStart(root)
         val customer = store.addCustomer("Customer B")
         val car = store.createCar(customer.id, "Test car 551M", EcuPlatform.ME7, bin, CarDefinitions(), null, null)
-        CurrentProject.openCustomer(customer.id)
-        CurrentProject.openCar(car.id)
-        CurrentProject.resetForTesting()
+        projectFixture!!.controller.openCustomer(customer.id)
+        projectFixture!!.controller.openCar(car.id)
         assertTrue(bin.delete())
 
         restart(root)
 
-        assertNotNull(CurrentProject.car.value, "the car opens")
+        assertNotNull(projectFixture!!.openCar, "the car opens")
         assertEquals(bin.absolutePath, store.cars.value.single().workingBin, "the record keeps the path")
         assertTrue(store.revisionBin(car.id, 0).isFile, "R0 is still there")
         app(FakeFileChooser()) { assertText("revisions-title", "Test car 551M") }

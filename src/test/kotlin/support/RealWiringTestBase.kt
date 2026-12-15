@@ -115,7 +115,9 @@ abstract class RealWiringTestBase(
         tempBinFile = opened.draft!!.binFile
 
         val expectedNames = expectedTableNames(resolvedXdf)
-        awaitTableDefinitions { defs -> defs.map { it.tableName } == expectedNames }
+        fixture.awaitCalibrationState(DEFAULT_TIMEOUT_MS) { state ->
+            state.xdfDefinitions.map { it.tableName } == expectedNames && state.tableDefinitions.isNotEmpty()
+        }
         profile = fixture.applyBundledProfile(profileResource)
 
         val probeDef = fixture.calibration.state.value.tableDefinitions.first { it.tableName == probeTable }

@@ -18,10 +18,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.contract.Me7LogFileContract
 import data.model.EcuPlatform
-import data.preferences.closedloopfueling.ClosedLoopFuelingLogPreferences
-import data.preferences.logheaderdefinition.LogHeaderPreference
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
@@ -87,7 +84,7 @@ class ClosedOpenLoopW8ReplayTest {
                     rows.map { it.stockWord }, rows.map { word(stock, it.bin) },
                     "the BIN is not the one the expected values are derived from"
                 )
-                assertFiltersOfTheProfile()
+                assertFiltersOfTheProfile(s)
                 val chooser = FakeFileChooser()
                 var afterOpenLoop = stock
 
@@ -103,7 +100,7 @@ class ClosedOpenLoopW8ReplayTest {
                     assertEquals(expectedRows { it.closedShown }, shownRows(), "closed-loop corrected MLHFM on screen")
 
                     // The map those numbers were computed from, as the app reads the stock BIN.
-                    val mlhfm = MlhfmPreferences.getSelectedMap()?.first ?: fail("the profile selected no MLHFM map")
+                    val mlhfm = s.fixture.findMap(CalibrationMapSlot.MLHFM)?.first ?: fail("the profile selected no MLHFM map")
                     assertEquals(ClosedOpenLoopW8.MLHFM, mlhfm.zAxis.address, "MLHFM address")
                     assertCurve("stock", s, rows.map { it.stockWord })
 
@@ -185,7 +182,7 @@ class ClosedOpenLoopW8ReplayTest {
                     openTab("Closed Loop")
                     importOnTool(closedChooser, listOf(closedLog))
                     openMlhfmTab("cl-tab-1")
-                    val mlhfm = MlhfmPreferences.getSelectedMap()?.first ?: fail("the profile selected no MLHFM map")
+                    val mlhfm = s.fixture.findMap(CalibrationMapSlot.MLHFM)?.first ?: fail("the profile selected no MLHFM map")
                     onNodeWithTag("cl-tab-2").performClick()
                     waitForIdle()
                     onNodeWithTag("cl-correction-write").performClick()
@@ -216,7 +213,7 @@ class ClosedOpenLoopW8ReplayTest {
                         importOnTool(openChooser, listOf(afrLog), prefix = AFR_BAR)
                         openMlhfmTab("ol-tab-1")
                         awaitRows("open-loop corrected MLHFM on screen") { it.openShown }
-                        val mlhfm = MlhfmPreferences.getSelectedMap()?.first ?: fail("the profile selected no MLHFM map")
+                        val mlhfm = second.fixture.findMap(CalibrationMapSlot.MLHFM)?.first ?: fail("the profile selected no MLHFM map")
                         onNodeWithTag("ol-tab-2").performClick()
                         waitForIdle()
                         onNodeWithTag("ol-correction-mlhfm-write").performClick()
@@ -246,7 +243,10 @@ class ClosedOpenLoopW8ReplayTest {
         waitForIdle()
         onNode(hasSetTextAction() and hasText("ti_w")).performScrollTo().performTextReplacement("ti_b1")
         waitForIdle()
-        assertEquals("ti_b1", LogHeaderPreference.getHeader(Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER))
+        assertEquals(
+            "ti_b1",
+            ReplayHarness.currentFixture().workspace.state.value.logHeaders[Me7LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER]
+        )
     }
 
     /** The success status of a Write button is still there after the screen has recalculated from the new BIN. */
@@ -257,17 +257,17 @@ class ClosedOpenLoopW8ReplayTest {
     private fun motronic(xdf: File, bin: File, session: (ReplaySession) -> Unit) =
         ClosedOpenLoopW8.open(xdf, bin, ClosedOpenLoopW8.MOTRONIC_PROFILE).use(session)
 
-    private fun assertFiltersOfTheProfile() {
-        val closed = ClosedLoopFuelingLogPreferences
+    private fun assertFiltersOfTheProfile(s: ReplaySession) {
+        val closed = s.fixture.settings.loadClosedLoopSettings()
         assertEquals(listOf(0.0, 0.0, 50.0), listOf(closed.minThrottleAngle, closed.minRpm, closed.maxDerivative))
-        val open = OpenLoopFuelingLogFilterPreferences
+        val open = s.fixture.settings.loadOpenLoopSettings()
         assertEquals(listOf(80.0, 2000.0, 16.0), listOf(open.minThrottleAngle, open.minRpm, open.maxAfr))
         assertEquals(listOf(75, 150), listOf(open.minMe7Points, open.minAfrPoints))
     }
 
     /** The MLHFM the app's parser shows holds [words] at the checked rows, on the M38x voltage steps. */
     private fun assertCurve(what: String, s: ReplaySession, words: List<Int>) {
-        val def = MlhfmPreferences.getSelectedMap()?.first ?: fail("$what: no MLHFM map selected")
+        val def = s.fixture.findMap(CalibrationMapSlot.MLHFM)?.first ?: fail("$what: no MLHFM map selected")
         val map = s.shown(def)
         assertEquals(ClosedOpenLoopW8.ROWS, map.zAxis.size, "$what: MLHFM rows")
         rows.forEachIndexed { i, row ->
@@ -462,7 +462,7 @@ class ClosedOpenLoopW8ReplayTest {
                 assertContentEquals(stock, s.bytes(), "nothing was written")
 
                 // A shared profile can still point the MLHFM slot at the MED9 curve; that must not open the correction.
-                MlhfmPreferences.setSelectedMap(s.shown(ClosedOpenLoopW8.MSHFMTPH).first)
+                s.fixture.selectMap(CalibrationMapSlot.MLHFM, s.shown(ClosedOpenLoopW8.MSHFMTPH).first)
                 app(FakeFileChooser()) {
                     openRail("Calibration")
                     openTab("Closed Loop")

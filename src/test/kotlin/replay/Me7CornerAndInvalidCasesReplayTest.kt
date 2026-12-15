@@ -17,19 +17,13 @@ import data.logs.LogDetector
 import data.logs.LogKind
 import data.logs.LogPolicy
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfprg.KfprgPreferences
-import data.preferences.kfurl.KfurlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.krkte.KrktePreferences
-import data.preferences.mlhfm.MlhfmPreferences
 import data.project.ProjectStore
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.kfzw.Kfzw
 import domain.model.plsol.Plsol
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.tagText
 import replay.ComposeInteractions.editCell
@@ -42,10 +36,7 @@ import replay.TunerSession404e.allTexts
 import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import java.io.File
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -77,18 +68,6 @@ class Me7CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
         const val KRKTE_ADDR = 0x1C2BC
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
         File(File(store.carDir(carId), "draft"), "R$number.bin")
 
@@ -101,7 +80,7 @@ class Me7CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(projectFixture!!.tables) }
         waitForIdle()
     }
 
@@ -109,9 +88,13 @@ class Me7CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
         fun factor(def: TableDefinition): Double =
             Regex("^[0-9.eE+-]+").find(def.zAxis.equation.trim())?.value?.toDouble()
                 ?: fail("no factor in ${def.zAxis.equation}")
-        val maps = BinParser.mapList.value.map { it.first }
-        KfurlPreferences.setSelectedMap(maps.filter { it.tableName.startsWith("KFURL") }.maxByOrNull(::factor))
-        KfprgPreferences.setSelectedMap(maps.filter { it.tableName.startsWith("KFPRG") }.minByOrNull(::factor))
+        val maps = projectFixture!!.tables.map { it.first }
+        maps.filter { it.tableName.startsWith("KFURL") }.maxByOrNull(::factor)?.let {
+            projectFixture!!.selectMap(CalibrationMapSlot.KFURL, it)
+        }
+        maps.filter { it.tableName.startsWith("KFPRG") }.minByOrNull(::factor)?.let {
+            projectFixture!!.selectMap(CalibrationMapSlot.KFPRG, it)
+        }
     }
 
     // ── 1. Bug 5 regression: New car -> straight to Calibration (skipping Setup) ──
@@ -129,9 +112,9 @@ class Me7CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
             // Real user path: jump straight from Revisions -> Calibration without visiting Setup first!
             openSection("Calibration")
             waitUntil(timeoutMillis = WAIT_MS) {
-                KrktePreferences.getSelectedMap() != null &&
-                    KfmiopPreferences.getSelectedMap() != null &&
-                    MlhfmPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.MLHFM) != null
             }
             openTab("Fueling")
             waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-bin-value") && text("krkte-bin-value") == "In BIN: 0.097680 ms/%" }
@@ -154,7 +137,7 @@ class Me7CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
             addCustomer("KRKTE Edge")
             val car = createCar(chooser, stockBin, "S4 KRKTE Edge")
             openSection("Setup")
-            awaitMapParsed { KrktePreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null }
             openSection("Calibration")
             click("draft-create")
             waitForTag("draft-banner")
@@ -235,7 +218,7 @@ class Me7CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
             addCustomer("KFMIOP Edge")
             val car = createCar(chooser, stockBin, "S4 KFMIOP Edge")
             openSection("Setup")
-            awaitMapParsed { KfmiopPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
             openSection("Calibration")
             click("draft-create")
             waitForTag("draft-banner")
@@ -337,7 +320,7 @@ class Me7CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
                 addCustomer("Log Edge S4")
                 val car = createCar(chooser, stockBin, "S4 Log Edge")
                 openSection("Setup")
-                awaitMapParsed { KfmiopPreferences.getSelectedMap() != null }
+                awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
                 assignStockKfurlAndKfprg()
 
                 openSection("Calibration")

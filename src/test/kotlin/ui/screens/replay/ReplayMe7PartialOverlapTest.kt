@@ -48,7 +48,7 @@ class ReplayMe7PartialOverlapTest : RealWiringTestBase(
         )
         val preWriteHash = sha256(tempBinFile)
         val e = assertFailsWith<IllegalArgumentException> {
-            data.writer.BinWriter.write(tempBinFile, kfldimxDef, edited)
+            fixture.binWriter.writeBatchToFile(tempBinFile, listOf(kfldimxDef to edited))
         }
         val message = e.message ?: ""
         assertTrue(message.contains("KFWPLGTA"), "refusal must name KFWPLGTA; got: $message")

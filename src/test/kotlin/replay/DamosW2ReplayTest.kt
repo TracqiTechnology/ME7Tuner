@@ -14,18 +14,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.bin.BinParser
-import data.parser.csv.WinOlsCsvParser
-import data.parser.kp.KpHintParser
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.MapPreference
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
@@ -75,10 +68,10 @@ class DamosW2ReplayTest : ReplayTestBase() {
         )
 
         /** The calibration screens read cell by cell: tab, its table's tag prefix, and the profile's choice of map. */
-        val SCREENS: List<Triple<List<String>, String, MapPreference>> = listOf(
-            Triple(listOf("KFZW"), "kfzw-input", KfzwPreferences),
-            Triple(listOf("KFMIOP"), "kfmiop-input", KfmiopPreferences),
-            Triple(listOf("KFMIRL", "KFMIRL (Comparison)"), "kfmirl-original", KfmirlPreferences)
+        val SCREENS: List<Triple<List<String>, String, CalibrationMapSlot>> = listOf(
+            Triple(listOf("KFZW"), "kfzw-input", CalibrationMapSlot.KFZW),
+            Triple(listOf("KFMIOP"), "kfmiop-input", CalibrationMapSlot.KFMIOP),
+            Triple(listOf("KFMIRL", "KFMIRL (Comparison)"), "kfmirl-original", CalibrationMapSlot.KFMIRL)
         )
 
         fun defOf(pair: BinPair): Def = Def.entries.single { it.file == pair.xdfPath.substringAfterLast('/') }
@@ -150,6 +143,7 @@ class DamosW2ReplayTest : ReplayTestBase() {
         // MxT's own table names are only used to know when its load has finished.
         val loaded = if (pair.isKp) ConfigurationW6.kpNames(definition).present
         else XdfParser.parseToList(ByteArrayInputStream(definition.readBytes())).second.map { it.tableName }
+        ReplayCar.installFixture()
         ReplaySession(dir, definition, bin, loaded, ReplayHarness.DEFAULT_TIMEOUT_MS).use { session ->
             val before = session.bytes()
             val def = defOf(pair)
@@ -166,9 +160,9 @@ class DamosW2ReplayTest : ReplayTestBase() {
                 waitForIdle()
                 openFiles(session, definition, bin)
                 openRail("Calibration")
-                for ((tabs, prefix, preference) in SCREENS) {
+                for ((tabs, prefix, slot) in SCREENS) {
                     tabs.forEach { openTab(it) }
-                    problems += readScreen(run, def, before, prefix, preference)
+                    problems += readScreen(run, def, before, prefix, slot, session)
                 }
             }
             problems += mapList(run, pair, def, session, before)
@@ -186,10 +180,12 @@ class DamosW2ReplayTest : ReplayTestBase() {
         openCard(if (kp) "kp" else "xdf", definition)
         if (kp) {
             ConfigurationW6.awaitKpDefinitions(definition)
-            assertEquals(emptyList(), XdfParser.tableDefinitions.value, "no XDF is open with the KP")
+            assertEquals(emptyList(), session.fixture.calibration.state.value.xdfDefinitions, "no XDF is open with the KP")
         } else {
             val names = XdfParser.parseToList(ByteArrayInputStream(definition.readBytes())).second.map { it.tableName }
-            await("the app to parse ${definition.name}") { XdfParser.tableDefinitions.value.map { it.tableName } == names }
+            await("the app to parse ${definition.name}") {
+                session.fixture.calibration.state.value.xdfDefinitions.map { it.tableName } == names
+            }
         }
         openCard("bin", bin)
         session.awaitShownMatchesDisk()
@@ -235,9 +231,9 @@ class DamosW2ReplayTest : ReplayTestBase() {
      * listed difference of its definition file). The screens print two decimals.
      */
     private fun ComposeUiTest.readScreen(
-        run: Run, def: Def, bin: ByteArray, prefix: String, preference: MapPreference
+        run: Run, def: Def, bin: ByteArray, prefix: String, slot: CalibrationMapSlot, session: ReplaySession
     ): List<String> {
-        val selected = preference.getSelectedMap()?.first ?: return listOf("$prefix: the profile selected no map")
+        val selected = session.fixture.findMap(slot)?.first ?: return listOf("$prefix: the profile selected no map")
         val record = DamosW2.named(run.damos, selected.tableName).first()
         val layout = run.damos.layout(record, bin)!!
         val claims = claimsFor(def, selected).map { it.claim }
@@ -292,10 +288,7 @@ class DamosW2ReplayTest : ReplayTestBase() {
     private fun mapList(run: Run, pair: BinPair, def: Def, session: ReplaySession, bin: ByteArray): List<String> {
         val shown = session.shown
         // What the parsers handed to BinParser, before it adjusts a definition to the layout this BIN has.
-        val parsed = BinParser.mergeDefinitions(
-            XdfParser.tableDefinitions.value, WinOlsCsvParser.definitions.value,
-            KpHintParser.definitions.value, A2lCalibrationParser.tableDefinitions.value
-        )
+        val parsed = session.definitions
         assertEquals(parsed.map { it.tableName }, shown.map { it.first.tableName }, "$pair: parsed and shown tables")
 
         val problems = ArrayList<String>()

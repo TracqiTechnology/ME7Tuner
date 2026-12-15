@@ -11,11 +11,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.preferences.bin.BinFilePreferences
 import domain.model.fueltrim.FuelTrimBulkApply
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import org.junit.jupiter.api.Tag
-import support.GlobalTestStateSnapshot
 import support.RequiresPrivateTestData
 import ui.screens.fueltrim.FuelTrimScreen
 import java.io.File
@@ -29,9 +28,9 @@ import kotlin.time.Duration.Companion.minutes
 /**
  * #160: after another BIN is chosen, Write rk_w waits, and says why, until that BIN's map list is published.
  * The BIN's parse is held on the parser's own lock, so "still being parsed" does not depend on machine speed.
- * The choice is made through BinFilePreferences.setFile, which File > Open Bin..., the Configuration BIN card and
- * the car switch all call. The draft is chosen again right after, so the write target stays the draft and only
- * the parse holds the button.
+ * The choice is made through `AppProjectController.setWorkingBin`, which File > Open Bin..., the Configuration
+ * BIN card and the car switch all call. The draft is chosen again right after, so the write target stays the draft
+ * and only the parse holds the button.
  *
  * Expected words (hand derivation, see [FuelTrimW3] and FuelTrimW3WriteDuringRereadTest): "Rel fuel mass fac inj
  * type corr HO1 Gasoline 0", z at file offset 0x67980, 16 x 16, 16-bit LSB first. Stock (5,5) at 0x67A2A holds
@@ -45,16 +44,16 @@ class FuelTrimBinSwitchReplayTest {
 
     @Test
     fun `Write rk_w waits, with its reason, until a newly selected BIN's maps are read`() {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         var held = false
-        val mutex = checkNotNull(ReplayHarness.parseMutex()) { "BinParser's parse lock was not found" }
+        var mutex: Mutex? = null
         val other = File.createTempFile("mxt-bin-switch-", ".bin")
         try {
             val open = DraftSessions.open(
                 FuelTrimW3.file(FuelTrimW3.XDF), FuelTrimW3.file(BIN), family = EcuPlatform.MED17
             ).also { session = it }
             assertTrue(open.xdfLoaded, "the app must load the 404E XDF")
+            val parseMutex = checkNotNull(ReplayHarness.parseMutex()) { "parse lock was not found" }.also { mutex = it }
             FuelTrimW3.applyProfile()
             val input = FuelTrimBulkApply.enumerateRkwTables(open.shown).map { it.tableDefinition }
                 .single { it.tableName == FuelTrimW3.INPUT_TABLE }
@@ -64,7 +63,7 @@ class FuelTrimBinSwitchReplayTest {
             CarLogs.open(listOf(FuelTrimW3.file(FuelTrimW3.REGRESSION_LOG)))
 
             runComposeUiTest(testTimeout = 5.minutes) {
-                setContent { FuelTrimScreen() }
+                setContent { open.fixture.ProvideKoin { FuelTrimScreen() } }
                 awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") }
                 waitUntil(timeoutMillis = 120_000) { writeButtonCount() != null && isWriteEnabled() }
                 val cells = writeButtonCount()!!
@@ -72,11 +71,11 @@ class FuelTrimBinSwitchReplayTest {
                 assertEquals("Write $cells cell${if (cells == 1) "" else "s"} to R1 draft", label)
 
                 // Another BIN is chosen, then the draft again, while the parse is held.
-                runBlocking { mutex.lock() }
+                runBlocking { parseMutex.lock() }
                 held = true
-                BinFilePreferences.setFile(other)
+                open.fixture.controller.setWorkingBin(other)
                 waitForIdle()
-                BinFilePreferences.setFile(open.binFile)
+                open.fixture.controller.setWorkingBin(open.binFile)
                 waitForIdle()
 
                 waitUntil(timeoutMillis = 30_000) { !isWriteEnabled() }
@@ -100,7 +99,7 @@ class FuelTrimBinSwitchReplayTest {
                 )
                 assertContentEquals(before, open.bytes(), "a held Write must write nothing")
 
-                mutex.unlock()
+                parseMutex.unlock()
                 held = false
                 open.awaitShownMatchesDisk(listOf(input))
                 waitUntil(timeoutMillis = 120_000) { isWriteEnabled() }
@@ -129,11 +128,10 @@ class FuelTrimBinSwitchReplayTest {
             }
         } finally {
             try {
-                if (held) mutex.unlock()
+                if (held) mutex?.unlock()
                 session?.close()
             } finally {
                 other.delete()
-                globalState.restore()
             }
         }
     }

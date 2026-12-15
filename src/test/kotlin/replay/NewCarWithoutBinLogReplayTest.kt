@@ -7,10 +7,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.logger.MockLoggerProcess
-import data.logs.ProjectAccess
 import data.logs.RevisionLogStore
 import data.model.EcuPlatform
-import data.project.CurrentProject
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Tag
 import replay.RevisionLogsInteractions.textUnderTag
@@ -65,7 +63,7 @@ class NewCarWithoutBinLogReplayTest : ProjectReplayTest() {
             click("new-car-create")
             waitForTag("logger-logs-go-to")
 
-            val car = assertNotNull(CurrentProject.car.value)
+            val car = assertNotNull(projectFixture!!.openCar)
             assertEquals("2016 Audi S6", car.name)
             assertEquals(EcuPlatform.MED17, car.family)
             assertNull(car.workingBin)
@@ -83,7 +81,7 @@ class NewCarWithoutBinLogReplayTest : ProjectReplayTest() {
             onNodeWithTag("logger-start").performClick()
 
             waitUntil(timeoutMillis = WAIT_MS) {
-                ProjectAccess.logs().count(car.id, RevisionLogStore.UNASSIGNED_REVISION) == 1
+                projectFixture!!.logLibrary.count(car.id, RevisionLogStore.UNASSIGNED_REVISION) == 1
             }
             waitUntil(timeoutMillis = WAIT_MS) {
                 textUnderTag("logger-state")?.startsWith("Saved as mxt_log_") == true
@@ -93,10 +91,10 @@ class NewCarWithoutBinLogReplayTest : ProjectReplayTest() {
                 textUnderTag("logger-logs-go-to"),
             )
 
-            val saved = ProjectAccess.logs().list(car.id, RevisionLogStore.UNASSIGNED_REVISION).single()
+            val saved = projectFixture!!.logLibrary.list(car.id, RevisionLogStore.UNASSIGNED_REVISION).single()
             assertTrue(saved.id.startsWith("logs/"), "expected logs/ id, got ${saved.id}")
             assertTrue(saved.file.isFile)
-            assertEquals(saved, ProjectAccess.logs().find(car.id, saved.id))
+            assertEquals(saved, projectFixture!!.logLibrary.find(car.id, saved.id))
 
             // 1-click Plot in Dyno opens the newly recorded log in Log Plotter
             waitForTag("logger-plot-saved")
@@ -115,7 +113,7 @@ class NewCarWithoutBinLogReplayTest : ProjectReplayTest() {
             waitForTag("revisions-unassigned-row")
             assertEquals(
                 1,
-                ProjectAccess.logs().listCar(store.cars.value.single())[RevisionLogStore.UNASSIGNED_REVISION]?.size,
+                projectFixture!!.logLibrary.listCar(store.cars.value.single())[RevisionLogStore.UNASSIGNED_REVISION]?.size,
             )
         }
     }

@@ -19,7 +19,6 @@ import replay.OptimizerW9Interactions.openTab
 import replay.OptimizerW9Interactions.suggestedDuty
 import replay.OptimizerW9Interactions.uncheckExport
 import replay.OptimizerW9Interactions.writeKfldimx
-import support.GlobalTestStateSnapshot
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -54,27 +53,27 @@ class OptimizerKfldimxAxisReplayTest {
     private val spl08lduwScale get() = ownScale.copy(cells = stockPair.cells, xFactor = 0.078126)
 
     private fun session(block: ComposeUiTest.(ReplaySession) -> Unit) {
-        val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var open: ReplaySession? = null
         try {
             OptimizerW9Interactions.withDefaultParameters {
                 val pair = ownScale
-                open = DraftSessions.open(
+                val session = DraftSessions.open(
                     ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), null, family = pair.platform
-                )
+                ).also { open = it }
                 applyProfile(pair)
                 val directory = OptimizerW9Interactions.logDirectory(pair.logs.map { ReplayFixtures.file(it) })
                     .also { logs = it }
                 OptimizerW9Interactions.openCarWithLogs(directory)
-                data.preferences.optimizer.OptimizerPreferences.kfldimxOverheadPercent = 0.0
+                val settings = session.fixture.settings
+                settings.saveOptimizerSettings(settings.optimizerSettings.value.copy(kfldimxOverheadPercent = 0.0))
                 runComposeUiTest(testTimeout = 10.minutes) {
-                    setContent { ui.screens.optimizer.OptimizerScreen() }
+                    setContent { session.fixture.ProvideKoin { ui.screens.optimizer.OptimizerScreen() } }
                     waitForIdle()
                     openSettings()
                     typeInto("KFLDIMX Overhead (%)", "0")
                     awaitAnalysis(pair.wotRows)
-                    block(open!!)
+                    block(session)
                 }
             }
         } finally {
@@ -82,7 +81,6 @@ class OptimizerKfldimxAxisReplayTest {
                 open?.close()
             } finally {
                 logs?.deleteRecursively()
-                globalState.restore()
             }
         }
     }

@@ -1,5 +1,7 @@
 package ui.screens.me7.replay
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -92,9 +94,14 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
     }
 
     private lateinit var stock: ByteArray
+    private var sharedCarScope: Pair<org.koin.core.scope.Scope, domain.session.CarSession>? = null
 
     @kotlin.test.AfterTest
-    fun closeWorkspace() = workspace.close()
+    fun closeWorkspace() {
+        sharedCarScope?.first?.takeIf { !it.closed }?.close()
+        sharedCarScope = null
+        workspace.close()
+    }
 
     @kotlin.test.BeforeTest
     fun openWorkspace() {
@@ -108,6 +115,25 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
                 maps.any { it.first.tableName == "KFZWOP2" }
         }
         workspace.applyMBoxProfile()
+        val car = workspace.fixture.openCar!!
+        sharedCarScope = di.MxTKoin.openCarScope(
+            workspace.fixture.koin,
+            data.project.CarContext.forCar(car),
+            keyPrefix = "me7-shared-axis"
+        )
+    }
+
+    @Composable
+    private fun ProvideSharedCar(content: @Composable () -> Unit) {
+        val (scope, carSession) = sharedCarScope!!
+        workspace.fixture.ProvideKoin {
+            CompositionLocalProvider(
+                di.LocalCarScope provides scope,
+                di.LocalCarSession provides carSession,
+                ui.navigation.LocalCarContext provides carSession.context,
+                content = content,
+            )
+        }
     }
 
     private fun u16(bytes: ByteArray, addr: Int): Int =
@@ -177,7 +203,7 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
 
     /** Drives the KFMIOP screen: type pressures, optionally verify the shown axis, write. */
     private fun driveKfmiopScreen(write: Boolean, verifyDisplayedAxis: Boolean = false) = runComposeUiTest {
-        setContent { KfmiopScreen() }
+        setContent { ProvideSharedCar { KfmiopScreen() } }
         onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement(MAX_MAP_PRESSURE)
         onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement(MAX_BOOST_PRESSURE)
         waitForIdle()
@@ -225,7 +251,7 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
         // Open KFZWOP after the app's own re-parse: the input table shows the
         // resampled values; an immediate write is an identity rewrite.
         runComposeUiTest {
-            setContent { KfzwopScreen() }
+            setContent { ProvideSharedCar { KfzwopScreen() } }
             onNodeWithTag("kfzwop-input-cell-0-1").assertTextEquals("23.25")
             onNodeWithTag("kfzwop-input-cell-0-2").assertTextEquals("18")
             onNodeWithTag("kfzwop-input-cell-15-10").assertTextEquals("23.25")
@@ -240,7 +266,7 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
         // And the screen still shows the same values after the app re-parses again.
         awaitReparsedNewAxis()
         runComposeUiTest {
-            setContent { KfzwopScreen() }
+            setContent { ProvideSharedCar { KfzwopScreen() } }
             onNodeWithTag("kfzwop-input-cell-0-1").assertTextEquals("23.25")
             onNodeWithTag("kfzwop-input-cell-15-10").assertTextEquals("23.25")
         }
@@ -258,7 +284,7 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
         //    already on master (sync banner, Comparison tab, Write/Yes), so without the
         //    fix this test fails at the missing refusal, not at a test tag this fix added.
         runComposeUiTest {
-            setContent { KfzwopScreen() }
+            setContent { ProvideSharedCar { KfzwopScreen() } }
             waitForIdle()
             onNodeWithText("KFMIOP load axis was recalculated.").assertExists()
             onNodeWithText("Apply to KFZWOP").performClick()
@@ -319,7 +345,7 @@ class Me7SharedAxisReplayTest : ReplayTestBase() {
         val editedAxis = forwardAxis.copyOf().also { it[10] = 220.0 }
 
         runComposeUiTest {
-            setContent { KfzwopScreen() }
+            setContent { ProvideSharedCar { KfzwopScreen() } }
             waitForIdle()
             val last = onNodeWithTag("kfzwop-output-x_cell_0_10")
             last.performScrollTo()

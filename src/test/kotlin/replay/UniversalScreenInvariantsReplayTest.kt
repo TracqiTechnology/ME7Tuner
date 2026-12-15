@@ -11,27 +11,25 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
-import data.parser.bin.BinParser
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.krkte.KrktePreferences
+import data.model.EcuPlatform
+import data.project.CarContext
 import data.project.ProjectStore
+import data.repository.CarSharedAxisWorkspace
+import di.CarScopeOwner
 import domain.math.map.Map3d
-import domain.model.ldrpid.LdrpidOptimizerBridge
+import domain.port.CalibrationMapSlot
+import domain.port.SharedAxisWorkspace
 import org.junit.jupiter.api.Tag
+import org.koin.dsl.module
 import replay.AxisRescalerKfzwSession.axisTexts
 import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
+import support.TestCarFixture
 import java.io.File
 import java.util.Locale
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -52,19 +50,6 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
         val ME7_BIN = File("example/me7/bin/8D0907551M-0002.bin")
         const val MED17_XDF_REL = "example/med17/404E/404E_normal.xdf"
         const val MED17_BIN_REL = "example/med17/404E/MED17_1_62_STOCK.bin"
-    }
-
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureState() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreState() {
-        LdrpidOptimizerBridge.clear()
-        globalState.restore()
     }
 
     private fun prepare551mCarFiles(prefix: String): File {
@@ -103,7 +88,10 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
             addCustomer("Invariant Dual")
             val car = createCar(chooser, stockBin, "RS3 Dual Inv", chooseProfileOption = 0)
             openSection("Calibration")
-            awaitMapParsed { KrktePfiPreferences.getSelectedMap() != null && KrkteGdiPreferences.getSelectedMap() != null }
+            awaitMapParsed {
+                projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE_GDI) != null
+            }
 
             click("draft-create")
             waitForTag("draft-banner")
@@ -157,10 +145,10 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
             addCustomer("Invariant Picker")
             createCar(chooser, stockBin, "S4 Picker")
             openSection("Calibration")
-            awaitMapParsed { KfmiopPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
 
             openTab("KFMIOP")
-            val beforeMapName = KfmiopPreferences.getSelectedMap()!!.first.tableName
+            val beforeMapName = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)!!.first.tableName
             onNodeWithText("Select Map").performClick()
             waitForTag("map-picker-set")
 
@@ -170,7 +158,7 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
             click("map-picker-set")
             waitForIdle()
 
-            val afterMapName = KfmiopPreferences.getSelectedMap()?.first?.tableName
+            val afterMapName = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.first?.tableName
             assertTrue(
                 afterMapName != null && afterMapName != beforeMapName && afterMapName.contains("KFMIRL", ignoreCase = true),
                 "MapPickerDialog must select the filtered KFMIRL match instead of snapping back to $beforeMapName (got $afterMapName)"
@@ -186,46 +174,73 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
         val me7Bin = prepare551mCarFiles("mxt-inv-xcar-me7")
         val med17Bin = prepare404eCarFiles("mxt-inv-xcar-med17")
         val storeRoot = tempDir("mxt-inv-xcar-store")
-        firstStart(storeRoot)
+        val createdWorkspaces = mutableListOf<Pair<EcuPlatform, CarSharedAxisWorkspace>>()
+        val observerModule = module {
+            scope<CarScopeOwner> {
+                scoped<SharedAxisWorkspace> { (carContext: CarContext) ->
+                    CarSharedAxisWorkspace(
+                        calibration = get(),
+                        binWriteGateway = get(),
+                        platform = carContext.family,
+                    ).also { createdWorkspaces += carContext.family to it }
+                }
+            }
+        }
         val chooser = FakeFileChooser()
 
-        app(chooser, window = WINDOW) {
-            addCustomer("Two Car Shop")
-            val me7Car = createCar(chooser, me7Bin, "Shop S4 ME7")
-            openSection("Calibration")
-            awaitMapParsed { KrktePreferences.getSelectedMap() != null }
-            openTab("Fueling")
-            waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
-            assertEquals("0.45", text("krkte-cylinder-displacement"), "ME7 2.7T per-cylinder displacement")
+        TestCarFixture(
+            root = storeRoot,
+            extraModules = listOf(observerModule),
+            deleteRootOnClose = false,
+        ).use { active ->
+            ReplayHarness.setActiveFixture(active)
+            active.controller.startup(legacyPrefsRoot = isolatedPrefsRoot("empty"))
 
-            // Simulate exporting KFLDRL from LDRPID on the ME7 car
-            LdrpidOptimizerBridge.exportKfldrl(Map3d(arrayOf(10.0), arrayOf(2000.0), arrayOf(arrayOf(15.0))))
-            assertTrue(LdrpidOptimizerBridge.importKfldrl() != null, "Bridge populated on ME7")
+            app(chooser, window = WINDOW) {
+                addCustomer("Two Car Shop")
+                val me7Car = createCar(chooser, me7Bin, "Shop S4 ME7")
+                openSection("Calibration")
+                awaitMapParsed { active.findMap(CalibrationMapSlot.KRKTE) != null }
+                openTab("Fueling")
+                waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
+                assertEquals("0.45", text("krkte-cylinder-displacement"), "ME7 2.7T per-cylinder displacement")
 
-            // Navigate back to Customer Home and create a MED17 car
-            click("rail-all-cars")
-            waitForTag("customer-home-new-car")
-            val med17Car = createCar(chooser, med17Bin, "Shop RS3 MED17", chooseProfileOption = 0)
-            // Switching cars must clear LdrpidOptimizerBridge
-            assertTrue(LdrpidOptimizerBridge.importKfldrl() == null, "Bridge must clear on car switch")
+                // Simulate exporting KFLDRL from LDRPID on the ME7 car's CarScope workspace
+                val me7Workspace = createdWorkspaces.last { it.first == EcuPlatform.ME7 }.second
+                me7Workspace.exportLdrpidKfldrl(Map3d(arrayOf(10.0), arrayOf(2000.0), arrayOf(arrayOf(15.0))))
+                assertTrue(me7Workspace.peekLdrpidKfldrl() != null, "Bridge populated on ME7")
 
-            openSection("Calibration")
-            awaitMapParsed { KrktePfiPreferences.getSelectedMap() != null }
-            openTab("Fueling")
-            waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
-            assertEquals("0.496", text("krkte-cylinder-displacement"), "MED17 2.5T per-cylinder displacement (no ME7 leak)")
+                // Navigate back to Customer Home and create a MED17 car
+                click("rail-all-cars")
+                waitForTag("customer-home-new-car")
+                val med17Car = createCar(chooser, med17Bin, "Shop RS3 MED17", chooseProfileOption = 0)
+                openSection("Calibration")
+                awaitMapParsed { active.findMap(CalibrationMapSlot.KRKTE_PFI) != null }
+                // Switching cars opens a fresh CarScope workspace with no leaked KFLDRL export
+                val med17Workspace = createdWorkspaces.last { it.first == EcuPlatform.MED17 }.second
+                assertTrue(med17Workspace !== me7Workspace, "MED17 must have its own CarScope workspace")
+                assertTrue(med17Workspace.importLdrpidKfldrl() == null, "Bridge must clear on car switch")
 
-            // Switch directly back to the ME7 car from the rail and verify Fueling immediately reflects ME7 again
-            click("rail-car-${me7Car.id}")
-            waitForTag("revisions-title")
-            openSection("Calibration")
-            awaitMapParsed { KrktePreferences.getSelectedMap() != null }
-            openTab("Fueling")
-            waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
-            assertEquals("0.45", text("krkte-cylinder-displacement"), "Returning to ME7 car restores ME7 displacement")
+                openTab("Fueling")
+                waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
+                assertEquals("0.496", text("krkte-cylinder-displacement"), "MED17 2.5T per-cylinder displacement (no ME7 leak)")
 
-            // Touch med17Car reference to verify both exist cleanly
-            assertTrue(med17Car.id != me7Car.id)
+                // Switch directly back to the ME7 car from the rail and verify Fueling immediately reflects ME7 again
+                click("rail-car-${me7Car.id}")
+                waitForTag("revisions-title")
+                openSection("Calibration")
+                awaitMapParsed { active.findMap(CalibrationMapSlot.KRKTE) != null }
+                val returnedMe7Workspace = createdWorkspaces.last { it.first == EcuPlatform.ME7 }.second
+                assertTrue(returnedMe7Workspace !== me7Workspace, "Returning to ME7 must open a fresh CarScope")
+                assertTrue(returnedMe7Workspace.importLdrpidKfldrl() == null, "Previous ME7 bridge must not leak across car switch")
+
+                openTab("Fueling")
+                waitUntil(timeoutMillis = WAIT_MS) { exists("krkte-cylinder-displacement") }
+                assertEquals("0.45", text("krkte-cylinder-displacement"), "Returning to ME7 car restores ME7 displacement")
+
+                // Touch med17Car reference to verify both exist cleanly
+                assertTrue(med17Car.id != me7Car.id)
+            }
         }
     }
 
@@ -243,9 +258,9 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
             val car = createCar(chooser, stockBin, "S4 Idempotent")
             openSection("Calibration")
             awaitMapParsed {
-                KrktePreferences.getSelectedMap() != null &&
-                    KfmiopPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null
             }
 
             click("draft-create")
@@ -277,7 +292,7 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
             confirm("Write anyway")
             assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"))
             awaitMapParsed {
-                val iop = KfmiopPreferences.getSelectedMap()?.second
+                val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                 iop != null && iop.xAxis.last() > 240.0
             }
 
@@ -314,7 +329,10 @@ class UniversalScreenInvariantsReplayTest : ProjectReplayTest() {
                 addCustomer("Apollo Sweden")
                 val car = createCar(chooser, stockBin, "S4 Sweden")
                 openSection("Calibration")
-                awaitMapParsed { KrktePreferences.getSelectedMap() != null && KfmiopPreferences.getSelectedMap() != null }
+                awaitMapParsed {
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null
+                }
 
                 click("draft-create")
                 waitForTag("draft-banner")

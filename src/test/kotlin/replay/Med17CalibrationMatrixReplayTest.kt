@@ -19,19 +19,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
-import data.parser.bin.BinParser
-import data.preferences.fueltrim.FuelTrimPreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.plsol.PlsolPreferences
 import data.project.ProjectStore
 import domain.model.fueltrim.FuelTrimBulkApply
 import domain.model.kfmiop.Kfmiop
 import domain.model.krkte.KrkteCalculator
 import domain.model.presets.FuelPresets
 import domain.model.rlsol.Rlsol
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.axisTexts
 import replay.AxisRescalerKfzwSession.tagText
@@ -48,15 +42,12 @@ import replay.TunerSession404e.analyzedPressures
 import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -103,19 +94,6 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
         const val KRKTE_FACTOR = 1.0 / 96000.0
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-        PlsolPreferences.pbrints = 0.0
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun u16(b: ByteArray, at: Int): Int =
         (b[at].toInt() and 0xff) or ((b[at + 1].toInt() and 0xff) shl 8)
 
@@ -131,7 +109,7 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<data.parser.xdf.TableDefinition, domain.math.map.Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(projectFixture!!.tables) }
         waitForIdle()
     }
 
@@ -152,8 +130,8 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
             val car = createCar(chooser, stockBin, "RS3 Fuel Matrix", chooseProfileOption = 0)
             openSection("Calibration")
             awaitMapParsed {
-                data.preferences.krkte.KrktePfiPreferences.getSelectedMap() != null &&
-                    data.preferences.krkte.KrkteGdiPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE_GDI) != null
             }
 
             click("draft-create")
@@ -321,9 +299,9 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
             val car = createCar(chooser, stockBin, "RS3 Boost Matrix", chooseProfileOption = 0)
             openSection("Calibration")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null
             }
 
             click("draft-create")
@@ -354,7 +332,7 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
                 confirm("Yes")
                 assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "KFLMIOP write $mapStr/$boostStr")
                 awaitMapParsed {
-                    val iop = KfmiopPreferences.getSelectedMap()?.second
+                    val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                     iop != null && abs(iop.xAxis.last() - expectedMaxLoad) < 0.25 && abs(iop.yAxis.last() - rpmTop) < 1.0
                 }
                 val analyzed = analyzedPressures()
@@ -396,7 +374,7 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
             assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "R2 downscale KFLMIOP")
             val expectedDownLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, 3200.0, 0.0, 96.0, 0.106, 3200.0)
             awaitMapParsed {
-                val iop = KfmiopPreferences.getSelectedMap()?.second
+                val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                 iop != null && abs(iop.xAxis.last() - expectedDownLoad) < 0.25 && abs(iop.yAxis.last() - 7500.0) < 1.0
             }
 
@@ -547,7 +525,7 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
                 addCustomer("MED17 Opt Matrix")
                 val car = createCar(chooser, stockBin, "RS3 Opt Matrix", chooseProfileOption = 0)
                 openSection("Optimizer")
-                awaitMapParsed { KfldimxPreferences.getSelectedMap() != null }
+                awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX) != null }
 
                 click("draft-create")
                 waitForTag("draft-banner")

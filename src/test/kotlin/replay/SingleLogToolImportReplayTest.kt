@@ -8,7 +8,6 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.logs.ProjectAccess
 import data.model.EcuPlatform
 import replay.RevisionLogsInteractions.importOnTool
 import replay.RevisionLogsInteractions.keepOnly
@@ -44,47 +43,48 @@ class SingleLogToolImportReplayTest : ReplayTestBase() {
 
     @Test
     fun `an import on Open loop's log bar into a hand pick of one log leaves that one log read`() {
-        val car = LogsCar.install(EcuPlatform.ME7, bin, xdf, partNumber = "8D0907551M")
-        val chooser = FakeFileChooser()
-        val nav = NavigationState()
-        val (a, b, c) = logs
-        runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
-            showCarApp(chooser, nav)
-            onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
-            awaitTag("revision-logs-import")
-            chooser.queueOpenMultiple(listOf(a, b))
-            onNodeWithTag("revision-logs-import").performClick()
-            waitForIdle()
+        LogsCar.install(EcuPlatform.ME7, bin, xdf, partNumber = "8D0907551M").use { car ->
+            val chooser = FakeFileChooser()
+            val nav = NavigationState()
+            val (a, b, c) = logs
+            runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
+                showCarApp(chooser, nav, fixture = car.fixture)
+                onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
+                awaitTag("revision-logs-import")
+                chooser.queueOpenMultiple(listOf(a, b))
+                onNodeWithTag("revision-logs-import").performClick()
+                waitForIdle()
 
-            onUi { nav.navigateToCalibration(CalibrationTab.OPEN_LOOP) }
-            // A single-log tool with two logs and no pick reads none: the designed starting point.
-            waitUntil(timeoutMillis = 30_000) { toolLogsLabel() == "Pick one of R0's 2 logs" }
-            keepOnly(a.name)
-            waitUntil(timeoutMillis = 30_000) { toolLogsLabel() == "1 log from R0" }
-            waitUntil(timeoutMillis = 30_000) { a.name in screenText() }
+                onUi { nav.navigateToCalibration(CalibrationTab.OPEN_LOOP) }
+                // A single-log tool with two logs and no pick reads none: the designed starting point.
+                waitUntil(timeoutMillis = 30_000) { toolLogsLabel() == "Pick one of R0's 2 logs" }
+                keepOnly(a.name)
+                waitUntil(timeoutMillis = 30_000) { toolLogsLabel() == "1 log from R0" }
+                waitUntil(timeoutMillis = 30_000) { a.name in screenText() }
 
-            val results = importOnTool(chooser, listOf(c))
-            assertEquals(1, results.count { it.startsWith("Imported ") }, "the third log is imported: $results")
-            assertEquals(3, ProjectAccess.logs().count(car.id, 0), "the third log is filed into R0")
+                val results = importOnTool(chooser, listOf(c))
+                assertEquals(1, results.count { it.startsWith("Imported ") }, "the third log is imported: $results")
+                assertEquals(3, car.fixture.logLibrary.count(car.id, 0), "the third log is filed into R0")
 
-            // Master reads "2 logs from R0" here; wait for either so a failure is an assertion, not a timeout.
-            waitUntil(timeoutMillis = 30_000) { toolLogsLabel() == "1 log from R0" || toolLogsLabel() == "2 logs from R0" }
-            assertEquals("1 log from R0", toolLogsLabel())
-            assertTrue(a.name in screenText(), "Open loop still reads ${a.name}")
-            // Only the Zeitronix row (no AFR log imported) says "Not loaded"; the ME7 row names the picked log.
-            assertEquals(1, Regex("Not loaded").findAll(screenText()).count(), "only the Zeitronix row is empty")
+                // Master reads "2 logs from R0" here; wait for either so a failure is an assertion, not a timeout.
+                waitUntil(timeoutMillis = 30_000) { toolLogsLabel() == "1 log from R0" || toolLogsLabel() == "2 logs from R0" }
+                assertEquals("1 log from R0", toolLogsLabel())
+                assertTrue(a.name in screenText(), "Open loop still reads ${a.name}")
+                // Only the Zeitronix row (no AFR log imported) says "Not loaded"; the ME7 row names the picked log.
+                assertEquals(1, Regex("Not loaded").findAll(screenText()).count(), "only the Zeitronix row is empty")
 
-            val store = ProjectAccess.logs().list(car.id, 0)
-            val idA = store.first { it.name == a.name }.id
-            val idB = store.first { it.name == b.name }.id
-            val idC = store.first { it.name == c.name }.id
-            onNodeWithTag("tool-logs-change").performClick()
-            awaitTag("change-logs-row-$idC")
-            onNodeWithTag("change-logs-check-$idA").assertIsOn()
-            onNodeWithTag("change-logs-check-$idB").assertIsOff()
-            onNodeWithTag("change-logs-check-$idC").assertIsOff()
-            onNodeWithTag("change-logs-cancel").performClick()
-            waitForIdle()
+                val store = car.fixture.logLibrary.list(car.id, 0)
+                val idA = store.first { it.name == a.name }.id
+                val idB = store.first { it.name == b.name }.id
+                val idC = store.first { it.name == c.name }.id
+                onNodeWithTag("tool-logs-change").performClick()
+                awaitTag("change-logs-row-$idC")
+                onNodeWithTag("change-logs-check-$idA").assertIsOn()
+                onNodeWithTag("change-logs-check-$idB").assertIsOff()
+                onNodeWithTag("change-logs-check-$idC").assertIsOff()
+                onNodeWithTag("change-logs-cancel").performClick()
+                waitForIdle()
+            }
         }
     }
 }

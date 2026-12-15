@@ -92,12 +92,7 @@ class AppProjectController(
         initialProjects = draftProjects,
         openBinFlow = _openBinFlow,
         onPointOpenBin = { _, bin -> _openBinFlow.value = bin },
-    ).also { svc ->
-        svc.parentLogs = object : ParentLogs {
-            override fun logsOf(car: DraftCar, revision: Int): List<File>? =
-                logStore.list(car.id, revision).map { it.file }.takeIf { it.isNotEmpty() }
-        }
-    }
+    )
 
     override val customers: StateFlow<List<Customer>> get() = store.customers
     override val cars: StateFlow<List<Car>> get() = store.cars

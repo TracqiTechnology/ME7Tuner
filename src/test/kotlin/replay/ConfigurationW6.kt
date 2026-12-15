@@ -381,6 +381,7 @@ internal object ConfigurationW6 {
         val dir = Files.createTempDirectory("mxt-replay-kp").toFile()
         val kpCopy = kp.copyTo(File(dir, kp.name))
         val binCopy = bin.copyTo(File(dir, bin.name))
+        val previous = ReplayHarness.activeFixture
         val origin = DraftSessions.startCar(
             dir, binCopy, data.project.CarDefinitions(kp = kpCopy.absolutePath), family,
         )
@@ -394,6 +395,7 @@ internal object ConfigurationW6 {
                 timeoutMs = ReplayHarness.DEFAULT_TIMEOUT_MS,
                 fixture = origin.fixture,
                 ownsFixture = true,
+                previousFixture = previous,
             ),
             origin,
         ).also { it.awaitShownMatchesDisk() }

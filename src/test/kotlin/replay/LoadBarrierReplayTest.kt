@@ -1,10 +1,5 @@
 package replay
 
-import data.parser.bin.BinParser
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.xdf.XdfFilePreferences
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.nio.file.Files
@@ -46,42 +41,36 @@ class LoadBarrierReplayTest : ReplayTestBase() {
         val bin = ReplayFixtures.file(BIN_16BIT)
         assertKpTexts(ConfigurationW6.kpText(kp2019), ConfigurationW6.kpText(kpS4))
 
-        // The pair before it in BinSweepPairs, opened and closed as WiringSampleTest does.
+        // The pair before it in BinSweepPairs, opened on a live fixture holding the 2019 KP's map list.
         ConfigurationW6.openKp(kp2019, bin).use { previous ->
-            val names = previous.shown.map { it.first.tableName }
-            assertTrue(names.containsAll(ONLY_IN_2019 + IN_S4), "the 2019 KP's list")
-        }
+            val prevNames = previous.shown.map { it.first.tableName }
+            assertTrue(prevNames.containsAll(ONLY_IN_2019 + IN_S4), "the 2019 KP's list")
 
-        // The app has not got to the new pair's files yet: its BIN and XDF collectors are held off.
-        BinParser.stopCollectorsForTesting()
-        XdfParser.stopCollectorsForTesting()
+            val dir = Files.createTempDirectory("mxt-replay-barrier").toFile()
+            val kpCopy = kpS4.copyTo(dir.resolve(kpS4.name))
+            val binCopy = bin.copyTo(dir.resolve(bin.name))
+            val expected = ConfigurationW6.kpNames(kpS4).present
 
-        val dir = Files.createTempDirectory("mxt-replay-barrier").toFile()
-        val kpCopy = kpS4.copyTo(dir.resolve(kpS4.name))
-        val binCopy = bin.copyTo(dir.resolve(bin.name))
-        XdfFilePreferences.clear()
-        KpFilePreferences.setFile(kpCopy)
-        ConfigurationW6.awaitKpDefinitions(kpS4)
-        BinFilePreferences.setFile(binCopy)
-        val expected = ConfigurationW6.kpNames(kpS4).present
+            // The app has not got to the new pair's files yet: the active fixture still holds the previous pair's map list.
+            ReplaySession(dir, kpCopy, binCopy, expected, SHORT_TIMEOUT_MS).use {
+                val barrier = runCatching { it.awaitShownMatchesDisk() }
+                val stale = it.shown.map { shown -> shown.first.tableName }.filter { name -> name in ONLY_IN_2019 }
+                assertTrue(
+                    barrier.exceptionOrNull() is AssertionError,
+                    "the load barrier accepted the previous pair's map list: ${it.shown.size} maps shown, " +
+                        "with $stale, which ${kpS4.name} does not hold (barrier: ${barrier.exceptionOrNull() ?: "returned"})"
+                )
 
-        ReplaySession(dir, kpCopy, binCopy, expected, SHORT_TIMEOUT_MS).use {
-            val barrier = runCatching { it.awaitShownMatchesDisk() }
-            val stale = it.shown.map { shown -> shown.first.tableName }.filter { name -> name in ONLY_IN_2019 }
-            assertTrue(
-                barrier.exceptionOrNull() is AssertionError,
-                "the load barrier accepted the previous pair's map list: ${it.shown.size} maps shown, " +
-                    "with $stale, which ${kpS4.name} does not hold (barrier: ${barrier.exceptionOrNull() ?: "returned"})"
-            )
-
-            // The app gets to the files: the same barrier passes, on this pair's own list.
-            ReplayHarness.notifyCollectorsStopped()
-            ReplayHarness.ensureStarted()
-            val loaded = ReplaySession(dir, kpCopy, binCopy, expected, ReplayHarness.DEFAULT_TIMEOUT_MS)
-            loaded.awaitShownMatchesDisk()
-            val names = loaded.shown.map { shown -> shown.first.tableName }
-            assertEquals(emptyList(), IN_S4.filter { name -> name !in names }, "maps of ${kpS4.name} not shown")
-            assertEquals(emptyList(), ONLY_IN_2019.filter { name -> name in names }, "maps ${kpS4.name} does not hold")
+                // The app gets to the files: the same barrier passes, on this pair's own list.
+                previous.fixture.controller.switchDefinitionFile(kp = kpCopy, clearMapsOnNew = true)
+                previous.fixture.controller.setWorkingBin(binCopy)
+                ConfigurationW6.awaitKpDefinitions(kpS4)
+                val loaded = ReplaySession(dir, kpCopy, binCopy, expected, ReplayHarness.DEFAULT_TIMEOUT_MS)
+                loaded.awaitShownMatchesDisk()
+                val names = loaded.shown.map { shown -> shown.first.tableName }
+                assertEquals(emptyList(), IN_S4.filter { name -> name !in names }, "maps of ${kpS4.name} not shown")
+                assertEquals(emptyList(), ONLY_IN_2019.filter { name -> name in names }, "maps ${kpS4.name} does not hold")
+            }
         }
     }
 

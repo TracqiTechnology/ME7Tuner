@@ -1,5 +1,7 @@
 package replay
 
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
@@ -15,10 +17,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.preferences.fueltrim.FuelTrimPreferences
 import domain.model.fueltrim.FuelTrimSettings
 import org.junit.jupiter.api.Tag
-import support.GlobalTestStateSnapshot
 import support.RequiresPrivateTestData
 import ui.screens.fueltrim.FuelTrimScreen
 import java.io.File
@@ -59,7 +59,6 @@ class FuelTrimGridReplayTest {
     }
 
     private fun session(binPath: String) {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         try {
             val open = DraftSessions.open(FuelTrimW3.file(FuelTrimW3.XDF), FuelTrimW3.file(binPath), family = EcuPlatform.MED17)
@@ -70,8 +69,12 @@ class FuelTrimGridReplayTest {
             assertEquals(31458, FuelTrimW3.u16(stock, at(6, 3)), "stock (6,3)")
             CarLogs.open(listOf(FuelTrimW3.file(FuelTrimW3.REGRESSION_LOG)))
 
+            val activeFixture = mutableStateOf(open.fixture)
             runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { FuelTrimScreen() }
+                setContent {
+                    val f = activeFixture.value
+                    key(f) { f.ProvideKoin { FuelTrimScreen() } }
+                }
                 awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") || it.startsWith("Error") }
                 assertEquals("1 log from R0", with(RevisionLogsInteractions) { toolLogsLabel() })
 
@@ -197,22 +200,18 @@ class FuelTrimGridReplayTest {
                 // ── The car after a restart shows what was written ──
                 DraftSessions.reopenSameCar(open)
                 FuelTrimW3.applyProfile()
+                activeFixture.value = open.fixture
                 waitForIdle()
                 assertInputShows(mapOf((5 to 5) to FuelTrimW3.u16(again, at(5, 5)), (6 to 3) to FuelTrimW3.u16(again, at(6, 3))))
                 assertTrue(again.contentEquals(open.bytes()), "reopening must not change the draft")
             }
         } finally {
-            try {
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            session?.close()
         }
     }
 
     @Test
     fun `the reason words follow the settings - within the threshold, too few samples`() {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         try {
             val open = DraftSessions.open(
@@ -230,9 +229,9 @@ class FuelTrimGridReplayTest {
                     Regex("Too few consistent samples here to trust a correction \\((\\d+) samples, effective \\d+\\.\\d\\d\\)")
             )) {
                 FuelTrimW3.applyProfile()
-                FuelTrimPreferences.save(settings)
+                open.fixture.settings.saveFuelTrimSettings(settings)
                 runComposeUiTest(testTimeout = 10.minutes) {
-                    setContent { FuelTrimScreen() }
+                    setContent { open.fixture.ProvideKoin { FuelTrimScreen() } }
                     awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") || it.startsWith("Error") || it.startsWith("Reanalyzed") }
                     selectGridCell(5, 5)
                     val shown = textOfTag("fuel-trim-inspector-reason").orEmpty()
@@ -245,17 +244,12 @@ class FuelTrimGridReplayTest {
                 assertTrue(stock.contentEquals(open.bytes()), "no write was made")
             }
         } finally {
-            try {
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            session?.close()
         }
     }
 
     @Test
     fun `logs taken on another revision than the draft's parent are refused on screen`() {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         try {
             val open = DraftSessions.open(
@@ -272,15 +266,14 @@ class FuelTrimGridReplayTest {
             }
             origin.store.importRevision(origin.car.id, other, "Other tune", null, false, parent = 0)
             other.delete()
-            val car = data.project.CurrentProject.car.value ?: error("no open car")
-            val logs = data.logs.ProjectAccess.logs()
-            logs.import(car, 1, listOf(FuelTrimW3.file(FuelTrimW3.REGRESSION_LOG))).forEach {
+            val car = open.fixture.openCar ?: error("no open car")
+            open.fixture.logLibrary.import(car, 1, listOf(FuelTrimW3.file(FuelTrimW3.REGRESSION_LOG))).forEach {
                 check(it is data.logs.ImportResult.Imported) { "import: $it" }
             }
-            data.project.draft.Drafts.open(origin.car)
+            open.fixture.drafts.open(origin.car)
 
             runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { FuelTrimScreen() }
+                setContent { open.fixture.ProvideKoin { FuelTrimScreen() } }
                 waitForIdle()
                 awaitTag("fuel-trim-base-refused", 120_000) { it.isNotEmpty() }
                 val said = textOfTag("fuel-trim-base-refused").orEmpty()
@@ -292,11 +285,7 @@ class FuelTrimGridReplayTest {
             }
             assertTrue(stock.contentEquals(open.bytes()), "nothing was written")
         } finally {
-            try {
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            session?.close()
         }
     }
 
@@ -308,7 +297,6 @@ class FuelTrimGridReplayTest {
      */
     @Test
     fun `a cell an earlier pass corrected goes back to R0 when this pass no longer corrects it`() {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         try {
             val open = DraftSessions.open(
@@ -321,7 +309,7 @@ class FuelTrimGridReplayTest {
             // First pass, default threshold: (5,5) and (6,3) are corrected and written.
             var written = 0
             runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { FuelTrimScreen() }
+                setContent { open.fixture.ProvideKoin { FuelTrimScreen() } }
                 awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") || it.startsWith("Error") }
                 written = writeButtonCount() ?: error("no write count: ${textOfTag("fuel-trim-write")}")
                 onNodeWithTag("fuel-trim-write").performScrollTo().performClick()
@@ -335,9 +323,9 @@ class FuelTrimGridReplayTest {
 
             // Second pass, threshold 25 %: nothing is corrected. The draft's corrected cells are no longer this
             // pass's, so the grid says "No change" against R0 and the write puts R0's words back.
-            FuelTrimPreferences.save(FuelTrimSettings(trimThresholdPercent = 25.0))
+            open.fixture.settings.saveFuelTrimSettings(FuelTrimSettings(trimThresholdPercent = 25.0))
             runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { FuelTrimScreen() }
+                setContent { open.fixture.ProvideKoin { FuelTrimScreen() } }
                 awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") || it.startsWith("Error") || it.startsWith("Reanalyzed") }
                 showView("draft")
                 assertEquals(FuelTrimW3.shownText(31945), gridCellText(5, 5), "the Draft view shows R0's (5,5)")
@@ -358,18 +346,13 @@ class FuelTrimGridReplayTest {
             }
             assertTrue(stock.contentEquals(open.bytes()), "the draft is R0 again, byte for byte")
         } finally {
-            try {
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            session?.close()
         }
     }
 
     /** The same ruling through "Apply to selected": the revision's tables come back where no correction applies. */
     @Test
     fun `bulk apply puts R0's cells back where this pass no longer corrects them`() {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         try {
             val open = DraftSessions.open(
@@ -380,7 +363,7 @@ class FuelTrimGridReplayTest {
             CarLogs.open(listOf(FuelTrimW3.file(FuelTrimW3.REGRESSION_LOG)))
 
             fun applyToAll() = runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { FuelTrimScreen() }
+                setContent { open.fixture.ProvideKoin { FuelTrimScreen() } }
                 awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") || it.startsWith("Error") || it.startsWith("Reanalyzed") }
                 onNodeWithText("Show (", substring = true).performScrollTo().performClick()
                 onNodeWithTag("fuel-trim-select-mode-all").performScrollTo().performClick()
@@ -393,15 +376,11 @@ class FuelTrimGridReplayTest {
             val first = open.bytes()
             assertTrue(FuelTrimW3.u16(first, at(5, 5)) in 26802..27057, "(5,5) was corrected: ${FuelTrimW3.u16(first, at(5, 5))}")
 
-            FuelTrimPreferences.save(FuelTrimSettings(trimThresholdPercent = 25.0))
+            open.fixture.settings.saveFuelTrimSettings(FuelTrimSettings(trimThresholdPercent = 25.0))
             applyToAll()
             assertTrue(stock.contentEquals(open.bytes()), "every table is R0's again, byte for byte")
         } finally {
-            try {
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            session?.close()
         }
     }
 
@@ -411,7 +390,6 @@ class FuelTrimGridReplayTest {
      */
     @Test
     fun `logs ticked from two revisions are refused on screen and nothing is written`() {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         try {
             val open = DraftSessions.open(
@@ -428,14 +406,14 @@ class FuelTrimGridReplayTest {
             }
             origin.store.importRevision(origin.car.id, other, "Other tune", null, false, parent = 0)
             other.delete()
-            val car = data.project.CurrentProject.car.value ?: error("no open car")
-            data.logs.ProjectAccess.logs().import(car, 1, listOf(FuelTrimW3.file(FuelTrimW3.WARM_LOG))).forEach {
+            val car = open.fixture.openCar ?: error("no open car")
+            open.fixture.logLibrary.import(car, 1, listOf(FuelTrimW3.file(FuelTrimW3.WARM_LOG))).forEach {
                 check(it is data.logs.ImportResult.Imported) { "import: $it" }
             }
-            data.project.draft.Drafts.open(origin.car)
+            open.fixture.drafts.open(origin.car)
 
             runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { FuelTrimScreen() }
+                setContent { open.fixture.ProvideKoin { FuelTrimScreen() } }
                 awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") || it.startsWith("Error") }
                 // The tool opens on the revision the car shows (R1, whose log is not the draft's parent's): tick the
                 // regression log of R0 first, a single revision the draft starts from.
@@ -469,11 +447,7 @@ class FuelTrimGridReplayTest {
             }
             assertTrue(stock.contentEquals(open.bytes()), "nothing was written")
         } finally {
-            try {
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            session?.close()
         }
     }
 

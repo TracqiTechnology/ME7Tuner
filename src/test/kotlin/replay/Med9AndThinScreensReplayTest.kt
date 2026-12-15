@@ -16,24 +16,19 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.krkte.KrktePreferences
 import data.project.ProjectStore
 import domain.model.kfmiop.Kfmiop
 import domain.model.rlsol.Rlsol
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.axisTexts
 import replay.ComposeInteractions.editCell
 import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.sqrt
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -54,18 +49,6 @@ class Med9AndThinScreensReplayTest : ProjectReplayTest() {
         val MED9_XDF = File("example/med9/1K090711S.xdf")
         val ME7_BIN = File("example/me7/bin/8D0907551M-0002.bin")
         val ME7_XDF = File("example/me7/xdf/8D0907551M-20190711.xdf")
-    }
-
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun capture() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restore() {
-        globalState.restore()
     }
 
     private fun prepareMed9Car(prefix: String): File {
@@ -103,9 +86,9 @@ class Med9AndThinScreensReplayTest : ProjectReplayTest() {
             val car = createCar(chooser, stockBin, "GTI MED9 Matrix")
             openSection("Calibration")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null &&
-                    KrktePreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null
             }
 
             // MED9 has no MLHFM — Closed Loop & Open Loop must show explicit platform-unavailable guards
@@ -136,7 +119,7 @@ class Med9AndThinScreensReplayTest : ProjectReplayTest() {
                 onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement(boostStr)
                 waitForIdle()
                 val expectedLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, boostStr.toDouble(), 0.0, 96.0, 0.106, boostStr.toDouble())
-                val loadCols = KfmiopPreferences.getSelectedMap()!!.second.yAxis.size // MED9 stores load on stored yAxis (normalized xAxis)
+                val loadCols = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)!!.second.yAxis.size // MED9 stores load on stored yAxis (normalized xAxis)
                 val shownLastX = axisTexts("kfmiop-shared-x", loadCols).last().toDouble()
                 assertEquals(expectedLoad, shownLastX, 0.3, "MED9 KFMIOP max load for $mapStr/$boostStr")
 
@@ -144,7 +127,7 @@ class Med9AndThinScreensReplayTest : ProjectReplayTest() {
                 confirm("Yes")
                 assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "MED9 KFMIOP write $mapStr/$boostStr")
                 awaitMapParsed {
-                    val iop = KfmiopPreferences.getSelectedMap()?.second
+                    val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                     // Stored yAxis holds load on MED9
                     iop != null && abs(iop.yAxis.last() - expectedLoad) < 0.3
                 }
@@ -178,7 +161,7 @@ class Med9AndThinScreensReplayTest : ProjectReplayTest() {
             assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "MED9 R2 downscale KFMIOP")
             val expectedDown = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, 2100.0, 0.0, 96.0, 0.106, 2100.0)
             awaitMapParsed {
-                val iop = KfmiopPreferences.getSelectedMap()?.second
+                val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                 iop != null && abs(iop.yAxis.last() - expectedDown) < 0.3
             }
 
@@ -251,7 +234,7 @@ class Med9AndThinScreensReplayTest : ProjectReplayTest() {
             addCustomer("Axis Guard")
             createCar(chooser, stockBin, "S4 Axis Guard")
             openSection("Calibration")
-            awaitMapParsed { KfmiopPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
             openTab("KFMIOP")
 
             val rpmBefore = axisTexts("kfmiop-output-y", 16)

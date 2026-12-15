@@ -31,10 +31,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.platform.EcuPlatformPreference
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
@@ -171,8 +168,8 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
 
     @Test
     fun `KP with no XDF after an XDF session - Configuration shows the KP's maps only`() = ConfigurationW6.withOwnPreferences {
-        open(PrivateTestData.file(ME7_XDF), PrivateTestData.file(ME7_BIN)) { first ->
-            open(PrivateTestData.file(ME7_KP_16BIT), PrivateTestData.file(ME7_BIN_16BIT)) { second ->
+        open(PrivateTestData.file(ME7_KP_16BIT), PrivateTestData.file(ME7_BIN_16BIT)) { second ->
+            copyFilesForActiveCar(PrivateTestData.file(ME7_XDF), PrivateTestData.file(ME7_BIN)) { first ->
                 val chooser = FakeFileChooser(openAnswers = listOf(first.def, first.bin, second.def, second.bin))
                 app(chooser) {
                     openFiles(EcuPlatform.ME7, first)
@@ -224,10 +221,9 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
 
     @Test
     fun `XDF alone - the Configuration picker lists the XDF's tables and nothing else`() = ConfigurationW6.withOwnPreferences {
-        EcuPlatformPreference.platform = EcuPlatform.ME7
         val xdf = PrivateTestData.file(ME7_XDF)
         val titles = ConfigurationW6.xdfTitles(xdf)
-        DraftSessions.open(xdf, PrivateTestData.file(ME7_BIN)).use { s ->
+        DraftSessions.open(xdf, PrivateTestData.file(ME7_BIN), family = EcuPlatform.ME7).use { s ->
             assertTrue(s.xdfLoaded, "the app never finished loading ${xdf.name}")
             app(FakeFileChooser()) {
                 openRail("Setup")
@@ -270,10 +266,32 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
         // The BIN is the source of a car: the session works on its draft, as the user does.
         val origin = DraftSessions.startCar(dir, binCopy, data.project.CarDefinitions(), family)
         val draftBin = origin.draft.binFile
-        DraftSessions.adopt(
-            ReplaySession(dir, defCopy, draftBin, loaded, ReplayHarness.DEFAULT_TIMEOUT_MS), origin
-        ).use { session ->
-            block(Opened(defCopy, draftBin, session))
+        try {
+            DraftSessions.adopt(
+                ReplaySession(dir, defCopy, draftBin, loaded, ReplayHarness.DEFAULT_TIMEOUT_MS), origin
+            ).use { session ->
+                block(Opened(defCopy, draftBin, session))
+            }
+        } finally {
+            if (ReplayHarness.activeFixture === origin.fixture) ReplayHarness.setActiveFixture(null)
+            origin.fixture.close()
+        }
+    }
+
+    /** Private copies of [def] and [bin] watched against the already-active fixture (no second car created). */
+    private fun copyFilesForActiveCar(def: File, bin: File, block: (Opened) -> Unit) {
+        ReplayFixtures.require(def)
+        ReplayFixtures.require(bin)
+        val dir = Files.createTempDirectory("mxt-w6-copy").toFile()
+        val defCopy = def.copyTo(File(dir, def.name))
+        val binCopy = bin.copyTo(File(dir, bin.name))
+        val loaded = if (def.extension.equals("kp", ignoreCase = true)) {
+            ConfigurationW6.kpNames(def).present
+        } else {
+            XdfParser.parseToList(ByteArrayInputStream(def.readBytes())).second.map { it.tableName }
+        }
+        ReplaySession(dir, defCopy, binCopy, loaded, ReplayHarness.DEFAULT_TIMEOUT_MS).use { session ->
+            block(Opened(defCopy, binCopy, session))
         }
     }
 
@@ -327,14 +345,16 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
         // Since the fix for another pair's map list passing the load barrier, choosing a BIN empties the list at
         // once, so a changed list no longer shows that the blank BIN was read; the list's source does.
         val source = ReplayHarness.mapSource()
-        fun blankRead() = if (source == null) s.shown !== held else source.value == blank
-        BinFilePreferences.setFile(blank)
+        fun blankRead() = if (source == null) s.shown !== held else source.value?.canonicalFile == blank.canonicalFile
+        s.fixture.controller.setWorkingBin(blank)
         val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
         while (!blankRead()) {
             assertTrue(System.currentTimeMillis() < deadline, "the app never read the blank BIN")
             Thread.sleep(50)
         }
-        BinFilePreferences.clear()
+        s.fixture.openCar?.let { car ->
+            s.fixture.store.updateCar(car.id) { it.copy(workingBin = null) }
+        }
     }
 
     /** The user's way in: the platform in the rail, then the definition card and the BIN card on Configuration. */
@@ -346,20 +366,22 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
             ConfigurationW6.awaitKpDefinitions(opened.def)
         } else {
             val names = XdfParser.parseToList(ByteArrayInputStream(opened.def.readBytes())).second.map { it.tableName }
-            await("the app to parse ${opened.def.name}") { XdfParser.tableDefinitions.value.map { it.tableName } == names }
+            await("the app to parse ${opened.def.name}") {
+                opened.session.fixture.calibration.state.value.xdfDefinitions.map { it.tableName } == names
+            }
         }
         openCard("bin", opened.bin)
         opened.session.awaitShownMatchesDisk()
         waitForIdle()
         // The platform's default profile applies itself once both files are in.
         val applied = waitFor(60_000) {
-            if (platform == EcuPlatform.MOTRONIC) MlhfmPreferences.getSelectedMap() != null
+            if (platform == EcuPlatform.MOTRONIC) opened.session.fixture.findMap(CalibrationMapSlot.MLHFM) != null
             else rowNames().any { it != "Undefined" }
         }
         assertTrue(
             applied,
             "the default profile never showed on Configuration: ${tagText("config-map-count")}; " +
-                "KFZW row ${tagText("${ROW_NAME}KFZW")}, KFZW preference ${KfzwPreferences.getSelectedMap()?.first?.tableName}, " +
+                "KFZW row ${tagText("${ROW_NAME}KFZW")}, KFZW slot ${opened.session.fixture.findMap(CalibrationMapSlot.KFZW)?.first?.tableName}, " +
                 "${opened.session.shown.size} maps in the BIN list"
         )
     }
@@ -562,7 +584,7 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
 
     /** No Motronic screen shows MLHFM without logs, so its values are read from the map list the screens use. */
     private fun assertMotronicMlhfm(s: ReplaySession) {
-        val def: TableDefinition = MlhfmPreferences.getSelectedMap()!!.first
+        val def: TableDefinition = s.fixture.findMap(CalibrationMapSlot.MLHFM)!!.first
         assertEquals("MLHFM", def.tableName)
         val z = s.shown(def).zAxis
         assertEquals(256, z.size, "MLHFM rows")
@@ -602,7 +624,7 @@ class ConfigurationW6ReplayTest : ReplayTestBase() {
             SweepOracles.nonChecksumChangedOffsets(stock, after), "bytes that differ from the original BIN"
         )
 
-        val def = if (plan.kfzw != null) KfzwPreferences.getSelectedMap()!!.first else error("no KFZW")
+        val def = if (plan.kfzw != null) s.fixture.findMap(CalibrationMapSlot.KFZW)!!.first else error("no KFZW")
         s.awaitShownMatchesDisk(listOf(def))
         waitForIdle()
         openTab("KFZW (Comparison)")

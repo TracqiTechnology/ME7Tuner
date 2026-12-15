@@ -9,8 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.platform.EcuPlatformPreference
+import domain.port.CalibrationMapSlot
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
 import ui.components.LocalFileChooser
@@ -70,17 +69,16 @@ class KfzwopUnusableAxisReplayTest : ReplayTestBase() {
     @Test
     fun `KFZWOP with a load axis that does not rise is refused with a reason instead of crashing`() =
         ConfigurationW6.withOwnPreferences {
-            EcuPlatformPreference.platform = EcuPlatform.ME7
             val dir = Files.createTempDirectory("mxt-kfzwop-axis").toFile().also { it.deleteOnExit() }
             val xdf = dir.resolve("unusable-axis.xdf").apply { writeText(XDF); deleteOnExit() }
             val bin = dir.resolve("unusable-axis.bin").apply { writeBytes(bin()); deleteOnExit() }
             // Asserted here: the harness would skip, not fail, on a missing file outside strict mode
             assertTrue(xdf.isFile, "the hand-written XDF was not created: $xdf")
             assertTrue(bin.isFile, "the hand-written BIN was not created: $bin")
-            // The harness points the file preferences at its own temp copies of both
-            DraftSessions.open(xdf, bin).use { s ->
+            // The harness points the car's definitions and draft BIN at its own temp copies of both
+            DraftSessions.open(xdf, bin, family = EcuPlatform.ME7).use { s ->
                 assertTrue(s.xdfLoaded, "the app never loaded the hand-written XDF")
-                KfzwopPreferences.setSelectedMap(s.shown("KFZWOP").first)
+                s.fixture.selectMap(CalibrationMapSlot.KFZWOP, s.shown("KFZWOP").first)
                 val navState = NavigationState().also { it.navigateToCalibration() }
                 runSkikoComposeUiTest(size = Size(1800f, 2000f), testTimeout = 10.minutes) {
                     setContent {

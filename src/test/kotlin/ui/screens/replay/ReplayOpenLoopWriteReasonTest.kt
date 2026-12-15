@@ -7,16 +7,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import data.parser.afrlog.AfrLogParser
-import data.parser.bin.BinParser
-import data.parser.me7log.OpenLoopLogParser
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import support.Me7RealWiringTestBase
 import java.io.File
 import java.io.RandomAccessFile
-import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,42 +34,31 @@ class ReplayOpenLoopWriteReasonTest : Me7RealWiringTestBase() {
 
     private val me7Log get() = File(PROJECT_ROOT, "example/me7/logs/me7/log_typical_20190105_094614.csv")
     private val afrLog get() = File(PROJECT_ROOT, "example/me7/logs/ziet/zeitronix.csv")
-    private lateinit var savedFilter: List<Double>
 
     @BeforeTest
     fun setFilter() {
         assertTrue(me7Log.isFile, "ME7 log fixture missing: ${me7Log.absolutePath}")
         assertTrue(afrLog.isFile, "Zeitronix fixture missing: ${afrLog.absolutePath}")
-        val prefs = OpenLoopFuelingLogFilterPreferences
-        savedFilter = listOf(
-            prefs.minThrottleAngle, prefs.minRpm, prefs.minMe7Points.toDouble(),
-            prefs.minAfrPoints.toDouble(), prefs.maxAfr
-        )
         // The values OpenLoopReplayE2ETest uses for this log pair.
-        prefs.minThrottleAngle = 80.0
-        prefs.minRpm = 2000.0
-        prefs.minMe7Points = 75
-        prefs.minAfrPoints = 150
-        prefs.maxAfr = 16.0
+        fixture.settings.saveOpenLoopSettings(
+            fixture.settings.loadOpenLoopSettings().copy(
+                minThrottleAngle = 80.0,
+                minRpm = 2000.0,
+                minMe7Points = 75,
+                minAfrPoints = 150,
+                maxAfr = 16.0,
+            )
+        )
         // The 551M XDF carries two tables titled MLHFM; fall back to the single
         // one the app exposes, as OpenLoopReplayE2ETest does.
-        if (MlhfmPreferences.getSelectedMap() == null) {
-            MlhfmPreferences.setSelectedMap(
-                BinParser.mapList.value.map { it.first }.single { it.tableName == "MLHFM" }
+        if (selectedMap(CalibrationMapSlot.MLHFM) == null) {
+            selectMap(
+                CalibrationMapSlot.MLHFM,
+                fixture.tables.map { it.first }.single { it.tableName == "MLHFM" }
             )
         }
-        val selected = MlhfmPreferences.getSelectedMap() ?: error("MLHFM not resolved")
+        val selected = selectedMap(CalibrationMapSlot.MLHFM) ?: error("MLHFM not resolved")
         assertEquals(0x14254, selected.first.zAxis.address, "premise: MLHFM z address")
-    }
-
-    @AfterTest
-    fun restoreFilter() {
-        val prefs = OpenLoopFuelingLogFilterPreferences
-        prefs.minThrottleAngle = savedFilter[0]
-        prefs.minRpm = savedFilter[1]
-        prefs.minMe7Points = savedFilter[2].toInt()
-        prefs.minAfrPoints = savedFilter[3].toInt()
-        prefs.maxAfr = savedFilter[4]
     }
 
     @Test
@@ -89,8 +73,8 @@ class ReplayOpenLoopWriteReasonTest : Me7RealWiringTestBase() {
     private fun assertWriteShowsReason(tab: String, prepare: ComposeUiTest.() -> Unit) {
         var truncated = ""
         runDesktopComposeUiTest(width = 1600, height = 1200) {
-            replay.CarLogs.open(listOf(me7Log, afrLog))
-            setContent { ui.screens.openloop.OpenLoopScreen() }
+            replay.CarLogs.open(listOf(me7Log, afrLog), fixture = fixture)
+            setFixtureContent { ui.screens.openloop.OpenLoopScreen() }
             // The top tab; the Correction tab's own "MLHFM" sub-tab appears only
             // after selecting it.
             val tabMatcher = hasText(tab) and hasClickAction()

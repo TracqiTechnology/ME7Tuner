@@ -42,7 +42,7 @@ class ReplayKfmiopWrite5200Test : Med17RealWiringTestBase() {
         val preWriteHash = sha256(tempBinFile)
 
         runDesktopComposeUiTest(width = 1600, height = 1200) {
-            setContent { ui.screens.kfmiop.KfmiopScreen() }
+            setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
             waitForIdle()
             typeKfmiopTargetBoost("5200")
 

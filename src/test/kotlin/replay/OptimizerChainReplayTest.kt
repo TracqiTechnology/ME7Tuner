@@ -21,9 +21,9 @@ import replay.OptimizerW9Interactions.openTab
 import replay.OptimizerW9Interactions.reloadLogs
 import replay.OptimizerW9Interactions.selectLink
 import replay.OptimizerW9Interactions.uncheckExport
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
+import support.TestCarFixture
 import ui.components.ChartSeries
 import ui.components.ChartSeriesKey
 import ui.screens.optimizer.OptimizerScreen
@@ -66,18 +66,18 @@ class OptimizerChainReplayTest {
     @RequiresPrivateTestData
     fun `404E chain without pvdg1_w names psrg_w`() {
         val pair = OptimizerW9.med17Pairs.first()
-        val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null
         try {
             OptimizerW9Interactions.withDefaultParameters {
-                session = DraftSessions.open(PrivateTestData.file(pair.xdf), PrivateTestData.file(pair.bin), family = pair.platform)
+                val open = DraftSessions.open(PrivateTestData.file(pair.xdf), PrivateTestData.file(pair.bin), family = pair.platform)
+                    .also { session = it }
                 applyProfile(pair)
                 val log = PrivateTestData.file(pair.logs.single { it.endsWith(OptimizerW9.PVDG1_LOG) })
                 val directory = logDirectoryWithoutPvdg1(log).also { logs = it }
                 OptimizerW9Interactions.openCarWithLogs(directory)
                 runComposeUiTest(testTimeout = 5.minutes) {
-                    setContent { OptimizerScreen() }
+                    setContent { open.fixture.ProvideKoin { OptimizerScreen() } }
                     waitForIdle()
                     awaitAnalysis(OptimizerChain.MED17_PSRG.wotRows)
                     val problems = mutableListOf<String>()
@@ -90,7 +90,6 @@ class OptimizerChainReplayTest {
                 session?.close()
             } finally {
                 logs?.deleteRecursively()
-                globalState.restore()
             }
         }
     }
@@ -103,18 +102,18 @@ class OptimizerChainReplayTest {
     @Test
     fun `551M with KFURL defined twice and none assigned does not judge PLSOL or VE`() {
         val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
-        val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null
         try {
             OptimizerW9Interactions.withDefaultParameters {
                 val xdf = ReplayFixtures.file(pair.xdf)
-                session = DraftSessions.open(xdf, ReplayFixtures.file(pair.bin), family = pair.platform)
+                val open = DraftSessions.open(xdf, ReplayFixtures.file(pair.bin), family = pair.platform)
+                    .also { session = it }
                 applyProfile(pair, assignKfurl = false)
                 val directory = OptimizerW9Interactions.logDirectory(pair.logs.map { ReplayFixtures.file(it) }).also { logs = it }
                 OptimizerW9Interactions.openCarWithLogs(directory)
                 runComposeUiTest(testTimeout = 10.minutes) {
-                    setContent { OptimizerScreen() }
+                    setContent { open.fixture.ProvideKoin { OptimizerScreen() } }
                     waitForIdle()
                     awaitAnalysis(pair.wotRows)
                     openTab("Signal chain")
@@ -142,7 +141,6 @@ class OptimizerChainReplayTest {
                 session?.close()
             } finally {
                 logs?.deleteRecursively()
-                globalState.restore()
             }
         }
     }
@@ -155,12 +153,12 @@ class OptimizerChainReplayTest {
     @Test
     fun `551M logs with no WOT rows offer no map and no write button`() {
         val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
-        val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null
         try {
             OptimizerW9Interactions.withDefaultParameters {
-                session = DraftSessions.open(ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), family = pair.platform)
+                val open = DraftSessions.open(ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), family = pair.platform)
+                    .also { session = it }
                 applyProfile(pair)
                 val directory = OptimizerW9Interactions.logDirectory(
                     listOf("log_typical_20190714_085416.csv", "log_typical_20200829_210803.csv", "log_typical_20200906_111205.csv")
@@ -168,7 +166,7 @@ class OptimizerChainReplayTest {
                 ).also { logs = it }
                 OptimizerW9Interactions.openCarWithLogs(directory)
                 runComposeUiTest(testTimeout = 10.minutes) {
-                    setContent { OptimizerScreen() }
+                    setContent { open.fixture.ProvideKoin { OptimizerScreen() } }
                     waitForIdle()
                     awaitAnalysis(0)
                     // With no rows there is no analysis: the screen shows the chain and its plates without tabs.
@@ -183,7 +181,6 @@ class OptimizerChainReplayTest {
                 session?.close()
             } finally {
                 logs?.deleteRecursively()
-                globalState.restore()
             }
         }
     }
@@ -191,11 +188,12 @@ class OptimizerChainReplayTest {
     /** MED9 has the code's four links and the MAF check before any log is loaded; Motronic has no chain. */
     @Test
     fun `MED9 shows its chain without logs and Motronic says it has none`() {
-        val globalState = GlobalTestStateSnapshot.capture()
         try {
+            ReplayHarness.setActiveFixture(null)
             CarLogs.open(emptyList(), EcuPlatform.MED9)
+            val med9Fixture = ReplayHarness.currentFixture()
             runComposeUiTest {
-                setContent { OptimizerScreen() }
+                setContent { med9Fixture.ProvideKoin { OptimizerScreen() } }
                 waitForIdle()
                 assertEquals(OptimizerChain.ME7.nodes, nodes(), "MED9 chain nodes")
                 for (link in listOf("TORQUE", "PLSOL", "BOOST", "VE")) assertExists("opt-chain-link-$link")
@@ -205,17 +203,20 @@ class OptimizerChainReplayTest {
                 )
                 assertTrue(count("opt-chain-ok-TORQUE") == 0, "no % of rows OK before a log is loaded")
             }
-            data.project.CurrentProject.resetForTesting()
+            med9Fixture.close()
+            ReplayHarness.setActiveFixture(null)
             CarLogs.open(emptyList(), EcuPlatform.MOTRONIC)
+            val motronicFixture = ReplayHarness.currentFixture()
             runComposeUiTest {
-                setContent { OptimizerScreen() }
+                setContent { motronicFixture.ProvideKoin { OptimizerScreen() } }
                 waitForIdle()
                 assertEquals(OptimizerChain.MOTRONIC, textOfTag("opt-chain-unsupported"), "Motronic message")
                 assertTrue(count("opt-chain-node-0") == 0, "Motronic must not show a chain")
                 assertTrue(count("opt-chain-link-TORQUE") == 0, "Motronic must not show a link")
             }
         } finally {
-            globalState.restore()
+            ReplayHarness.activeFixture?.close()
+            ReplayHarness.setActiveFixture(null)
         }
     }
 
@@ -234,7 +235,6 @@ class OptimizerChainReplayTest {
 
     private fun session(pair: OptimizerW9.Pair, file: (String) -> File) {
         val expect = if (pair.platform == EcuPlatform.MED17) OptimizerChain.MED17_PVDG1 else OptimizerChain.ME7
-        val globalState = GlobalTestStateSnapshot.capture()
         val snapshots = Files.createTempDirectory("mxt-chain").toFile()
         var logs: File? = null
         var session: ReplaySession? = null
@@ -247,10 +247,15 @@ class OptimizerChainReplayTest {
                 val stock = open.bytes()
                 val directory = OptimizerW9Interactions.logDirectory(pair.logs.map(file)).also { logs = it }
                 val generation = mutableStateOf(0)
+                val activeFixture = mutableStateOf<TestCarFixture?>(open.fixture)
 
                 // ── The chain before any log: its shape, no counts ──
                 runComposeUiTest(testTimeout = 10.minutes) {
-                    setContent { key(generation.value) { OptimizerScreen() } }
+                    setContent {
+                        activeFixture.value?.let { f ->
+                            key(generation.value) { f.ProvideKoin { OptimizerScreen() } }
+                        }
+                    }
                     waitForIdle()
                     assertEquals(expect.nodes.size, nodes().size, "nodes before a log is loaded")
                     assertTrue(count("opt-chain-ok-TORQUE") == 0, "no % of rows OK before a log is loaded")
@@ -259,7 +264,11 @@ class OptimizerChainReplayTest {
                 // ── The chain on the car's logs (imported into R0) ──
                 OptimizerW9Interactions.openCarWithLogs(directory)
                 runComposeUiTest(testTimeout = 10.minutes) {
-                    setContent { key(generation.value) { OptimizerScreen() } }
+                    setContent {
+                        activeFixture.value?.let { f ->
+                            key(generation.value) { f.ProvideKoin { OptimizerScreen() } }
+                        }
+                    }
                     waitForIdle()
                     awaitAnalysis(pair.wotRows)
                     val problems = mutableListOf<String>()
@@ -310,9 +319,12 @@ class OptimizerChainReplayTest {
 
                     // ── Reopen the written BIN in a fresh session (a new car, its R0 given the same logs) ──
                     val copy = File(snapshots, "written-${File(pair.bin).name}").apply { writeBytes(written) }
+                    activeFixture.value = null
+                    waitForIdle()
                     open.close()
                     open = DraftSessions.open(xdf, copy, family = pair.platform).also { session = it }
                     applyProfile(pair)
+                    activeFixture.value = open.fixture
                     generation.value++
                     waitForIdle()
                     OptimizerW9Interactions.openCarWithLogs(directory)
@@ -329,7 +341,6 @@ class OptimizerChainReplayTest {
             } finally {
                 logs?.deleteRecursively()
                 snapshots.deleteRecursively()
-                globalState.restore()
             }
         }
     }

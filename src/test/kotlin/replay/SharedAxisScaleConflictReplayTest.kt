@@ -14,12 +14,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.parser.bin.BinParser
-import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.xdf.XdfFilePreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
@@ -116,7 +111,7 @@ class SharedAxisScaleConflictReplayTest : ReplayTestBase() {
                     column.split(" ").forEachIndexed { row, byte -> image[z + row * 12 + 2] = byte.toInt(16).toByte() }
                 }
             }
-            app {
+            app(s) {
                 openRail("Calibration")
                 openTab("KFZW")
                 openTab("KFZW (Input)")
@@ -132,27 +127,27 @@ class SharedAxisScaleConflictReplayTest : ReplayTestBase() {
 
                 assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected()))
+                s.awaitShownMatchesDisk(listOf(selected(s)))
                 waitForIdle()
             }
-            assertReadBack()
+            assertReadBack(s)
             reopenedWithTheXdf(s, xdf) { fresh ->
-                assertReadBack()
+                assertReadBack(fresh)
                 assertImage(want, fresh.bytes())
             }
         }
 
     /** What the app parsed from the written BIN: the XDF's KFZW at 1407 x 0.023438, the KP's "KFZW2 16" at 1407 x 0.0234375. */
-    private fun assertReadBack() {
-        assertEquals(1407 * 0.023438, parsed("KFZW", LOAD_AXIS).xAxis[2], 1e-9, "KFZW's third load breakpoint")
-        assertEquals(1407 * 0.0234375, parsed("KFZW2 16").xAxis[2], 1e-9, "KFZW2 16's third load breakpoint")
-        assertEquals(1407 * 0.0234375, parsed("KFZW 16").xAxis[2].let { it }, 1e-3, "KFZW 16's third load breakpoint")
+    private fun assertReadBack(s: ReplaySession) {
+        assertEquals(1407 * 0.023438, parsed(s, "KFZW", LOAD_AXIS).xAxis[2], 1e-9, "KFZW's third load breakpoint")
+        assertEquals(1407 * 0.0234375, parsed(s, "KFZW2 16").xAxis[2], 1e-9, "KFZW2 16's third load breakpoint")
+        assertEquals(1407 * 0.0234375, parsed(s, "KFZW 16").xAxis[2].let { it }, 1e-3, "KFZW 16's third load breakpoint")
         // The rest of the load axis is as it was: 416 and 8159 counts.
-        assertEquals(416 * 0.023438, parsed("KFZW", LOAD_AXIS).xAxis[0], 1e-9, "KFZW's first load breakpoint")
-        assertEquals(8159 * 0.023438, parsed("KFZW", LOAD_AXIS).xAxis[11], 1e-9, "KFZW's last load breakpoint")
+        assertEquals(416 * 0.023438, parsed(s, "KFZW", LOAD_AXIS).xAxis[0], 1e-9, "KFZW's first load breakpoint")
+        assertEquals(8159 * 0.023438, parsed(s, "KFZW", LOAD_AXIS).xAxis[11], 1e-9, "KFZW's last load breakpoint")
     }
 
-    private fun parsed(name: String, loadAt: Int? = null) = BinParser.mapList.value
+    private fun parsed(s: ReplaySession, name: String, loadAt: Int? = null) = s.fixture.tables
         .first { (def, _) -> def.tableName == name && (loadAt == null || def.xAxis?.address == loadAt) }
         .second
 
@@ -169,9 +164,6 @@ class SharedAxisScaleConflictReplayTest : ReplayTestBase() {
     }
 
     private fun reopenedWithTheXdf(s: ReplaySession, xdf: File, block: (ReplaySession) -> Unit) {
-        forgetBin(s)
-        XdfFilePreferences.clear()
-        KpFilePreferences.clear()
         AxisRescalerKfzwSession.open(AxisRescalerKfzwSession.ME7, xdf, s.binFile, applyProfile = false).use { fresh ->
             assertTrue(fresh.xdfLoaded, "the app never finished reloading ${xdf.name}")
             addKp(fresh)
@@ -182,39 +174,26 @@ class SharedAxisScaleConflictReplayTest : ReplayTestBase() {
     /** Loads a private copy of the KP beside the open XDF and waits for a map only the KP adds. */
     private fun addKp(s: ReplaySession) {
         val kp = ReplayFixtures.file(KP)
-        KpFilePreferences.setFile(kp.copyTo(File(s.binFile.parentFile, kp.name), overwrite = true))
+        val kpCopy = kp.copyTo(File(s.binFile.parentFile, kp.name), overwrite = true)
+        s.fixture.controller.switchDefinitionFile(kp = kpCopy, clearMapsOnNew = false)
         ConfigurationW6.awaitKpDefinitions(kp)
         val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while ("KFZW 16" !in BinParser.mapList.value.mapTo(HashSet()) { it.first.tableName }) {
+        while ("KFZW 16" !in s.fixture.tables.mapTo(HashSet()) { it.first.tableName }) {
             assertTrue(System.currentTimeMillis() < deadline, "the app never added the KP's maps")
             Thread.sleep(50)
         }
         s.awaitShownMatchesDisk()
     }
 
-    /** Gives the app a blank file in place of the session's BIN, then none. */
-    private fun forgetBin(s: ReplaySession) {
-        val blank = File(s.binFile.parentFile, "blank.bin")
-        blank.writeBytes(ByteArray(s.bytes().size))
-        val held = s.shown
-        BinFilePreferences.setFile(blank)
-        val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while (s.shown === held) {
-            assertTrue(System.currentTimeMillis() < deadline, "the app never read the blank BIN")
-            Thread.sleep(50)
-        }
-        BinFilePreferences.clear()
-    }
-
-    private fun app(test: ComposeUiTest.() -> Unit) {
-        val navState = NavigationState() // after the platform preference, which it reads once
+    private fun app(s: ReplaySession, test: ComposeUiTest.() -> Unit) {
+        val navState = NavigationState()
         navState.navigateToCalibration()
         runSkikoComposeUiTest(size = WINDOW, testTimeout = 10.minutes) {
             setContent {
                 CompositionLocalProvider(
                     LocalClipboardManager provides InMemoryClipboard(),
                     LocalFileChooser provides FakeFileChooser()
-                ) { MxTAppWithCar(navState) }
+                ) { MxTAppWithCar(navState, fixture = s.fixture) }
             }
             waitForIdle()
             test()
@@ -228,7 +207,8 @@ class SharedAxisScaleConflictReplayTest : ReplayTestBase() {
         return texts(list).joinToString("\n").split("•").map { it.trim() }.filter { it.isNotEmpty() }
     }
 
-    private fun selected() = KfzwPreferences.getSelectedMap()?.first ?: error("no KFZW map is selected")
+    private fun selected(s: ReplaySession) =
+        s.fixture.findMap(CalibrationMapSlot.KFZW)?.first ?: error("no KFZW map is selected")
 
     private fun assertImage(want: ByteArray, got: ByteArray) {
         val expected = SweepOracles.expectedChecksummedImage(want)

@@ -6,13 +6,11 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.runComposeUiTest
 import data.fixtures.ContributedFixtures
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.xdf.XdfParser
-import data.preferences.a2l.A2lFilePreferences
-import data.preferences.xdf.XdfFilePreferences
+import data.model.EcuPlatform
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import support.PrivateTestData
 import support.RequiresPrivateTestData
+import support.TestCarFixture
 import ui.screens.a2ltoxdf.A2lToXdfScreen
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
@@ -26,8 +24,8 @@ import kotlin.time.Duration.Companion.minutes
 /**
  * A2L → XDF on the MED9 DAMOS A2L `example/med9/a2l/D915A_N43J050.A2L` (0261S02469, private).
  * The A2L is loaded the way Configuration → "A2L Calibration File" loads it
- * ([A2lFilePreferences] → the app's own [A2lCalibrationParser]); the XDF is generated through
- * the screen's button and then opened through [XdfFilePreferences] / [XdfParser].
+ * (through `TestCarFixture` / `StoreCalibrationRepository`); the XDF is generated through
+ * the screen's button and then opened through `StoreCalibrationRepository`.
  *
  * Counts (A2L text, script that also accepts `""` escaped quotes in descriptions):
  *   `/begin CHARACTERISTIC` = 9471, all unique: VALUE 6346, CURVE 1051 (1 AXIS_DESCR each),
@@ -55,6 +53,7 @@ import kotlin.time.Duration.Companion.minutes
 class A2lToXdfReplayTest : ReplayTestBase() {
 
     private val temps = mutableListOf<File>()
+    private var a2lFixture: TestCarFixture? = null
 
     private fun tempDir(): File = File.createTempFile("mxt-w12-", "").also { it.delete(); it.mkdirs(); temps += it }
 
@@ -64,13 +63,28 @@ class A2lToXdfReplayTest : ReplayTestBase() {
         return File(tempDir(), name).also { source.copyTo(it, overwrite = true) }
     }
 
+    private fun openA2lFixture(a2l: File): TestCarFixture {
+        a2lFixture?.close()
+        val f = TestCarFixture()
+        a2lFixture = f
+        ReplayHarness.setActiveFixture(f)
+        f.openCar(
+            family = EcuPlatform.MED9,
+            bin = null,
+            a2l = a2l,
+            awaitParse = false,
+            awaitDefinitions = false,
+        )
+        return f
+    }
+
     @AfterTest
     fun releaseA2l() {
-        // The A2L's definitions would otherwise stay merged into BinParser.mapList for every
-        // later test in this JVM (the A2L parser has no stop hook).
-        A2lFilePreferences.clear()
-        XdfFilePreferences.clear()
-        awaitFlow(A2lCalibrationParser.tableDefinitions, "A2L definitions released") { it.isEmpty() }
+        a2lFixture?.let { f ->
+            if (ReplayHarness.activeFixture === f) ReplayHarness.setActiveFixture(null)
+            f.close()
+        }
+        a2lFixture = null
         temps.forEach { it.deleteRecursively() }; temps.clear()
     }
 
@@ -136,9 +150,9 @@ class A2lToXdfReplayTest : ReplayTestBase() {
         val xdfOut = File(tempDir(), xdfName)
         val chooser = FakeFileChooser(saveAnswers = listOf(xdfOut))
 
-        A2lFilePreferences.setFile(a2l)
-        awaitFlow(A2lCalibrationParser.tableDefinitions, "A2L definitions of ${a2l.name} (KFMIOP)", 150_000) { defs ->
-            defs.any { it.tableName == "KFMIOP" }
+        val f = openA2lFixture(a2l)
+        awaitFlow(f.calibration.state, "A2L definitions of ${a2l.name} (KFMIOP)", 150_000) { state ->
+            state.a2lDefinitions.any { it.tableName == "KFMIOP" }
         }
 
         runComposeUiTest(testTimeout = 5.minutes) {
@@ -155,9 +169,17 @@ class A2lToXdfReplayTest : ReplayTestBase() {
 
         // Open the generated XDF the way the XDF picker does and read what the app parsed.
         val opened = File(tempDir(), "opened.xdf").also { xdfOut.copyTo(it) }
-        XdfFilePreferences.setFile(opened)
-        val defs = awaitFlow(XdfParser.tableDefinitions, "XdfParser definitions of the generated XDF", 150_000) { d ->
-            d.any { it.tableName == "KFMIOP" && it.zAxis.address == k.z.toInt() }
+        val defs = TestCarFixture().use { xdfFixture ->
+            xdfFixture.openCar(
+                family = EcuPlatform.MED9,
+                bin = null,
+                xdf = opened,
+                awaitParse = false,
+                awaitDefinitions = false,
+            )
+            awaitFlow(xdfFixture.calibration.state, "XDF definitions of the generated XDF", 150_000) { state ->
+                state.xdfDefinitions.any { it.tableName == "KFMIOP" && it.zAxis.address == k.z.toInt() }
+            }.xdfDefinitions
         }
         val kfmiop = defs.first { it.tableName == "KFMIOP" }
         assertEquals(k.maps, defs.size, "tables the app parsed from the generated XDF")
@@ -202,8 +224,8 @@ class A2lToXdfReplayTest : ReplayTestBase() {
     @Test
     fun theContributedKpDisguisedAsAnA2lIsRefused() {
         assumeTrue(BinSweepPairs.full, "full scope only (-PsweepScope=full)")
-        A2lFilePreferences.setFile(tempCopy(ContributedFixtures.file("med9/D915C_N46A510.a2l")))
-        awaitFlow(A2lCalibrationParser.parseError, "parse error of D915C_N46A510.a2l") { it != null }
+        val f = openA2lFixture(tempCopy(ContributedFixtures.file("med9/D915C_N46A510.a2l")))
+        awaitFlow(f.calibration.state, "parse error of D915C_N46A510.a2l") { it.a2lParseError != null }
         runComposeUiTest {
             setContentWithChooser(FakeFileChooser()) { A2lToXdfScreen() }
             assertShows("Parse error: This is a WinOLS KP file, not an A2L. Import it through the KP map-pack workflow.")
@@ -257,8 +279,8 @@ class A2lToXdfReplayTest : ReplayTestBase() {
     fun aWinolsKpAsTheA2lShowsItsParseErrorAndCannotGenerate() {
         // `xxd -l 16 example/me7/kp/8D0907551M-20190711.kp` = 0b00 0000 5769 6e4f 4c53 2046 696c 6500 = "WinOLS File"
         val disguised = tempCopy(File(PROJECT_ROOT, "example/me7/kp/8D0907551M-20190711.kp"), "not_an_a2l.a2l")
-        A2lFilePreferences.setFile(disguised)
-        awaitFlow(A2lCalibrationParser.parseError, "parse error of ${disguised.name}") { it != null }
+        val f = openA2lFixture(disguised)
+        awaitFlow(f.calibration.state, "parse error of ${disguised.name}") { it.a2lParseError != null }
 
         runComposeUiTest {
             setContentWithChooser(FakeFileChooser()) { A2lToXdfScreen() }

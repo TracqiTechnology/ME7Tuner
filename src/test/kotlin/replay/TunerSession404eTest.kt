@@ -25,9 +25,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.assertGrid
 import replay.AxisRescalerKfzwSession.axis
@@ -183,7 +181,7 @@ class TunerSession404eTest {
 
     private fun ComposeUiTest.openKflmiopWithTargets(variant: Variant, bin: ByteArray, boost: String = "5200") {
         openTab("KFLMIOP")
-        assertEquals(variant.iop.z.bytes.first, KfmiopPreferences.getSelectedMap()?.first?.zAxis?.address, "KFLMIOP selected")
+        assertEquals(variant.iop.z.bytes.first, ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFMIOP)?.first?.zAxis?.address, "KFLMIOP selected")
         assertGrid("KFLMIOP input", variant.iop.table(bin), grid("kfmiop-input", 16, 14))
         onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement("5200")
         onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement(boost)
@@ -268,7 +266,7 @@ class TunerSession404eTest {
         val shownZ = grid("kfmiop-output", 16, 14)
         val shownX = axisTexts("kfmiop-shared-x", 14)
 
-        val kfmiop = KfmiopPreferences.getSelectedMap()!!.first
+        val kfmiop = s.fixture.findMap(CalibrationMapSlot.KFMIOP)!!.first
         confirmKflmiopWrite(pair)
         val after = s.bytes()
         assertImage("$pair after the KFLMIOP write", expectedKflmiop(pair, variant, expected, pre, after), after)
@@ -333,7 +331,7 @@ class TunerSession404eTest {
     ): ByteArray {
         useKflmiopOnSmallKflmirl(window)
         assertKflmirlWriteButtonOnScreen()
-        val kfmirl = KfmirlPreferences.getSelectedMap()!!.first
+        val kfmirl = s.fixture.findMap(CalibrationMapSlot.KFMIRL)!!.first
         assertEquals(variant.irl.z.bytes.first, kfmirl.zAxis.address, "$pair: KFLMIRL selected")
         clickWrite("kfmirl-write-button")
         assertTrue(textUnder("shared-axis-affected-list").isEmpty(), "$pair: no other map reads KFLMIRL's axes")
@@ -393,7 +391,7 @@ class TunerSession404eTest {
      * Calibration. Added with the fix for the name-prefix match, which used to fill the slot with that table.
      */
     private fun ComposeUiTest.selectKfzwTheProfileLeaves(variant: Variant) {
-        if (!variant.profileLeavesKfzw || KfzwPreferences.getSelectedMap() != null) return
+        if (!variant.profileLeavesKfzw || ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFZW) != null) return
         openRail("Setup")
         onNodeWithTag("config-map-select-KFZW").performScrollTo().performClick()
         waitForIdle()
@@ -408,7 +406,7 @@ class TunerSession404eTest {
     private fun ComposeUiTest.openKfzw(variant: Variant, image: ByteArray, what: String) {
         selectKfzwTheProfileLeaves(variant)
         openTab("KFZW")
-        val selected = KfzwPreferences.getSelectedMap()?.first ?: fail("$what: no KFZW selected")
+        val selected = ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFZW)?.first ?: fail("$what: no KFZW selected")
         assertEquals(variant.zwTitle, selected.tableName, "$what: KFZW map")
         assertEquals(variant.zw.z.bytes.first, selected.zAxis.address, "$what: KFZW storage")
         assertTrue(allTexts().contains(variant.zwTitle), "$what: the screen names '${variant.zwTitle}'")
@@ -450,7 +448,7 @@ class TunerSession404eTest {
             assertClose("$pair: calculated KFZW[$r][15]", doubleArrayOf(onDisk[r][15]), listOf(calculated[r][15]), 0.755)
         }
 
-        val kfzw = KfzwPreferences.getSelectedMap()!!.first
+        val kfzw = s.fixture.findMap(CalibrationMapSlot.KFZW)!!.first
         clickWrite("kfzw-write-button")
         val listed = listedSharers().sorted()
         if (pair.label.startsWith("404E")) assertEquals(TunerSession404e.SHARERS_404E.sorted(), listed, "$pair: sharers")
@@ -556,7 +554,7 @@ class TunerSession404eTest {
                     app {
                         openRail("Calibration")
                         openTab("KFLMIOP")
-                        assertEquals(variant.iop.z.bytes.first, KfmiopPreferences.getSelectedMap()?.first?.zAxis?.address, "$pair: KFLMIOP selected")
+                        assertEquals(variant.iop.z.bytes.first, ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFMIOP)?.first?.zAxis?.address, "$pair: KFLMIOP selected")
                         assertKflmiopInput("$pair", variant, blank)
                         assertEquals(listOf("", ""), analyzedPressures(), "$pair: analyzed pressures of a blank map")
                         assertEquals(
@@ -788,7 +786,7 @@ class TunerSession404eTest {
 
                 window.large()
                 waitForIdle()
-                s.awaitShownMatchesDisk(listOf(KfmirlPreferences.getSelectedMap()!!.first))
+                s.awaitShownMatchesDisk(listOf(s.fixture.findMap(CalibrationMapSlot.KFMIRL)!!.first))
                 waitForIdle()
                 openTab("KFLMIRL (Comparison)")
                 assertEquals(

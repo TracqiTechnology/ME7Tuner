@@ -15,16 +15,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.contract.Me7LogFileContract
 import data.model.EcuPlatform
-import data.preferences.logheaderdefinition.LogHeaderPreference
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.SharedAxisPreferences
-import data.preferences.kfprg.KfprgPreferences
-import data.preferences.kfurl.KfurlPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.grid
 import replay.AxisRescalerKfzwSession.openRail
@@ -91,7 +83,7 @@ class Wdkugdn161ReplayTest {
     fun `WDKUGDN is the Funktionsrahmen's, written to the BIN, re-read and written again unchanged`() = session(File(XDF)) { s ->
         val stock = s.bytes()
         assertContentEquals(STOCK, words(stock, WDKUGDN_Z), "the BIN is the stock 0002")
-        app {
+        app(s) {
             openWdkugdn()
             assertOutput("the FR's wdkugd, the bundled XDF's scales, KLAF from the BIN, no logs", R1)
             // Where each input came from, on screen. #192: the bundled XDF defines KLAF, so it is not the isentropic curve (0.4493).
@@ -124,7 +116,7 @@ class Wdkugdn161ReplayTest {
             val z = fresh.shown(definition(fresh, WDKUGDN_Z)).zAxis[0]
             // #192: the XDF's WDKUGDN scale is 100/65536
             R1_WORDS.forEachIndexed { i, w -> assertEquals(w * 0.00152587890625, z[i], 1e-9, "WDKUGDN[$i] as the app reads it") }
-            app {
+            app(fresh) {
                 openWdkugdn()
                 assertOutput("the output over the written BIN", R1)
             }
@@ -136,7 +128,7 @@ class Wdkugdn161ReplayTest {
     @Test
     fun `a KLAF in the definition file is read at 0_95, named on screen, and changes the values`() = session(File(KLAF_XDF)) { s ->
         val stock = s.bytes()
-        app {
+        app(s) {
             openWdkugdn()
             assertOutput("R2: KLAF from the definition (0.44501)", R2)
             val source = tagText("wdkugdn-klaf-source")
@@ -147,7 +139,7 @@ class Wdkugdn161ReplayTest {
         }
         session(File(KLAF_XDF), s.binFile) { fresh ->
             assertContentEquals(R2_WORDS, words(fresh.bytes(), WDKUGDN_Z))
-            app {
+            app(fresh) {
                 openWdkugdn()
                 assertOutput("R2 over the written BIN", R2)
             }
@@ -162,7 +154,7 @@ class Wdkugdn161ReplayTest {
         val b = log("b", listOf("wnwsrm_w"), wot(4000, 95, 30.0, 3) + wot(5000, 95, 20.0, 3) + wot(6000, 95, 20.0, 3))
         session(File(XDF), logs = listOf(a, b)) { s ->
             val stock = s.bytes()
-            app {
+            app(s) {
                 openWdkugdn()
                 awaitScreen("cam 20.0 at 4000 rpm once the logs are read") { tagTextOrNull("wdkugdn-cam-9") == "4000: 20.0" }
                 assertEquals("5000: 20.0", tagText("wdkugdn-cam-10"))
@@ -180,8 +172,8 @@ class Wdkugdn161ReplayTest {
             }
         }
         // Control: log A alone gives its own 10 °KW (47.50 at 4000), so the two-log result is the mean across files.
-        session(File(XDF), logs = listOf(a)) {
-            app {
+        session(File(XDF), logs = listOf(a)) { s ->
+            app(s) {
                 openWdkugdn()
                 awaitScreen("cam 10.0 at 4000 rpm") { tagTextOrNull("wdkugdn-cam-9") == "4000: 10.0" }
                 assertOutput("log A alone", R5)
@@ -195,7 +187,7 @@ class Wdkugdn161ReplayTest {
         val c = log("c", listOf("wnwsrm_w", "wnwi_w"), wot(4000, 95, 20.0, 3, second = 40.0) + wot(5000, 95, 20.0, 3, second = 40.0) + wot(6000, 95, 20.0, 3, second = 40.0))
         session(File(XDF), logs = listOf(c)) { s ->
             val stock = s.bytes()
-            app {
+            app(s) {
                 openWdkugdn()
                 awaitScreen("cam 20.0 at 4000 rpm") { tagTextOrNull("wdkugdn-cam-9") == "4000: 20.0" }
                 assertTrue(tagText("wdkugdn-cam").startsWith("cam: wnwsrm_w"), tagText("wdkugdn-cam"))
@@ -207,9 +199,10 @@ class Wdkugdn161ReplayTest {
         val header = Me7LogFileContract.Header.valueOf("INTAKE_CAM_ANGLE_HEADER")
         val before = header.header
         try {
-            LogHeaderPreference.setHeader(header, "wnwi_w") // what Setup -> Log Headers does
-            session(File(XDF), logs = listOf(c)) {
-                app {
+            session(File(XDF), logs = listOf(c), configure = { s ->
+                s.fixture.workspace.setLogHeader(header, "wnwi_w") // what Setup -> Log Headers does
+            }) { s ->
+                app(s) {
                     openWdkugdn()
                     awaitScreen("cam 40.0 at 4000 rpm") { tagTextOrNull("wdkugdn-cam-9") == "4000: 40.0" }
                     assertTrue(tagText("wdkugdn-cam").startsWith("cam: wnwi_w"), tagText("wdkugdn-cam"))
@@ -219,7 +212,7 @@ class Wdkugdn161ReplayTest {
                 }
             }
         } finally {
-            LogHeaderPreference.setHeader(header, before)
+            header.header = before
         }
     }
 
@@ -230,7 +223,7 @@ class Wdkugdn161ReplayTest {
         // Mixed logs: good (with wnwsrm_w) is included and produces R3; bad (without wnwsrm_w) is excluded without refusing.
         session(File(XDF), logs = listOf(good, bad)) { s ->
             val stock = s.bytes()
-            app {
+            app(s) {
                 openWdkugdn()
                 awaitScreen("cam 20.0 at 4000 rpm from good log only") { tagTextOrNull("wdkugdn-cam-9") == "4000: 20.0" }
                 assertFalse(exists("wdkugdn-refusal"), "excluded non-cam log must not refuse WDKUGDN")
@@ -247,8 +240,8 @@ class Wdkugdn161ReplayTest {
             }
         }
         // Only non-cam log: excluded cleanly -> falls back to first cam row (R1) and remains writable.
-        session(File(XDF), logs = listOf(bad)) {
-            app {
+        session(File(XDF), logs = listOf(bad)) { s ->
+            app(s) {
                 openWdkugdn()
                 awaitScreen("excluded-logs note") { tagTextOrNull("wdkugdn-excluded-logs") != null }
                 assertFalse(exists("wdkugdn-refusal"), "only non-cam logs must not refuse WDKUGDN")
@@ -266,7 +259,7 @@ class Wdkugdn161ReplayTest {
     @Test
     fun `KFURL defined twice and not assigned is a choice, nothing is shown or writable until it is made`() = session(File(XDF), assignKfurl = false) { s ->
         val stock = s.bytes()
-        app {
+        app(s) {
             openWdkugdn()
             awaitScreen("the KFURL picker") { exists("wdkugdn-kfurl-picker") }
             assertFalse(exists("wdkugdn-output-cell-0-0"), "no output is shown while KFURL is undecided")
@@ -280,7 +273,7 @@ class Wdkugdn161ReplayTest {
             awaitScreen("the output once KFURL is chosen") { exists("wdkugdn-output-cell-0-11") }
             assertFalse(exists("wdkugdn-kfurl-picker"))
             // #192: the plain KFURL is Bosch's 0.3/65536 (0.00000457763671875), not the rounded 0.000005
-            assertTrue(KfurlPreferences.getSelectedMap()!!.first.zAxis.equation.startsWith("0.0000045776"), "the car's KFURL assignment")
+            assertTrue(s.fixture.findMap(CalibrationMapSlot.KFURL)!!.first.zAxis.equation.startsWith("0.0000045776"), "the car's KFURL assignment")
             assertOutput("R1 after choosing the plain KFURL", R1)
             onNodeWithText(WRITE).assertIsEnabled()
         }
@@ -291,29 +284,28 @@ class Wdkugdn161ReplayTest {
 
     /** A session on private copies of [xdf] and [bin], ME7, with the profile applied and KFURL / KFPRG assigned as the car's setup does. */
     private fun session(
-        xdf: File, bin: File = File(BIN), logs: List<File> = emptyList(), assignKfurl: Boolean = true, test: (ReplaySession) -> Unit
+        xdf: File,
+        bin: File = File(BIN),
+        logs: List<File> = emptyList(),
+        assignKfurl: Boolean = true,
+        configure: (ReplaySession) -> Unit = {},
+        test: (ReplaySession) -> Unit
     ) {
-        val platformBefore = EcuPlatformPreference.platform
-        SharedAxisPreferences.clear()
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-        KfurlPreferences.setSelectedMap(null)
-        KfprgPreferences.setSelectedMap(null)
-        try {
-            DraftSessions.open(xdf, bin).use { s ->
-                assertTrue(s.xdfLoaded, "the app never finished loading ${xdf.name}")
-                s.awaitShownMatchesDisk()
-                applyProfile()
-                // The car's setup: the 551M definitions hold KFURL and KFPRG twice, the plain ones suit the stock BIN.
-                val maps = BinParser.mapList.value.map { it.first }
-                if (assignKfurl) KfurlPreferences.setSelectedMap(plain(maps, "KFURL", "2x value"))
-                KfprgPreferences.setSelectedMap(plain(maps, "KFPRG", "1/2 value"))
-                if (logs.isNotEmpty()) CarLogs.open(logs)
-                test(s)
+        DraftSessions.open(xdf, bin, family = EcuPlatform.ME7).use { s ->
+            assertTrue(s.xdfLoaded, "the app never finished loading ${xdf.name}")
+            s.awaitShownMatchesDisk()
+            s.applyBundledProfile(PROFILE)
+            // The car's setup: the 551M definitions hold KFURL and KFPRG twice, the plain ones suit the stock BIN.
+            val maps = s.fixture.tables.map { it.first }
+            if (assignKfurl) {
+                plain(maps, "KFURL", "2x value")?.let { s.fixture.selectMap(CalibrationMapSlot.KFURL, it) }
+            } else {
+                s.fixture.clearMap(CalibrationMapSlot.KFURL)
             }
-        } finally {
-            KfurlPreferences.setSelectedMap(null)
-            KfprgPreferences.setSelectedMap(null)
-            EcuPlatformPreference.platform = platformBefore
+            plain(maps, "KFPRG", "1/2 value")?.let { s.fixture.selectMap(CalibrationMapSlot.KFPRG, it) }
+            configure(s)
+            if (logs.isNotEmpty()) CarLogs.open(logs, fixture = s.fixture)
+            test(s)
         }
     }
 
@@ -321,21 +313,14 @@ class Wdkugdn161ReplayTest {
     private fun plain(maps: List<TableDefinition>, name: String, variant: String): TableDefinition? =
         maps.filter { it.tableName == name }.let { all -> if (all.size == 1) all.single() else all.single { variant !in it.tableDescription } }
 
-    private fun applyProfile() {
-        val stream = ProfileManager::class.java.getResourceAsStream(PROFILE) ?: error("Profile not found: $PROFILE")
-        ProfileManager.applyProfile(
-            Json { ignoreUnknownKeys = true }.decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
-        )
-    }
-
-    private fun app(test: SkikoComposeUiTest.() -> Unit) {
-        val navState = NavigationState() // after the platform preference, which it reads once
+    private fun app(s: ReplaySession, test: SkikoComposeUiTest.() -> Unit) {
+        val navState = NavigationState()
         runSkikoComposeUiTest(size = WINDOW, testTimeout = 10.minutes) {
             setContent {
                 CompositionLocalProvider(
                     LocalClipboardManager provides InMemoryClipboard(),
                     LocalFileChooser provides FakeFileChooser()
-                ) { MxTAppWithCar(navState) }
+                ) { MxTAppWithCar(navState, fixture = s.fixture) }
             }
             waitForIdle()
             test()

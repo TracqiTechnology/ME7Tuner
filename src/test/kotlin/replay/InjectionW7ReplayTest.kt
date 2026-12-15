@@ -15,11 +15,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.plsol.PlsolPreferences
-import data.preferences.platform.EcuPlatformPreference
 import data.writer.BinWriter
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
@@ -87,7 +84,7 @@ class InjectionW7ReplayTest {
         app {
             openRail("Calibration")
             openTab("KFZWOP")
-            val kfzwop = KfzwopPreferences.getSelectedMap()?.first ?: fail("the profile selected no KFZWOP")
+            val kfzwop = s.fixture.findMap(CalibrationMapSlot.KFZWOP)?.first ?: fail("the profile selected no KFZWOP")
             assertEquals(InjectionW7.KFZWOP_Z, kfzwop.zAxis.address, "KFZWOP z address")
             assertEquals(InjectionW7.LOAD_AXIS, kfzwop.xAxis?.address, "KFZWOP load axis address")
             assertLoadAxisShown("stock", InjectionW7.LOAD_RAW.map { it * InjectionW7.LOAD_SCALE })
@@ -150,8 +147,8 @@ class InjectionW7ReplayTest {
 
     /** Write KFZWOP → the confirmation lists the maps on the shared breakpoints → "Write anyway". */
     private fun SkikoComposeUiTest.writeKfzwop(s: ReplaySession) {
-        val kfzwop = KfzwopPreferences.getSelectedMap()!!.first
-        val sharers = BinWriter.sharedAxisSiblings(kfzwop, BinParser.mapList.value.map { it.first })
+        val kfzwop = s.fixture.findMap(CalibrationMapSlot.KFZWOP)!!.first
+        val sharers = BinWriter.sharedAxisSiblings(kfzwop, s.shown.map { it.first })
         onNodeWithTag("kfzwop-write-button").performClick()
         waitForIdle()
         onNodeWithText(KFZWOP_QUESTION, substring = true).assertExists()
@@ -456,24 +453,34 @@ class InjectionW7ReplayTest {
         assertContentEquals(stock, s.bytes(), "PLSOL writes nothing")
         // ── And in a fresh session, without applying a profile over the saved inputs ──
         val typed = listOf("990.0", "35.0", "0.11", "50.0")
-        freshPlsol(s) {
-            assertInputs("a new session after the logs", means, filledCurves)
-            assertEquals(requested, chartSeries().map { it.name }, "${pair.label}: logs are not kept")
+        val savedSetup = s.fixture.openCar!!.setup
+        DraftSessions.open(File(InjectionW7.XDF), s.binFile, family = EcuPlatform.MED17, setup = savedSetup).use { fresh ->
+            app {
+                openRail("Calibration")
+                openTab("PLSOL")
+                assertInputs("a new session after the logs", means, filledCurves)
+                assertEquals(requested, chartSeries().map { it.name }, "${pair.label}: logs are not kept")
 
-            // The tuner overrides what the logs filled in; the curves follow and the typed values are saved.
-            fieldHolding(InjectionW7.MEAN_BARO).performTextReplacement("990")
-            fieldHolding(InjectionW7.MEAN_TANS).performTextReplacement("35")
-            fieldHolding(InjectionW7.MEAN_FUPSRL).performTextReplacement("0.11")
-            fieldHolding(InjectionW7.MEAN_PBRINTS).performTextReplacement("50")
-            waitForIdle()
-            typedCurves = requestedCurves()
-            assertRequested("the typed inputs, PSI", TYPED_HPA, 990.0, psi = true)
-            assertTrue(typedCurves != filledCurves, "the curves did not follow the typed values")
-            openTab("KFZWOP")
-            openTab("PLSOL")
-            assertInputs("back from KFZWOP after typing", typed, typedCurves)
+                // The tuner overrides what the logs filled in; the curves follow and the typed values are saved.
+                fieldHolding(InjectionW7.MEAN_BARO).performTextReplacement("990")
+                fieldHolding(InjectionW7.MEAN_TANS).performTextReplacement("35")
+                fieldHolding(InjectionW7.MEAN_FUPSRL).performTextReplacement("0.11")
+                fieldHolding(InjectionW7.MEAN_PBRINTS).performTextReplacement("50")
+                waitForIdle()
+                typedCurves = requestedCurves()
+                assertRequested("the typed inputs, PSI", TYPED_HPA, 990.0, psi = true)
+                assertTrue(typedCurves != filledCurves, "the curves did not follow the typed values")
+                openTab("KFZWOP")
+                openTab("PLSOL")
+                assertInputs("back from KFZWOP after typing", typed, typedCurves)
+            }
+            DraftSessions.reopenSameCar(fresh)
+            app {
+                openRail("Calibration")
+                openTab("PLSOL")
+                assertInputs("a new session after typing", typed, typedCurves)
+            }
         }
-        freshPlsol(s) { assertInputs("a new session after typing", typed, typedCurves) }
         assertContentEquals(stock, s.bytes(), "PLSOL writes nothing")
     }
 
@@ -484,17 +491,6 @@ class InjectionW7ReplayTest {
             block()
         } finally {
             Locale.setDefault(before)
-        }
-    }
-
-    /** PLSOL in a new harness session, navigation and composition, with no profile applied over the saved inputs. */
-    private fun freshPlsol(s: ReplaySession, test: SkikoComposeUiTest.() -> Unit) {
-        DraftSessions.open(File(InjectionW7.XDF), s.binFile).use {
-            app {
-                openRail("Calibration")
-                openTab("PLSOL")
-                test()
-            }
         }
     }
 
@@ -557,18 +553,7 @@ class InjectionW7ReplayTest {
     }
 
     private fun onMed17(block: () -> Unit) {
-        val platformBefore = EcuPlatformPreference.platform
-        val directoryBefore = PlsolPreferences.lastDirectory
-        val pbrintsBefore = PlsolPreferences.pbrints
-        try {
-            // A profile sets no pbrints_w: every pair starts from the 0 of a car that never logged it (#220).
-            PlsolPreferences.pbrints = 0.0
-            ClosedOpenLoopW8.onPlatform(EcuPlatform.MED17, block)
-        } finally {
-            EcuPlatformPreference.platform = platformBefore
-            PlsolPreferences.lastDirectory = directoryBefore
-            PlsolPreferences.pbrints = pbrintsBefore
-        }
+        ClosedOpenLoopW8.onPlatform(EcuPlatform.MED17, block)
     }
 
     private fun open(pair: Pair404E, bin: File): ReplaySession {

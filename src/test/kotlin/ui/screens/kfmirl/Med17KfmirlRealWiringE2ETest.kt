@@ -14,7 +14,6 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import org.junit.jupiter.api.Tag
 import kotlin.math.abs
 import kotlin.test.Test
@@ -51,7 +50,7 @@ class Med17KfmirlRealWiringE2ETest : KfmirlRealWiringTestBase(
 
     @Test
     fun `calculated table shows stock past-top values and recomputes from a screen edit`() = runSkikoComposeUiTest(size = Size(1800f, 1400f)) {
-        setContent { KfmirlScreen() }
+        setFixtureContent { KfmirlScreen() }
 
         // Comparison tab: the calculated inverse must preserve the stock
         // past-top cells, not clamp them to KFMIOP's 259.99 load top.
@@ -82,7 +81,7 @@ class Med17KfmirlRealWiringE2ETest : KfmirlRealWiringTestBase(
 
     @Test
     fun `write persists the ECU-style inverse to disk and the re-parse shows it`() = runSkikoComposeUiTest(size = Size(1800f, 1400f)) {
-        setContent { KfmirlScreen() }
+        setFixtureContent { KfmirlScreen() }
 
         // Unedited screen: write the calculated map.
         onNodeWithText("Write KFLMIRL to R1").performClick()
@@ -112,7 +111,7 @@ class Med17KfmirlRealWiringE2ETest : KfmirlRealWiringTestBase(
         // exactly what landed on disk (stock showed 222.61 here).
         val writtenLoad = writtenRow0[7] * 0.0234375
         waitUntil(timeoutMillis = 30_000) {
-            BinParser.mapList.value.find { it.first.tableName == "Tgt filling" }
+            session.fixture.tables.find { it.first.tableName == "Tgt filling" }
                 ?.second?.zAxis?.getOrNull(0)?.getOrNull(7)
                 ?.let { abs(it - writtenLoad) < 1e-6 } == true
         }

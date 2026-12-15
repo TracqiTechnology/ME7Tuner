@@ -1,26 +1,14 @@
 package replay
 
 import data.model.EcuPlatform
-import data.parser.a2l.A2lCalibrationParser
-import data.parser.bin.BinParser
-import data.parser.csv.WinOlsCsvParser
-import data.parser.kp.KpHintParser
 import data.parser.xdf.TableDefinition
-import data.preferences.a2l.A2lFilePreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.csv.WinOlsCsvFilePreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
 import domain.math.map.Map3d
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import support.TestCarFixture
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -28,7 +16,6 @@ import java.util.Collections
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -70,15 +57,6 @@ class DefinitionSwitchReplayTest : ReplayTestBase() {
         const val TIMEOUT_MS = 60_000L
     }
 
-    @AfterTest
-    fun clearDefinitions() {
-        XdfFilePreferences.clear()
-        KpFilePreferences.clear()
-        WinOlsCsvFilePreferences.clear()
-        A2lFilePreferences.clear()
-        BinFilePreferences.clear()
-    }
-
     // ── #200: the old maps do not stay up while the new definition is read ───────────────────────────────────
 
     @Test
@@ -86,22 +64,22 @@ class DefinitionSwitchReplayTest : ReplayTestBase() {
         ReplayFixtures.require(XDF); ReplayFixtures.require(BIN)
         withTemp { dir ->
             val other = File(dir, "other.xdf").also { it.writeBytes(xdfWithKfzwEquation(XDF, "0.375000 * X")) }
-            ReplayHarness.open(XDF, BIN).use { s ->
+            ReplayHarness.open(XDF, BIN, family = EcuPlatform.ME7).use { s ->
                 assertEquals(-10.5, kfzwCell(s.shown), "KFZW z[0][8] with the first XDF")
 
-                // A slow read: BinParser's parse lock is held while the user picks the other XDF.
-                val mutex = assertNotNull(ReplayHarness.parseMutex(), "BinParser's parse lock")
+                // A slow read: the parse lock is held while the user picks the other XDF.
+                val mutex = assertNotNull(ReplayHarness.parseMutex(), "StoreCalibrationRepository parse lock")
                 runBlocking { mutex.lock() }
                 try {
-                    XdfFilePreferences.setFile(other)
-                    assertEquals(emptyList(), BinParser.mapList.value.map { it.first.tableName },
+                    s.fixture.controller.switchDefinitionFile(xdf = other)
+                    assertEquals(emptyList(), s.shown.map { it.first.tableName },
                         "the maps of the previous XDF are still shown while the new XDF's BIN read is pending")
                     assertNull(ReplayHarness.mapSource()?.value, "the file the shown maps were read from")
                 } finally {
                     mutex.unlock()
                 }
                 awaitUntil("the BIN decoded with the other XDF") {
-                    ReplayHarness.mapSource()?.value?.canonicalFile == s.binFile.canonicalFile && kfzwCell(BinParser.mapList.value) == -5.25
+                    ReplayHarness.mapSource()?.value?.canonicalFile == s.binFile.canonicalFile && kfzwCell(s.shown) == -5.25
                 }
             }
         }
@@ -114,27 +92,33 @@ class DefinitionSwitchReplayTest : ReplayTestBase() {
             val first = KP.copyTo(File(dir, "first.kp"))
             val second = KP.copyTo(File(dir, "second.kp"))
             val bin = BIN.copyTo(File(dir, "car.bin"))
-            ReplayHarness.ensureStarted()
-            EcuPlatformPreference.platform = EcuPlatform.ME7
-            XdfFilePreferences.clear()
-            KpFilePreferences.setFile(first)
-            BinFilePreferences.setFile(bin)
-            awaitUntil("the BIN decoded with the first KP") {
-                ReplayHarness.mapSource()?.value == bin && kfzwCell(BinParser.mapList.value) == -10.5
-            }
+            TestCarFixture().use { f ->
+                ReplayHarness.setActiveFixture(f)
+                f.openCar(
+                    family = EcuPlatform.ME7,
+                    bin = bin,
+                    kp = first,
+                    openDraft = false,
+                    awaitParse = false,
+                    awaitDefinitions = false,
+                )
+                awaitUntil("the BIN decoded with the first KP") {
+                    f.calibration.state.value.mapSource?.canonicalFile == bin.canonicalFile && kfzwCell(f.tables) == -10.5
+                }
 
-            val mutex = assertNotNull(ReplayHarness.parseMutex(), "BinParser's parse lock")
-            runBlocking { mutex.lock() }
-            try {
-                KpFilePreferences.setFile(second)
-                assertEquals(emptyList(), BinParser.mapList.value.map { it.first.tableName },
-                    "the maps of the previous KP are still shown while the new KP's BIN read is pending")
-                assertNull(ReplayHarness.mapSource()?.value, "the file the shown maps were read from")
-            } finally {
-                mutex.unlock()
-            }
-            awaitUntil("the BIN decoded with the second KP") {
-                ReplayHarness.mapSource()?.value == bin && kfzwCell(BinParser.mapList.value) == -10.5
+                val mutex = f.storeCalibration.parseMutex
+                runBlocking { mutex.lock() }
+                try {
+                    f.controller.switchDefinitionFile(kp = second)
+                    assertEquals(emptyList(), f.tables.map { it.first.tableName },
+                        "the maps of the previous KP are still shown while the new KP's BIN read is pending")
+                    assertNull(f.calibration.state.value.mapSource, "the file the shown maps were read from")
+                } finally {
+                    mutex.unlock()
+                }
+                awaitUntil("the BIN decoded with the second KP") {
+                    f.calibration.state.value.mapSource?.canonicalFile == bin.canonicalFile && kfzwCell(f.tables) == -10.5
+                }
             }
         }
     }
@@ -151,12 +135,16 @@ class DefinitionSwitchReplayTest : ReplayTestBase() {
             val bin2 = BIN.copyTo(File(dir, "second.bin"))
             val expectedOther = (BIN.readBytes()[KFZW_Z_OTHER + 8].toInt()) * 0.75 // the byte, signed, x 0.75
             assertEquals(28.5, expectedOther, "hand derivation: 0x26 = 38 x 0.75")
-            switchWhileParsing(
-                parser = KpHintParser, platform = EcuPlatform.ME7,
-                setDefinition = { KpFilePreferences.setFile(it) }, first = first, second = second, bin1 = bin1, bin2 = bin2,
+            val finalTables = switchWhileParsing(
+                platform = EcuPlatform.ME7,
+                openFirst = { f, bin, def ->
+                    f.openCar(family = EcuPlatform.ME7, bin = bin, kp = def, openDraft = false, awaitParse = false, awaitDefinitions = false)
+                },
+                switchDefinition = { f, def -> f.controller.switchDefinitionFile(kp = def) },
+                first = first, second = second, bin1 = bin1, bin2 = bin2,
                 probeName = "KFZW", firstAddress = KFZW_Z, secondAddress = KFZW_Z_OTHER
             )
-            val cell = kfzwCell(BinParser.mapList.value)
+            val cell = kfzwCell(finalTables)
             assertEquals(expectedOther, cell, "KFZW z[0][8] of ${bin2.name} as decoded with the second KP")
         }
     }
@@ -175,8 +163,12 @@ class DefinitionSwitchReplayTest : ReplayTestBase() {
             val bin1 = BIN.copyTo(File(dir, "first.bin"))
             val bin2 = BIN.copyTo(File(dir, "second.bin"))
             switchWhileParsing(
-                parser = WinOlsCsvParser, platform = EcuPlatform.ME7,
-                setDefinition = { WinOlsCsvFilePreferences.setFile(it) }, first = first, second = second, bin1 = bin1, bin2 = bin2,
+                platform = EcuPlatform.ME7,
+                openFirst = { f, bin, def ->
+                    f.openCar(family = EcuPlatform.ME7, bin = bin, winOlsCsv = def, openDraft = false, awaitParse = false, awaitDefinitions = false)
+                },
+                switchDefinition = { f, def -> f.controller.switchDefinitionFile(winOlsCsv = def) },
+                first = first, second = second, bin1 = bin1, bin2 = bin2,
                 probeName = "KFZW", firstAddress = KFZW_Z, secondAddress = KFZW_Z_OTHER
             )
         }
@@ -197,90 +189,83 @@ class DefinitionSwitchReplayTest : ReplayTestBase() {
             val bin1 = MED9_BIN.copyTo(File(dir, "first.bin"))
             val bin2 = MED9_BIN.copyTo(File(dir, "second.bin"))
             switchWhileParsing(
-                parser = A2lCalibrationParser, platform = EcuPlatform.MED9,
-                setDefinition = { A2lFilePreferences.setFile(it) }, first = first, second = second, bin1 = bin1, bin2 = bin2,
+                platform = EcuPlatform.MED9,
+                openFirst = { f, bin, def ->
+                    f.openCar(family = EcuPlatform.MED9, bin = bin, a2l = def, openDraft = false, awaitParse = false, awaitDefinitions = false)
+                },
+                switchDefinition = { f, def -> f.controller.switchDefinitionFile(a2l = def) },
+                first = first, second = second, bin1 = bin1, bin2 = bin2,
                 probeName = "BSGTYP", firstAddress = BSGTYP, secondAddress = BSGTYP + 1
             )
         }
     }
 
     /**
-     * The shared scenario: [first] and [bin1] shown, then [parser]'s collector is held back (its parse has not
-     * finished), the user switches to [second] and [bin2], and for [OBSERVE_MS] no publication of [bin2] may carry
-     * the probe table with [firstAddress]. Then the parse finishes and [bin2] is shown with [secondAddress].
+     * The shared scenario: [first] and [bin1] shown, then the parse lock is held (simulating that parsing [second]
+     * has not finished), the user switches to [second] and [bin2], and for [OBSERVE_MS] no publication of [bin2]
+     * may carry the probe table with [firstAddress]. Then the parse finishes and [bin2] is shown with [secondAddress].
      */
     private fun switchWhileParsing(
-        parser: Any, platform: EcuPlatform, setDefinition: (File) -> Unit,
+        platform: EcuPlatform,
+        openFirst: (TestCarFixture, File, File) -> Unit,
+        switchDefinition: (TestCarFixture, File) -> Unit,
         first: File, second: File, bin1: File, bin2: File,
         probeName: String, firstAddress: Int, secondAddress: Int,
-    ) {
-        ReplayHarness.ensureStarted()
-        EcuPlatformPreference.platform = platform
-        XdfFilePreferences.clear()
-        setDefinition(first)
-        BinFilePreferences.setFile(bin1)
-        awaitUntil("the first BIN decoded with the first definition") {
-            ReplayHarness.mapSource()?.value == bin1 && addressOf(probeName) == firstAddress
-        }
-
-        val published = Collections.synchronizedList(mutableListOf<Pair<File, Int?>>())
-        val recorder = CoroutineScope(Dispatchers.Unconfined)
-        stopCollectors(parser)
-        try {
-            val source = assertNotNull(ReplayHarness.mapSource(), "BinParser.mapSource")
-            recorder.launch {
-                // publish sets the list before the source, so each value is read with the list it names.
-                source.filterNotNull().collect { file -> published += file to addressOf(probeName) }
+    ): List<Pair<TableDefinition, Map3d>> {
+        TestCarFixture().use { f ->
+            ReplayHarness.setActiveFixture(f)
+            openFirst(f, bin1, first)
+            awaitUntil("the first BIN decoded with the first definition ($platform)") {
+                f.calibration.state.value.mapSource?.canonicalFile == bin1.canonicalFile &&
+                    addressOf(f.tables, probeName) == firstAddress
             }
-            setDefinition(second)
-            BinFilePreferences.setFile(bin2)
-            Thread.sleep(OBSERVE_MS)
-        } finally {
-            startCollectors(parser)
-            recorder.cancel()
+
+            val published = Collections.synchronizedList(mutableListOf<Pair<File, Int?>>())
+            val recorder = CoroutineScope(Dispatchers.Unconfined)
+            val mutex = f.storeCalibration.parseMutex
+            recorder.launch {
+                f.calibration.state.collect { state ->
+                    state.mapSource?.let { file ->
+                        published += file to addressOf(state.tables, probeName)
+                    }
+                }
+            }
+            runBlocking { mutex.lock() }
+            try {
+                switchDefinition(f, second)
+                f.controller.setWorkingBin(bin2)
+                Thread.sleep(OBSERVE_MS)
+            } finally {
+                mutex.unlock()
+            }
+            try {
+                awaitUntil("the second BIN decoded with the second definition") {
+                    f.calibration.state.value.mapSource?.canonicalFile == bin2.canonicalFile &&
+                        addressOf(f.tables, probeName) == secondAddress
+                }
+            } finally {
+                recorder.cancel()
+            }
+            val ofSecond = published.filter { it.first.canonicalFile == bin2.canonicalFile }
+            val stale = ofSecond.filter { it.second == firstAddress }
+            assertTrue(
+                stale.isEmpty(),
+                "${stale.size} of ${ofSecond.size} publications of ${bin2.name} held $probeName at 0x${firstAddress.toString(16)}, " +
+                    "the previous definition's address, instead of the selected file's 0x${secondAddress.toString(16)}"
+            )
+            return f.tables
         }
-        awaitUntil("the second BIN decoded with the second definition") {
-            ReplayHarness.mapSource()?.value == bin2 && addressOf(probeName) == secondAddress
-        }
-        val ofSecond = published.filter { it.first == bin2 }
-        val stale = ofSecond.filter { it.second == firstAddress }
-        assertTrue(
-            stale.isEmpty(),
-            "${stale.size} of ${ofSecond.size} publications of ${bin2.name} held $probeName at 0x${firstAddress.toString(16)}, " +
-                "the previous definition's address, instead of the selected file's 0x${secondAddress.toString(16)}"
-        )
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────────────────────────
 
-    private fun addressOf(name: String): Int? =
-        BinParser.mapList.value.firstOrNull { it.first.tableName == name }?.first?.zAxis?.address
+    private fun addressOf(tables: List<Pair<TableDefinition, Map3d>>, name: String): Int? =
+        tables.firstOrNull { it.first.tableName == name }?.first?.zAxis?.address
 
     /** KFZW z[0][8] as shown, or null when KFZW is not shown. */
     private fun kfzwCell(list: List<Pair<TableDefinition, Map3d>>): Double? =
         list.firstOrNull { it.first.tableName == "KFZW" && it.first.zAxis.address == KFZW_Z }?.second?.zAxis?.get(0)?.get(8)
             ?: list.firstOrNull { it.first.tableName == "KFZW" }?.second?.zAxis?.get(0)?.get(8)
-
-    /** The parser's collectors are its scope's children; the scope itself stays, so `init()` starts them again. */
-    private fun stopCollectors(parser: Any) {
-        val scope = scopeOf(parser)
-        runBlocking { scope.coroutineContext[Job]!!.children.toList().forEach { it.cancelAndJoin() } }
-    }
-
-    private fun startCollectors(parser: Any) {
-        when (parser) {
-            KpHintParser -> KpHintParser.init()
-            WinOlsCsvParser -> WinOlsCsvParser.init()
-            A2lCalibrationParser -> A2lCalibrationParser.init()
-            else -> fail("unknown parser $parser")
-        }
-    }
-
-    private fun scopeOf(parser: Any): CoroutineScope {
-        val field = parser.javaClass.getDeclaredField("scope")
-        field.isAccessible = true
-        return field.get(parser) as CoroutineScope
-    }
 
     private fun awaitUntil(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + TIMEOUT_MS

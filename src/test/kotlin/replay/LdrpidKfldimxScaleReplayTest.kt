@@ -5,7 +5,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.preferences.ldrpid.LdrpidPreferences
 import org.junit.jupiter.api.Tag
 import replay.LdrpidW4Interactions.applyProfile
 import replay.ComposeInteractions.editCell
@@ -26,7 +25,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import support.PrivateTestData
 import support.RequiresPrivateTestData
-import support.GlobalTestStateSnapshot
 import java.io.File
 import java.nio.file.Files
 import java.text.DecimalFormat
@@ -125,8 +123,6 @@ class LdrpidKfldimxScaleReplayTest {
         val expected = LdrpidW4.me7Pair(
             "example/me7/bin/8D0907551M-0002 (stock MAP 5120).bin", "551M stock MAP 5120 at SPL08LDUW scale"
         ).expected
-        val globalState = GlobalTestStateSnapshot.capture()
-        val lastDirectory = LdrpidPreferences.lastDirectory
         val snapshots = Files.createTempDirectory("mxt-173").toFile()
         var logs: File? = null
         var session: ReplaySession? = null
@@ -138,7 +134,6 @@ class LdrpidKfldimxScaleReplayTest {
             val stock = open.bytes()
             assertEquals(expected.stockImxX, words(stock, pair.platform.imxX, IMX_COLS), "the BIN's own x words")
             val directory = LdrpidW4Interactions.logDirectory(pair.platform.logs.map(ReplayFixtures::file)).also { logs = it }
-            LdrpidPreferences.lastDirectory = ""
             val chooser = FakeFileChooser()
             val generation = mutableStateOf(0)
             // #187: "0.00" pattern, "#.00" showed a zero breakpoint as ".00".
@@ -223,8 +218,6 @@ class LdrpidKfldimxScaleReplayTest {
             } finally {
                 logs?.deleteRecursively()
                 snapshots.deleteRecursively()
-                LdrpidPreferences.lastDirectory = lastDirectory
-                globalState.restore()
             }
         }
     }
@@ -270,8 +263,6 @@ class LdrpidKfldimxScaleReplayTest {
         file: (String) -> File = ReplayFixtures::file,
         body: ComposeUiTest.(ReplaySession) -> Unit
     ) {
-        val globalState = GlobalTestStateSnapshot.capture()
-        val lastDirectory = LdrpidPreferences.lastDirectory
         var logs: File? = null
         var session: ReplaySession? = null
         try {
@@ -280,7 +271,6 @@ class LdrpidKfldimxScaleReplayTest {
             assertTrue(session.xdfLoaded, "the app must load ${xdf.name}")
             applyProfile(pair)
             val directory = LdrpidW4Interactions.logDirectory(pair.platform.logs.map(file)).also { logs = it }
-            LdrpidPreferences.lastDirectory = ""
             val chooser = FakeFileChooser()
             runSkikoComposeUiTest(size = WINDOW, testTimeout = 15.minutes) {
                 showApp(chooser, mutableStateOf(0))
@@ -293,8 +283,6 @@ class LdrpidKfldimxScaleReplayTest {
                 session?.close()
             } finally {
                 logs?.deleteRecursively()
-                LdrpidPreferences.lastDirectory = lastDirectory
-                globalState.restore()
             }
         }
     }

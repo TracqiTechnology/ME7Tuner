@@ -17,7 +17,6 @@ import replay.OptimizerW9Interactions.openSettings
 import replay.OptimizerW9Interactions.openTab
 import replay.OptimizerW9Interactions.suggestedDuty
 import replay.OptimizerW9Interactions.uncheckExport
-import support.GlobalTestStateSnapshot
 import java.io.File
 import kotlin.math.abs
 import kotlin.test.Test
@@ -60,25 +59,26 @@ class OptimizerUnitStringAndInverseReplayTest {
 
     /** Opens the 551M stock BIN with the (edited) XDF and the W9 logs, runs the Optimizer at 0 % overhead. */
     private fun session(xdfTransform: ((ByteArray) -> ByteArray)?, block: ComposeUiTest.(ReplaySession) -> Unit) {
-        val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var open: ReplaySession? = null
         try {
             OptimizerW9Interactions.withDefaultParameters {
                 val xdf = ReplayFixtures.file(pair.xdf)
-                open = DraftSessions.open(xdf, ReplayFixtures.file(pair.bin), xdfTransform, family = pair.platform)
+                val session = DraftSessions.open(xdf, ReplayFixtures.file(pair.bin), xdfTransform, family = pair.platform)
+                    .also { open = it }
                 applyProfile(pair)
                 val directory = OptimizerW9Interactions.logDirectory(pair.logs.map { ReplayFixtures.file(it) })
                     .also { logs = it }
                 OptimizerW9Interactions.openCarWithLogs(directory)
-                data.preferences.optimizer.OptimizerPreferences.kfldimxOverheadPercent = 0.0
+                val settings = session.fixture.settings
+                settings.saveOptimizerSettings(settings.optimizerSettings.value.copy(kfldimxOverheadPercent = 0.0))
                 runComposeUiTest(testTimeout = 10.minutes) {
-                    setContent { ui.screens.optimizer.OptimizerScreen() }
+                    setContent { session.fixture.ProvideKoin { ui.screens.optimizer.OptimizerScreen() } }
                     waitForIdle()
                     openSettings()
                     typeInto("KFLDIMX Overhead (%)", "0")
                     awaitAnalysis(pair.wotRows)
-                    block(open!!)
+                    block(session)
                 }
             }
         } finally {
@@ -86,7 +86,6 @@ class OptimizerUnitStringAndInverseReplayTest {
                 open?.close()
             } finally {
                 logs?.deleteRecursively()
-                globalState.restore()
             }
         }
     }

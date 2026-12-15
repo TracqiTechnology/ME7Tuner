@@ -22,22 +22,14 @@ import ui.navigation.MxTApp
 import ui.navigation.NavigationState
 import ui.theme.MxTTheme
 import kotlin.time.Duration.Companion.minutes
-import data.parser.bin.BinParser
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.rkw.RkwPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.RevisionLogsInteractions.importOnTool
 import replay.TunerSession404e.allTexts
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.io.File
 import javax.imageio.ImageIO
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
@@ -67,18 +59,6 @@ class LaptopViewportLayoutAndScreenshotsReplayTest : ProjectReplayTest() {
             )
     }
 
-    private lateinit var snapshot: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobals() {
-        snapshot = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobals() {
-        snapshot.restore()
-    }
-
     private fun prepareMe7CarFiles(prefix: String): File {
         val dir = tempDir(prefix)
         val bin = File(dir, "8D0907551M-0002.bin")
@@ -103,11 +83,14 @@ class LaptopViewportLayoutAndScreenshotsReplayTest : ProjectReplayTest() {
         darkTheme: Boolean = true,
         test: SkikoComposeUiTest.() -> Unit
     ) {
+        val active = projectFixture ?: ReplayHarness.currentFixture()
         val navState = NavigationState()
         runSkikoComposeUiTest(size = window, testTimeout = 10.minutes) {
             setContent {
-                MxTTheme(darkTheme = darkTheme) {
-                    CompositionLocalProvider(LocalFileChooser provides chooser) { MxTApp(navState) }
+                active.ProvideKoin {
+                    MxTTheme(darkTheme = darkTheme) {
+                        CompositionLocalProvider(LocalFileChooser provides chooser) { MxTApp(navState) }
+                    }
                 }
             }
             waitForIdle()
@@ -209,7 +192,7 @@ class LaptopViewportLayoutAndScreenshotsReplayTest : ProjectReplayTest() {
 
             openSection("Setup")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() && KfmiopPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() && projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null
             }
             captureAndAudit("me7_03_setup")
 
@@ -294,9 +277,9 @@ class LaptopViewportLayoutAndScreenshotsReplayTest : ProjectReplayTest() {
 
             openSection("Optimizer")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() &&
-                    KfldrlPreferences.getSelectedMap() != null &&
-                    KfldimxPreferences.getSelectedMap() != null &&
+                projectFixture!!.tables.isNotEmpty() &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFLDRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX) != null &&
                     exists("opt-chain-headline")
             }
             captureAndAudit("me7_17_optimizer")
@@ -330,7 +313,7 @@ class LaptopViewportLayoutAndScreenshotsReplayTest : ProjectReplayTest() {
 
             openSection("Setup")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() && RkwPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() && projectFixture!!.findMap(CalibrationMapSlot.RKW) != null
             }
             captureAndAudit("med17_02_setup")
 
@@ -410,7 +393,7 @@ class LaptopViewportLayoutAndScreenshotsReplayTest : ProjectReplayTest() {
 
             openSection("Setup")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() && KfmiopPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() && projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null
             }
             captureAndAudit("light_1440_me7_setup")
 
@@ -437,7 +420,7 @@ class LaptopViewportLayoutAndScreenshotsReplayTest : ProjectReplayTest() {
             createDraftAndWait()
             openSection("Setup")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() && RkwPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() && projectFixture!!.findMap(CalibrationMapSlot.RKW) != null
             }
             openSection("Calibration")
             openTab("Fuel Trim")

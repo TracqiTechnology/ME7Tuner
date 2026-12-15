@@ -10,11 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.xdf.XdfFilePreferences
-import data.project.CurrentProject
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.ComposeInteractions.editCell
 import java.io.File
@@ -95,7 +91,7 @@ class NewCarReplayTest : ProjectReplayTest() {
             click("new-car-create")
             waitForTag("revisions-title")
 
-            val car = assertNotNull(CurrentProject.car.value)
+            val car = assertNotNull(projectFixture!!.openCar)
             carId = car.id
             draftBin = File(File(store.carDir(car.id), "draft"), "R1.bin")
             assertEquals(EcuPlatform.ME7, car.family)
@@ -119,9 +115,9 @@ class NewCarReplayTest : ProjectReplayTest() {
 
             // Setup applies the car's profile; the maps are assigned
             openSection("Setup")
-            waitUntil(timeoutMillis = WAIT_MS) { KfmiopPreferences.getSelectedMap() != null }
+            waitUntil(timeoutMillis = WAIT_MS) { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
             // ... and the car record follows
-            assertTrue(CurrentProject.car.value!!.setup.maps.values.any { it.title == "KFMIOP" }, "the car records the KFMIOP assignment")
+            assertTrue(projectFixture!!.openCar!!.setup.maps.values.any { it.title == "KFMIOP" }, "the car records the KFMIOP assignment")
 
             // Calibration > KFMIOP: the write goes to the draft's BIN (the working BIN once the draft is created)
             openSection("Calibration")
@@ -129,7 +125,7 @@ class NewCarReplayTest : ProjectReplayTest() {
             waitForTag(cell)
             click("draft-create")
             waitForTag("draft-banner")
-            assertEquals(draftBin.absolutePath, CurrentProject.car.value!!.workingBin, "the draft is the car's working BIN")
+            assertEquals(draftBin.absolutePath, projectFixture!!.openCar!!.workingBin, "the draft is the car's working BIN")
             waitUntil(timeoutMillis = WAIT_MS) { runCatching { text(cell) == "5000.00" }.getOrDefault(false) }
             editCell(cell, "5200")
             onNodeWithTag(cell).assertTextEquals("5200.00")
@@ -156,14 +152,15 @@ class NewCarReplayTest : ProjectReplayTest() {
 
         // Restart: a new store on the same root; the car is open again with its files and assignments
         val restarted = restart(root)
-        val car = assertNotNull(CurrentProject.car.value, "the last open car is open after a restart")
+        val car = assertNotNull(projectFixture!!.openCar, "the last open car is open after a restart")
         assertEquals(carId, car.id)
         assertEquals(EcuPlatform.ME7, car.family)
-        assertEquals(EcuPlatform.ME7, CurrentProject.ecuFamily.value)
+        assertEquals(EcuPlatform.ME7, projectFixture!!.controller.openEcuFamily.value)
         assertEquals(1, restarted.customers.value.size, "no second customer is made on restart")
-        assertEquals(draftBin.absolutePath, BinFilePreferences.getStoredFile().absolutePath)
-        assertEquals(File(folder, me7Xdf.name).absolutePath, XdfFilePreferences.getStoredFile().absolutePath)
-        assertEquals("KFMIOP", KfmiopPreferences.getSelectedMap()?.first?.tableName, "the KFMIOP assignment after the restart")
+        assertEquals(draftBin.absolutePath, projectFixture!!.controller.openBinFlow.value.absolutePath)
+        assertEquals(File(folder, me7Xdf.name).absolutePath, projectFixture!!.workspace.state.value.xdfFile.absolutePath)
+        projectFixture!!.awaitTables()
+        assertEquals("KFMIOP", projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.first?.tableName, "the KFMIOP assignment after the restart")
         app(chooser) {
             assertText("revisions-title", "Test car 551M")
             assertText("rail-car-$carId", "Test car 551M")
@@ -190,7 +187,7 @@ class NewCarReplayTest : ProjectReplayTest() {
             typeInto("new-car-name", "Bare car")
             click("new-car-create")
             waitForTag("revisions-title")
-            val car = CurrentProject.car.value!!
+            val car = projectFixture!!.openCar!!
             assertNull(car.definitions.xdf)
             click("rail-all-cars")
             assertText("car-card-next-${car.id}", "Add an XDF")
@@ -214,7 +211,7 @@ class NewCarReplayTest : ProjectReplayTest() {
             typeInto("new-car-name", "Two XDF car")
             click("new-car-create")
             waitForTag("revisions-title")
-            assertNull(CurrentProject.car.value!!.definitions.xdf, "no XDF was picked silently")
+            assertNull(projectFixture!!.openCar!!.definitions.xdf, "no XDF was picked silently")
         }
     }
 
@@ -239,7 +236,7 @@ class NewCarReplayTest : ProjectReplayTest() {
             assertEnabled("new-car-create", true)
             click("new-car-create")
             waitForTag("revisions-title")
-            val car = CurrentProject.car.value!!
+            val car = projectFixture!!.openCar!!
             assertEquals(EcuPlatform.ME7, car.family)
             assertEquals(data.project.Car.NO_PROFILE, car.profileName)
             assertNull(car.partNumber)

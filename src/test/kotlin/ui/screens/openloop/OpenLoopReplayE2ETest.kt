@@ -11,18 +11,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.parser.afrlog.AfrLogParser
-import data.parser.bin.BinParser
-import data.parser.me7log.OpenLoopLogParser
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import kotlinx.serialization.json.Json
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.DraftSessions
-import replay.ReplayHarness
 import replay.ReplaySession
 import ui.screens.med17.BinaryDiffHelper
 import java.io.File
@@ -102,8 +93,6 @@ class OpenLoopReplayE2ETest {
         private const val AWAIT_MS = 300_000L
     }
 
-    private lateinit var globalState: support.GlobalTestStateSnapshot
-    private lateinit var savedFilter: List<Double>
     private val stockValues = mutableMapOf<Int, Double>()
     private lateinit var session: ReplaySession
     private lateinit var tempBin: File
@@ -116,42 +105,23 @@ class OpenLoopReplayE2ETest {
         assertTrue(ME7_LOG.isFile, "ME7 log fixture missing: ${ME7_LOG.absolutePath}")
         assertTrue(AFR_LOG.isFile, "Zeitronix fixture missing: ${AFR_LOG.absolutePath}")
 
-        globalState = support.GlobalTestStateSnapshot.capture()
-        savedFilter = listOf(
-            OpenLoopFuelingLogFilterPreferences.minThrottleAngle,
-            OpenLoopFuelingLogFilterPreferences.minRpm,
-            OpenLoopFuelingLogFilterPreferences.minMe7Points.toDouble(),
-            OpenLoopFuelingLogFilterPreferences.minAfrPoints.toDouble(),
-            OpenLoopFuelingLogFilterPreferences.maxAfr
-        )
-        EcuPlatformPreference.platform = EcuPlatform.ME7
-
         stockCopy = File.createTempFile("me7_ol_replay_stock_", ".bin")
         BIN_FILE.copyTo(stockCopy, overwrite = true)
 
-        // The app's own wiring through the replay harness (#125); see
-        // ClosedLoopReplayE2ETest.setUp for why open() rather than awaiting a
-        // non-empty map list.
-        session = DraftSessions.open(XDF_FILE, BIN_FILE)
+        session = DraftSessions.open(XDF_FILE, BIN_FILE, family = EcuPlatform.ME7)
         assertTrue(session.xdfLoaded, "XDF never loaded through the app's wiring")
         tempBin = session.binFile
 
-        val stream = ProfileManager::class.java.getResourceAsStream("/profiles/MBox.mxtprofile.json")
-            ?: error("MBox profile not found")
-        ProfileManager.applyProfile(
-            Json { ignoreUnknownKeys = true }.decodeFromString(
-                ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-            )
-        )
+        session.applyBundledProfile("/profiles/MBox.mxtprofile.json")
         // Survives the ME7 KFZWOP task's dedupe fix: prefer the profile's own
         // resolution, fall back to the single exposed MLHFM; assert address only.
-        if (MlhfmPreferences.getSelectedMap() == null) {
-            val mlhfmDef = BinParser.mapList.value.map { it.first }
+        if (session.fixture.findMap(CalibrationMapSlot.MLHFM) == null) {
+            val mlhfmDef = session.fixture.tables.map { it.first }
                 .singleOrNull { it.tableName == "MLHFM" }
                 ?: fail("MLHFM not resolved by the profile and not unique in the merged map list")
-            MlhfmPreferences.setSelectedMap(mlhfmDef)
+            session.fixture.selectMap(CalibrationMapSlot.MLHFM, mlhfmDef)
         }
-        val selected = MlhfmPreferences.getSelectedMap() ?: fail("MLHFM preference not resolved")
+        val selected = session.fixture.findMap(CalibrationMapSlot.MLHFM) ?: fail("MLHFM preference not resolved")
         assertEquals(MLHFM_Z_ADDRESS, selected.first.zAxis.address, "MLHFM z address")
         for (bin in EXPECTED.keys) {
             stockValues[bin] = selected.second.zAxis[bin][0]
@@ -160,19 +130,8 @@ class OpenLoopReplayE2ETest {
 
     @AfterTest
     fun tearDown() {
-        // The collectors belong to the replay JVM (ReplayHarness.ensureStarted) and
-        // keep running for the next class; stopping them here would leave later
-        // harness sessions waiting on a re-parse that never comes. The next
-        // session's open() waits for its own files, so nothing published after
-        // this restore can stand in for its load.
-        OpenLoopFuelingLogFilterPreferences.minThrottleAngle = savedFilter[0]
-        OpenLoopFuelingLogFilterPreferences.minRpm = savedFilter[1]
-        OpenLoopFuelingLogFilterPreferences.minMe7Points = savedFilter[2].toInt()
-        OpenLoopFuelingLogFilterPreferences.minAfrPoints = savedFilter[3].toInt()
-        OpenLoopFuelingLogFilterPreferences.maxAfr = savedFilter[4]
-        globalState.restore()
-        session.close()
-        stockCopy.delete()
+        if (::session.isInitialized) session.close()
+        if (::stockCopy.isInitialized) stockCopy.delete()
     }
 
     private fun awaitTrue(what: String, timeoutMs: Long = AWAIT_MS, condition: () -> Boolean) {
@@ -197,17 +156,21 @@ class OpenLoopReplayE2ETest {
         // MLHFM value (sum vs product), not a missing test tag.
         //
         // Filter values the offline derivation uses (80 / 2000 / 75 / 150 / 16), set
-        // through OpenLoopFuelingLogFilterPreferences, the store the dialog's OK
-        // writes. The dialog itself is driven by test tag at the end.
-        OpenLoopFuelingLogFilterPreferences.minThrottleAngle = 80.0
-        OpenLoopFuelingLogFilterPreferences.minRpm = 2000.0
-        OpenLoopFuelingLogFilterPreferences.minMe7Points = 75
-        OpenLoopFuelingLogFilterPreferences.minAfrPoints = 150
-        OpenLoopFuelingLogFilterPreferences.maxAfr = 16.0
+        // through the car's settings repository, the store the dialog's OK writes.
+        // The dialog itself is driven by test tag at the end.
+        session.fixture.settings.saveOpenLoopSettings(
+            session.fixture.settings.loadOpenLoopSettings().copy(
+                minThrottleAngle = 80.0,
+                minRpm = 2000.0,
+                minMe7Points = 75,
+                minAfrPoints = 150,
+                maxAfr = 16.0,
+            )
+        )
 
         // The ME7 log and the Zeitronix export are the open car's R0 logs: the screen reads them with no dialog.
-        replay.CarLogs.open(listOf(ME7_LOG, AFR_LOG))
-        setContent { OpenLoopScreen() }
+        replay.CarLogs.open(listOf(ME7_LOG, AFR_LOG), fixture = session.fixture)
+        setContent { session.fixture.ProvideKoin { OpenLoopScreen() } }
 
         val mlhfmTab = hasText("MLHFM") and hasClickAction()
         waitUntil(timeoutMillis = AWAIT_MS) {
@@ -222,7 +185,7 @@ class OpenLoopReplayE2ETest {
         // product-formula value at display precision, for whichever MLHFM
         // definition resolved (both variants hand-derived). Without the fix this is
         // the first assertion that fails.
-        val resolvedEquation = MlhfmPreferences.getSelectedMap()!!.first.zAxis.equation
+        val resolvedEquation = session.fixture.findMap(CalibrationMapSlot.MLHFM)!!.first.zAxis.equation
         for ((bin, expected) in EXPECTED) {
             val display = when (resolvedEquation) {
                 EQUATION_GS -> expected.displayGs
@@ -237,7 +200,7 @@ class OpenLoopReplayE2ETest {
         onNodeWithTag("ol-mlhfm-write").performClick()
         waitForIdle()
 
-        val selected = MlhfmPreferences.getSelectedMap() ?: fail("MLHFM preference not resolved")
+        val selected = session.fixture.findMap(CalibrationMapSlot.MLHFM) ?: fail("MLHFM preference not resolved")
         BinaryDiffHelper.assertOnlyExpectedBytesChanged(stockCopy, tempBin, selected.first)
         for ((bin, expected) in EXPECTED) {
             val word = readWord(tempBin, bin)
@@ -250,7 +213,7 @@ class OpenLoopReplayE2ETest {
         // 3) The app's own re-parse publishes the written curve
         // (definition-independent ratio check, see ClosedLoopReplayE2ETest).
         awaitTrue("BinParser re-parse after write") {
-            val pair = MlhfmPreferences.getSelectedMap() ?: return@awaitTrue false
+            val pair = session.fixture.findMap(CalibrationMapSlot.MLHFM) ?: return@awaitTrue false
             val z = pair.second.zAxis
             EXPECTED.all { (bin, expected) ->
                 if (bin >= z.size) return@all false
@@ -279,10 +242,11 @@ class OpenLoopReplayE2ETest {
         onNodeWithTag("ol-filter-maxafr").performTextReplacement("15.5")
         onNodeWithTag("ol-filter-apply").performClick()
         waitForIdle()
-        assertEquals(85.0, OpenLoopFuelingLogFilterPreferences.minThrottleAngle)
-        assertEquals(2500.0, OpenLoopFuelingLogFilterPreferences.minRpm)
-        assertEquals(60, OpenLoopFuelingLogFilterPreferences.minMe7Points)
-        assertEquals(120, OpenLoopFuelingLogFilterPreferences.minAfrPoints)
-        assertEquals(15.5, OpenLoopFuelingLogFilterPreferences.maxAfr)
+        val afterFilter = session.fixture.settings.loadOpenLoopSettings()
+        assertEquals(85.0, afterFilter.minThrottleAngle)
+        assertEquals(2500.0, afterFilter.minRpm)
+        assertEquals(60, afterFilter.minMe7Points)
+        assertEquals(120, afterFilter.minAfrPoints)
+        assertEquals(15.5, afterFilter.maxAfr)
     }
 }

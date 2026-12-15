@@ -21,37 +21,19 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.SharedAxisPreferences
-import data.preferences.closedloopfueling.ClosedLoopFuelingLogPreferences
-import data.preferences.dualinjection.DualInjectionPreferences
-import data.preferences.fueltrim.FuelTrimPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
-import data.preferences.primaryfueling.PrimaryFuelingPreferences
-import data.project.CurrentProject
 import domain.math.map.Map3d
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.ComposeInteractions.editCell
 import replay.RevisionLogsInteractions.importOnTool
 import replay.TunerSession404e.allTexts
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.screens.axisrescaler.AxisRescalerScreen
 import ui.screens.axisrescaler.InMemoryClipboard
 import java.io.File
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -59,15 +41,15 @@ import kotlin.test.assertTrue
 
 /**
  * Round 2 adversarial break-it suite executed entirely through the real Compose UI (`MxTApp`,
- * real screens, real dialogs, real clipboard, real `ProjectStore` + `Drafts` + `RevisionLogStore`).
+ * real screens, real dialogs, real clipboard, real `ProjectStore` + `DraftRepository` + `RevisionLogStore`).
  *
  * Targets 8 genuine UI-execution failure modes:
  *  1. Non-monotonic axis edits in `KFZWOP`, `KFZW`, and `KFMIOP` (UI crash in `KFZWOP`, silent
  *     corrupted axis write in `KFZW`, silent swallow + broken broadcast in `KFMIOP`).
  *  2. `KrkteScreen` Flex-Fuel Expert Mode `NaN`/`Infinity`/negative endpoints poisoning
- *     `PrimaryFuelingPreferences` and crashing `ProjectStore.persistCar` (`JsonEncodingException`).
+ *     primary fueling settings and crashing `ProjectStore.persistCar` (`JsonEncodingException`).
  *  3. `DualInjectionScreen` PFI/DI Split tab persisting `NaN`/`Infinity` into
- *     `DualInjectionPreferences` in `ALREADY_COMPENSATED` mode and crashing `persistCar`, plus
+ *     dual-injection settings in `ALREADY_COMPENSATED` mode and crashing `persistCar`, plus
  *     negative PFI differential pressure handling.
  *  4. `FuelingScreen` (ME7 Injector Scaling & TVUB tab) leaving stale results after invalid
  *     recalculation, silently coercing `"abc"` pressure to `3.0 bar`, and accepting `NaN`/negative
@@ -90,18 +72,6 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
         val WINDOW = Size(1800f, 2400f)
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun prepareMe7CarFiles(prefix: String = "mxt-adv2-me7"): File {
         val carDir = tempDir(prefix)
         val binSrc = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin")
@@ -119,8 +89,15 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        val active = checkNotNull(projectFixture) { "No active projectFixture" }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(active.calibration.state.value.tables) }
         waitForIdle()
+    }
+
+    private fun assertCarPersistsCleanly() {
+        val f = checkNotNull(projectFixture) { "No active projectFixture" }
+        val id = checkNotNull(f.openCar?.id) { "No open car" }
+        f.store.updateCar(id) { it }
     }
 
     private fun SkikoComposeUiTest.createDraftAndWait() {
@@ -152,10 +129,10 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
             createDraftAndWait()
             openSection("Calibration")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfzwopPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZWOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null
             }
 
             // 1A. Editing an axis cell out of order in KFZWOP, KFZW, KFMIOP must show inline MapAxis error and NOT crash!
@@ -176,15 +153,15 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
 
             // 1B. Accidentally assign a 1x1 scalar map (KRKTE) to 2D slots via Configuration -> Map Definitions,
             //     then click through EVERY Calibration tab — ZERO crashes allowed!
-            val krkteDef = data.preferences.krkte.KrktePreferences.getSelectedMap()?.first
+            val krkteDef = projectFixture!!.findMap(CalibrationMapSlot.KRKTE)?.first
             assertTrue(krkteDef != null, "Expected KRKTE scalar map in ME7 XDF")
-            KfzwPreferences.setSelectedMap(krkteDef)
-            KfzwopPreferences.setSelectedMap(krkteDef)
-            KfmirlPreferences.setSelectedMap(krkteDef)
-            MlhfmPreferences.setSelectedMap(krkteDef)
-            data.preferences.kfvpdksd.KfvpdksdPreferences.setSelectedMap(krkteDef)
-            data.preferences.kfldrl.KfldrlPreferences.setSelectedMap(krkteDef)
-            data.preferences.kfldimx.KfldimxPreferences.setSelectedMap(krkteDef)
+            projectFixture!!.selectMap(CalibrationMapSlot.KFZW, krkteDef)
+            projectFixture!!.selectMap(CalibrationMapSlot.KFZWOP, krkteDef)
+            projectFixture!!.selectMap(CalibrationMapSlot.KFMIRL, krkteDef)
+            projectFixture!!.selectMap(CalibrationMapSlot.MLHFM, krkteDef)
+            projectFixture!!.selectMap(CalibrationMapSlot.KFVPDKSD, krkteDef)
+            projectFixture!!.selectMap(CalibrationMapSlot.KFLDRL, krkteDef)
+            projectFixture!!.selectMap(CalibrationMapSlot.KFLDIMX, krkteDef)
             waitForIdle()
 
             for (tab in listOf("Closed Loop", "Open Loop", "KFMIOP", "KFMIRL", "KFZWOP", "KFZW", "KFVPDKSD/E", "LDRPID")) {
@@ -233,22 +210,24 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
             }
 
             // Replace E0/E100 density and AFR fields with NaN / Infinity / -5 / 0
-            val e0DensityNode = onNode(hasSetTextAction() and hasText(PrimaryFuelingPreferences.e0Density.toString()))
+            val pfBefore = projectFixture!!.settings.loadPrimaryFuelingSettings()
+            val e0DensityNode = onNode(hasSetTextAction() and hasText(pfBefore.e0Density.toString()))
             e0DensityNode.performScrollTo().performTextReplacement("NaN")
-            val e100DensityNode = onNode(hasSetTextAction() and hasText(PrimaryFuelingPreferences.e100Density.toString()))
+            val e100DensityNode = onNode(hasSetTextAction() and hasText(pfBefore.e100Density.toString()))
             e100DensityNode.performScrollTo().performTextReplacement("Infinity")
-            val e100AfrNode = onNode(hasSetTextAction() and hasText(PrimaryFuelingPreferences.e100Afr.toString()))
+            val e100AfrNode = onNode(hasSetTextAction() and hasText(pfBefore.e100Afr.toString()))
             e100AfrNode.performScrollTo().performTextReplacement("-5")
             waitForIdle()
 
             // Preferences must stay strictly finite & positive, and persistCar must NOT throw JsonEncodingException!
-            assertTrue(PrimaryFuelingPreferences.e0Density.isFinite() && PrimaryFuelingPreferences.e0Density > 0.0)
-            assertTrue(PrimaryFuelingPreferences.e0Afr.isFinite() && PrimaryFuelingPreferences.e0Afr > 0.0)
-            assertTrue(PrimaryFuelingPreferences.e100Density.isFinite() && PrimaryFuelingPreferences.e100Density > 0.0)
-            assertTrue(PrimaryFuelingPreferences.e100Afr.isFinite() && PrimaryFuelingPreferences.e100Afr > 0.0)
-            assertTrue(PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter.isFinite() && PrimaryFuelingPreferences.gasolineGramsPerCubicCentimeter > 0.0)
-            assertTrue(PrimaryFuelingPreferences.stoichiometricAfr.isFinite() && PrimaryFuelingPreferences.stoichiometricAfr > 0.0)
-            CurrentProject.captureNow()
+            val pf = projectFixture!!.settings.loadPrimaryFuelingSettings()
+            assertTrue(pf.e0Density.isFinite() && pf.e0Density > 0.0)
+            assertTrue(pf.e0Afr.isFinite() && pf.e0Afr > 0.0)
+            assertTrue(pf.e100Density.isFinite() && pf.e100Density > 0.0)
+            assertTrue(pf.e100Afr.isFinite() && pf.e100Afr > 0.0)
+            assertTrue(pf.gasolineGramsPerCubicCentimeter.isFinite() && pf.gasolineGramsPerCubicCentimeter > 0.0)
+            assertTrue(pf.stoichiometricAfr.isFinite() && pf.stoichiometricAfr > 0.0)
+            assertCarPersistsCleanly()
 
             val texts = allTexts().joinToString("\n")
             assertFalse(texts.contains("NaN"), "KRKTE screen rendered NaN:\n$texts")
@@ -270,7 +249,7 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
             addCustomer("Adv2Customer")
             createCar(chooser, bin, "Split Calc RS3", chooseProfileOption = 0)
             openSection("Calibration")
-            awaitMapParsed { KrktePfiPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null }
             openTab("Dual Injection")
             waitUntil(timeoutMillis = WAIT_MS) {
                 onAllNodes(hasText("Split Calculator")).fetchSemanticsNodes().isNotEmpty()
@@ -312,17 +291,18 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
             waitForIdle()
             click("pfi-calculate")
 
+            val di = projectFixture!!.settings.loadDualInjectionSettings()
             assertTrue(
-                DualInjectionPreferences.referencePortDifferentialPressureBar.isFinite() &&
-                    DualInjectionPreferences.referencePortDifferentialPressureBar > 0.0,
-                "referencePortDifferentialPressureBar poisoned: ${DualInjectionPreferences.referencePortDifferentialPressureBar}"
+                di.referencePortDifferentialPressureBar.isFinite() &&
+                    di.referencePortDifferentialPressureBar > 0.0,
+                "referencePortDifferentialPressureBar poisoned: ${di.referencePortDifferentialPressureBar}"
             )
             assertTrue(
-                DualInjectionPreferences.directInjectorFuelPressureBar.isFinite() &&
-                    DualInjectionPreferences.directInjectorFuelPressureBar > 0.0,
-                "directInjectorFuelPressureBar poisoned: ${DualInjectionPreferences.directInjectorFuelPressureBar}"
+                di.directInjectorFuelPressureBar.isFinite() &&
+                    di.directInjectorFuelPressureBar > 0.0,
+                "directInjectorFuelPressureBar poisoned: ${di.directInjectorFuelPressureBar}"
             )
-            CurrentProject.captureNow()
+            assertCarPersistsCleanly()
 
             // 3C. Uncheck "already compensated" and supply rail < manifold (negative ΔP) -> must refuse!
             checkbox.performScrollTo().performClick()
@@ -452,7 +432,7 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
                 textUnder("fuel-trim-status").startsWith("Settings error:"),
                 "Expected Settings error:, got: ${textUnder("fuel-trim-status")}"
             )
-            val saved = FuelTrimPreferences.load()
+            val saved = projectFixture!!.settings.loadFuelTrimSettings()
             assertTrue(saved.trimThresholdPercent.isFinite() && saved.trimThresholdPercent >= 0.0)
             assertTrue(saved.outlierTolerancePercent.isFinite() && saved.outlierTolerancePercent >= 0.0)
             assertTrue(saved.minimumSamples >= 1)
@@ -490,7 +470,7 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
             createCar(chooser, bin, "Stale Logs S4")
             createDraftAndWait()
             openSection("Calibration")
-            awaitMapParsed { MlhfmPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.MLHFM) != null }
 
             // 6A. Closed Loop: load log on R0 -> open Correction tab -> Finish R1 (0 logs) -> cl-tab-2 disabled!
             openTab("Closed Loop")
@@ -568,40 +548,39 @@ class AdversarialUiRound2ReplayTest : ProjectReplayTest() {
             addCustomer("Adv2Customer")
             createCar(chooser, bin, "CL OL Filter S4")
             openSection("Calibration")
-            awaitMapParsed { MlhfmPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.MLHFM) != null }
 
             // 7A. Closed Loop filter dialog refuses NaN / negative / zero
             openTab("Closed Loop")
             click("cl-configure-filter")
             waitForTag("cl-filter-tps")
-            val origClTps = ClosedLoopFuelingLogPreferences.minThrottleAngle
-            val origClRpm = ClosedLoopFuelingLogPreferences.minRpm
-            val origClDt = ClosedLoopFuelingLogPreferences.maxDerivative
+            val origCl = projectFixture!!.settings.loadClosedLoopSettings()
             typeInto("cl-filter-tps", "NaN")
             typeInto("cl-filter-rpm", "-10")
             typeInto("cl-filter-maxdt", "0")
             click("cl-filter-apply")
-            assertEquals(origClTps, ClosedLoopFuelingLogPreferences.minThrottleAngle)
-            assertEquals(origClRpm, ClosedLoopFuelingLogPreferences.minRpm)
-            assertEquals(origClDt, ClosedLoopFuelingLogPreferences.maxDerivative)
+            val afterCl = projectFixture!!.settings.loadClosedLoopSettings()
+            assertEquals(origCl.minThrottleAngle, afterCl.minThrottleAngle)
+            assertEquals(origCl.minRpm, afterCl.minRpm)
+            assertEquals(origCl.maxDerivative, afterCl.maxDerivative)
             onNodeWithText("Cancel").performClick()
             waitForIdle()
-            CurrentProject.captureNow()
+            assertCarPersistsCleanly()
 
             // 7B. Open Loop filter dialog must be atomic: valid TPS + NaN maxAfr must NOT mutate TPS!
             openTab("Open Loop")
             click("ol-configure-filter")
             waitForTag("ol-filter-tps")
-            val origOlTps = OpenLoopFuelingLogFilterPreferences.minThrottleAngle
-            val origOlMaxAfr = OpenLoopFuelingLogFilterPreferences.maxAfr
+            val origOl = projectFixture!!.settings.loadOpenLoopSettings()
             typeInto("ol-filter-tps", "77")
             typeInto("ol-filter-maxafr", "NaN")
             click("ol-filter-apply")
-            assertEquals(origOlTps, OpenLoopFuelingLogFilterPreferences.minThrottleAngle, "Partial mutation on invalid filter!")
-            assertEquals(origOlMaxAfr, OpenLoopFuelingLogFilterPreferences.maxAfr)
+            val afterOl = projectFixture!!.settings.loadOpenLoopSettings()
+            assertEquals(origOl.minThrottleAngle, afterOl.minThrottleAngle, "Partial mutation on invalid filter!")
+            assertEquals(origOl.maxAfr, afterOl.maxAfr)
             onNodeWithText("Cancel").performClick()
             waitForIdle()
-            CurrentProject.captureNow()
+            assertCarPersistsCleanly()
 
             // 7C. Open Loop polynomial degree (-1, 500) must show inline ol-fit-error without crashing!
             importOnTool(chooser, listOf(olMe7Log))

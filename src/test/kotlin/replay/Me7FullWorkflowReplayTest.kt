@@ -15,17 +15,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfprg.KfprgPreferences
-import data.preferences.kfurl.KfurlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.optimizer.OptimizerPreferences
 import data.project.ProjectStore
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.assertGrid
 import replay.AxisRescalerKfzwSession.axis
@@ -58,11 +50,8 @@ import replay.TunerSession404e.listedSharers
 import replay.TunerSession404e.sha256
 import replay.TunerSession404e.textUnder
 import replay.TunerSession404e.withRegions
-import support.GlobalTestStateSnapshot
 import java.io.File
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -71,7 +60,7 @@ import kotlin.test.fail
 
 /**
  * Full chained end-to-end ME7 workflow through the real app shell ([ui.navigation.MxTApp]),
- * [ProjectStore], [data.project.draft.Drafts], and [data.logs.RevisionLogStore].
+ * [ProjectStore], [domain.port.DraftRepository], and [data.logs.RevisionLogStore].
  *
  * Unlike single-screen replay suites that start each screen against a fresh stock BIN, this test
  * creates a single customer + ME7 551M car, imports real ME7Logger & Zeitronix logs into `R0`,
@@ -150,18 +139,6 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
         )
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun u16(b: ByteArray, at: Int): Int =
         (b[at].toInt() and 0xff) or ((b[at + 1].toInt() and 0xff) shl 8)
 
@@ -182,15 +159,15 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
         fun factor(def: TableDefinition): Double =
             Regex("^[0-9.eE+-]+").find(def.zAxis.equation.trim())?.value?.toDouble()
                 ?: fail("no factor in ${def.zAxis.equation}")
-        val maps = BinParser.mapList.value.map { it.first }
+        val maps = projectFixture!!.tables.map { it.first }
         val urls = maps.filter { it.tableName.startsWith("KFURL") }
         val prgs = maps.filter { it.tableName.startsWith("KFPRG") }
-        KfurlPreferences.setSelectedMap(urls.maxByOrNull(::factor) ?: fail("no KFURL in definition"))
-        KfprgPreferences.setSelectedMap(prgs.minByOrNull(::factor) ?: fail("no KFPRG in definition"))
+        projectFixture!!.selectMap(CalibrationMapSlot.KFURL, urls.maxByOrNull(::factor) ?: fail("no KFURL in definition"))
+        projectFixture!!.selectMap(CalibrationMapSlot.KFPRG, prgs.minByOrNull(::factor) ?: fail("no KFPRG in definition"))
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, domain.math.map.Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(projectFixture!!.tables) }
         waitForIdle()
     }
 
@@ -247,10 +224,10 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                 // Visit Setup so the car's MBox profile applies, then assign stock DAMOS #192 KFURL & KFPRG.
                 openSection("Setup")
                 awaitMapParsed {
-                    data.preferences.krkte.KrktePreferences.getSelectedMap() != null &&
-                        KfmiopPreferences.getSelectedMap() != null &&
-                        MlhfmPreferences.getSelectedMap() != null &&
-                        data.preferences.kfvpdksd.KfvpdksdPreferences.getSelectedMap() != null
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.MLHFM) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFVPDKSD) != null
                 }
                 assignStockKfurlAndKfprg()
 
@@ -270,7 +247,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                 assertContentEquals(stockBytes, r1.readBytes(), "R1 starts as a copy of R0")
                 waitUntil(timeoutMillis = WAIT_MS) {
                     ReplayHarness.mapSource()?.value?.canonicalFile == r1.canonicalFile &&
-                        data.preferences.krkte.KrktePreferences.getSelectedMap() != null
+                        projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null
                 }
                 waitForIdle()
 
@@ -331,7 +308,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                 }
                 assertChangedOnly("Step 2 CL MLHFM", beforeCl, afterCl, MLHFM_ADDR until MLHFM_ADDR + MLHFM_BYTES)
                 awaitMapParsed {
-                    val mlhfm = MlhfmPreferences.getSelectedMap()?.second
+                    val mlhfm = projectFixture!!.findMap(CalibrationMapSlot.MLHFM)?.second
                     mlhfm != null && abs(mlhfm.zAxis[120][0] - 49.1) < 1e-6
                 }
 
@@ -355,7 +332,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                 }
                 assertChangedOnly("Step 3 OL MLHFM", beforeOl, afterOl, MLHFM_ADDR until MLHFM_ADDR + MLHFM_BYTES)
                 awaitMapParsed {
-                    val mlhfm = MlhfmPreferences.getSelectedMap()?.second
+                    val mlhfm = projectFixture!!.findMap(CalibrationMapSlot.MLHFM)?.second
                     mlhfm != null && abs(mlhfm.zAxis[450][0] - 839.0) < 1e-6
                 }
 
@@ -412,7 +389,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                 val afterIop = r1.readBytes()
                 assertImage("Step 5 KFMIOP + resampled siblings", Me7SessionW5.kfmiopWritten(beforeIop, damosOnlyMaps = true), afterIop)
                 awaitMapParsed {
-                    val iop = KfmiopPreferences.getSelectedMap()?.second
+                    val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                     iop != null && abs(iop.yAxis[15] - 7000.0) < 0.5 && abs(iop.xAxis[10] - 243.216) < 0.1
                 }
                 assertEquals(listOf("3000", "2500"), analyzedPressures(), "Step 5 analyzed pressures after write")
@@ -432,13 +409,13 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                 Me7SessionW5.inverseViolation(afterIrl)?.let { fail("Step 6 KFMIRL inverse violation: $it") }
                 kfmirlWrittenBytes = afterIrl.copyOfRange(Me7SessionW5.IRL.z.at, Me7SessionW5.IRL.z.bytes.last + 1)
                 awaitMapParsed {
-                    val irl = KfmirlPreferences.getSelectedMap()?.second
+                    val irl = projectFixture!!.findMap(CalibrationMapSlot.KFMIRL)?.second
                     irl != null && abs(irl.zAxis[15][11] - Me7SessionW5.IRL.rows(afterIrl)[15][11]) < 0.05
                 }
 
                 // ── STEP 7: KFZWOP (verify resampled by Step 5 KFMIOP) ────
                 openTab("KFZWOP")
-                assertEquals(Me7SessionW5.ZWOP.z.at, KfzwopPreferences.getSelectedMap()?.first?.zAxis?.address)
+                assertEquals(Me7SessionW5.ZWOP.z.at, projectFixture!!.findMap(CalibrationMapSlot.KFZWOP)?.first?.zAxis?.address)
                 assertGrid("Step 7 KFZWOP resampled grid", Me7SessionW5.ZWOP.table(afterIrl), grid("kfzwop-input", 16, 11))
                 assertEquals(Me7SessionW5.ZWOP.x.decode(afterIrl).map(AxisRescalerKfzwSession::table), headers("kfzwop-input-x-", 11))
                 assertEquals(Me7SessionW5.ZWOP.y.decode(afterIrl).map(AxisRescalerKfzwSession::table), headers("kfzwop-input-y-", 16))
@@ -471,7 +448,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                 val afterZw = r1.readBytes()
                 assertImage("Step 8 KFZW RPM-only write", Me7SessionW5.kfzwRpmWritten(beforeZw), afterZw)
                 awaitMapParsed {
-                    val zw = KfzwPreferences.getSelectedMap()?.second
+                    val zw = projectFixture!!.findMap(CalibrationMapSlot.KFZW)?.second
                     zw != null && abs(zw.yAxis[15] - 7000.0) < 0.5
                 }
 
@@ -543,7 +520,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                     KFLDIMX_X until KFLDIMX_X + KFLDIMX_X_BYTES
                 )
                 awaitMapParsed {
-                    val imx = data.preferences.kfldimx.KfldimxPreferences.getSelectedMap()?.second
+                    val imx = projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX)?.second
                     imx != null && abs(imx.xAxis[0] - 6400 * 0.039063) < 0.5
                 }
 
@@ -585,7 +562,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
                 val finishedR1 = store.revisionBin(carId, 1)
                 assertTrue(finishedR1.isFile, "Finished R1.bin must exist")
                 assertTrue(
-                    data.project.draft.Drafts.resolveWriteTarget() is data.project.draft.WriteTarget.Refused,
+                    projectFixture!!.drafts.resolveWriteTarget() is data.project.draft.WriteTarget.Refused,
                     "Finished R1 must refuse writes until a new draft is created"
                 )
                 assertNotWritable(r0)
@@ -682,8 +659,8 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
             carId = car.id
             openSection("Setup")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap()?.first?.tableName == "KFZW (16-bit load)"
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW)?.first?.tableName == "KFZW (16-bit load)"
             }
 
             openSection("Calibration")
@@ -722,7 +699,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
 
             // 3. 16-bit KFZW: BOTH load (243.23%) AND RPM (7000) stretch succeed and write cleanly!
             openTab("KFZW")
-            assertEquals("KFZW (16-bit load)", KfzwPreferences.getSelectedMap()?.first?.tableName)
+            assertEquals("KFZW (16-bit load)", projectFixture!!.findMap(CalibrationMapSlot.KFZW)?.first?.tableName)
             onNodeWithTag("kfzw-sync-x-apply").performClick()
             waitForIdle()
             onNodeWithTag("kfzw-sync-y-apply").performClick()
@@ -734,7 +711,7 @@ class Me7FullWorkflowReplayTest : ProjectReplayTest() {
             val afterZw = r1.readBytes()
             assertImage("16-bit KFZW full load+RPM write", Me7SessionW5.kfzw16Written(afterIrl), afterZw)
             awaitMapParsed {
-                val zw = KfzwPreferences.getSelectedMap()?.second
+                val zw = projectFixture!!.findMap(CalibrationMapSlot.KFZW)?.second
                 zw != null && abs(zw.xAxis[11] - 243.216) < 0.1 && abs(zw.yAxis[15] - 7000.0) < 0.5
             }
 

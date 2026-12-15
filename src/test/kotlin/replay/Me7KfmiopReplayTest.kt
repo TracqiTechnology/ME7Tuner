@@ -7,7 +7,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import replay.ComposeInteractions.editCell
 import org.junit.jupiter.api.Tag
 import support.nodeText
@@ -79,7 +78,7 @@ class Me7KfmiopReplayTest : ReplayTestBase() {
         )
 
         runComposeUiTest {
-            setContent { ui.screens.kfmiop.KfmiopScreen() }
+            setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
 
             onNodeWithTag(CELL_TAG).assertTextEquals("5000.00")
 
@@ -107,7 +106,7 @@ class Me7KfmiopReplayTest : ReplayTestBase() {
             )
 
             waitUntil(timeoutMillis = REPARSE_TIMEOUT_MS) {
-                BinParser.mapList.value.find { it.first.tableName == KFMIOP_TITLE }
+                tune.fixture.tables.find { it.first.tableName == KFMIOP_TITLE }
                     ?.second?.yAxis?.getOrNull(EDIT_INDEX) == NEW_RPM
             }
 

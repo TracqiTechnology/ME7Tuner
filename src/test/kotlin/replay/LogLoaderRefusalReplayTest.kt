@@ -262,15 +262,8 @@ class LogLoaderRefusalReplayTest {
     /** MED9 stock BIN with its profile, as a tuner sets the car up. */
     private fun onMed9(session: (ReplaySession, FakeFileChooser) -> Unit) {
         ClosedOpenLoopW8.onPlatform(EcuPlatform.MED9) {
-            try {
-                ClosedOpenLoopW8.open(ReplayFixtures.MED9_XDF, ReplayFixtures.MED9_BIN, ClosedOpenLoopW8.MED9_PROFILE)
-                    .use { session(it, FakeFileChooser()) }
-            } finally {
-                // No car stays open into the next class in the JVM: LoggerMockReplayTest refuses to record
-                // with a car open that has no revision marked as on the car.
-                data.project.draft.Drafts.unbind()
-                data.project.CurrentProject.resetForTesting()
-            }
+            ClosedOpenLoopW8.open(ReplayFixtures.MED9_XDF, ReplayFixtures.MED9_BIN, ClosedOpenLoopW8.MED9_PROFILE)
+                .use { session(it, FakeFileChooser()) }
         }
     }
 

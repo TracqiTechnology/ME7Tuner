@@ -29,10 +29,6 @@ import androidx.compose.ui.text.AnnotatedString
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.plsol.PlsolPreferences
 import data.project.ProjectStore
 import data.writer.BinWriter
 import domain.math.map.Map3d
@@ -41,6 +37,7 @@ import domain.model.fueltrim.FuelTrimBulkApply
 import domain.model.fueltrim.FuelTrimSettings
 import domain.model.kfmiop.Kfmiop
 import domain.model.rlsol.Rlsol
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.tagText
 import replay.ComposeInteractions.editCell
@@ -49,9 +46,9 @@ import replay.TunerSession404e.allTexts
 import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
+import support.TestCarFixture
 import ui.screens.axisrescaler.AxisRescalerScreen
 import ui.screens.axisrescaler.InMemoryClipboard
 import java.io.ByteArrayInputStream
@@ -59,8 +56,6 @@ import java.io.File
 import java.io.FileInputStream
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -133,19 +128,6 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
         )
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-        PlsolPreferences.pbrints = 0.0
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
         File(File(store.carDir(carId), "draft"), "R$number.bin")
 
@@ -161,7 +143,7 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(projectFixture!!.tables) }
         waitForIdle()
     }
 
@@ -269,7 +251,7 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
             waitForIdle()
             awaitTag("fuel-trim-status", 30_000L) { it.startsWith("Reanalyzed") && "bins with corrections" in it }
 
-            val rkwTables = FuelTrimBulkApply.enumerateRkwTables(BinParser.mapList.value)
+            val rkwTables = FuelTrimBulkApply.enumerateRkwTables(projectFixture!!.tables)
             assertEquals(63, rkwTables.size, "404E Stage 2 must enumerate all 63 rk_w tables")
 
             onNodeWithText("Show (", substring = true).performScrollTo().performClick()
@@ -423,9 +405,9 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
             carId = car.id
             openSection("Calibration")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null
             }
             click("draft-create")
             waitForTag("draft-banner")
@@ -549,9 +531,9 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
                 val car = createCar(chooser, stockBin, "RS3 $label", chooseProfileOption = 0)
                 openSection("Calibration")
                 awaitMapParsed {
-                    KfmiopPreferences.getSelectedMap() != null &&
-                        KfmirlPreferences.getSelectedMap() != null &&
-                        KfzwPreferences.getSelectedMap() != null
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null
                 }
                 click("draft-create")
                 waitForTag("draft-banner")
@@ -592,11 +574,14 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
 
     @Test
     fun `Axis Rescaler steps cleanly across multiple beyond-range columns on 404E KFZW and monotonically increasing maps without repeating one flat value`() =
-        runSkikoComposeUiTest(size = Size(1600f, 6000f), testTimeout = 5.minutes) {
-            val clipboard = InMemoryClipboard()
-            setContent {
-                CompositionLocalProvider(LocalClipboardManager provides clipboard) { AxisRescalerScreen() }
-            }
+        TestCarFixture().use { fx ->
+            runSkikoComposeUiTest(size = Size(1600f, 6000f), testTimeout = 5.minutes) {
+                val clipboard = InMemoryClipboard()
+                setContent {
+                    fx.ProvideKoin {
+                        CompositionLocalProvider(LocalClipboardManager provides clipboard) { AxisRescalerScreen() }
+                    }
+                }
 
             // Part A: Real 404E MAIN KFZW map extended across THREE columns beyond stock max 259.99%: 320, 400, 475!
             // Hand-derived from raw BIN bytes (x14=240.0, x15=259.9921875, slope=-0.03751465 deg/%):
@@ -684,6 +669,7 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
             val copiedRows = clipboard.getText()!!.text.lines().map { it.split("\t") }
             assertEquals(listOf("2000", "50", "100", "200", "250", "300", "350"), copiedRows[1])
             assertEquals(listOf("5000", "60", "120", "240", "300", "360", "420"), copiedRows[2])
+            }
         }
 
     private fun ComposeUiTest.pasteAndConfigureRescaler(

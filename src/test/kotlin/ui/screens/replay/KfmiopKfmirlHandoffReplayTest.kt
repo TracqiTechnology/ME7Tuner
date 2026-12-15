@@ -1,5 +1,7 @@
 package ui.screens.replay
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
@@ -21,18 +23,11 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
-import data.preferences.SharedAxisPreferences
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Tag
 import replay.ReplayFixtures
 import replay.DraftSessions
-import replay.ReplayHarness
 import replay.ReplaySession
 import replay.ReplayTestBase
 import support.PrivateTestData
@@ -102,8 +97,6 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
     protected abstract val kfmiopAxesShared: Boolean
 
     private companion object {
-        val profileJson = Json { ignoreUnknownKeys = true }
-
         /**
          * Upper bound for a UI precondition (a write button becoming enabled, a
          * confirm dialog opening). Below runComposeUiTest's own body timeout so
@@ -126,6 +119,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
     }
 
     private lateinit var session: ReplaySession
+    private var sharedCarScope: Pair<org.koin.core.scope.Scope, domain.session.CarSession>? = null
 
     /** The private working copy of the BIN the app is editing. */
     private val tempBinFile: File get() = session.binFile
@@ -135,34 +129,39 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
 
     @BeforeTest
     fun openSession() {
-        // Bug #13: clear() leaves Dropped tombstones; every flow starts Empty.
-        // set…(null), not reset(): this file must compile without the fix so
-        // scripts/verify-test-catches-bug can run it red.
-        emptySharedAxisWorkspace()
-        EcuPlatformPreference.platform = platform
-        session = DraftSessions.open(xdfFixture, binFixture)
+        session = DraftSessions.open(xdfFixture, binFixture, family = platform)
         assertTrue(session.xdfLoaded, "the app never parsed ${xdfFixture.name}")
-
-        val stream = ProfileManager::class.java.getResourceAsStream(profileResource)
-            ?: error("Profile not found on classpath: $profileResource")
-        ProfileManager.applyProfile(
-            profileJson.decodeFromString(ConfigurationProfile.serializer(), stream.bufferedReader().readText())
+        session.applyBundledProfile(profileResource)
+        val car = session.fixture.openCar!!
+        sharedCarScope = di.MxTKoin.openCarScope(
+            session.fixture.koin,
+            data.project.CarContext.forCar(car),
+            keyPrefix = "handoff-car"
         )
     }
 
     @AfterTest
     fun closeSession() {
         // Let any re-parse a flow's write started finish before its files go.
-        ReplayHarness.parseMutex()?.let { mutex -> runBlocking { mutex.withLock { } } }
-        emptySharedAxisWorkspace()
+        if (::session.isInitialized) {
+            runBlocking { session.fixture.storeCalibration.parseMutex.withLock { } }
+        }
+        sharedCarScope?.first?.takeIf { !it.closed }?.close()
+        sharedCarScope = null
         if (::session.isInitialized) session.close()
     }
 
-    private fun emptySharedAxisWorkspace() {
-        SharedAxisPreferences.setKfmiopEditedYAxis(null)
-        SharedAxisPreferences.setKfmirlEditedYAxis(null)
-        SharedAxisPreferences.setKfmiopEditedXAxis(null)
-        SharedAxisPreferences.setKfmiopCalculatedMap(null)
+    @Composable
+    private fun ProvideSessionCar(content: @Composable () -> Unit) {
+        val (scope, carSession) = sharedCarScope!!
+        session.fixture.ProvideKoin {
+            CompositionLocalProvider(
+                di.LocalCarScope provides scope,
+                di.LocalCarSession provides carSession,
+                ui.navigation.LocalCarContext provides carSession.context,
+                content = content,
+            )
+        }
     }
 
     // ── helpers ────────────────────────────────────────────────────────────
@@ -246,7 +245,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
     private fun kfmiopWriteTables(): List<TableDefinition> =
         listOf(kfmiopDef()) + if (kfmiopAxesShared) {
             data.writer.BinWriter.sharedAxisSiblings(
-                kfmiopDef(), data.parser.bin.BinParser.mapList.value.map { it.first }
+                kfmiopDef(), session.fixture.tables.map { it.first }
             )
         } else emptyList()
 
@@ -271,7 +270,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
 
     /** Opens the KFMIRL screen, asserts the hand-off banner, applies it. */
     private fun ComposeUiTest.openKfmirlAndUseResult() {
-        setContent { ui.screens.kfmirl.KfmirlScreen() }
+        setContent { ProvideSessionCar { ui.screens.kfmirl.KfmirlScreen() } }
         waitForIdle()
         assertTrue(
             onAllNodesWithTag("kfmirl-use-kfmiop").fetchSemanticsNodes().isNotEmpty(),
@@ -291,12 +290,11 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
         // app's background re-parse is held back (parse lock) until the screen
         // is closed, pinning the user flow where navigation happens before the
         // re-parse — the exact window the tuner's reports describe.
-        val parseLock = ReplayHarness.parseMutex()
-            ?: fail("BinParser parse lock not reachable")
+        val parseLock = session.fixture.storeCalibration.parseMutex
         runBlocking { parseLock.lock() }
         try {
             screenVisit {
-                setContent { ui.screens.kfmiop.KfmiopScreen() }
+                setContent { ProvideSessionCar { ui.screens.kfmiop.KfmiopScreen() } }
                 typeRaisedTargets()
                 capturedText = textOf("kfmiop-output-cell-0-$lastCol")
                 assertTrue(
@@ -360,12 +358,11 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
         // held through the visit so the app's re-parse cannot re-publish the
         // workspace before the screen is closed (navigation-before-re-parse,
         // the user flow the tuner reported).
-        val parseLock = ReplayHarness.parseMutex()
-            ?: fail("BinParser parse lock not reachable")
+        val parseLock = session.fixture.storeCalibration.parseMutex
         runBlocking { parseLock.lock() }
         try {
             screenVisit {
-                setContent { ui.screens.kfmiop.KfmiopScreen() }
+                setContent { ProvideSessionCar { ui.screens.kfmiop.KfmiopScreen() } }
                 typeRaisedTargets()
 
                 val yCellTag = "kfmiop-output-y_cell_0_0"
@@ -400,7 +397,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
         // screen's own Write → Yes (writes the KFMIRL table; KFMIOP bytes
         // untouched), then the surviving banner is used.
         screenVisit {
-            setContent { ui.screens.kfmirl.KfmirlScreen() }
+            setContent { ProvideSessionCar { ui.screens.kfmirl.KfmirlScreen() } }
             waitForIdle()
 
             writeThroughScreen("kfmirl-write-button")
@@ -448,7 +445,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
 
         // Visit 1: KFMIOP tab — publish a calculated result.
         screenVisit {
-            setContent { ui.screens.kfmiop.KfmiopScreen() }
+            setContent { ProvideSessionCar { ui.screens.kfmiop.KfmiopScreen() } }
             typeRaisedTargets()
         }
 
@@ -464,7 +461,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
 
         // Visit 2: KFMIRL tab — dropped, with the reason visible, no Use button.
         screenVisit {
-            setContent { ui.screens.kfmirl.KfmirlScreen() }
+            setContent { ProvideSessionCar { ui.screens.kfmirl.KfmirlScreen() } }
             waitForIdle()
             assertEquals(
                 "The calculated $kfmiopLabel result was discarded: the BIN was modified outside MxT.",
@@ -488,7 +485,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
     protected fun selectingADifferentBinDropsTheResultWithAVisibleReasonFlow() {
         // Visit 1: KFMIOP tab — publish a calculated result.
         screenVisit {
-            setContent { ui.screens.kfmiop.KfmiopScreen() }
+            setContent { ProvideSessionCar { ui.screens.kfmiop.KfmiopScreen() } }
             typeRaisedTargets()
         }
 
@@ -497,11 +494,11 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
         val otherBin = File.createTempFile("handoff_other_", ".bin")
         try {
             otherBin.writeBytes(tempBinFile.readBytes())
-            BinFilePreferences.setFile(otherBin)
+            session.fixture.controller.setWorkingBin(otherBin)
 
             // Visit 2: KFMIRL tab — dropped with the reason, no Use button.
             screenVisit {
-                setContent { ui.screens.kfmirl.KfmirlScreen() }
+                setContent { ProvideSessionCar { ui.screens.kfmirl.KfmirlScreen() } }
                 waitForIdle()
                 assertEquals(
                     "The calculated $kfmiopLabel result was discarded: a different BIN file is loaded.",
@@ -515,7 +512,7 @@ abstract class KfmiopKfmirlHandoffReplayTest : ReplayTestBase() {
             }
         } finally {
             // The app re-parses the selected file: let it finish before the file goes.
-            ReplayHarness.parseMutex()?.let { mutex -> runBlocking { mutex.withLock { } } }
+            runBlocking { session.fixture.storeCalibration.parseMutex.withLock { } }
             otherBin.delete()
         }
     }

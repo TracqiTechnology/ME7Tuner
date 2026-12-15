@@ -1,7 +1,7 @@
 package ui.screens.replay
 
-import data.preferences.kfldimx.KfldimxPreferences
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import support.Med17RealWiringTestBase
 import ui.screens.med17.BinaryDiffHelper
@@ -36,7 +36,7 @@ class ReplayKfldimxAxisWriteTest : Med17RealWiringTestBase() {
 
     @Test
     fun kfldimxLoadAxisWriteSucceedsNextToTheLaunchControlViews() {
-        val (def, map) = KfldimxPreferences.getSelectedMap() ?: error("profile KFLDIMX not resolved")
+        val (def, map) = selectedMap(CalibrationMapSlot.KFLDIMX) ?: error("profile KFLDIMX not resolved")
         assertEquals("LDR I controller limitation map", def.tableName)
         assertEquals(8, map.xAxis.size)
         assertEquals(16, map.yAxis.size)
@@ -46,7 +46,7 @@ class ReplayKfldimxAxisWriteTest : Med17RealWiringTestBase() {
             map.yAxis.copyOf(),
             Array(16) { r -> Array(8) { c -> 20.0 + 2 * r + c } }
         )
-        data.writer.BinWriter.write(tempBinFile, def, edited)
+        fixture.binWriter.writeBatchToFile(tempBinFile, listOf(def to edited))
 
         assertContentEquals(
             listOf(2560, 5120, 10240, 15360, 20480, 25600, 30720, 38400),

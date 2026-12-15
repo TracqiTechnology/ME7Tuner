@@ -13,7 +13,6 @@ import org.junit.jupiter.api.Tag
 import replay.OptimizerW9Interactions.applyProfile
 import replay.OptimizerW9Interactions.awaitAnalysis
 import replay.OptimizerW9Interactions.openTab
-import support.GlobalTestStateSnapshot
 import ui.screens.optimizer.OptimizerScreen
 import java.io.File
 import kotlin.math.roundToInt
@@ -111,12 +110,12 @@ class KfprgOptimizerReplayTest {
     @Test
     fun `551M Optimizer KFPRG suggestion is the closed-form fit for the shown KFURL, past the old limit when it is`() {
         val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
-        val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null
         try {
             OptimizerW9Interactions.withDefaultParameters {
-                session = DraftSessions.open(ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), family = pair.platform)
+                val activeSession = DraftSessions.open(ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), family = pair.platform)
+                    .also { session = it }
                 applyProfile(pair)
                 val logFiles = pair.logs.map { ReplayFixtures.file(it) }
                 for (f in logFiles) assertTrue(f.exists(), "the committed fixture ${f.path} must exist")
@@ -129,7 +128,7 @@ class KfprgOptimizerReplayTest {
                 assertEquals(pair.wotRows, entries.size, "WOT rows")
 
                 runComposeUiTest(testTimeout = 10.minutes) {
-                    setContent { OptimizerScreen() }
+                    setContent { activeSession.fixture.ProvideKoin { OptimizerScreen() } }
                     waitForIdle()
                     awaitAnalysis(pair.wotRows)
                     openTab("Details")
@@ -158,9 +157,6 @@ class KfprgOptimizerReplayTest {
                 session?.close()
             } finally {
                 logs?.deleteRecursively()
-                globalState.restore()
-                // The setup's KFURL table is named by applyProfile; the next test starts with none named.
-                data.preferences.kfurl.KfurlPreferences.setSelectedMap(null)
             }
         }
     }

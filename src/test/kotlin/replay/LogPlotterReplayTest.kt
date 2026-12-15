@@ -22,28 +22,22 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.logger.MockLoggerProcess
-import data.logs.ProjectAccess
 import data.model.EcuPlatform
 import data.project.CarDefinitions
-import data.project.CurrentProject
 import domain.model.logplotter.VehicleDynoProfile
 import org.junit.jupiter.api.Tag
-import support.GlobalTestStateSnapshot
 import ui.components.LocalFileChooser
 import ui.components.MultiPaneTraceCountKey
 import ui.navigation.CarSection
 import ui.navigation.MxTApp
 import ui.navigation.NavigationState
 import ui.screens.logger.LocalLoggerManager
-import ui.screens.logger.LoggerHolder
 import ui.theme.MxTTheme
 import java.io.File
 import java.util.Locale
 import javax.imageio.ImageIO
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -63,24 +57,11 @@ import kotlin.time.Duration.Companion.minutes
 @Tag("replay-windows")
 class LogPlotterReplayTest : ProjectReplayTest() {
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        LoggerHolder.clear()
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        LoggerHolder.clear()
-        globalState.restore()
-    }
-
     @Test
     fun `Logger records live WOT pull, detects pull in Logger, saves to R0, and jumps 1-click into Plotter Virtual Dyno`() {
         val root = tempDir("mxt-logger-to-plotter")
         val store = firstStart(File(root, "store"))
+        val fx = projectFixture!!
         val customer = store.addCustomer("Logger Dyno Shop")
         val car = store.createCarWithoutBin(
             customerId = customer.id,
@@ -93,7 +74,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
         )
         val stockBin = File("example/me7/bin/8D0907551M-0002.bin")
         store.importRevision(car.id, stockBin, name = "Stock", flashedOn = null, onTheCar = true)
-        CurrentProject.openCar(car.id)
+        fx.controller.openCar(car.id)
 
         // Build a 3-row-header ME7Logger CSV containing a realistic 430 WHP 3rd-gear WOT pull
         val replayLog = writeMe7LoggerPullCsv(
@@ -111,12 +92,14 @@ class LogPlotterReplayTest : ProjectReplayTest() {
         val nav = NavigationState()
         runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
             setContent {
-                MxTTheme {
-                    CompositionLocalProvider(
-                        LocalFileChooser provides FakeFileChooser(),
-                        LocalLoggerManager provides mockLogger,
-                    ) {
-                        MxTApp(nav)
+                fx.ProvideKoin {
+                    MxTTheme {
+                        CompositionLocalProvider(
+                            LocalFileChooser provides FakeFileChooser(),
+                            LocalLoggerManager provides mockLogger,
+                        ) {
+                            MxTApp(nav)
+                        }
                     }
                 }
             }
@@ -156,7 +139,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
         val root = tempDir("mxt-plotter-wot")
         val car = openBlankS4Car(root, "WOT Tester")
         val multiPullCsv = writeMultiPullWithCruiseCsv(root, "multi_gear_cruise_and_pulls.csv")
-        ProjectAccess.logs().importOne(car, 0, multiPullCsv)
+        projectFixture!!.logLibrary.import(car, 0, listOf(multiPullCsv))
 
         val nav = NavigationState()
         runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
@@ -214,7 +197,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             includeVss = false,
             includeAtmosphere = true,
         )
-        ProjectAccess.logs().importOne(car, 0, csv)
+        projectFixture!!.logLibrary.import(car, 0, listOf(csv))
 
         val nav = NavigationState()
         runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
@@ -276,7 +259,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
         val root = tempDir("mxt-plotter-ets")
         val car = openBlankS4Car(root, "ET Range Tester")
         val shiftCsv = writeMultiGearShiftCsv(root, "shift_3_to_4_60_130.csv")
-        ProjectAccess.logs().importOne(car, 0, shiftCsv)
+        projectFixture!!.logLibrary.import(car, 0, listOf(shiftCsv))
 
         val nav = NavigationState()
         runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
@@ -349,8 +332,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             includeVss = false,
             includeAtmosphere = false,
         )
-        ProjectAccess.logs().importOne(car, 0, withBaroCsv)
-        ProjectAccess.logs().importOne(car, 0, noBaroCsv)
+        projectFixture!!.logLibrary.import(car, 0, listOf(withBaroCsv, noBaroCsv))
 
         val nav = NavigationState()
         runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
@@ -419,7 +401,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
 
         val root = tempDir("mxt-plotter")
         val car = openBlankS4Car(root, "Plotter Tester")
-        ProjectAccess.logs().importOne(car, 0, logFixture)
+        projectFixture!!.logLibrary.import(car, 0, listOf(logFixture))
 
         val csvOut = File(root, "exported_pulls.csv")
         val pngOut = File(root, "exported_dyno.png")
@@ -617,7 +599,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
 
         val root = tempDir("mxt-plotter-all-params")
         val car = openBlankS4Car(root, "All-Params Tester")
-        ProjectAccess.logs().importOne(car, 0, me7Fixture)
+        projectFixture!!.logLibrary.import(car, 0, listOf(me7Fixture))
 
         val nav = NavigationState()
         runSkikoComposeUiTest(size = Size(1440f, 900f), testTimeout = 5.minutes) {
@@ -714,15 +696,18 @@ class LogPlotterReplayTest : ProjectReplayTest() {
             store.importRevision(car.id, stockBin, name = "Stock", flashedOn = null, onTheCar = true)
         }
         val refreshed = store.cars.value.first { it.id == car.id }
-        CurrentProject.openCar(refreshed.id)
+        projectFixture!!.controller.openCar(refreshed.id)
         return refreshed
     }
 
     private fun SkikoComposeUiTest.mountApp(nav: NavigationState, chooser: FakeFileChooser) {
+        val active = projectFixture ?: ReplayHarness.currentFixture()
         setContent {
-            MxTTheme {
-                CompositionLocalProvider(LocalFileChooser provides chooser) {
-                    MxTApp(nav)
+            active.ProvideKoin {
+                MxTTheme {
+                    CompositionLocalProvider(LocalFileChooser provides chooser) {
+                        MxTApp(nav)
+                    }
                 }
             }
         }

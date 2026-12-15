@@ -13,17 +13,12 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.logs.LogKind
 import data.logs.LogVerdicts
-import data.logs.ProjectAccess
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.parser.xdf.XdfParser
-import data.preferences.mlhfm.MlhfmPreferences
-import data.profile.ProfileManager
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.RevisionLogsInteractions.screenText
 import replay.RevisionLogsInteractions.tagExists
 import replay.RevisionLogsInteractions.toolLogsLabel
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.navigation.CalibrationTab
@@ -31,8 +26,6 @@ import ui.navigation.CarSection
 import ui.navigation.NavigationState
 import java.io.File
 import java.nio.file.Files
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -60,18 +53,6 @@ class CorpusRealWorldQuirksReplayTest : ReplayTestBase() {
     private val me7Xdf = File("example/me7/xdf/8D0907551M-20190711.xdf")
     private val me7ClosedLoopLog = File("example/me7/logs/me7/log_typical_20190120_150427.csv")
     private val me7WotLog = File("example/me7/logs/me7/log_typical_20180722_131032.csv")
-
-    private lateinit var snapshot: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureState() {
-        snapshot = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreState() {
-        snapshot.restore()
-    }
 
     private fun SkikoComposeUiTest.onUi(block: () -> Unit) {
         runOnUiThread(block)
@@ -104,64 +85,65 @@ class CorpusRealWorldQuirksReplayTest : ReplayTestBase() {
         val tmp = Files.createTempDirectory("mxt-excel-me7").toFile()
         try {
             val excelLog = writeExcelResavedMe7Log(me7ClosedLoopLog, tmp)
-            val car = LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf, partNumber = "8D0907551M")
-            val mbox = ProfileManager.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.ME7.name }
-            car.edit { it.copy(profileName = mbox.name) }
+            LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf, partNumber = "8D0907551M").use { car ->
+                val mbox = car.fixture.controller.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.ME7.name }
+                car.edit { it.copy(profileName = mbox.name) }
 
-            val chooser = FakeFileChooser()
-            val nav = NavigationState()
+                val chooser = FakeFileChooser()
+                val nav = NavigationState()
 
-            runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
-                showCarApp(chooser, nav)
+                runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
+                    showCarApp(chooser, nav)
 
-                onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
-                awaitTag("revision-logs-import")
-                chooser.queueOpenMultiple(listOf(excelLog))
-                onNodeWithTag("revision-logs-import").performClick()
-                waitForIdle()
-
-                val stored = ProjectAccess.logs().list(car.id, 0).single()
-                assertEquals(LogKind.ME7LOGGER_CSV, stored.facts.kind)
-                assertEquals("8D0907551M", stored.facts.partNumber, "Excel comma padding must not corrupt partNumber")
-                assertEquals("0002", stored.facts.swVersion)
-                assertNotNull(stored.facts.startedAt, "Excel comma padding must not wipe startedAt")
-                assertFalse(LogVerdicts.otherEcu(car.car, stored.facts), "own Excel-saved log must never be flagged as another ECU")
-
-                onUi { nav.navigateToCalibration(CalibrationTab.CLOSED_LOOP) }
-                waitUntil(timeoutMillis = 30_000) { MlhfmPreferences.getSelectedMap() != null }
-                awaitTag("draft-create")
-                onNodeWithTag("draft-create").performClick()
-                awaitTag("draft-banner")
-
-                waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "1 log from R0" }
-                assertFalse("another ECU" in screenText(), "Closed Loop must not complain about another ECU")
-
-                val correctionTab = hasText("Correction") and hasClickAction()
-                waitUntil(timeoutMillis = 60_000) {
-                    runCatching { onNode(correctionTab).assertIsEnabled(); true }.getOrDefault(false)
-                }
-                onNode(correctionTab).performClick()
-                waitForIdle()
-
-                val mlhfmTab = hasText("MLHFM") and hasClickAction()
-                val tabs = onAllNodes(mlhfmTab).fetchSemanticsNodes()
-                if (tabs.isNotEmpty()) {
-                    onAllNodes(mlhfmTab)[tabs.lastIndex].performClick()
+                    onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
+                    awaitTag("revision-logs-import")
+                    chooser.queueOpenMultiple(listOf(excelLog))
+                    onNodeWithTag("revision-logs-import").performClick()
                     waitForIdle()
-                }
 
-                val draftFile = data.preferences.bin.BinFilePreferences.file.value
-                val bytesBefore = draftFile.readBytes()
-                val writeBtn = hasText("Write MLHFM to R1") and hasClickAction()
-                waitUntil(timeoutMillis = 30_000) {
-                    runCatching { onNode(writeBtn).assertIsEnabled(); true }.getOrDefault(false)
-                }
-                onNode(writeBtn).performClick()
-                waitForIdle()
-                onNodeWithText("Yes").performClick()
-                waitForIdle()
+                    val stored = car.fixture.logLibrary.list(car.id, 0).single()
+                    assertEquals(LogKind.ME7LOGGER_CSV, stored.facts.kind)
+                    assertEquals("8D0907551M", stored.facts.partNumber, "Excel comma padding must not corrupt partNumber")
+                    assertEquals("0002", stored.facts.swVersion)
+                    assertNotNull(stored.facts.startedAt, "Excel comma padding must not wipe startedAt")
+                    assertFalse(LogVerdicts.otherEcu(car.car, stored.facts), "own Excel-saved log must never be flagged as another ECU")
 
-                waitUntil(timeoutMillis = 30_000) { !draftFile.readBytes().contentEquals(bytesBefore) }
+                    onUi { nav.navigateToCalibration(CalibrationTab.CLOSED_LOOP) }
+                    waitUntil(timeoutMillis = 30_000) { car.fixture.findMap(CalibrationMapSlot.MLHFM) != null }
+                    awaitTag("draft-create")
+                    onNodeWithTag("draft-create").performClick()
+                    awaitTag("draft-banner")
+
+                    waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "1 log from R0" }
+                    assertFalse("another ECU" in screenText(), "Closed Loop must not complain about another ECU")
+
+                    val correctionTab = hasText("Correction") and hasClickAction()
+                    waitUntil(timeoutMillis = 60_000) {
+                        runCatching { onNode(correctionTab).assertIsEnabled(); true }.getOrDefault(false)
+                    }
+                    onNode(correctionTab).performClick()
+                    waitForIdle()
+
+                    val mlhfmTab = hasText("MLHFM") and hasClickAction()
+                    val tabs = onAllNodes(mlhfmTab).fetchSemanticsNodes()
+                    if (tabs.isNotEmpty()) {
+                        onAllNodes(mlhfmTab)[tabs.lastIndex].performClick()
+                        waitForIdle()
+                    }
+
+                    val draftFile = car.fixture.controller.openBinFlow.value
+                    val bytesBefore = draftFile.readBytes()
+                    val writeBtn = hasText("Write MLHFM to R1") and hasClickAction()
+                    waitUntil(timeoutMillis = 30_000) {
+                        runCatching { onNode(writeBtn).assertIsEnabled(); true }.getOrDefault(false)
+                    }
+                    onNode(writeBtn).performClick()
+                    waitForIdle()
+                    onNodeWithText("Yes").performClick()
+                    waitForIdle()
+
+                    waitUntil(timeoutMillis = 30_000) { !draftFile.readBytes().contentEquals(bytesBefore) }
+                }
             }
         } finally {
             tmp.deleteRecursively()
@@ -193,34 +175,35 @@ class CorpusRealWorldQuirksReplayTest : ReplayTestBase() {
                 }
             }
 
-            val car = LogsCar.install(EcuPlatform.MED17, stockBin, quirkXdf, name = "RS3 Quirk")
-            val med17Profile = ProfileManager.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.MED17.name }
-            car.edit { it.copy(profileName = med17Profile.name) }
+            LogsCar.install(EcuPlatform.MED17, stockBin, quirkXdf, name = "RS3 Quirk").use { car ->
+                val med17Profile = car.fixture.controller.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.MED17.name }
+                car.edit { it.copy(profileName = med17Profile.name) }
 
-            val chooser = FakeFileChooser()
-            val nav = NavigationState()
+                val chooser = FakeFileChooser()
+                val nav = NavigationState()
 
-            runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
-                showCarApp(chooser, nav)
+                runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
+                    showCarApp(chooser, nav)
 
-                waitUntil(timeoutMillis = 30_000) { BinParser.mapList.value.size > 500 }
-                assertNull(XdfParser.parseError.value, "premature </XDFFORMAT> XDF must parse without error")
+                    waitUntil(timeoutMillis = 30_000) { car.fixture.tables.size > 500 }
+                    assertNull(car.fixture.calibration.state.value.xdfParseError, "premature </XDFFORMAT> XDF must parse without error")
 
-                onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
-                awaitTag("revision-logs-import")
-                chooser.queueOpenMultiple(listOf(bomDs1))
-                onNodeWithTag("revision-logs-import").performClick()
-                waitForIdle()
+                    onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
+                    awaitTag("revision-logs-import")
+                    chooser.queueOpenMultiple(listOf(bomDs1))
+                    onNodeWithTag("revision-logs-import").performClick()
+                    waitForIdle()
 
-                val stored = ProjectAccess.logs().list(car.id, 0).single()
-                assertEquals(LogKind.DS1_CSV, stored.facts.kind, "UTF-8 BOM DS1 log must be recognised as DS1_CSV")
-                assertTrue(stored.facts.rows > 100)
+                    val stored = car.fixture.logLibrary.list(car.id, 0).single()
+                    assertEquals(LogKind.DS1_CSV, stored.facts.kind, "UTF-8 BOM DS1 log must be recognised as DS1_CSV")
+                    assertTrue(stored.facts.rows > 100)
 
-                onUi { nav.navigateToCalibration(CalibrationTab.FUEL_TRIM) }
-                waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "1 log from R0" }
-                waitUntil(timeoutMillis = 60_000) {
-                    val t = screenText()
-                    "cells" in t.lowercase() || "samples" in t.lowercase() || "stft" in t.lowercase()
+                    onUi { nav.navigateToCalibration(CalibrationTab.FUEL_TRIM) }
+                    waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "1 log from R0" }
+                    waitUntil(timeoutMillis = 60_000) {
+                        val t = screenText()
+                        "cells" in t.lowercase() || "samples" in t.lowercase() || "stft" in t.lowercase()
+                    }
                 }
             }
         } finally {
@@ -230,49 +213,50 @@ class CorpusRealWorldQuirksReplayTest : ReplayTestBase() {
 
     @Test
     fun `KfvpdksdScreen finishing draft mid-parse into 0-log revision never lets stale R0 data overwrite R1`() {
-        val car = LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf, partNumber = "8D0907551M")
-        val mbox = ProfileManager.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.ME7.name }
-        car.edit { it.copy(profileName = mbox.name) }
+        LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf, partNumber = "8D0907551M").use { car ->
+            val mbox = car.fixture.controller.defaultProfiles.value.first { it.ecuPlatform == EcuPlatform.ME7.name }
+            car.edit { it.copy(profileName = mbox.name) }
 
-        val chooser = FakeFileChooser()
-        val nav = NavigationState()
+            val chooser = FakeFileChooser()
+            val nav = NavigationState()
 
-        runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
-            showCarApp(chooser, nav)
+            runSkikoComposeUiTest(size = Size(1700f, 1300f), testTimeout = 5.minutes) {
+                showCarApp(chooser, nav)
 
-            onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
-            awaitTag("revision-logs-import")
-            chooser.queueOpenMultiple(listOf(me7WotLog))
-            onNodeWithTag("revision-logs-import").performClick()
-            waitForIdle()
+                onUi { nav.openCarSection(CarSection.RevisionLogs(0)) }
+                awaitTag("revision-logs-import")
+                chooser.queueOpenMultiple(listOf(me7WotLog))
+                onNodeWithTag("revision-logs-import").performClick()
+                waitForIdle()
 
-            onUi { nav.navigateToCalibration(CalibrationTab.KFVPDKSD) }
-            awaitTag("draft-create")
-            onNodeWithTag("draft-create").performClick()
-            awaitTag("draft-banner")
+                onUi { nav.navigateToCalibration(CalibrationTab.KFVPDKSD) }
+                awaitTag("draft-create")
+                onNodeWithTag("draft-create").performClick()
+                awaitTag("draft-banner")
 
-            waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "1 log from R0" }
-            waitUntil(timeoutMillis = 60_000) {
-                runCatching { onNode(hasText("Write KFVPDKSD to R1") and hasClickAction()).assertIsEnabled(); true }.getOrDefault(false)
+                waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "1 log from R0" }
+                waitUntil(timeoutMillis = 60_000) {
+                    runCatching { onNode(hasText("Write KFVPDKSD to R1") and hasClickAction()).assertIsEnabled(); true }.getOrDefault(false)
+                }
+
+                // Trigger Reload on R0 and immediately finish draft R1 (which has 0 logs).
+                onNodeWithTag("tool-logs-reload").performClick()
+                onNodeWithTag("draft-finish").performClick()
+                awaitTag("draft-finish-name")
+                onNodeWithTag("draft-finish-name").performTextReplacement("v1-empty")
+                onNodeWithTag("draft-finish-confirm").performClick()
+                waitForIdle()
+
+                waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "No logs in R1 yet" }
+                // Give any racing background parse time to complete; it must be dropped by KfvpdksdLogParser.generation.
+                Thread.sleep(600)
+                waitForIdle()
+                assertEquals("No logs in R1 yet", toolLogsLabel("tool-logs"))
+                assertFalse(
+                    runCatching { onNode(hasText("Write KFVPDKSD") and hasClickAction()).assertIsEnabled(); true }.getOrDefault(false),
+                    "stale R0 KFVPDKSD log data must never re-enable write on 0-log R1"
+                )
             }
-
-            // Trigger Reload on R0 and immediately finish draft R1 (which has 0 logs).
-            onNodeWithTag("tool-logs-reload").performClick()
-            onNodeWithTag("draft-finish").performClick()
-            awaitTag("draft-finish-name")
-            onNodeWithTag("draft-finish-name").performTextReplacement("v1-empty")
-            onNodeWithTag("draft-finish-confirm").performClick()
-            waitForIdle()
-
-            waitUntil(timeoutMillis = 30_000) { toolLogsLabel("tool-logs") == "No logs in R1 yet" }
-            // Give any racing background parse time to complete; it must be dropped by KfvpdksdLogParser.generation.
-            Thread.sleep(600)
-            waitForIdle()
-            assertEquals("No logs in R1 yet", toolLogsLabel("tool-logs"))
-            assertFalse(
-                runCatching { onNode(hasText("Write KFVPDKSD") and hasClickAction()).assertIsEnabled(); true }.getOrDefault(false),
-                "stale R0 KFVPDKSD log data must never re-enable write on 0-log R1"
-            )
         }
     }
 }

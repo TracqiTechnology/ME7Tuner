@@ -12,12 +12,9 @@ import androidx.compose.ui.test.performTextReplacement
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.MapPreference
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.krkte.KrktePreferences
 import data.project.ProjectStore
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.grid
 import replay.AxisRescalerKfzwSession.tagText
@@ -25,12 +22,9 @@ import replay.ComposeInteractions.editCell
 import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import java.io.File
 import java.io.FileInputStream
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -56,26 +50,14 @@ class EuropeanInputAndKfzwWarningReplayTest : ProjectReplayTest() {
             (1.2929 * (2.7 / 6.0) * 60_000.0) / (100.0 * afr * injCc * fuelDensity)
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
         File(File(store.carDir(carId), "draft"), "R$number.bin")
 
     private fun parseFromDisk(binFile: File, defs: List<TableDefinition>): List<Pair<TableDefinition, Map3d>> =
         FileInputStream(binFile).use { BinParser.parseToList(it, defs) }
 
-    private fun findDiskMap(maps: List<Pair<TableDefinition, Map3d>>, pref: MapPreference, label: String): Map3d {
-        val sel = checkNotNull(pref.getSelectedMap()) { "$label: no map selected" }.first
+    private fun findDiskMap(maps: List<Pair<TableDefinition, Map3d>>, slot: CalibrationMapSlot, label: String): Map3d {
+        val sel = checkNotNull(projectFixture!!.findMap(slot)) { "$label: no map selected" }.first
         return checkNotNull(maps.firstOrNull { (d, _) ->
             d.tableName == sel.tableName && d.tableDescription == sel.tableDescription && d.zAxis.unit == sel.zAxis.unit
         }) { "$label not found on disk" }.second
@@ -106,14 +88,14 @@ class EuropeanInputAndKfzwWarningReplayTest : ProjectReplayTest() {
             val car = createCar(chooser, stockBin, "S4 Euro Input")
             openSection("Setup")
             waitUntil(timeoutMillis = WAIT_MS) {
-                KrktePreferences.getSelectedMap() != null &&
-                    KfmiopPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null
             }
-            val kfzw16 = BinParser.mapList.value.firstOrNull { (d, _) ->
+            val kfzw16 = projectFixture!!.tables.firstOrNull { (d, _) ->
                 d.tableName == "KFZW" && d.tableDescription.contains("16 bit", ignoreCase = true)
             }?.first
-            if (kfzw16 != null) KfzwPreferences.setSelectedMap(kfzw16)
+            if (kfzw16 != null) projectFixture!!.selectMap(CalibrationMapSlot.KFZW, kfzw16)
 
             openSection("Calibration")
             waitForTag("draft-bar")
@@ -122,7 +104,7 @@ class EuropeanInputAndKfzwWarningReplayTest : ProjectReplayTest() {
             val r1 = draftBin(store, car.id, 1)
             waitUntil(timeoutMillis = WAIT_MS) {
                 ReplayHarness.mapSource()?.value?.canonicalFile == r1.canonicalFile &&
-                    KrktePreferences.getSelectedMap() != null
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null
             }
 
             // 1. Fueling KRKTE typed with Swedish comma decimals ("9,8", "0,785", "1700,5")
@@ -136,7 +118,7 @@ class EuropeanInputAndKfzwWarningReplayTest : ProjectReplayTest() {
             safeClickText("Write KRKTE to R1")
             safeClickText("Yes")
             assertEquals("Written successfully", tagText("krkte-write-status"))
-            val diskKrkte = findDiskMap(parseFromDisk(r1, defs), KrktePreferences, "KRKTE").zAxis[0][0]
+            val diskKrkte = findDiskMap(parseFromDisk(r1, defs), CalibrationMapSlot.KRKTE, "KRKTE").zAxis[0][0]
             assertEquals(expectedKrkte, diskKrkte, 0.0002, "Comma-decimal KRKTE persisted on disk")
 
             // 2. KFMIOP typed with comma decimals ("4500,5", "4200,5") + comma RPM axis edit ("7600,0")
@@ -148,7 +130,7 @@ class EuropeanInputAndKfzwWarningReplayTest : ProjectReplayTest() {
             clickWrite("kfmiop-write-button")
             confirm("Write anyway")
             assertEquals("Written successfully", textUnder("kfmiop-write-status"))
-            val diskIop = findDiskMap(parseFromDisk(r1, defs), KfmiopPreferences, "KFMIOP")
+            val diskIop = findDiskMap(parseFromDisk(r1, defs), CalibrationMapSlot.KFMIOP, "KFMIOP")
             assertEquals(7600.0, diskIop.yAxis[15], 1.0, "Comma-decimal KFMIOP RPM[15] persisted on disk")
             assertTrue(diskIop.xAxis[10] > 370.0, "Comma-decimal KFMIOP 4500,5/4200,5 mbar rescaled load > 370%")
 
@@ -179,7 +161,7 @@ class EuropeanInputAndKfzwWarningReplayTest : ProjectReplayTest() {
             assertFalse(exists("kfzw-upward-extrap-dialog-warning"), "Safe slope must not warn in write dialog")
             confirm("Write anyway")
             assertEquals("Written successfully", textUnder("kfzw-write-status"))
-            val diskZw = findDiskMap(parseFromDisk(r1, defs), KfzwPreferences, "KFZW")
+            val diskZw = findDiskMap(parseFromDisk(r1, defs), CalibrationMapSlot.KFZW, "KFZW")
             assertEquals(390.0, diskZw.xAxis[11], 0.5, "Comma-decimal KFZW load[11]=390% on disk")
             assertTrue(diskZw.zAxis[15][11] in -13.5..5.0, "Safe extrapolated KFZW timing on disk: ${diskZw.zAxis[15][11]}")
 

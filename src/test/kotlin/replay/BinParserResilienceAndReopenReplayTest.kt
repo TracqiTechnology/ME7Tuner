@@ -1,16 +1,10 @@
 package replay
 
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
 import domain.math.map.Map3d
-import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.nio.file.Files
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -37,29 +31,25 @@ class BinParserResilienceAndReopenReplayTest : ReplayTestBase() {
         const val TIMEOUT_MS = 60_000L
     }
 
-    @AfterTest
-    fun clearPreferences() {
-        XdfFilePreferences.clear()
-        BinFilePreferences.clear()
-    }
-
     @Test
     fun `a definition that makes the parser throw does not stop the next XDF from being read`() {
         ReplayFixtures.require(XDF); ReplayFixtures.require(BIN)
         withTemp { dir ->
             val throwing = File(dir, "throwing.xdf").also { it.writeBytes(xdfThatThrows(XDF)) }
             val other = File(dir, "other.xdf").also { it.writeBytes(xdfWithKfzwEquation(XDF, "0.375000 * X")) }
-            ReplayHarness.open(XDF, BIN).use { s ->
-                assertEquals(-10.5, kfzwCell(), "KFZW z[0][8] with the first XDF")
+            ReplayHarness.open(XDF, BIN, family = EcuPlatform.ME7).use { s ->
+                assertEquals(-10.5, kfzwCell(s), "KFZW z[0][8] with the first XDF")
 
-                val before = tables()
-                XdfFilePreferences.setFile(throwing)
-                awaitUntil("the throwing XDF parsed") { tables() !== before }
+                val before = tables(s)
+                s.fixture.controller.switchDefinitionFile(xdf = throwing)
+                awaitUntil(s, "the throwing XDF parsed") {
+                    tables(s).isNotEmpty() && tables(s) !== before
+                }
                 Thread.sleep(2_000) // the BIN read with those tables runs and throws
 
-                XdfFilePreferences.setFile(other)
-                awaitUntil("the BIN decoded with the next XDF, after the one that made the parse throw") {
-                    ReplayHarness.mapSource()?.value?.canonicalFile == s.binFile.canonicalFile && kfzwCell() == -5.25
+                s.fixture.controller.switchDefinitionFile(xdf = other)
+                awaitUntil(s, "the BIN decoded with the next XDF, after the one that made the parse throw") {
+                    ReplayHarness.mapSource()?.value?.canonicalFile == s.binFile.canonicalFile && kfzwCell(s) == -5.25
                 }
             }
         }
@@ -70,16 +60,16 @@ class BinParserResilienceAndReopenReplayTest : ReplayTestBase() {
         ReplayFixtures.require(XDF); ReplayFixtures.require(BIN)
         withTemp { dir ->
             val throwing = File(dir, "throwing.xdf").also { it.writeBytes(xdfThatThrows(XDF)) }
-            ReplayHarness.open(XDF, BIN).use { s ->
-                val error = assertNotNull(parseError(), "BinParser.parseError (not on this commit)")
+            ReplayHarness.open(XDF, BIN, family = EcuPlatform.ME7).use { s ->
+                val error = assertNotNull(ReplayHarness.parseError(), "StoreCalibrationRepository parseErrorFlow")
                 assertNull(error.value, "no error while the shown maps were read cleanly")
 
-                XdfFilePreferences.setFile(throwing)
-                awaitUntil("the parse error of the throwing XDF") { error.value != null }
+                s.fixture.controller.switchDefinitionFile(xdf = throwing)
+                awaitUntil(s, "the parse error of the throwing XDF") { error.value != null }
 
-                XdfFilePreferences.setFile(s.xdfFile)
-                awaitUntil("the error cleared by the next read") {
-                    error.value == null && ReplayHarness.mapSource()?.value?.canonicalFile == s.binFile.canonicalFile && kfzwCell() == -10.5
+                s.fixture.controller.switchDefinitionFile(xdf = s.xdfFile)
+                awaitUntil(s, "the error cleared by the next read") {
+                    error.value == null && ReplayHarness.mapSource()?.value?.canonicalFile == s.binFile.canonicalFile && kfzwCell(s) == -10.5
                 }
             }
         }
@@ -88,43 +78,38 @@ class BinParserResilienceAndReopenReplayTest : ReplayTestBase() {
     @Test
     fun `choosing the same BIN path again reads the file's bytes from disk again`() {
         ReplayFixtures.require(XDF); ReplayFixtures.require(BIN)
-        ReplayHarness.open(XDF, BIN).use { s ->
-            assertEquals(-10.5, kfzwCell(), "KFZW z[0][8] as first read")
+        ReplayHarness.open(XDF, BIN, family = EcuPlatform.ME7).use { s ->
+            assertEquals(-10.5, kfzwCell(s), "KFZW z[0][8] as first read")
             val changed = s.bytes().also { it[OFFSET] = 0xF3.toByte() }
             s.restore(changed) // changed outside MxT; the app is not told
 
             // File > Open Bin... with the path that is already open.
-            BinFilePreferences.setFile(File(s.binFile.path))
+            s.fixture.controller.setWorkingBin(File(s.binFile.path))
 
-            awaitUntil("KFZW z[0][8] read from the changed file") { kfzwCell() == -9.75 }
+            awaitUntil(s, "KFZW z[0][8] read from the changed file") { kfzwCell(s) == -9.75 }
         }
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────────────────────────
 
-    /** BinParser.parseError, or null on a commit that has none. */
-    @Suppress("UNCHECKED_CAST")
-    private fun parseError(): StateFlow<String?>? = runCatching {
-        BinParser::class.java.getMethod("getParseError").invoke(BinParser) as StateFlow<String?>
-    }.getOrNull()
+    private fun tables(s: ReplaySession): List<TableDefinition> =
+        s.fixture.calibration.state.value.xdfDefinitions
 
-    private fun tables(): List<TableDefinition> = data.parser.xdf.XdfParser.tableDefinitions.value
-
-    private fun kfzwCell(list: List<Pair<TableDefinition, Map3d>> = BinParser.mapList.value): Double? =
+    private fun kfzwCell(s: ReplaySession, list: List<Pair<TableDefinition, Map3d>> = s.shown): Double? =
         list.firstOrNull { it.first.tableName == "KFZW" }?.second?.zAxis?.get(0)?.get(8)
 
-    private fun awaitUntil(what: String, condition: () -> Boolean) {
+    private fun awaitUntil(s: ReplaySession, what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(25)
         }
-        fail("Timed out waiting for $what; KFZW z[0][8] shown: ${kfzwCell()}, maps shown: ${BinParser.mapList.value.size}")
+        fail("Timed out waiting for $what; KFZW z[0][8] shown: ${kfzwCell(s)}, maps shown: ${s.shown.size}")
     }
 
     private fun withTemp(block: (File) -> Unit) {
         val dir = Files.createTempDirectory("mxt-resilience").toFile()
-        try { EcuPlatformPreference.platform = EcuPlatform.ME7; block(dir) } finally { dir.deleteRecursively() }
+        try { block(dir) } finally { dir.deleteRecursively() }
     }
 
     /** [xdf] with the x axis of the "Ignition angle map" KFZW given an index count of -1. */

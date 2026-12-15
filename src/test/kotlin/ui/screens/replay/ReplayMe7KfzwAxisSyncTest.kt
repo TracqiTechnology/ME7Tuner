@@ -9,7 +9,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
-import data.preferences.kfzw.KfzwPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import support.Me7RealWiringTestBase
 import support.nodeText
@@ -38,7 +38,7 @@ class ReplayMe7KfzwAxisSyncTest : Me7RealWiringTestBase() {
 
     @Test
     fun me7KfzwKeepsLoadAxisStretchAndShowsWriterReason() {
-        val (kfzwDef, _) = KfzwPreferences.getSelectedMap() ?: error("profile KFZW not resolved")
+        val (kfzwDef, _) = selectedMap(CalibrationMapSlot.KFZW) ?: error("profile KFZW not resolved")
         val x = kfzwDef.xAxis!!
         assertEquals(0x100FF, x.address, "premise: the profile's KFZW is the 8-bit-load variant")
         assertEquals(8, x.sizeBits)
@@ -47,10 +47,12 @@ class ReplayMe7KfzwAxisSyncTest : Me7RealWiringTestBase() {
 
         runComposeUiTest {
             var screen by mutableStateOf(0)
-            setContent {
-                when (screen) {
-                    0 -> ui.screens.kfmiop.KfmiopScreen()
-                    else -> ui.screens.kfzw.KfzwScreen()
+            setFixtureContent {
+                di.ProvideCarScope(ui.navigation.currentCarContext(), scopeKey = "test-car") {
+                    when (screen) {
+                        0 -> ui.screens.kfmiop.KfmiopScreen()
+                        else -> ui.screens.kfzw.KfzwScreen()
+                    }
                 }
             }
             typeKfmiopTargetBoost("5200")

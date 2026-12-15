@@ -8,7 +8,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import org.junit.jupiter.api.Tag
 import java.io.File
 import replay.ReplayFixtures
@@ -45,7 +44,7 @@ class KfmirlRealWiringE2ETest : KfmirlRealWiringTestBase(
 
     @Test
     fun `calculated table preserves the stock past-top and 7000 rpm values`() = runSkikoComposeUiTest(size = Size(1800f, 1400f)) {
-        setContent { KfmirlScreen() }
+        setFixtureContent { KfmirlScreen() }
 
         onNodeWithText("KFMIRL (Comparison)").performClick()
         waitForIdle()
@@ -60,7 +59,7 @@ class KfmirlRealWiringE2ETest : KfmirlRealWiringTestBase(
 
     @Test
     fun `write persists the ECU-style inverse to disk and the re-parse shows it`() = runSkikoComposeUiTest(size = Size(1800f, 1400f)) {
-        setContent { KfmirlScreen() }
+        setFixtureContent { KfmirlScreen() }
 
         onNodeWithText("Write KFMIRL to R1").performClick()
         onNodeWithText("Are you sure you want to write KFMIRL to the binary?").assertExists()
@@ -89,7 +88,7 @@ class KfmirlRealWiringE2ETest : KfmirlRealWiringTestBase(
         // The app's own re-parse must refresh the original table.
         session.awaitShownMatchesDisk()
         waitUntil(timeoutMillis = 30_000) {
-            BinParser.mapList.value.find { it.first.tableName == "KFMIRL" }
+            session.fixture.tables.find { it.first.tableName == "KFMIRL" }
                 ?.second?.zAxis?.getOrNull(0)?.getOrNull(7)
                 ?.let { abs(it - 8149 * 0.023438) < 0.02 } == true
         }

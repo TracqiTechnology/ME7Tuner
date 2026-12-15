@@ -18,13 +18,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.parser.xdf.XdfParser
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import data.project.CaptureTestSupport
 import data.project.Car
 import data.project.CarDefinitions
-import data.project.CurrentProject
-import data.project.ProjectStore
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.tagText
@@ -75,9 +70,9 @@ class ProfileReasonAfterRestartReplayTest : ReplayTestBase() {
             val binCopy = pair.bin.copyTo(File(dir, pair.bin.name))
             val names = XdfParser.parseToList(ByteArrayInputStream(xdf.readBytes())).second.map { it.tableName }
             val origin = DraftSessions.startCar(dir, binCopy, CarDefinitions(), plan.platform)
-            if (noProfile) CurrentProject.setProfileName(Car.NO_PROFILE)
+            if (noProfile) origin.fixture.controller.setProfileName(Car.NO_PROFILE)
             DraftSessions.adopt(
-                ReplaySession(dir, xdf, origin.draft.binFile, names, ReplayHarness.DEFAULT_TIMEOUT_MS), origin
+                ReplaySession(dir, xdf, origin.draft.binFile, names, ReplayHarness.DEFAULT_TIMEOUT_MS, fixture = origin.fixture, ownsFixture = true), origin
             ).use { session -> block(Files404H(xdf, origin.draft.binFile, session), plan) }
         }
 
@@ -98,15 +93,10 @@ class ProfileReasonAfterRestartReplayTest : ReplayTestBase() {
     }
 
     /**
-     * The app closed and started again in a new process: the car's record is what is left. A new JVM holds no
-     * result of an earlier profile apply; the empty profile clears this one's, with no car open so that nothing
-     * is captured into the record (the record is what the restart is meant to read).
+     * The app closed and started again in a new process: a fresh [support.TestCarFixture] on the same
+     * store root holds no in-memory state from any earlier profile apply, so only the persisted car record remains.
      */
     private fun restart(files: Files404H) {
-        CurrentProject.captureNow()
-        CaptureTestSupport.awaitCapturesSettled()
-        CurrentProject.useStore(ProjectStore(DraftSessions.originOf(files.session).store.root))
-        ProfileManager.applyProfile(ConfigurationProfile())
         DraftSessions.reopenSameCar(files.session)
     }
 

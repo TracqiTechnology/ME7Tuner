@@ -15,11 +15,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzw.KfzwSwitchMapPreferences
+import domain.port.CalibrationMapSlot
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assumptions
 import replay.AxisRescalerKfzwSession.openRail
@@ -113,14 +110,15 @@ class BinSwitchReplayTest : ReplayTestBase() {
                 assertEquals(0xF2, written[OFFSET].toInt() and 0xFF, "byte at 0x11C7A")
                 assertEquals(listOf(OFFSET), SweepOracles.nonChecksumChangedOffsets(asChosen, written), "only that cell's byte")
                 assertContentEquals(original, files.first.readBytes(), "the first file")
-                second.awaitShownMatchesDisk(listOf(assertNotNull(KfzwPreferences.getSelectedMap()).first))
+                second.awaitShownMatchesDisk(listOf(assertNotNull(ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFZW)).first))
                 waitForIdle()
                 openTab("KFZW (Comparison)")
                 assertEquals("-10.5", tagText("kfzw-original-cell-0-8"), "the re-read KFZW")
             }
 
             // The app closed and opened again, and the second file chosen from its card.
-            BinFilePreferences.clear()
+            val active = ReplayHarness.currentFixture()
+            active.openCar?.let { car -> active.store.updateCar(car.id) { it.copy(workingBin = null) } }
             app(chooser) {
                 openRail("Setup")
                 openCard("bin", files.second)
@@ -146,7 +144,7 @@ class BinSwitchReplayTest : ReplayTestBase() {
                     unreadable = support.UnreadableFile.make(files.second)
                     Assumptions.assumeFalse(unreadable!!.skipped, "this user can read any file")
                     // File > Open Bin (Main.kt), a menu outside MxTApp: the KFZW screen stays open.
-                    BinFilePreferences.setFile(files.second)
+                    ReplayHarness.currentFixture().controller.setWorkingBin(files.second)
                     waitFor(10_000) { onAllNodesWithTag(CELL).fetchSemanticsNodes().isEmpty() }
                     assertNoPreviousMaps(files.second)
                 } finally {
@@ -187,7 +185,7 @@ class BinSwitchReplayTest : ReplayTestBase() {
                     unreadable = support.UnreadableFile.make(files.second)
                     Assumptions.assumeFalse(unreadable!!.skipped, "this user can read any file")
                     // File > Open Bin (Main.kt), a menu outside MxTApp: the KFZW screen stays open.
-                    BinFilePreferences.setFile(files.second)
+                    ReplayHarness.currentFixture().controller.setWorkingBin(files.second)
                     waitFor(10_000) { onAllNodesWithTag(CELL).fetchSemanticsNodes().isEmpty() }
                     assertNoPreviousMaps(files.second)
 
@@ -213,7 +211,7 @@ class BinSwitchReplayTest : ReplayTestBase() {
             val chosen = files.second.readBytes()
             app(FakeFileChooser(openAnswers = listOf(files.xdf, files.first))) {
                 openFirst(files, EcuPlatform.MED9) {
-                    KfzwSwitchMapPreferences.getAllSelectedMaps().any { it.second != null }
+                    ReplayHarness.currentFixture().calibration.kfzwSwitchMaps().any { it.second != null }
                 }
                 openKfzw()
                 assertEquals("-2.25", tagText(MED9_CELL), "KFZW z[0][4] of ${files.first.name}")
@@ -222,7 +220,7 @@ class BinSwitchReplayTest : ReplayTestBase() {
                 runBlocking { mutex.lock() }
                 try {
                     // File > Open Bin (Main.kt), a menu outside MxTApp: the KFZW screen stays open.
-                    BinFilePreferences.setFile(files.second)
+                    ReplayHarness.currentFixture().controller.setWorkingBin(files.second)
                     waitFor(10_000) { onAllNodesWithTag(MED9_CELL).fetchSemanticsNodes().isEmpty() }
                     assertNoPreviousMaps(files.second, MED9_CELL, "kfzw-switch-write-button")
                 } finally {
@@ -249,19 +247,21 @@ class BinSwitchReplayTest : ReplayTestBase() {
             val chosen = files.second.readBytes()
             app(FakeFileChooser(openAnswers = listOf(files.xdf, files.first))) {
                 openFirst(files, EcuPlatform.MED9) {
-                    KfzwSwitchMapPreferences.getAllSelectedMaps().any { it.second != null }
+                    ReplayHarness.currentFixture().calibration.kfzwSwitchMaps().any { it.second != null }
                 }
                 openKfzw()
                 assertEquals("-2.25", tagText(MED9_CELL), "KFZW z[0][4] of ${files.first.name}")
 
                 mainClock.autoAdvance = false
                 try {
-                    BinFilePreferences.setFile(files.second)
+                    ReplayHarness.currentFixture().controller.setWorkingBin(files.second)
                     // The app's parser reads the file on its own threads; no frame is composed meanwhile.
                     val deadline = System.currentTimeMillis() + 120_000
-                    while (!(BinParser.mapSource.value == files.second &&
-                            BinParser.mapList.value.any { it.second.zAxis.getOrNull(0)?.getOrNull(4) == -3.0 })
-                    ) {
+                    while (true) {
+                        val calState = ReplayHarness.currentFixture().calibration.state.value
+                        if (calState.mapSource == files.second &&
+                            calState.tables.any { it.second.zAxis.getOrNull(0)?.getOrNull(4) == -3.0 }
+                        ) break
                         assertTrue(System.currentTimeMillis() < deadline, "the app never published ${files.second.name}'s maps")
                         Thread.sleep(20)
                     }
@@ -336,12 +336,14 @@ class BinSwitchReplayTest : ReplayTestBase() {
     private fun ComposeUiTest.openFirst(
         files: Files3,
         platform: EcuPlatform = EcuPlatform.ME7,
-        profileApplied: () -> Boolean = { KfzwPreferences.getSelectedMap() != null }
+        profileApplied: () -> Boolean = { ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFZW) != null }
     ) {
         useOpenCar(platform)
         openRail("Setup")
         openCard("xdf", files.xdf)
-        await("the app to parse ${files.xdf.name}") { XdfParser.tableDefinitions.value.map { it.tableName } == files.names }
+        await("the app to parse ${files.xdf.name}") {
+            ReplayHarness.currentFixture().calibration.state.value.xdfDefinitions.map { it.tableName } == files.names
+        }
         openCard("bin", files.first)
         files.session(files.first).awaitShownMatchesDisk()
         await("the default profile") { profileApplied() }

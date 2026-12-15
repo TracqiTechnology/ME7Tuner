@@ -9,10 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.assertGrid
 import replay.AxisRescalerKfzwSession.axis
@@ -280,7 +277,7 @@ class Me7SessionW5ReplayTest {
         val iop = Me7SessionW5.IOP
         val pre = s.bytes()
         openTab("KFMIOP")
-        val selected = KfmiopPreferences.getSelectedMap()?.first ?: fail("$pair: no KFMIOP selected")
+        val selected = s.fixture.findMap(CalibrationMapSlot.KFMIOP)?.first ?: fail("$pair: no KFMIOP selected")
         assertEquals(iop.z.at, selected.zAxis.address, "$pair: KFMIOP selected")
         assertMapTable("$pair: stock KFMIOP input", "kfmiop-input", iop, pre)
 
@@ -328,7 +325,7 @@ class Me7SessionW5ReplayTest {
 
     private fun ComposeUiTest.kfzwopStep(pair: BinPair, image: ByteArray) {
         openTab("KFZWOP")
-        val selected = KfzwopPreferences.getSelectedMap()?.first ?: fail("$pair: no KFZWOP selected")
+        val selected = ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFZWOP)?.first ?: fail("$pair: no KFZWOP selected")
         assertEquals(Me7SessionW5.ZWOP.z.at, selected.zAxis.address, "$pair: KFZWOP selected")
         assertMapTable("$pair: KFZWOP after the KFMIOP write", "kfzwop-input", Me7SessionW5.ZWOP, image)
     }
@@ -345,7 +342,7 @@ class Me7SessionW5ReplayTest {
         onNodeWithTag("kfmirl-use-kfmiop").performClick()
         waitForIdle()
         assertEquals("Using calculated KFMIOP output", textUnder("kfmirl-workspace-status"))
-        val selected = KfmirlPreferences.getSelectedMap()?.first ?: fail("$pair: no KFMIRL selected")
+        val selected = s.fixture.findMap(CalibrationMapSlot.KFMIRL)?.first ?: fail("$pair: no KFMIRL selected")
         assertEquals(irl.z.at, selected.zAxis.address, "$pair: KFMIRL selected")
 
         clickWrite("kfmirl-write-button")
@@ -380,7 +377,7 @@ class Me7SessionW5ReplayTest {
     /** Opens the KFZW tab and checks the selected map's storage (not its label) and what the input shows. */
     private fun ComposeUiTest.openKfzw(pair: BinPair, sixteenBit: Boolean, image: ByteArray, what: String) {
         openTab("KFZW")
-        val selected = KfzwPreferences.getSelectedMap()?.first ?: fail("$what: no KFZW selected")
+        val selected = ReplayHarness.currentFixture().findMap(CalibrationMapSlot.KFZW)?.first ?: fail("$what: no KFZW selected")
         val load = Me7SessionW5.kfzwLoad(sixteenBit)
         val x = selected.xAxis ?: fail("$what: KFZW without a load axis")
         val y = selected.yAxis ?: fail("$what: KFZW without an rpm axis")
@@ -428,7 +425,7 @@ class Me7SessionW5ReplayTest {
     private fun ComposeUiTest.assertKfzwWritten(pair: BinPair, sixteenBit: Boolean, s: ReplaySession, want: ByteArray) {
         assertWritten(pair, "kfzw-write-status")
         assertImage("$pair after the KFZW write", want, s.bytes())
-        val kfzw = KfzwPreferences.getSelectedMap()!!.first
+        val kfzw = s.fixture.findMap(CalibrationMapSlot.KFZW)!!.first
         s.awaitShownMatchesDisk(listOf(kfzw))
         waitForIdle()
         openTab("KFZW (Input)")

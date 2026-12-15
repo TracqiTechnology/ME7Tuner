@@ -53,11 +53,13 @@ class ReplayKfzwopAxisSyncTest : Med17RealWiringTestBase() {
 
         runComposeUiTest {
             var screen by mutableStateOf(0)
-            setContent {
-                when (screen) {
-                    0 -> ui.screens.kfmiop.KfmiopScreen()
-                    1 -> ui.screens.kfzwop.KfzwopScreen()
-                    else -> ui.screens.kfzw.KfzwScreen()
+            setFixtureContent {
+                di.ProvideCarScope(ui.navigation.currentCarContext(), scopeKey = "test-car") {
+                    when (screen) {
+                        0 -> ui.screens.kfmiop.KfmiopScreen()
+                        1 -> ui.screens.kfzwop.KfzwopScreen()
+                        else -> ui.screens.kfzw.KfzwScreen()
+                    }
                 }
             }
             // Drive the KFMIOP 5200 workflow so the 14-pt load axis is emitted.
@@ -117,10 +119,12 @@ class ReplayKfzwopAxisSyncTest : Med17RealWiringTestBase() {
         // so its RPM banner is reference-only by design).
         runComposeUiTest {
             var screen by mutableStateOf(0)
-            setContent {
-                when (screen) {
-                    0 -> ui.screens.kfmiop.KfmiopScreen()
-                    else -> ui.screens.kfzwop.KfzwopScreen()
+            setFixtureContent {
+                di.ProvideCarScope(ui.navigation.currentCarContext(), scopeKey = "test-car") {
+                    when (screen) {
+                        0 -> ui.screens.kfmiop.KfmiopScreen()
+                        else -> ui.screens.kfzwop.KfzwopScreen()
+                    }
                 }
             }
             waitForIdle()

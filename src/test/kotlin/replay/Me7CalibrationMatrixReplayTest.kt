@@ -16,18 +16,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
-import data.parser.bin.BinParser
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.krkte.KrktePreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.openloopfueling.OpenLoopFuelingLogFilterPreferences
 import data.project.ProjectStore
 import domain.model.kfmiop.Kfmiop
 import domain.model.krkte.KrkteCalculator
 import domain.model.rlsol.Rlsol
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.axisTexts
 import replay.AxisRescalerKfzwSession.tagText
@@ -42,12 +35,9 @@ import replay.RevisionLogsInteractions.toolLogsLabel
 import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -88,31 +78,6 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
         const val KRKTE_551M_FACTOR = 0.000111
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-    private lateinit var savedOlFilter: DoubleArray
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-        savedOlFilter = doubleArrayOf(
-            OpenLoopFuelingLogFilterPreferences.minThrottleAngle,
-            OpenLoopFuelingLogFilterPreferences.minRpm,
-            OpenLoopFuelingLogFilterPreferences.minMe7Points.toDouble(),
-            OpenLoopFuelingLogFilterPreferences.minAfrPoints.toDouble(),
-            OpenLoopFuelingLogFilterPreferences.maxAfr,
-        )
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        OpenLoopFuelingLogFilterPreferences.minThrottleAngle = savedOlFilter[0]
-        OpenLoopFuelingLogFilterPreferences.minRpm = savedOlFilter[1]
-        OpenLoopFuelingLogFilterPreferences.minMe7Points = savedOlFilter[2].toInt()
-        OpenLoopFuelingLogFilterPreferences.minAfrPoints = savedOlFilter[3].toInt()
-        OpenLoopFuelingLogFilterPreferences.maxAfr = savedOlFilter[4]
-        globalState.restore()
-    }
-
     private fun u16(b: ByteArray, at: Int): Int =
         (b[at].toInt() and 0xff) or ((b[at + 1].toInt() and 0xff) shl 8)
 
@@ -126,7 +91,7 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<data.parser.xdf.TableDefinition, domain.math.map.Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(projectFixture!!.tables) }
         waitForIdle()
     }
 
@@ -146,7 +111,7 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
             addCustomer("ME7 Fuel Matrix")
             val car = createCar(chooser, stockBin, "S4 Fuel Matrix")
             openSection("Calibration")
-            awaitMapParsed { KrktePreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null }
 
             click("draft-create")
             waitForTag("draft-banner")
@@ -220,9 +185,9 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
             val car = createCar(chooser, stockBin, "S4 Boost Matrix")
             openSection("Calibration")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null
             }
 
             click("draft-create")
@@ -244,7 +209,7 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
                 confirm("Write anyway")
                 assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "KFMIOP write $mapStr/$boostStr")
                 awaitMapParsed {
-                    val iop = KfmiopPreferences.getSelectedMap()?.second
+                    val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                     iop != null && abs(iop.xAxis.last() - expectedLoad) < 0.3
                 }
 
@@ -255,7 +220,7 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
                 confirm("Yes")
                 assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"), "KFMIRL write $mapStr/$boostStr")
                 awaitMapParsed {
-                    val irl = KfmirlPreferences.getSelectedMap()?.second
+                    val irl = projectFixture!!.findMap(CalibrationMapSlot.KFMIRL)?.second
                     irl != null && irl.zAxis.all { row -> row.all { it.isFinite() && it >= 0.0 } }
                 }
             }
@@ -281,7 +246,7 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
             assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "R2 downscale KFMIOP")
             val expectedDown = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, 2200.0, 0.0, 96.0, 0.106, 2200.0)
             awaitMapParsed {
-                val iop = KfmiopPreferences.getSelectedMap()?.second
+                val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                 iop != null && abs(iop.xAxis.last() - expectedDown) < 0.3
             }
 
@@ -311,7 +276,7 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
             addCustomer("ME7 Poly Matrix")
             val car = createCar(chooser, stockBin, "S4 Poly Matrix")
             openSection("Calibration")
-            awaitMapParsed { MlhfmPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.MLHFM) != null }
 
             click("draft-create")
             waitForTag("draft-banner")
@@ -351,7 +316,7 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
                     onNodeWithText("Yes").performClick()
                     waitForIdle()
                     waitUntil(timeoutMillis = WAIT_MS) {
-                        val cur = MlhfmPreferences.getSelectedMap()?.second
+                        val cur = projectFixture!!.findMap(CalibrationMapSlot.MLHFM)?.second
                         cur != null && cur.zAxis.all { r -> r.all { it.isFinite() && it >= 0.0 } }
                     }
                     // Regression check: writing MLHFM must keep the user on the MLHFM sub-tab with their degree preserved
@@ -439,7 +404,7 @@ class Me7CalibrationMatrixReplayTest : ProjectReplayTest() {
                 addCustomer("ME7 Opt Matrix")
                 val car = createCar(chooser, stockBin, "S4 Opt Matrix")
                 openSection("Optimizer")
-                awaitMapParsed { KfldimxPreferences.getSelectedMap() != null }
+                awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX) != null }
 
                 click("draft-create")
                 waitForTag("draft-banner")

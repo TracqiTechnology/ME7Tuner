@@ -10,8 +10,8 @@ import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.logger.MockLoggerProcess
 import data.logs.LogKind
 import data.logs.LogOrigin
-import data.logs.ProjectAccess
 import data.model.EcuPlatform
+import domain.port.OptimizerSettings
 import replay.RevisionLogsInteractions.markUnderTag
 import replay.RevisionLogsInteractions.tagExists
 import replay.RevisionLogsInteractions.textUnderTag
@@ -84,7 +84,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
     }
 
     private fun SkikoComposeUiTest.awaitSavedRows(car: LogsCar, revision: Int = 0) =
-        waitUntil(timeoutMillis = 30_000) { ProjectAccess.logs().count(car.id, revision) == 1 }
+        waitUntil(timeoutMillis = 30_000) { car.fixture.logLibrary.count(car.id, revision) == 1 }
 
 
     /** The raw data row [fromEnd] rows before the end and the log's column names, split with a plain split. */
@@ -161,7 +161,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             assertTrue(tagExists("logger-boost-chart"), "both boost channels are in the log")
 
             // The recording is a log of R0, made by the Logger, with the 40 samples of the replay.
-            val saved = ProjectAccess.logs().list(car.id, 0).single()
+            val saved = car.fixture.logLibrary.list(car.id, 0).single()
             assertEquals(LogOrigin.RECORDED, saved.origin)
             assertEquals(LogKind.MXT_LOGGER_CSV, saved.facts.kind)
             assertEquals(40, saved.facts.rows)
@@ -182,11 +182,11 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
         car.reopen()
         run(NavigationState().also { nav2 -> nav2.openCarSection(CarSection.Logger) }) {
             assertEquals("Logs go to R0 · ${car.car.revisions.single().name} · 1 log", textUnderTag("logger-logs-go-to"))
-            assertEquals(saved(car).name, ProjectAccess.logs().list(car.id, 0).single().name)
+            assertEquals(saved(car).name, car.fixture.logLibrary.list(car.id, 0).single().name)
         }
     }
 
-    private fun saved(car: LogsCar) = ProjectAccess.logs().list(car.id, 0).single()
+    private fun saved(car: LogsCar) = car.fixture.logLibrary.list(car.id, 0).single()
 
     @Test
     fun `a log without the requested boost channel gets no boost chart, and says which tiles it does not carry`() {
@@ -199,7 +199,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             assertEquals("840 rpm", textUnderTag("logger-tile-rpm-value"))
             assertEquals("857.8 mbar", textUnderTag("logger-tile-boost-value"))
             assertTrue(!tagExists("logger-boost-chart"), "no requested boost channel, no chart")
-            assertEquals(1, ProjectAccess.logs().count(car.id, 0))
+            assertEquals(1, car.fixture.logLibrary.count(car.id, 0))
         }
     }
 
@@ -232,7 +232,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             assertEquals("not in this log", textUnderTag("logger-tile-timing-value"))
             assertEquals("70.7 %TV", textUnderTag("logger-tile-wastegate-value"))   // ldtvm 70.69 %TV in the last row
             assertTrue(tagExists("logger-boost-chart"), "pvdks_w and plsol_w are both in the log")
-            assertEquals(150, ProjectAccess.logs().list(car.id, 0).single().facts.rows)
+            assertEquals(150, car.fixture.logLibrary.list(car.id, 0).single().facts.rows)
             // wdkba reaches 82 % in 54 of the 150 rows; their rpm runs 5721 to 6016 (span 324, below the 800 of a Short pull),
             // with no gear change and 6 reversals of 54 (below 20 %): one pull, Short, so no good pull. Applied by hand.
             assertEquals("0 good pulls", textUnderTag("logger-pulls-count"))
@@ -244,7 +244,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
     @Test
     fun `a save that fails says why in R0's words and Retry saves the recording once the folder is writable`() {
         val car = LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf)
-        val folder = data.project.CurrentProject.store.value.revisionLogDir(car.id, 0)
+        val folder = car.fixture.store.revisionLogDir(car.id, 0)
         folder.mkdirs()
         val nav = NavigationState()
         run(nav) {
@@ -262,7 +262,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             try {
                 record(withBothBoostChannels, 40)
                 awaitTag("logger-state", "Couldn't save to R0: ")
-                assertEquals(0, ProjectAccess.logs().list(car.id, 0).size, "nothing was stored")
+                assertEquals(0, car.fixture.logLibrary.list(car.id, 0).size, "nothing was stored")
                 assertTrue(tagExists("logger-retry-save"), "a failed save offers Retry")
             } finally {
                 if (isWindows) {
@@ -274,7 +274,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             }
             onNodeWithTag("logger-retry-save").performClick()
             awaitTag("logger-state", "Saved to R0 as mxt_log_")
-            assertNotNull(ProjectAccess.logs().list(car.id, 0).singleOrNull(), "Retry stored the recording once")
+            assertNotNull(car.fixture.logLibrary.list(car.id, 0).singleOrNull(), "Retry stored the recording once")
             assertTrue(!tagExists("logger-retry-save"), "Retry is gone once saved")
         }
     }
@@ -290,7 +290,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             onUi { nav.navigateToCalibration(CalibrationTab.LDRPID) }
             mock.release()
             awaitSavedRows(car)
-            assertEquals(40, ProjectAccess.logs().list(car.id, 0).single().facts.rows)
+            assertEquals(40, car.fixture.logLibrary.list(car.id, 0).single().facts.rows)
             onUi { nav.openCarSection(CarSection.Logger) }
             awaitTag("logger-state", "Saved to R0 as mxt_log_")
         }
@@ -299,7 +299,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
     @Test
     fun `a recording goes to the revision that was on the car when it started, even when another is marked meanwhile`() {
         val car = LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf)
-        val store = data.project.CurrentProject.store.value
+        val store = car.fixture.store
         store.importRevision(car.id, me7Bin, "Second tune", java.time.LocalDate.of(2026, 1, 2), onTheCar = false)
         val nav = NavigationState()
         val mock = MockLoggerProcess(replayDelayMs = 60, holdAfterSamples = 5)
@@ -317,7 +317,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             mock.release()
             awaitSavedRows(car, 0)
             awaitTag("logger-state", "Saved to R0 as mxt_log_")
-            assertEquals(0, ProjectAccess.logs().count(car.id, 1), "nothing went into the revision marked later")
+            assertEquals(0, car.fixture.logLibrary.count(car.id, 1), "nothing went into the revision marked later")
             // The next recording goes to R1, now on the car.
             assertEquals("Logs go to R1", textUnderTag("logger-logs-go-to")?.take("Logs go to R1".length))
         }
@@ -326,7 +326,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
     @Test
     fun `without a revision on the car the Logger says so and does not start`() {
         val car = LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf)
-        data.project.CurrentProject.store.value.setOnTheCar(car.id, null)
+        car.fixture.store.setOnTheCar(car.id, null)
         val nav = NavigationState()
         run(nav) {
             onUi { nav.openCarSection(CarSection.Logger) }
@@ -340,7 +340,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             click("Connect")
             awaitTag("logger-state", "Connected")
             onNodeWithTag("logger-start").assertIsNotEnabled()
-            assertEquals(0, ProjectAccess.logs().list(car.id, 0).size)
+            assertEquals(0, car.fixture.logLibrary.list(car.id, 0).size)
         }
     }
 
@@ -354,7 +354,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             record(log, 700)
             awaitTag("logger-state", "Saved to R0 as mxt_log_")
             assertEquals("Latest: 1699 mbar actual, 1199 mbar requested", textUnderTag("logger-boost-latest"))
-            assertEquals(700, ProjectAccess.logs().list(car.id, 0).single().facts.rows)
+            assertEquals(700, car.fixture.logLibrary.list(car.id, 0).single().facts.rows)
         }
     }
 
@@ -388,8 +388,8 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
 
     @Test
     fun `the pulls list counts the good pulls by the Optimizer's WOT filter and pull rule`() {
-        data.preferences.optimizer.OptimizerPreferences.minThrottleAngle = 80.0
-        LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf)
+        val car = LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf)
+        car.fixture.settings.saveOptimizerSettings(OptimizerSettings(minThrottleAngle = 80.0))
         val nav = NavigationState()
         run(nav, replayDelayMs = 3) {
             onUi { nav.openCarSection(CarSection.Logger) }
@@ -423,16 +423,17 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
     }
 
     private fun ecuLineOf(partNumber: String?): Triple<String?, String?, String?> {
-        LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf, partNumber = partNumber)
-        val nav = NavigationState()
-        var line: Triple<String?, String?, String?>? = null
-        run(nav) {
-            onUi { nav.openCarSection(CarSection.Logger) }
-            typeInto(".ecu File", ecu.absolutePath)
-            waitUntil(timeoutMillis = 30_000) { tagExists("logger-ecu-line") }
-            line = Triple(textUnderTag("logger-ecu-line"), markUnderTag("logger-ecu-line"), markUnderTag("logger-ecu-line-dot"))
+        return LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf, partNumber = partNumber).use {
+            val nav = NavigationState()
+            var line: Triple<String?, String?, String?>? = null
+            run(nav) {
+                onUi { nav.openCarSection(CarSection.Logger) }
+                typeInto(".ecu File", ecu.absolutePath)
+                waitUntil(timeoutMillis = 30_000) { tagExists("logger-ecu-line") }
+                line = Triple(textUnderTag("logger-ecu-line"), markUnderTag("logger-ecu-line"), markUnderTag("logger-ecu-line-dot"))
+            }
+            line!!
         }
-        return line!!
     }
 
     @Test
@@ -480,7 +481,7 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
     @Test
     fun `opening another car during a recording asks first and saves into the first car`() {
         val car = LogsCar.install(EcuPlatform.ME7, me7Bin, me7Xdf)
-        val store = data.project.CurrentProject.store.value
+        val store = car.fixture.store
         val other = store.createCar(car.car.customerId, "Other car", EcuPlatform.ME7, me7Bin, data.project.CarDefinitions(xdf = me7Xdf.absolutePath), null, null)
         val nav = NavigationState()
         val mock = MockLoggerProcess(replayDelayMs = 60, holdAfterSamples = 5)
@@ -490,12 +491,12 @@ class LoggerRevisionReplayTest : ReplayTestBase() {
             onNodeWithTag("rail-car-${other.id}").performClick()
             waitForIdle()
             assertTrue(tagExists("recording-guard"), "the dialog asks")
-            assertEquals(car.id, data.project.CurrentProject.car.value?.id, "the first car is still open")
+            assertEquals(car.id, car.fixture.openCar?.id, "the first car is still open")
             assertEquals("Stop it and save it to R0 before opening another car?", textUnderTag("recording-guard-text"))
             onNodeWithTag("recording-guard-stop").performClick()
-            waitUntil(timeoutMillis = 30_000) { data.project.CurrentProject.car.value?.id == other.id }
-            assertEquals(1, ProjectAccess.logs().count(car.id, 0), "the recording is a log of the first car's R0")
-            assertEquals(0, ProjectAccess.logs().count(other.id, 0))
+            waitUntil(timeoutMillis = 30_000) { car.fixture.openCar?.id == other.id }
+            assertEquals(1, car.fixture.logLibrary.count(car.id, 0), "the recording is a log of the first car's R0")
+            assertEquals(0, car.fixture.logLibrary.count(other.id, 0))
         }
     }
 }

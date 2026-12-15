@@ -18,18 +18,10 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
 import data.parser.xdf.TableDefinition
-import data.preferences.fueltrim.FuelTrimPreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.profile.ConfigurationProfile
-import data.profile.ProfileManager
-import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimBulkApply
-import domain.model.fueltrim.FuelTrimSettings
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Tag
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.screens.fueltrim.FuelTrimScreen
@@ -163,7 +155,7 @@ class FuelTrimW3WriteDuringRereadTest {
             val shown = open.shown(input)
             val z = Array(shown.zAxis.size) { shown.zAxis[it].copyOf() }
             z[5][5] = shown.zAxis[6][3]
-            BinWriter.write(open.binFile, input, Map3d(emptyArray(), emptyArray(), z))
+            open.fixture.binWriter.writeBatchToFile(open.binFile, listOf(input to Map3d(emptyArray(), emptyArray(), z)))
             val committed = open.bytes()
             assertEquals(31458, word(committed, 0x67A2A))
             waitForIdle()
@@ -180,7 +172,7 @@ class FuelTrimW3WriteDuringRereadTest {
 
     /** Holds the lock the app's background re-read of the BIN needs. */
     private class HeldReread {
-        private val mutex = checkNotNull(ReplayHarness.parseMutex()) { "BinParser's parse lock was not found" }
+        private val mutex = checkNotNull(ReplayHarness.parseMutex()) { "parseMutex was not found" }
         private var held = false
 
         fun hold() {
@@ -198,13 +190,12 @@ class FuelTrimW3WriteDuringRereadTest {
     private fun onStockBin(
         steps: ComposeUiTest.(ReplaySession, TableDefinition, List<TableDefinition>, HeldReread) -> Unit
     ) {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         var reread: HeldReread? = null
         try {
             val open = DraftSessions.open(file(XDF), file(BIN), family = EcuPlatform.MED17).also { session = it }
             assertTrue(open.xdfLoaded, "the app must load the 404E XDF")
-            applyProfile()
+            FuelTrimW3.applyProfile()
             val tables = FuelTrimBulkApply.enumerateRkwTables(open.shown).map { it.tableDefinition }
             val input = tables.single { it.tableName == "Rel fuel mass fac inj type corr HO1 Gasoline 0" }
             assertEquals(0x67980, input.zAxis.address)
@@ -213,7 +204,7 @@ class FuelTrimW3WriteDuringRereadTest {
             val held = HeldReread().also { reread = it }
             CarLogs.open(logs)
             runComposeUiTest(testTimeout = 5.minutes) {
-                setContent { FuelTrimScreen() }
+                setContent { open.fixture.ProvideKoin { FuelTrimScreen() } }
                 waitUntil(timeoutMillis = 120_000) { textOf("fuel-trim-status")?.startsWith("✓ Loaded") == true }
                 assertEquals("✓ Loaded 1 file(s)", textOf("fuel-trim-status")?.substringBefore(" —"), "the log R0 holds")
                 assertEquals("1 log from R0", with(RevisionLogsInteractions) { toolLogsLabel() }, "the logs the screen reads")
@@ -222,12 +213,8 @@ class FuelTrimW3WriteDuringRereadTest {
                 held.release()
             }
         } finally {
-            try {
-                reread?.release()
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            reread?.release()
+            session?.close()
         }
     }
 
@@ -277,20 +264,6 @@ class FuelTrimW3WriteDuringRereadTest {
         (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
 
     private fun file(path: String): File = PrivateTestData.file(path)
-
-    /** The bundled MED17 profile (rk_w selection) with the screen's default analysis settings. */
-    private fun applyProfile() {
-        val stream = ProfileManager::class.java.getResourceAsStream(
-            "/profiles/MED17_162_RS3_TTRS_2_5T.mxtprofile.json"
-        ) ?: error("MED17 profile not found on classpath")
-        EcuPlatformPreference.platform = EcuPlatform.MED17
-        ProfileManager.applyProfile(
-            Json { ignoreUnknownKeys = true }.decodeFromString(
-                ConfigurationProfile.serializer(), stream.bufferedReader().readText()
-            )
-        )
-        FuelTrimPreferences.save(FuelTrimSettings())
-    }
 
     private companion object {
         const val XDF = "example/med17/404E/404E_normal.xdf"

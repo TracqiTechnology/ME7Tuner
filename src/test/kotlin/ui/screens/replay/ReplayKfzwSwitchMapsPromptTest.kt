@@ -10,16 +10,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runComposeUiTest
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfzw.KfzwSwitchMapPreferences
-import data.parser.xdf.XdfParser
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import support.Med17RealWiringTestBase
 import support.nodeText
 import support.textsContaining
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -54,18 +51,16 @@ class ReplayKfzwSwitchMapsPromptTest : Med17RealWiringTestBase() {
     private val sibling = "Ignition GDI ex cam control/std valve lift (MAIN) Ethanol 0"
 
     private fun enterDs1MultiSwitchMode() {
-        val defs = XdfParser.tableDefinitions.value
+        val defs = fixture.defs
         // DS1 pattern: KFMIOP is a 1x1 scalar. "Maximum engine torque" is an
         // XDFCONSTANT in 404E_normal.xdf, so it parses with no axes.
-        KfmiopPreferences.setSelectedMap(defs.first { it.tableName == "Maximum engine torque" })
-        KfzwSwitchMapPreferences.clear()
-        KfzwSwitchMapPreferences.addMap(defs.first { it.tableName == switch0 })
-        KfzwSwitchMapPreferences.addMap(defs.first { it.tableName == switch1 })
-    }
-
-    @AfterTest
-    fun clearSwitchMaps() {
-        KfzwSwitchMapPreferences.clear()
+        selectMap(CalibrationMapSlot.KFMIOP, defs.first { it.tableName == "Maximum engine torque" })
+        fixture.calibration.replaceAllKfzwSwitchMaps(
+            listOf(
+                defs.first { it.tableName == switch0 },
+                defs.first { it.tableName == switch1 },
+            )
+        )
     }
 
     private fun ComposeUiTest.requestSwitchWrite(targetMaxLoad: String) {
@@ -86,7 +81,7 @@ class ReplayKfzwSwitchMapsPromptTest : Med17RealWiringTestBase() {
         val preWriteHash = sha256(tempBinFile)
 
         runComposeUiTest {
-            setContent { ui.screens.kfzw.KfzwScreen() }
+            setFixtureContent { ui.screens.kfzw.KfzwScreen() }
             waitForIdle()
             requestSwitchWrite("300")
 
@@ -117,7 +112,7 @@ class ReplayKfzwSwitchMapsPromptTest : Med17RealWiringTestBase() {
         assertEquals(preWriteHash, sha256(tempBinFile), "cancelling the shared-axis prompt must not write")
 
         runComposeUiTest {
-            setContent { ui.screens.kfzw.KfzwScreen() }
+            setFixtureContent { ui.screens.kfzw.KfzwScreen() }
             waitForIdle()
             requestSwitchWrite("300")
             onNodeWithText("Write anyway").performClick()

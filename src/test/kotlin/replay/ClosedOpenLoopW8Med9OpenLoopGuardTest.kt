@@ -9,7 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.preferences.mlhfm.MlhfmPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
@@ -42,7 +42,7 @@ class ClosedOpenLoopW8Med9OpenLoopGuardTest {
             val log = ClosedOpenLoopW8.logCopy(ClosedOpenLoopW8.MED9_OPEN_LOOP_LOG)
             ClosedOpenLoopW8.open(ReplayFixtures.MED9_XDF, ReplayFixtures.MED9_BIN, ClosedOpenLoopW8.MED9_PROFILE).use { s ->
                 val stock = s.bytes()
-                MlhfmPreferences.setSelectedMap(s.shown(ClosedOpenLoopW8.MSHFMTPH).first)
+                s.fixture.selectMap(CalibrationMapSlot.MLHFM, s.shown(ClosedOpenLoopW8.MSHFMTPH).first)
                 val chooser = FakeFileChooser()
                 val navState = NavigationState()
                 runSkikoComposeUiTest(size = Size(1800f, 2000f), testTimeout = 10.minutes) {

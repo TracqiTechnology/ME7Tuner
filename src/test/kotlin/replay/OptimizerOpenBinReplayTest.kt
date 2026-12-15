@@ -6,15 +6,13 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.runComposeUiTest
-import data.parser.bin.BinParser
-import data.preferences.bin.BinFilePreferences
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Tag
 import replay.OptimizerW9Interactions.applyProfile
 import replay.OptimizerW9Interactions.assertKfldimxCells
 import replay.OptimizerW9Interactions.awaitAnalysis
 import replay.OptimizerW9Interactions.openTab
-import support.GlobalTestStateSnapshot
+import support.TestCarFixture
 import ui.screens.optimizer.OptimizerScreen
 import java.io.File
 import java.nio.file.Files
@@ -26,7 +24,7 @@ import kotlin.time.Duration.Companion.minutes
 
 /**
  * #201: the Optimizer's results belong to the BIN they were made from. File > Open Bin on the Optimizer screen
- * (`BinFilePreferences.setFile`, as Main.kt's menu does) must not leave the previous BIN's results up.
+ * (`controller.setWorkingBin`, as Main.kt's menu does) must not leave the previous BIN's results up.
  *
  * The session starts on the stock 551M BIN and its logs (1488 WOT rows); KFLDIMX's suggested cells are the
  * hand-derived ones of [OptimizerW9] for that BIN. The BIN opened next is the 551M 5120 hPa BIN: its KFLDIMX x axis
@@ -43,14 +41,14 @@ class OptimizerOpenBinReplayTest {
 
     /** The UI clock is held while the new file is read: no frame is composed with the emptied list. */
     @Test
-    fun `File Open Bin replaces the previous BIN's results when no frame saw the map list empty`() = session { second ->
+    fun `File Open Bin replaces the previous BIN's results when no frame saw the map list empty`() = session { open, second ->
         runComposeUiTest(testTimeout = 15.minutes) {
-            showStockResult()
-            val before = BinParser.mapList.value
+            showStockResult(open)
+            val before = open.fixture.tables
             mainClock.autoAdvance = false
             try {
-                BinFilePreferences.setFile(second)
-                awaitPublished(second, before)
+                open.fixture.controller.setWorkingBin(second)
+                awaitPublished(open, second, before)
             } finally {
                 mainClock.autoAdvance = true
             }
@@ -63,14 +61,14 @@ class OptimizerOpenBinReplayTest {
 
     /** While the new file is read the screen shows no analysis of the old one. */
     @Test
-    fun `File Open Bin shows no results while the new BIN is read and then the new BIN's`() = session { second ->
+    fun `File Open Bin shows no results while the new BIN is read and then the new BIN's`() = session { open, second ->
         runComposeUiTest(testTimeout = 15.minutes) {
-            showStockResult()
-            val mutex = assertNotNull(ReplayHarness.parseMutex(), "BinParser's parse lock")
+            showStockResult(open)
+            val mutex = assertNotNull(ReplayHarness.parseMutex(), "StoreCalibrationRepository's parse lock")
             runBlocking { mutex.lock() }
             var held = true
             try {
-                BinFilePreferences.setFile(second)
+                open.fixture.controller.setWorkingBin(second)
                 waitForIdle()
                 Thread.sleep(500)
                 waitForIdle()
@@ -89,8 +87,8 @@ class OptimizerOpenBinReplayTest {
     // ── helpers ──────────────────────────────────────────────────────────
 
     /** The Optimizer on the stock BIN: its analysis and the suggested KFLDIMX cells, as derived for that BIN. */
-    private fun ComposeUiTest.showStockResult() {
-        setContent { OptimizerScreen() }
+    private fun ComposeUiTest.showStockResult(open: ReplaySession) {
+        setContent { open.fixture.ProvideKoin { OptimizerScreen() } }
         waitForIdle()
         awaitAnalysis(stock.wotRows)
         openTab("Boost Control")
@@ -98,9 +96,10 @@ class OptimizerOpenBinReplayTest {
     }
 
     /** Waits on the test thread until the app's parser has published [file]'s maps (not the emptied list). */
-    private fun awaitPublished(file: File, before: List<Any>) {
+    private fun awaitPublished(open: ReplaySession, file: File, before: List<Any>) {
         val deadline = System.currentTimeMillis() + 120_000
-        while (!(BinParser.mapSource.value == file && BinParser.mapList.value.let { it.isNotEmpty() && it !== before })) {
+        while (!(TestCarFixture.sameFile(open.fixture.calibration.state.value.mapSource, file) &&
+                open.fixture.tables.let { it.isNotEmpty() && it !== before })) {
             assertTrue(System.currentTimeMillis() < deadline, "the app never published ${file.name}'s maps")
             Thread.sleep(20)
         }
@@ -110,19 +109,19 @@ class OptimizerOpenBinReplayTest {
         onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().size
 
     /** A car on the stock BIN with the logs imported, and a private copy of the 5120 BIN to open next. */
-    private fun session(test: (File) -> Unit) {
-        val globalState = GlobalTestStateSnapshot.capture()
+    private fun session(test: (ReplaySession, File) -> Unit) {
         var logs: File? = null
         var session: ReplaySession? = null
         val dir = Files.createTempDirectory("mxt-open-bin").toFile()
         try {
             OptimizerW9Interactions.withDefaultParameters {
-                session = DraftSessions.open(ReplayFixtures.file(stock.xdf), ReplayFixtures.file(stock.bin), family = stock.platform)
+                val open = DraftSessions.open(ReplayFixtures.file(stock.xdf), ReplayFixtures.file(stock.bin), family = stock.platform)
+                    .also { session = it }
                 applyProfile(stock)
                 logs = OptimizerW9Interactions.logDirectory(stock.logs.map { ReplayFixtures.file(it) })
                 OptimizerW9Interactions.openCarWithLogs(logs!!)
                 val second = ReplayFixtures.file(fiveK.bin).copyTo(File(dir, "opened-5120.bin"))
-                test(second)
+                test(open, second)
             }
         } finally {
             try {
@@ -130,7 +129,6 @@ class OptimizerOpenBinReplayTest {
             } finally {
                 logs?.deleteRecursively()
                 dir.deleteRecursively()
-                globalState.restore()
             }
         }
     }

@@ -15,25 +15,20 @@ import androidx.compose.ui.test.performTextReplacement
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.krkte.KrktePreferences
 import data.project.ProjectStore
 import domain.math.map.Map3d
 import domain.model.me7.MapSensorWizard
 import domain.model.me7.Me7ProtectionMaps
 import domain.model.me7.Me7ProtectionMaps.Me7MapSpec
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.tagText
 import replay.RevisionLogsInteractions.importOnTool
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.io.File
 import java.io.FileInputStream
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -53,18 +48,6 @@ class NewTuningWorkflowsReplayTest : ProjectReplayTest() {
         const val XDF_404E = "example/med17/404E/404E_normal.xdf"
         const val BIN_404E_STOCK = "example/med17/404E/MED17_1_62_STOCK.bin"
         const val DS1_LOG_1 = "example/med17/logs/2023-05-19_21.08.33_log.csv"
-    }
-
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
     }
 
     private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
@@ -150,16 +133,16 @@ class NewTuningWorkflowsReplayTest : ProjectReplayTest() {
             // Companion XDF in carDir auto-loads on Setup
             openSection("Setup")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() &&
-                    KrktePreferences.getSelectedMap() != null &&
-                    KfmiopPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null
             }
 
             // Select 16-bit KFZW explicitly (551M fixture)
-            val kfzw16 = BinParser.mapList.value.firstOrNull { (d, _) ->
+            val kfzw16 = projectFixture!!.tables.firstOrNull { (d, _) ->
                 d.tableName == "KFZW" && d.tableDescription.contains("16 bit", ignoreCase = true)
             }?.first
-            if (kfzw16 != null) KfzwPreferences.setSelectedMap(kfzw16)
+            if (kfzw16 != null) projectFixture!!.selectMap(CalibrationMapSlot.KFZW, kfzw16)
 
             // 1) Enable ME7 5120-Hack Mode in Setup and verify persistence
             safeClick("setup-5120-toggle")
@@ -275,7 +258,10 @@ class NewTuningWorkflowsReplayTest : ProjectReplayTest() {
 
             // 8) KFZW -> Knock tab -> apply safe knock retard -> write to disk
             openTab("KFZW")
-            val kfzwBefore = KfzwPreferences.resolveIn(parseFromDisk(r1, defs))!!.second
+            val kfzwBefore = projectFixture!!.storeCalibration.findMapByStorageKey(
+                CalibrationMapSlot.KFZW.storageKey,
+                parseFromDisk(r1, defs),
+            )!!.second
             safeClick("kfzw-tab-knock-overlay")
             waitUntil(timeoutMillis = WAIT_MS) {
                 onAllNodesWithTag("kfzw-knock-summary", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
@@ -285,7 +271,10 @@ class NewTuningWorkflowsReplayTest : ProjectReplayTest() {
             safeClick("kfzw-write-button")
             confirmYes()
             waitUntil(timeoutMillis = WAIT_MS) { tagText("kfzw-write-status") == "Written successfully" }
-            val kfzwAfter = KfzwPreferences.resolveIn(parseFromDisk(r1, defs))!!.second
+            val kfzwAfter = projectFixture!!.storeCalibration.findMapByStorageKey(
+                CalibrationMapSlot.KFZW.storageKey,
+                parseFromDisk(r1, defs),
+            )!!.second
             var loweredCells = 0
             for (r in kfzwBefore.zAxis.indices) {
                 for (c in kfzwBefore.zAxis[r].indices) {
@@ -338,7 +327,7 @@ class NewTuningWorkflowsReplayTest : ProjectReplayTest() {
             val carId = car.id
 
             openSection("Setup")
-            waitUntil(timeoutMillis = WAIT_MS) { BinParser.mapList.value.isNotEmpty() }
+            waitUntil(timeoutMillis = WAIT_MS) { projectFixture!!.tables.isNotEmpty() }
 
             openSection("Calibration")
             waitForTag("draft-bar")

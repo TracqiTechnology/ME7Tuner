@@ -21,20 +21,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.parser.kp.KpHintParser
 import data.parser.kp.LegacyKpFixtures
-import data.parser.xdf.XdfParser
-import data.preferences.MapPreference
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
@@ -171,8 +159,8 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openTab("KFMIRL")
                 pick(0, "Select KFMIOP Map", "KFMIOP")
                 pick(1, "Select KFMIRL Map", "KFMIRL")
-                assertFalse(selected(KfmiopPreferences).kpAddressNote, "counted KFMIOP clears kpAddressNote")
-                assertFalse(selected(KfmirlPreferences).kpAddressNote, "counted KFMIRL clears kpAddressNote")
+                assertFalse(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "counted KFMIOP clears kpAddressNote")
+                assertFalse(selected(CalibrationMapSlot.KFMIRL).kpAddressNote, "counted KFMIRL clears kpAddressNote")
                 assertEquals("5000.00", tagText("kfmirl-output-y_cell_0_12"), "stock KFMIRL rpm[12]")
 
                 editCell("kfmirl-output-y_cell_0_12", "4760")
@@ -189,7 +177,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 assertEquals(180, ThrottleW10.u16(after, KFMIRL_ROW_12_COL_0), "KFMIRL z[12][0] = floor((173+188)/2)")
                 assertEquals(754, ThrottleW10.u16(after, KFMIRL_ROW_12_COL_0 + 2), "KFMIRL z[12][1] @ 10% torque")
 
-                s.awaitShownMatchesDisk(listOf(selected(KfmirlPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFMIRL)))
                 waitForIdle()
                 openTab("KFMIRL (Comparison)")
                 assertEquals("4760", tagText("kfmirl-original-y-12"), "re-read KFMIRL rpm[12]")
@@ -220,8 +208,8 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openTab("KFMIRL")
                 pick(0, "Select KFMIOP Map", "KFMIOP")
                 pick(1, "Select KFMIRL Map", "KFMIRL")
-                assertTrue(selected(KfmiopPreferences).kpAddressNote, "legacy-scanned KFMIOP carries kpAddressNote")
-                assertFalse(selected(KfmirlPreferences).kpAddressNote, "counted KFMIRL clears kpAddressNote")
+                assertTrue(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "legacy-scanned KFMIOP carries kpAddressNote")
+                assertFalse(selected(CalibrationMapSlot.KFMIRL).kpAddressNote, "counted KFMIRL clears kpAddressNote")
                 onNodeWithTag("kfmirl-write-button").assertIsNotEnabled()
                 assertEquals(
                     "Write failed: MxT reads this KP's KFMIOP only by guessing its layout (the KP stores no counted " +
@@ -244,8 +232,8 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openTab("KFMIRL")
                 pick(0, "Select KFMIOP Map", "KFMIOP")
                 pick(1, "Select KFMIRL Map", "KFMIRL")
-                assertFalse(selected(KfmiopPreferences).kpAddressNote, "counted KFMIOP clears kpAddressNote")
-                assertTrue(selected(KfmirlPreferences).kpAddressNote, "legacy-scanned KFMIRL carries kpAddressNote")
+                assertFalse(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "counted KFMIOP clears kpAddressNote")
+                assertTrue(selected(CalibrationMapSlot.KFMIRL).kpAddressNote, "legacy-scanned KFMIRL carries kpAddressNote")
                 onNodeWithTag("kfmirl-write-button").assertIsNotEnabled()
                 assertEquals(
                     "Write failed: MxT reads this KP's KFMIRL only by guessing its layout (the KP stores no counted " +
@@ -272,7 +260,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
             val want = stock.copyOf().also { it[CELL] = 0xF3.toByte() }
             app {
                 openKfzwAndSelect()
-                assertTrue(selected(KfmiopPreferences).kpAddressNote, "legacy-scanned KFMIOP carries kpAddressNote")
+                assertTrue(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "legacy-scanned KFMIOP carries kpAddressNote")
                 openTab("KFMIOP")
                 waitForIdle()
                 openTab("KFZW")
@@ -297,7 +285,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
             val stock = s.bytes()
             app {
                 openKfzwAndSelect()
-                assertFalse(selected(KfmiopPreferences).kpAddressNote, "counted KFMIOP clears kpAddressNote")
+                assertFalse(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "counted KFMIOP clears kpAddressNote")
                 openTab("KFMIOP")
                 waitForIdle()
                 onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement("3000")
@@ -326,10 +314,10 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openRail("Calibration")
                 openTab("KFZWOP")
                 pick(0, "Select KFZWOP Map", "KFZWOP")
-                assertFalse(selected(KfzwopPreferences).kpAddressNote, "counted KFZWOP clears kpAddressNote")
+                assertFalse(selected(CalibrationMapSlot.KFZWOP).kpAddressNote, "counted KFZWOP clears kpAddressNote")
                 openTab("KFMIOP")
                 pick(0, "Select KFMIOP Map", "KFMIOP")
-                assertTrue(selected(KfmiopPreferences).kpAddressNote, "legacy-scanned KFMIOP carries kpAddressNote")
+                assertTrue(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "legacy-scanned KFMIOP carries kpAddressNote")
                 waitForIdle()
                 openTab("KFZWOP")
                 waitForIdle()
@@ -355,7 +343,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 pick(0, "Select KFZWOP Map", "KFZWOP")
                 openTab("KFMIOP")
                 pick(0, "Select KFMIOP Map", "KFMIOP")
-                assertFalse(selected(KfmiopPreferences).kpAddressNote, "counted KFMIOP clears kpAddressNote")
+                assertFalse(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "counted KFMIOP clears kpAddressNote")
                 onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement("3000")
                 onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement("2500")
                 waitForIdle()
@@ -488,7 +476,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openRail("Calibration")
                 openTab("KFMIOP")
                 pick(0, "Select KFMIOP Map", "KFMIOP")
-                assertFalse(selected(KfmiopPreferences).kpAddressNote, "counted KFMIOP clears kpAddressNote")
+                assertFalse(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "counted KFMIOP clears kpAddressNote")
 
                 onNodeWithTag("kfmiop-target-map-pressure").performTextReplacement("3000")
                 onNodeWithTag("kfmiop-target-boost-pressure").performTextReplacement("2500")
@@ -503,7 +491,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
 
                 assertEquals("Written successfully", tagText("kfmiop-write-status"), "write status")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfmiopPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFMIOP)))
                 waitForIdle()
                 assertEquals("7000", tagText("kfmiop-input-y-15"), "re-read KFMIOP rpm[15]")
                 assertEquals("243.22", tagText("kfmiop-input-x-10"), "re-read KFMIOP load[10] = 10377 x 0.023438")
@@ -532,7 +520,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openRail("Calibration")
                 openTab("KFMIOP")
                 pick(0, "Select KFMIOP Map", "KFMIOP")
-                assertFalse(selected(KfmiopPreferences).kpAddressNote, "KFMIOP itself is counted-read")
+                assertFalse(selected(CalibrationMapSlot.KFMIOP).kpAddressNote, "KFMIOP itself is counted-read")
                 editCell("kfmiop-output-y_cell_0_15", "7000")
                 onNodeWithTag("kfmiop-write-button").assertIsEnabled().performClick()
                 waitForIdle()
@@ -564,8 +552,8 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openTab("KFMIRL")
                 pick(0, "Select KFMIOP Map", "KFMIOP")
                 pick(1, "Select KFMIRL Map", "KFMIRL")
-                assertFalse(selected(KfmiopPreferences).kpAddressNote)
-                assertFalse(selected(KfmirlPreferences).kpAddressNote)
+                assertFalse(selected(CalibrationMapSlot.KFMIOP).kpAddressNote)
+                assertFalse(selected(CalibrationMapSlot.KFMIRL).kpAddressNote)
                 editCell("kfmirl-output-y_cell_0_12", "4760")
                 onNodeWithTag("kfmirl-write-button").assertIsEnabled().performClick()
                 waitForIdle()
@@ -599,7 +587,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openRail("Calibration")
                 openTab("KFVPDKSD/E")
                 pick(0, "Select KFVPDKSD Map", "KFVPDKSD")
-                assertFalse(selected(KfvpdksdPreferences).kpAddressNote, "KFVPDKSD itself is counted-read")
+                assertFalse(selected(CalibrationMapSlot.KFVPDKSD).kpAddressNote, "KFVPDKSD itself is counted-read")
                 importOnTool(chooser, logs.listFiles()!!.toList())
                 val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
                 while (count("Loading logs...") > 0) {
@@ -640,7 +628,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 openRail("Calibration")
                 openTab("KFZWOP")
                 pick(0, "Select KFZWOP Map", "KFZWOP")
-                assertFalse(selected(KfzwopPreferences).kpAddressNote, "KFZWOP itself is counted-read")
+                assertFalse(selected(CalibrationMapSlot.KFZWOP).kpAddressNote, "KFZWOP itself is counted-read")
                 editCell("kfzwop-output-y_cell_0_12", "4760")
                 onNodeWithTag("kfzwop-write-button").assertIsEnabled().performClick()
                 waitForIdle()
@@ -669,10 +657,10 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
         val empty = File(s.binFile.parentFile, "no-tables.xdf").apply {
             writeText("<?xml version=\"1.0\"?>\n<XDFFORMAT version=\"1.60\">\n</XDFFORMAT>\n")
         }
-        XdfFilePreferences.setFile(empty)
-        KpFilePreferences.clear()
+        s.fixture.workspace.selectXdfFile(empty)
+        s.fixture.workspace.clearKpFile()
         val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while (KpHintParser.definitions.value.isNotEmpty() || BinParser.mapList.value.isNotEmpty()) {
+        while (s.fixture.calibration.state.value.kpDefinitions.isNotEmpty() || s.shown.isNotEmpty()) {
             assertTrue(System.currentTimeMillis() < deadline, "the app kept the closed KP's maps")
             Thread.sleep(50)
         }
@@ -745,7 +733,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
                 assertContentEquals(
                     stock.copyOfRange(0x10030, 0x1004A), s.bytes().copyOfRange(0x10030, 0x1004A), "the 16-bit load axis"
                 )
-                s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
                 waitForIdle()
                 openTab("KFZW (Comparison)")
                 assertEquals("33", tagText("kfzw-original-x-2"), "the re-read third load breakpoint")
@@ -838,7 +826,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
         onNode(row).performClick()
         onNodeWithTag("map-picker-set").performClick()
         waitForIdle()
-        val kfzw = selected(KfzwPreferences)
+        val kfzw = selected(CalibrationMapSlot.KFZW)
         assertEquals(KFZW_Z to KFZW_X, kfzw.zAxis.address to kfzw.xAxis?.address, "the 8-bit KFZW is selected")
     }
 
@@ -870,7 +858,8 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
     /** Loads a private copy of the KP beside the open XDF and waits for a map only the KP adds. */
     private fun addKp(s: ReplaySession) {
         val kp = publicFixture(KP)
-        KpFilePreferences.setFile(kp.copyTo(File(s.binFile.parentFile, kp.name), overwrite = true))
+        val kpCopy = kp.copyTo(File(s.binFile.parentFile, kp.name), overwrite = true)
+        s.fixture.controller.switchDefinitionFile(kp = kpCopy, clearMapsOnNew = false)
         ConfigurationW6.awaitKpDefinitions(kp)
         awaitMapList("the app never added the KP's maps") { names -> "KFZW 16" in names }
         s.awaitShownMatchesDisk()
@@ -883,30 +872,29 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
 
     /** Waits until the map list holds the KP's maps only, not also an XDF's left over from the session before. */
     private fun awaitKpMapListOnly(s: ReplaySession) {
-        val kpNames = KpHintParser.definitions.value.mapTo(HashSet()) { it.name }
+        val kpNames = s.fixture.calibration.state.value.kpDefinitions.mapTo(HashSet()) { it.name }
         awaitMapList("the maps of an earlier session are still shown") { names -> kpNames.containsAll(names) }
         s.awaitShownMatchesDisk()
     }
 
     private fun awaitMapList(what: String, predicate: (Set<String>) -> Boolean) {
         val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while (BinParser.mapList.value.mapTo(HashSet()) { it.first.tableName }.let { it.isEmpty() || !predicate(it) }) {
+        while (ReplayHarness.currentFixture().tables.mapTo(HashSet()) { it.first.tableName }.let { it.isEmpty() || !predicate(it) }) {
             assertTrue(System.currentTimeMillis() < deadline, what)
             Thread.sleep(50)
         }
     }
 
-    /** The KP and the BIN through their file preferences, no XDF, and no map selected. */
+    /** The KP and the BIN on an isolated car, no XDF, and no map selected. */
     private fun kpOnly(
         kp: File = publicFixture(KP),
         platform: EcuPlatform = EcuPlatform.ME7,
         block: (ReplaySession) -> Unit
     ) = ConfigurationW6.withOwnPreferences {
-        EcuPlatformPreference.platform = platform
-        ConfigurationW6.openKp(kp, publicFixture(BIN)).use { s ->
-            assertTrue(XdfParser.tableDefinitions.value.isEmpty(), "no XDF is open")
+        ConfigurationW6.openKp(kp, publicFixture(BIN), family = platform).use { s ->
+            assertTrue(s.fixture.calibration.state.value.xdfDefinitions.isEmpty(), "no XDF is open")
             awaitKpMapListOnly(s)
-            assertNull(KfzwPreferences.getSelectedMap(), "no map is selected before the user picks one")
+            assertNull(s.fixture.findMap(CalibrationMapSlot.KFZW), "no map is selected before the user picks one")
             block(s)
         }
     }
@@ -917,25 +905,14 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
         platform: EcuPlatform = EcuPlatform.ME7,
         block: (ReplaySession) -> Unit
     ) {
-        val blank = File(s.binFile.parentFile, "blank.bin")
-        blank.writeBytes(ByteArray(s.bytes().size))
-        val held = s.shown
-        BinFilePreferences.setFile(blank)
-        val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while (s.shown === held) {
-            assertTrue(System.currentTimeMillis() < deadline, "the app never read the blank BIN")
-            Thread.sleep(50)
-        }
-        BinFilePreferences.clear()
-        KpFilePreferences.clear()
-        EcuPlatformPreference.platform = platform
-        ConfigurationW6.openKp(kp, s.binFile).use { fresh ->
-            awaitKpMapListOnly(fresh)
-            block(fresh)
-        }
+        DraftSessions.reopenSameCar(s)
+        assertEquals(platform, s.fixture.openCar?.family, "platform preserved across reopen")
+        ConfigurationW6.awaitKpDefinitions(kp)
+        awaitKpMapListOnly(s)
+        block(s)
     }
 
-    private fun parsed(name: String) = BinParser.mapList.value.first { (def, _) -> def.tableName == name }.second
+    private fun parsed(name: String) = ReplayHarness.currentFixture().tables.first { (def, _) -> def.tableName == name }.second
 
     private fun app(
         onConfiguration: Boolean = false, chooser: FakeFileChooser = FakeFileChooser(), test: ComposeUiTest.() -> Unit
@@ -961,7 +938,7 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
         assertEquals(2, count(NOTHING_SELECTED), "nothing is selected yet")
         pick(0, "Select KFZW Map", "KFZW")
         pick(1, "Select KFMIOP Map", "KFMIOP")
-        val kfzw = selected(KfzwPreferences)
+        val kfzw = selected(CalibrationMapSlot.KFZW)
         assertEquals(KFZW_Z to KFZW_X, kfzw.zAxis.address to kfzw.xAxis?.address, "the 8-bit KFZW is selected")
         assertEquals(0, count(NOTHING_SELECTED), "the screen names both maps")
     }
@@ -995,8 +972,8 @@ class KpOnlyWriteGuardsReplayTest : ReplayTestBase() {
         waitForIdle()
     }
 
-    private fun selected(preference: MapPreference) =
-        assertNotNull(preference.getSelectedMap(), "no map is selected").first
+    private fun selected(slot: CalibrationMapSlot) =
+        assertNotNull(ReplayHarness.currentFixture().findMap(slot), "no map is selected").first
 
     private fun ComposeUiTest.count(text: String): Int =
         onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().size

@@ -8,8 +8,6 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.logs.ProjectAccess
-import data.project.CurrentProject
 import data.model.EcuPlatform
 import replay.RevisionLogsInteractions.importOnTool
 import replay.RevisionLogsInteractions.keepOnly
@@ -56,7 +54,7 @@ class LogDetailReplayTest : ReplayTestBase() {
         }
 
     private fun SkikoComposeUiTest.assertDetailOfFirstLog(car: LogsCar) {
-        val log = ProjectAccess.logs().list(car.id, 0).first { it.name == logs[0].name }
+        val log = car.fixture.logLibrary.list(car.id, 0).first { it.name == logs[0].name }
         assertEquals(logs[0].name, textUnderTag("log-detail-title"))
         assertEquals("ME7Logger · 2019-07-14 08:54 · 0:02", textUnderTag("log-detail-sub"))
         assertEquals("Test car · You", textUnderTag("log-linked-car-value"))
@@ -85,7 +83,7 @@ class LogDetailReplayTest : ReplayTestBase() {
             onNodeWithTag("revision-logs-import").performClick()
             waitForIdle()
             assertEquals("Import logs into R0", chooser.openTitles.single())
-            val id = ProjectAccess.logs().list(car.id, 0).first { it.name == logs[0].name }.id
+            val id = car.fixture.logLibrary.list(car.id, 0).first { it.name == logs[0].name }.id
             awaitTag("revision-log-detail-$id")
             onNodeWithTag("revision-log-detail-$id").performClick()
             awaitTag("log-detail-title")
@@ -112,7 +110,7 @@ class LogDetailReplayTest : ReplayTestBase() {
         car.reopen()
         val nav2 = NavigationState()
         run(FakeFileChooser(), nav2) {
-            val id = ProjectAccess.logs().list(car.id, 0).first { it.name == logs[0].name }.id
+            val id = car.fixture.logLibrary.list(car.id, 0).first { it.name == logs[0].name }.id
             onUi { nav2.openCarSection(CarSection.LogDetail(id)) }
             awaitTag("log-detail-title")
             assertDetailOfFirstLog(car)
@@ -131,18 +129,19 @@ class LogDetailReplayTest : ReplayTestBase() {
 
     /** Imports [files] into R0 of a 551M car with [partNumber] on record and returns the Car row's verdict, mark and dot of [open]. */
     private fun carRowOf(partNumber: String?, files: List<File>, open: File): Triple<String?, String?, String?> {
-        val car = LogsCar.install(EcuPlatform.ME7, bin, xdf, partNumber = partNumber)
-        val chooser = FakeFileChooser()
-        val nav = NavigationState()
-        var row: Triple<String?, String?, String?>? = null
-        run(chooser, nav) {
-            importIntoR0(chooser, nav, files)
-            val log = ProjectAccess.logs().list(car.id, 0).first { it.name == open.name }
-            onUi { nav.openCarSection(CarSection.LogDetail(log.id)) }
-            awaitTag("log-detail-title")
-            row = Triple(textUnderTag("log-linked-car-verdict"), markUnderTag("log-linked-car-verdict"), markUnderTag("log-linked-car-dot"))
+        return LogsCar.install(EcuPlatform.ME7, bin, xdf, partNumber = partNumber).use { car ->
+            val chooser = FakeFileChooser()
+            val nav = NavigationState()
+            var row: Triple<String?, String?, String?>? = null
+            run(chooser, nav) {
+                importIntoR0(chooser, nav, files)
+                val log = car.fixture.logLibrary.list(car.id, 0).first { it.name == open.name }
+                onUi { nav.openCarSection(CarSection.LogDetail(log.id)) }
+                awaitTag("log-detail-title")
+                row = Triple(textUnderTag("log-linked-car-verdict"), markUnderTag("log-linked-car-verdict"), markUnderTag("log-linked-car-dot"))
+            }
+            row!!
         }
-        return row!!
     }
 
     @Test
@@ -163,7 +162,7 @@ class LogDetailReplayTest : ReplayTestBase() {
         val nav = NavigationState()
         run(chooser, nav) {
             importIntoR0(chooser, nav, listOf(med9Log, logs[0]))
-            val store = ProjectAccess.logs()
+            val store = car.fixture.logLibrary
             val med9 = store.list(car.id, 0).first { it.name == med9Log.name }
             val me7 = store.list(car.id, 0).first { it.name == logs[0].name }
             assertEquals(2, store.count(car.id, 0), "the MED9 log is the same kind as an ME7 log: it is imported")
@@ -224,7 +223,7 @@ class LogDetailReplayTest : ReplayTestBase() {
         val nav = NavigationState()
         run(chooser, nav) {
             importIntoR0(chooser, nav, listOf(med9Log, logs[0]))
-            val med9 = ProjectAccess.logs().list(car.id, 0).first { it.name == med9Log.name }
+            val med9 = car.fixture.logLibrary.list(car.id, 0).first { it.name == med9Log.name }
             onUi { nav.openCarSection(CarSection.LogDetail(med9.id)) }
             awaitTag("log-detail-title")
             assertEquals("Not checked: this car has no part number on record", textUnderTag("log-linked-car-verdict"))
@@ -252,7 +251,7 @@ class LogDetailReplayTest : ReplayTestBase() {
         }
     }
 
-    private fun SkikoComposeUiTest.logNamed(car: LogsCar, file: File) = ProjectAccess.logs().list(car.id, 0).first { it.name == file.name }
+    private fun SkikoComposeUiTest.logNamed(car: LogsCar, file: File) = car.fixture.logLibrary.list(car.id, 0).first { it.name == file.name }
 
     /** Change logs lists MED9 unticked with the other-ECU reason, the 551M logs as the hand pick left them plus [c] ticked. */
     private fun SkikoComposeUiTest.assertPickAfterImport(car: LogsCar) {
@@ -260,7 +259,7 @@ class LogDetailReplayTest : ReplayTestBase() {
         val a = logNamed(car, logs[0])
         val b = logNamed(car, logs[1])
         val c = logNamed(car, logs[2])
-        assertEquals(4, ProjectAccess.logs().count(car.id, 0), "the MED9 log and the third 551M log are both imported")
+        assertEquals(4, car.fixture.logLibrary.count(car.id, 0), "the MED9 log and the third 551M log are both imported")
         for (log in listOf(med9, a, b, c)) awaitTag("change-logs-row-${log.id}")
         onNodeWithTag("change-logs-check-${med9.id}").assertIsOff()
         assertEquals("ECU in the log is not this car's", textUnderTag("change-logs-other-ecu-${med9.id}"))
@@ -301,7 +300,7 @@ class LogDetailReplayTest : ReplayTestBase() {
             chooser.queueOpenMultiple(listOf(med9Log, logs[2]))
             onNodeWithTag("change-logs-import-0").performClick()
             waitForIdle()
-            waitUntil(timeoutMillis = 30_000) { ProjectAccess.logs().count(car.id, 0) == 4 }
+            waitUntil(timeoutMillis = 30_000) { car.fixture.logLibrary.count(car.id, 0) == 4 }
             assertPickAfterImport(car)
             onNodeWithTag("change-logs-apply").performClick()
             waitUntil(timeoutMillis = 30_000) { toolLogsLabel() == "2 logs from R0" }
@@ -337,7 +336,7 @@ class LogDetailReplayTest : ReplayTestBase() {
             chooser.queueOpenMultiple(listOf(med9Log))
             onNodeWithTag("change-logs-import-0").performClick()
             waitForIdle()
-            waitUntil(timeoutMillis = 30_000) { ProjectAccess.logs().count(car.id, 0) == 3 }
+            waitUntil(timeoutMillis = 30_000) { car.fixture.logLibrary.count(car.id, 0) == 3 }
             val med9 = logNamed(car, med9Log)
             awaitTag("change-logs-row-${med9.id}")
             onNodeWithTag("change-logs-check-${med9.id}").assertIsOn()
@@ -373,31 +372,32 @@ class LogDetailReplayTest : ReplayTestBase() {
     private fun ds1Screen(prepare: (LogsCar, Ds1Facts, File) -> Unit, vin: String?): Ds1Screen {
         val (facts, pair) = ds1Facts()
         val binFile = PrivateTestData.file(pair.bin)
-        val car = LogsCar.install(EcuPlatform.MED17, binFile, PrivateTestData.file(pair.platform.xdf), vin = vin)
-        prepare(car, facts, binFile)
-        val chooser = FakeFileChooser()
-        val nav = NavigationState()
-        var out: Ds1Screen? = null
-        run(chooser, nav) {
-            importIntoR0(chooser, nav, listOf(facts.ds1))
-            val log = ProjectAccess.logs().list(car.id, 0).single()
-            onUi { nav.openCarSection(CarSection.LogDetail(log.id)) }
-            awaitTag("log-detail-title")
-            assertEquals("Imported into this car by you. VIN ${facts.vin} in this log", textUnderTag("log-linked-car-how"))
-            assertEquals("Filed into R0 by you. Last flash in this log: ${facts.lastFlash}", textUnderTag("log-linked-revision-how"))
-            assertTrue(textUnderTag("log-detail-sub")!!.startsWith("Dyno Spectrum"), textUnderTag("log-detail-sub"))
-            out = Ds1Screen(
-                textUnderTag("log-linked-car-verdict"), markUnderTag("log-linked-car-verdict"), markUnderTag("log-linked-car-dot"),
-                textUnderTag("log-linked-revision-value"), textUnderTag("log-linked-revision-verdict"),
-                markUnderTag("log-linked-revision-value") ?: markUnderTag("log-linked-revision-verdict"), markUnderTag("log-linked-revision-dot"),
-                textUnderTag("log-detail-banner-text"), screenText(),
-            )
+        return LogsCar.install(EcuPlatform.MED17, binFile, PrivateTestData.file(pair.platform.xdf), vin = vin).use { car ->
+            prepare(car, facts, binFile)
+            val chooser = FakeFileChooser()
+            val nav = NavigationState()
+            var out: Ds1Screen? = null
+            run(chooser, nav) {
+                importIntoR0(chooser, nav, listOf(facts.ds1))
+                val log = car.fixture.logLibrary.list(car.id, 0).single()
+                onUi { nav.openCarSection(CarSection.LogDetail(log.id)) }
+                awaitTag("log-detail-title")
+                assertEquals("Imported into this car by you. VIN ${facts.vin} in this log", textUnderTag("log-linked-car-how"))
+                assertEquals("Filed into R0 by you. Last flash in this log: ${facts.lastFlash}", textUnderTag("log-linked-revision-how"))
+                assertTrue(textUnderTag("log-detail-sub")!!.startsWith("Dyno Spectrum"), textUnderTag("log-detail-sub"))
+                out = Ds1Screen(
+                    textUnderTag("log-linked-car-verdict"), markUnderTag("log-linked-car-verdict"), markUnderTag("log-linked-car-dot"),
+                    textUnderTag("log-linked-revision-value"), textUnderTag("log-linked-revision-verdict"),
+                    markUnderTag("log-linked-revision-value") ?: markUnderTag("log-linked-revision-verdict"), markUnderTag("log-linked-revision-dot"),
+                    textUnderTag("log-detail-banner-text"), screenText(),
+                )
+            }
+            out!!
         }
-        return out!!
     }
 
     private fun nameRevisions(car: LogsCar, binFile: File, base: String, second: Boolean, namedNumbers: Set<Int>) {
-        if (second) CurrentProject.store.value.importRevision(car.id, binFile, "Second", null, false)
+        if (second) car.fixture.store.importRevision(car.id, binFile, "Second", null, false)
         car.edit { c -> c.copy(revisions = c.revisions.map { if (it.number in namedNumbers) it.copy(sourceFileName = base) else it }) }
     }
 

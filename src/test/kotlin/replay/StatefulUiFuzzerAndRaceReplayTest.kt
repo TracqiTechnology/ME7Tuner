@@ -21,21 +21,12 @@ import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.AnnotatedString
 import data.parser.bin.BinParser
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.rkw.RkwPreferences
-import data.project.CurrentProject
 import data.project.draft.DraftCar
-import data.project.draft.Drafts
-import data.writer.BinWriter
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.RevisionLogsInteractions.importOnTool
 import replay.TunerSession404e.allTexts
 import replay.TunerSession404e.sha256
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.components.FileChooser
@@ -46,8 +37,6 @@ import ui.screens.axisrescaler.InMemoryClipboard
 import java.io.File
 import java.io.FileInputStream
 import kotlin.random.Random
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -79,31 +68,22 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
         )
     }
 
-    private lateinit var snapshot: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobals() {
-        snapshot = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobals() {
-        snapshot.restore()
-    }
-
     private fun appWithClipboard(
         chooser: FileChooser,
         clipboard: InMemoryClipboard,
         window: Size = FUZZ_WINDOW,
         test: SkikoComposeUiTest.() -> Unit
     ) {
+        val active = projectFixture ?: ReplayHarness.currentFixture()
         val navState = NavigationState()
         runSkikoComposeUiTest(size = window, testTimeout = 10.minutes) {
             setContent {
-                CompositionLocalProvider(
-                    LocalFileChooser provides chooser,
-                    LocalClipboardManager provides clipboard
-                ) { MxTApp(navState) }
+                active.ProvideKoin {
+                    CompositionLocalProvider(
+                        LocalFileChooser provides chooser,
+                        LocalClipboardManager provides clipboard
+                    ) { MxTApp(navState) }
+                }
             }
             waitForIdle()
             test()
@@ -129,7 +109,7 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
     }
 
     private fun openDraftOf(carId: String) =
-        Drafts.open(DraftCar(carId, CurrentProject.store.value.carDir(carId)))
+        projectFixture!!.drafts.draftOf(DraftCar(carId, projectFixture!!.store.carDir(carId)))
 
     private fun SkikoComposeUiTest.createDraftAndWait() {
         waitForTag("draft-create")
@@ -163,8 +143,10 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
                 "[$stepLabel] Forbidden token '$token' rendered in UI: '$bad'"
             )
         }
-        // 2. Project persistence must never throw (e.g. JsonEncodingException on non-finite prefs)
-        CurrentProject.captureNow()
+        // 2. Project persistence must never throw (e.g. JsonEncodingException on non-finite settings)
+        projectFixture!!.openCar?.let { open ->
+            projectFixture!!.store.updateCar(open.id) { it }
+        }
 
         // 3. Every frozen revision BIN on disk must stay byte-identical
         for ((file, expectedSha) in frozenHashes) {
@@ -176,7 +158,7 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
         }
 
         // 4. Active BIN must parse cleanly via BinParser
-        val currentBin = BinFilePreferences.file.value
+        val currentBin = projectFixture!!.controller.openBinFlow.value
         if (currentBin.isFile) {
             val (_, defs) = FileInputStream(xdfFile).use { XdfParser.parseToList(it) }
             val parsed = FileInputStream(currentBin).use { BinParser.parseToList(it, defs) }
@@ -205,12 +187,12 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
         appWithClipboard(chooser, clipboard) {
             addCustomer("FuzzCustomer")
             val car = createCar(chooser, bin, "Fuzz ME7 S4")
-            val r0Bin = CurrentProject.store.value.revisionBin(car.id, 0)
+            val r0Bin = projectFixture!!.store.revisionBin(car.id, 0)
             val frozenHashes = linkedMapOf(r0Bin to sha256(r0Bin.readBytes()))
 
             openSection("Calibration")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() && KfmiopPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() && projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null
             }
 
             var logsImportedOnR0 = false
@@ -269,7 +251,7 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
                             val openDraftNum = openDraftOf(car.id)?.number
                             finishDraftAndWait("Fuzz R$openDraftNum")
                             if (openDraftNum != null) {
-                                val finBin = CurrentProject.store.value.revisionBin(car.id, openDraftNum)
+                                val finBin = projectFixture!!.store.revisionBin(car.id, openDraftNum)
                                 if (finBin.isFile) frozenHashes[finBin] = sha256(finBin.readBytes())
                             }
                             stepDesc = "step=$step finishDraft(R$openDraftNum)"
@@ -296,7 +278,7 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
                             typeInto("kfmiop-target-boost-pressure", "2200")
                             val writeMatcher = hasText("Write KFMIOP", substring = true) and hasClickAction() and isEnabled()
                             if (onAllNodes(writeMatcher).fetchSemanticsNodes().isNotEmpty()) {
-                                val before = BinWriter.commitCount.value
+                                val before = projectFixture!!.binWriter.commitCount.value
                                 val btn = onAllNodes(writeMatcher)[0]
                                 runCatching { btn.performScrollTo() }
                                 btn.performClick()
@@ -304,7 +286,8 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
                                 if (exists("write-confirm-yes")) {
                                     click("write-confirm-yes")
                                     waitUntil(timeoutMillis = WAIT_MS) {
-                                        BinWriter.commitCount.value > before && BinParser.readCommit.value >= BinWriter.commitCount.value
+                                        val commits = projectFixture!!.binWriter.commitCount.value
+                                        commits > before && projectFixture!!.calibration.state.value.readCommit >= commits
                                     }
                                 }
                             }
@@ -344,12 +327,12 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
         appWithClipboard(chooser, clipboard) {
             addCustomer("FuzzCustomer")
             val car = createCar(chooser, bin, "Fuzz MED17 RS3", chooseProfileOption = 0)
-            val r0Bin = CurrentProject.store.value.revisionBin(car.id, 0)
+            val r0Bin = projectFixture!!.store.revisionBin(car.id, 0)
             val frozenHashes = linkedMapOf(r0Bin to sha256(r0Bin.readBytes()))
 
             openSection("Calibration")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() && RkwPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() && projectFixture!!.findMap(CalibrationMapSlot.RKW) != null
             }
 
             var logsImportedOnR0 = false
@@ -365,7 +348,7 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
                         stepDesc = "step=$step openTab($tab)"
                         when (tab) {
                             "Fuel Trim" -> if (!logsImportedOnR0 && exists("tool-logs-import") && openDraftOf(car.id) == null) {
-                                val currentCar = CurrentProject.car.value!!
+                                val currentCar = projectFixture!!.openCar!!
                                 val targetRev = currentCar.activeRevision ?: currentCar.latestRevision!!.number
                                 importOnTool(chooser, listOf(ds1Log), revision = targetRev)
                                 logsImportedOnR0 = true
@@ -403,7 +386,7 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
                             val openDraftNum = openDraftOf(car.id)?.number
                             finishDraftAndWait("Fuzz MED17 R$openDraftNum")
                             if (openDraftNum != null) {
-                                val finBin = CurrentProject.store.value.revisionBin(car.id, openDraftNum)
+                                val finBin = projectFixture!!.store.revisionBin(car.id, openDraftNum)
                                 if (finBin.isFile) frozenHashes[finBin] = sha256(finBin.readBytes())
                             }
                             stepDesc = "step=$step finishDraft(R$openDraftNum)"
@@ -452,17 +435,17 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
         appWithClipboard(chooser, clipboard) {
             addCustomer("RaceCustomer")
             val car = createCar(chooser, bin, "Async Race RS3", chooseProfileOption = 0)
-            val r0Bin = CurrentProject.store.value.revisionBin(car.id, 0)
+            val r0Bin = projectFixture!!.store.revisionBin(car.id, 0)
             val stockSha = sha256(r0Bin.readBytes())
 
             // Create draft R1 from R0, open Fuel Trim, import DS1 logs on R0
             createDraftAndWait()
             openSection("Calibration")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() &&
-                    RkwPreferences.getSelectedMap() != null &&
-                    KfldrlPreferences.getSelectedMap() != null &&
-                    KfldimxPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() &&
+                    projectFixture!!.findMap(CalibrationMapSlot.RKW) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFLDRL) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX) != null
             }
 
             // ── Race A: Fuel Trim — trigger Reload (starts background IO parse) and IMMEDIATELY Finish R1 ──
@@ -532,7 +515,7 @@ class StatefulUiFuzzerAndRaceReplayTest : ProjectReplayTest() {
             createDraftAndWait()
             openSection("Calibration")
             waitUntil(timeoutMillis = WAIT_MS) {
-                BinParser.mapList.value.isNotEmpty() && MlhfmPreferences.getSelectedMap() != null
+                projectFixture!!.tables.isNotEmpty() && projectFixture!!.findMap(CalibrationMapSlot.MLHFM) != null
             }
 
             openTab("Closed Loop")

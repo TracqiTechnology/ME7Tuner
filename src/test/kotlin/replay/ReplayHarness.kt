@@ -148,6 +148,7 @@ class ReplaySession internal constructor(
     private val timeoutMs: Long,
     var fixture: TestCarFixture,
     private val ownsFixture: Boolean = true,
+    private val previousFixture: TestCarFixture? = ReplayHarness.activeFixture?.takeIf { it !== fixture },
 ) : AutoCloseable {
 
     internal constructor(
@@ -165,8 +166,6 @@ class ReplaySession internal constructor(
         fixture = ReplayHarness.currentFixture(),
         ownsFixture = false,
     )
-
-    private val previousFixture: TestCarFixture? = ReplayHarness.activeFixture
 
     init {
         if (ownsFixture) {
@@ -343,7 +342,7 @@ class ReplaySession internal constructor(
         if (ownsFixture) {
             val current = fixture
             if (ReplayHarness.activeFixture === current) {
-                ReplayHarness.setActiveFixture(previousFixture)
+                ReplayHarness.setActiveFixture(previousFixture?.takeIf { it !== current })
             }
             current.close()
         }

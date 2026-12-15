@@ -16,16 +16,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.plsol.PlsolPreferences
 import data.project.ProjectStore
 import domain.model.fueltrim.FuelTrimBulkApply
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.axisTexts
 import replay.AxisRescalerKfzwSession.tagText
@@ -52,13 +46,10 @@ import replay.TunerSession404e.listedSharers
 import replay.TunerSession404e.sha256
 import replay.TunerSession404e.textUnder
 import replay.TunerSession404e.withRegions
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.io.File
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -67,7 +58,7 @@ import kotlin.test.fail
 
 /**
  * Full chained end-to-end MED17.1.62 workflow through the real app shell ([ui.navigation.MxTApp]),
- * [ProjectStore], [data.project.draft.Drafts], and [data.logs.RevisionLogStore].
+ * [ProjectStore], [domain.port.DraftRepository], and [data.logs.RevisionLogStore].
  *
  * Chains ALL 10 MED17 Calibration & Optimizer steps sequentially into the SAME evolving `R1.bin`,
  * finishes `R1`, restarts the app from disk, and verifies:
@@ -143,19 +134,6 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
         )
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-        PlsolPreferences.pbrints = 0.0
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun u16(b: ByteArray, at: Int): Int =
         (b[at].toInt() and 0xff) or ((b[at + 1].toInt() and 0xff) shl 8)
 
@@ -172,7 +150,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, domain.math.map.Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(projectFixture!!.tables) }
         waitForIdle()
     }
 
@@ -246,9 +224,9 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
 
                 openSection("Setup")
                 awaitMapParsed {
-                    data.preferences.krkte.KrktePfiPreferences.getSelectedMap() != null &&
-                        KfmiopPreferences.getSelectedMap() != null &&
-                        KfzwPreferences.getSelectedMap() != null
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null
                 }
 
                 // Verify R0 read-only guard before draft creation
@@ -383,7 +361,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                     exists("fuel-trim-status") && tagText("fuel-trim-status").startsWith("✓ Loaded 1 file(s)")
                 }
                 assertOutputCells("Step 3 regression log", FuelTrimW3.REGRESSION_CELLS)
-                val rkwTables = FuelTrimBulkApply.enumerateRkwTables(BinParser.mapList.value).map { it.tableDefinition }
+                val rkwTables = FuelTrimBulkApply.enumerateRkwTables(projectFixture!!.tables).map { it.tableDefinition }
                 assertEquals(FuelTrimW3.RKW_TABLES, rkwTables.size, "Step 3 must find all 63 rk_w tables")
                 val beforeStep3 = r1.readBytes()
 
@@ -475,7 +453,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                 }
                 assertImage("Step 5 KFLMIOP write", wantIop, afterIop)
                 awaitMapParsed {
-                    val iop = KfmiopPreferences.getSelectedMap()?.second
+                    val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                     iop != null && abs(iop.yAxis[15] - 9000.0) < 0.5 && abs(iop.xAxis[13] - 513.35) < 0.1
                 }
                 assertEquals(listOf("5200", "5200"), analyzedPressures(), "Step 5 analyzed pressures")
@@ -525,7 +503,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                 val afterZw = r1.readBytes()
                 assertImage("Step 8 KFZW write", TunerSession404e.kfzwWritten(variant, expected404, beforeZw), afterZw)
                 awaitMapParsed {
-                    val zw = KfzwPreferences.getSelectedMap()?.second
+                    val zw = projectFixture!!.findMap(CalibrationMapSlot.KFZW)?.second
                     zw != null && abs(zw.xAxis[15] - 474.98) < 0.1 && abs(zw.yAxis[19] - 9000.0) < 0.5
                 }
 
@@ -566,7 +544,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                     KFLDIMX_X until KFLDIMX_X + KFLDIMX_X_BYTES
                 )
                 awaitMapParsed {
-                    val imx = KfldimxPreferences.getSelectedMap()?.second
+                    val imx = projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX)?.second
                     imx != null && abs(imx.xAxis[7] - 900.0) < 0.5
                 }
 
@@ -610,7 +588,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                 val finishedR1 = store.revisionBin(carId, 1)
                 assertTrue(finishedR1.isFile, "$pairLabel: Finished R1.bin must exist")
                 assertTrue(
-                    data.project.draft.Drafts.resolveWriteTarget() is data.project.draft.WriteTarget.Refused,
+                    projectFixture!!.drafts.resolveWriteTarget() is data.project.draft.WriteTarget.Refused,
                     "$pairLabel: Finished R1 must refuse writes until a new draft is created"
                 )
                 assertNotWritable(r0)
@@ -699,7 +677,6 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
     }
 
     private fun runVariantChain(pairLabel: String) {
-        PlsolPreferences.pbrints = 0.0
         val pair = BinSweepPairs.all.single { it.platform == "MED17" && it.label == pairLabel }
         val variant = TunerSession404e.variantOf(pair)
         val expected = TunerSession404e.expectedOf(pair)
@@ -729,17 +706,17 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
             carId = car.id
             openSection("Setup")
             awaitMapParsed {
-                KfmiopPreferences.getSelectedMap() != null &&
-                    KfmirlPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null
             }
 
             // On 404H & 404L, verify the auto-detected DNWA profile already resolved GDI+-PFI MAIN KFZW,
             // then switch to variant.zwTitle (STD_VALVE_LIFT) to verify TunerSession404e's hand-derived byte oracle.
             if (variant.profileLeavesKfzw) {
-                awaitMapParsed { KfzwPreferences.getSelectedMap() != null }
+                awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null }
                 assertEquals(
                     "Ignition GDI+-PFI ex cam control/std valve lift (MAIN) Gasoline 0",
-                    KfzwPreferences.getSelectedMap()?.first?.tableName,
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW)?.first?.tableName,
                     "$pairLabel must auto-resolve DNWA GDI+-PFI MAIN KFZW"
                 )
                 onNodeWithTag("config-map-select-KFZW").performScrollTo().performClick()

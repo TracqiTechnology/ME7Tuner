@@ -7,7 +7,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import data.preferences.optimizer.OptimizerPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import support.Me7RealWiringTestBase
 import java.io.File
@@ -35,8 +35,6 @@ import kotlin.test.assertTrue
 class ReplayOptimizerWriteReasonTest : Me7RealWiringTestBase() {
 
     private lateinit var logDir: File
-    private var savedTolerance = 0.0
-    private var savedKfurl: data.preferences.MapPreference.State? = null
 
     @BeforeTest
     fun prepareLog() {
@@ -44,24 +42,22 @@ class ReplayOptimizerWriteReasonTest : Me7RealWiringTestBase() {
         assertTrue(log.isFile, "ME7 log fixture missing: ${log.absolutePath}")
         logDir = kotlin.io.path.createTempDirectory("mxt-optimizer-logs").toFile()
         log.copyTo(File(logDir, log.name))
-        savedTolerance = OptimizerPreferences.mapToleranceMbar
         // This log has too few samples within the default 30 mbar of requested
         // boost for a KFPBRK suggestion (and its write button) to exist.
-        OptimizerPreferences.mapToleranceMbar = 500.0
+        fixture.settings.saveOptimizerSettings(
+            fixture.settings.loadOptimizerSettings().copy(mapToleranceMbar = 500.0)
+        )
         // #253: the 551M XDF holds KFURL twice; with none assigned the Optimizer withholds KFPBRK. The stock BIN
         // (not the 5120 hPa one) takes the table that is not the "2x value" one.
-        savedKfurl = data.preferences.kfurl.KfurlPreferences.snapshotState()
-        data.preferences.kfurl.KfurlPreferences.setSelectedMap(
-            data.parser.bin.BinParser.mapList.value.map { it.first }
+        selectMap(
+            CalibrationMapSlot.KFURL,
+            fixture.tables.map { it.first }
                 .single { it.tableName == "KFURL" && "2x value" !in it.tableDescription }
         )
     }
 
     @AfterTest
     fun restore() {
-        OptimizerPreferences.mapToleranceMbar = savedTolerance
-        // Restore the exact prior assignment, including none: a KFURL left selected leaks into the next test (#315).
-        savedKfurl?.let { data.preferences.kfurl.KfurlPreferences.restoreState(it) }
         if (::logDir.isInitialized) logDir.deleteRecursively()
     }
 
@@ -91,8 +87,8 @@ class ReplayOptimizerWriteReasonTest : Me7RealWiringTestBase() {
 
     private fun onOptimizerTab(tab: String, block: ComposeUiTest.() -> Unit) =
         runDesktopComposeUiTest(width = 1600, height = 1600) {
-            replay.CarLogs.open(logDir.listFiles()!!.filter { it.isFile }.sortedBy { it.name })
-            setContent { ui.screens.optimizer.OptimizerScreen() }
+            replay.CarLogs.open(logDir.listFiles()!!.filter { it.isFile }.sortedBy { it.name }, fixture = fixture)
+            setFixtureContent { ui.screens.optimizer.OptimizerScreen() }
             val tabMatcher = hasText(tab) and hasClickAction()
             waitUntil(timeoutMillis = 45_000) { onAllNodes(tabMatcher).fetchSemanticsNodes().isNotEmpty() }
             onNode(tabMatcher).performClick()

@@ -19,26 +19,18 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.mlhfm.MlhfmPreferences
-import data.preferences.optimizer.OptimizerPreferences
-import data.preferences.plsol.PlsolPreferences
 import domain.math.map.Map3d
 import domain.model.kfmiop.Kfmiop
 import domain.model.kfmirl.KfmirlInverse
 import domain.model.rlsol.Rlsol
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.tagText
 import replay.ComposeInteractions.editCell
 import replay.RevisionLogsInteractions.importOnTool
 import replay.TunerSession404e.allTexts
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.screens.axisrescaler.AxisRescalerScreen
@@ -46,8 +38,6 @@ import ui.screens.axisrescaler.InMemoryClipboard
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -79,18 +69,6 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
         val WINDOW = Size(1800f, 2400f)
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun prepareMe7CarFiles(prefix: String = "mxt-adv-me7"): File {
         val carDir = tempDir(prefix)
         val binSrc = File(PROJECT_ROOT, "example/me7/bin/8D0907551M-0002.bin")
@@ -108,7 +86,8 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        val active = checkNotNull(projectFixture) { "No active projectFixture" }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(active.calibration.state.value.tables) }
         waitForIdle()
     }
 
@@ -162,7 +141,7 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
                 addCustomer("AdvCustomer")
                 createCar(chooser, bin, "Locale S4")
                 openSection("Calibration")
-                awaitMapParsed { KfzwPreferences.getSelectedMap() != null }
+                awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null }
                 openTab("KFZW")
                 waitForTag("kfzw-input-x_cell_0_0")
 
@@ -209,10 +188,13 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
             addCustomer("AdvCustomer")
             createCar(chooser, bin, "RPM S4")
             openSection("Calibration")
-            awaitMapParsed { KfmiopPreferences.getSelectedMap() != null && KfmirlPreferences.getSelectedMap() != null }
+            awaitMapParsed {
+                projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null
+            }
 
-            val kfmiopPair = assertNotNull(KfmiopPreferences.getSelectedMap())
-            val kfmirlPair = assertNotNull(KfmirlPreferences.getSelectedMap())
+            val kfmiopPair = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFMIOP))
+            val kfmirlPair = assertNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFMIRL))
             val rpmRowLast = kfmiopPair.second.yAxis.lastIndex
             val colLast = kfmiopPair.second.xAxis.lastIndex
             val kfmirlRowLast = kfmirlPair.second.yAxis.lastIndex
@@ -290,7 +272,7 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
             addCustomer("AdvCustomer")
             createCar(chooser, bin, "CL Degree S4")
             openSection("Calibration")
-            awaitMapParsed { MlhfmPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.MLHFM) != null }
             openTab("Closed Loop")
             importOnTool(chooser, listOf(clLog))
             waitUntil(timeoutMillis = WAIT_MS) {
@@ -331,7 +313,7 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
             addCustomer("AdvCustomer")
             createCar(chooser, bin, "DualInj RS3", chooseProfileOption = 0)
             openSection("Calibration")
-            awaitMapParsed { KrktePfiPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null }
             openTab("Dual Injection")
             waitUntil(timeoutMillis = WAIT_MS) {
                 onAllNodes(hasText("Calculate Port KRKATE Scale Factor")).fetchSemanticsNodes().isNotEmpty()
@@ -380,11 +362,12 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
             plsolInputs[4].performTextReplacement("0")
             waitForIdle()
 
-            assertTrue(PlsolPreferences.barometricPressure.isFinite() && PlsolPreferences.barometricPressure > 0.0)
-            assertTrue(PlsolPreferences.intakeAirTemperature.isFinite() && PlsolPreferences.intakeAirTemperature > -273.0)
-            assertTrue(PlsolPreferences.kfurl.isFinite() && PlsolPreferences.kfurl > 0.0)
-            assertTrue(PlsolPreferences.displacement.isFinite() && PlsolPreferences.displacement > 0.0)
-            assertTrue(PlsolPreferences.rpm > 0)
+            val plsol = projectFixture!!.settings.loadPlsolSettings()
+            assertTrue(plsol.barometricPressure.isFinite() && plsol.barometricPressure > 0.0)
+            assertTrue(plsol.intakeAirTemperature.isFinite() && plsol.intakeAirTemperature > -273.0)
+            assertTrue(plsol.kfurl.isFinite() && plsol.kfurl > 0.0)
+            assertTrue(plsol.displacement.isFinite() && plsol.displacement > 0.0)
+            assertTrue(plsol.rpm > 0)
 
             openSection("Optimizer")
             waitForTag("opt-settings")
@@ -399,11 +382,12 @@ class AdversarialUiBreakReplayTest : ProjectReplayTest() {
             optInputs[4].performTextReplacement("0")
             waitForIdle()
 
-            assertTrue(OptimizerPreferences.mapToleranceMbar.isFinite() && OptimizerPreferences.mapToleranceMbar > 0.0)
-            assertTrue(OptimizerPreferences.ldrxnTarget.isFinite() && OptimizerPreferences.ldrxnTarget > 0.0)
-            assertTrue(OptimizerPreferences.kfldimxOverheadPercent.isFinite() && OptimizerPreferences.kfldimxOverheadPercent >= 0.0)
-            assertTrue(OptimizerPreferences.minThrottleAngle.isFinite() && OptimizerPreferences.minThrottleAngle in 0.0..100.0)
-            assertTrue(OptimizerPreferences.kfurl.isFinite() && OptimizerPreferences.kfurl > 0.0)
+            val opt = projectFixture!!.settings.loadOptimizerSettings()
+            assertTrue(opt.mapToleranceMbar.isFinite() && opt.mapToleranceMbar > 0.0)
+            assertTrue(opt.ldrxnTarget.isFinite() && opt.ldrxnTarget > 0.0)
+            assertTrue(opt.kfldimxOverheadPercent.isFinite() && opt.kfldimxOverheadPercent >= 0.0)
+            assertTrue(opt.minThrottleAngle.isFinite() && opt.minThrottleAngle in 0.0..100.0)
+            assertTrue(opt.kfurl.isFinite() && opt.kfurl > 0.0)
         }
     }
 

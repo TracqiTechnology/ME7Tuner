@@ -1,8 +1,7 @@
 package replay
 
 import androidx.compose.ui.test.ExperimentalTestApi
-import data.preferences.kfmiop.KfmiopPreferences
-import data.project.CurrentProject
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import java.io.File
 import kotlin.test.Test
@@ -38,19 +37,19 @@ class SettingsCaptureReplayTest : ProjectReplayTest() {
             addCustomer("Customer B")
             carId = createCar(chooser, bin, "Settings car").id
             openSection("Setup")
-            waitUntil(timeoutMillis = WAIT_MS) { KfmiopPreferences.getSelectedMap() != null }
+            waitUntil(timeoutMillis = WAIT_MS) { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
             openSection("Calibration")
             openTab("KFMIOP")
             waitForTag("kfmiop-target-boost-pressure")
             typeInto("kfmiop-target-boost-pressure", typed)
-            assertEquals(2345.0, KfmiopPreferences.maxBoostPressure, "the screen applied what was typed")
+            assertEquals(2345.0, projectFixture!!.settings.kfmiopSettings.value.maxBoostPressure, "the screen applied what was typed")
         }
 
         // The app is gone without closing the window: the next start reads the car's record
         val restarted = restart(root)
         val settings = assertNotNull(restarted.cars.value.single { it.id == carId }.setup.settings, "the car recorded its settings")
         assertEquals(2345.0, settings.kfmiop.maxBoostPressure, "the car's record has the typed max boost")
-        assertEquals(2345.0, KfmiopPreferences.maxBoostPressure, "start-up applies the record: the typed value is back")
-        assertEquals(carId, assertNotNull(CurrentProject.car.value).id)
+        assertEquals(2345.0, projectFixture!!.settings.kfmiopSettings.value.maxBoostPressure, "start-up applies the record: the typed value is back")
+        assertEquals(carId, assertNotNull(projectFixture!!.openCar).id)
     }
 }

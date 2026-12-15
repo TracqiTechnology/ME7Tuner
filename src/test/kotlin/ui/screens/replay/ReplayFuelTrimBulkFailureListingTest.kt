@@ -35,15 +35,13 @@ class ReplayFuelTrimBulkFailureListingTest : Med17RealWiringTestBase() {
 
     @Test
     fun bulkApplyListsEveryFailedTableWithItsReason() {
-        val rkwTables = FuelTrimBulkApply.enumerateRkwTables(
-            data.parser.bin.BinParser.mapList.value
-        )
+        val rkwTables = FuelTrimBulkApply.enumerateRkwTables(fixture.tables)
         assertTrue(rkwTables.size >= 4, "need >= 4 rk_w tables, got ${rkwTables.size}")
         val selected = rkwTables.take(4)
 
-        replay.CarLogs.open(listOf(logFile))
+        replay.CarLogs.open(listOf(logFile), fixture = fixture)
         runComposeUiTest {
-            setContent { ui.screens.fueltrim.FuelTrimScreen() }
+            setFixtureContent { ui.screens.fueltrim.FuelTrimScreen() }
             // Log parsing + diagnostics run on Dispatchers.IO; the bulk list
             // is behind the "Show (N tables)" toggle.
             waitUntil(timeoutMillis = 45_000) {
@@ -89,15 +87,13 @@ class ReplayFuelTrimBulkFailureListingTest : Med17RealWiringTestBase() {
 
     @Test
     fun bulkApplySuccessControlStillReportsAllSuccessAndChangesDisk() {
-        val rkwTables = FuelTrimBulkApply.enumerateRkwTables(
-            data.parser.bin.BinParser.mapList.value
-        )
+        val rkwTables = FuelTrimBulkApply.enumerateRkwTables(fixture.tables)
         val selected = rkwTables.take(4)
         val preHash = sha256(tempBinFile)
 
-        replay.CarLogs.open(listOf(logFile))
+        replay.CarLogs.open(listOf(logFile), fixture = fixture)
         runComposeUiTest {
-            setContent { ui.screens.fueltrim.FuelTrimScreen() }
+            setFixtureContent { ui.screens.fueltrim.FuelTrimScreen() }
             waitUntil(timeoutMillis = 45_000) {
                 onAllNodesWithText("Show (", substring = true).fetchSemanticsNodes().isNotEmpty()
             }

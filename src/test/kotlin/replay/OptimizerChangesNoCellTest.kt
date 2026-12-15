@@ -8,6 +8,7 @@ import domain.model.optimizer.MapDelta
 import domain.model.optimizer.OptimizerCalculator
 import domain.model.optimizer.SuggestedMaps
 import org.junit.jupiter.api.Tag
+import support.TestCarFixture
 import ui.screens.optimizer.SignalChainTab
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -41,19 +42,23 @@ class OptimizerChangesNoCellTest {
     )
 
     @Test
-    fun `a result no map of which changes a cell says so`() = runComposeUiTest {
-        setContent { SignalChainTab(result, EcuPlatform.ME7, hasVeTab = true, onOpenTab = {}) }
-        waitForIdle()
-        assertEquals("No corrections to write: no map's suggestion changes a cell.", textOfTag("opt-changes-empty"))
+    fun `a result no map of which changes a cell says so`() = TestCarFixture().use { fixture ->
+        runComposeUiTest {
+            setContent { fixture.ProvideKoin { SignalChainTab(result, EcuPlatform.ME7, hasVeTab = true, onOpenTab = {}) } }
+            waitForIdle()
+            assertEquals("No corrections to write: no map's suggestion changes a cell.", textOfTag("opt-changes-empty"))
+        }
     }
 
     @Test
-    fun `with KFURL defined twice the plate says KFPBRK waits for an assignment in Setup`() = runComposeUiTest {
-        setContent { SignalChainTab(result, EcuPlatform.ME7, hasVeTab = true, onOpenTab = {}, kfurlDefinedTwice = true) }
-        waitForIdle()
-        assertEquals(
-            "No corrections to write: no map's suggestion changes a cell. KFPBRK is not suggested until a KFURL is assigned in Setup.",
-            textOfTag("opt-changes-empty")
-        )
+    fun `with KFURL defined twice the plate says KFPBRK waits for an assignment in Setup`() = TestCarFixture().use { fixture ->
+        runComposeUiTest {
+            setContent { fixture.ProvideKoin { SignalChainTab(result, EcuPlatform.ME7, hasVeTab = true, onOpenTab = {}, kfurlDefinedTwice = true) } }
+            waitForIdle()
+            assertEquals(
+                "No corrections to write: no map's suggestion changes a cell. KFPBRK is not suggested until a KFURL is assigned in Setup.",
+                textOfTag("opt-changes-empty")
+            )
+        }
     }
 }

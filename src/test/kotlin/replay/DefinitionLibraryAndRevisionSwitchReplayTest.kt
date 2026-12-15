@@ -2,9 +2,6 @@ package replay
 
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithTag
-import data.preferences.bin.BinFilePreferences
-import data.preferences.xdf.XdfFilePreferences
-import data.project.CurrentProject
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -60,8 +57,8 @@ class DefinitionLibraryAndRevisionSwitchReplayTest : ProjectReplayTest() {
             assertTrue(text("revision-def-1").contains(secondXdf.name), "R1 uses the 2nd XDF")
             assertTrue(text("revision-def-0").contains(firstXdf.name), "R0 keeps the 1st XDF")
             assertEquals(2, store.cars.value.single().definitionLibrary.size, "No duplicate definitions")
-            assertEquals(secondXdf.canonicalFile, XdfFilePreferences.getStoredFile().canonicalFile)
-            assertEquals(store.revisionBin(car.id, 1).canonicalFile, BinFilePreferences.getStoredFile().canonicalFile)
+            assertEquals(secondXdf.canonicalFile, projectFixture!!.workspace.state.value.xdfFile.canonicalFile)
+            assertEquals(store.revisionBin(car.id, 1).canonicalFile, projectFixture!!.workspace.state.value.binFile.canonicalFile)
 
             // Column alignment: R1 (Active + On the car, no Open/Mark buttons) aligns with R0 (which has both)
             val def0Left = onNodeWithTag("revision-def-0").fetchSemanticsNode().boundsInRoot.left
@@ -83,10 +80,10 @@ class DefinitionLibraryAndRevisionSwitchReplayTest : ProjectReplayTest() {
             waitForTag("revision-open-0")
             click("revision-open-0")
             waitUntil(timeoutMillis = WAIT_MS) {
-                XdfFilePreferences.getStoredFile().canonicalFile == firstXdf.canonicalFile &&
-                    BinFilePreferences.getStoredFile().canonicalFile == store.revisionBin(car.id, 0).canonicalFile
+                projectFixture!!.workspace.state.value.xdfFile.canonicalFile == firstXdf.canonicalFile &&
+                    projectFixture!!.workspace.state.value.binFile.canonicalFile == store.revisionBin(car.id, 0).canonicalFile
             }
-            assertEquals(1, CurrentProject.car.value?.revisions?.firstOrNull { it.onTheCar }?.number, "R1 remains On the car")
+            assertEquals(1, projectFixture!!.openCar?.revisions?.firstOrNull { it.onTheCar }?.number, "R1 remains On the car")
 
             // Back to Calibration: DraftBanner now shows R0 · Stock and the 1st XDF, and branches draft from R0
             openSection("Calibration")

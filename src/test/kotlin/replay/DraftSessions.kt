@@ -57,6 +57,7 @@ object DraftSessions {
         val expectedNames = XdfParser.parseToList(ByteArrayInputStream(expectNamesFrom.readBytes()))
             .second.map { it.tableName }
 
+        val previous = ReplayHarness.activeFixture
         val origin = startCar(dir, source, CarDefinitions(xdf = xdfCopy.absolutePath), family, setup)
         return ReplaySession(
             dir = dir,
@@ -66,6 +67,7 @@ object DraftSessions {
             timeoutMs = timeoutMs,
             fixture = origin.fixture,
             ownsFixture = true,
+            previousFixture = previous,
         ).also {
             origins[it] = origin
             it.load()

@@ -6,8 +6,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import data.model.EcuPlatform
-import data.preferences.kfmiop.KfmiopPreferences
-import data.project.CurrentProject
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.ComposeInteractions.editCell
 import support.PrivateTestData
@@ -73,7 +72,7 @@ class NewCarMed17ReplayTest : ProjectReplayTest() {
             click("new-car-create")
             waitForTag("revisions-title")
 
-            val car = assertNotNull(CurrentProject.car.value)
+            val car = assertNotNull(projectFixture!!.openCar)
             draftBin = File(File(store.carDir(car.id), "draft"), "R1.bin")
             assertEquals(EcuPlatform.MED17, car.family)
             assertNull(car.partNumber, "no part number was found in the BIN")
@@ -82,7 +81,9 @@ class NewCarMed17ReplayTest : ProjectReplayTest() {
             assertNotWritable(store.revisionBin(car.id, 0))
 
             openSection("Setup")
-            waitUntil(timeoutMillis = WAIT_MS) { KfmiopPreferences.snapshotState().title == "Opt eng tq" }
+            waitUntil(timeoutMillis = WAIT_MS) {
+                projectFixture!!.calibration.selectedMapAssignments()[CalibrationMapSlot.KFMIOP.storageKey]?.title == "Opt eng tq"
+            }
             assertEquals(xdfSource.name, text("config-file-name-xdf"))
 
             openSection("Calibration")
@@ -90,7 +91,7 @@ class NewCarMed17ReplayTest : ProjectReplayTest() {
             waitUntil(timeoutMillis = WAIT_MS) { exists(cell) && runCatching { text(cell) == "5500.00" }.getOrDefault(false) }
             click("draft-create")   // writes go only into a draft
             waitForTag("draft-banner")
-            assertEquals(draftBin.absolutePath, CurrentProject.car.value!!.workingBin, "the draft is the car's working BIN")
+            assertEquals(draftBin.absolutePath, projectFixture!!.openCar!!.workingBin, "the draft is the car's working BIN")
             waitUntil(timeoutMillis = WAIT_MS) { exists(cell) && runCatching { text(cell) == "5500.00" }.getOrDefault(false) }   // the maps reload from the draft
             editCell(cell, "5000")
             onNodeWithTag(cell).assertTextEquals("5000.00")
@@ -116,11 +117,12 @@ class NewCarMed17ReplayTest : ProjectReplayTest() {
 
         // Reopen: a new store on the same root; the car is open again, shows the written value, R0 is stock
         val restarted = restart(root)
-        val reopened = assertNotNull(CurrentProject.car.value, "the last open car is open after a restart")
+        val reopened = assertNotNull(projectFixture!!.openCar, "the last open car is open after a restart")
         assertEquals(carId, reopened.id)
-        assertEquals(EcuPlatform.MED17, CurrentProject.ecuFamily.value)
-        assertEquals(draftBin.absolutePath, data.preferences.bin.BinFilePreferences.getStoredFile().absolutePath)
-        assertEquals("Opt eng tq", KfmiopPreferences.getSelectedMap()?.first?.tableName, "the KFLMIOP assignment after the restart")
+        assertEquals(EcuPlatform.MED17, projectFixture!!.controller.openEcuFamily.value)
+        assertEquals(draftBin.absolutePath, projectFixture!!.controller.openBinFlow.value.absolutePath)
+        projectFixture!!.awaitTables()
+        assertEquals("Opt eng tq", projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.first?.tableName, "the KFLMIOP assignment after the restart")
         assertContentEquals(editedBytes, readBinBytes(draftBin, offset, 2), "the draft's BIN keeps the edit")
         app(chooser) {
             waitForMap("Opt eng tq") { _, m -> m.yAxis.getOrNull(12) == 5000.0 }
@@ -162,7 +164,7 @@ class NewCarMed17ReplayTest : ProjectReplayTest() {
             click("new-car-create")
             waitForTag("revisions-title")
 
-            val car = assertNotNull(CurrentProject.car.value)
+            val car = assertNotNull(projectFixture!!.openCar)
             assertEquals(EcuPlatform.MED17, car.family)
             assertContentEquals(tuned, store.revisionBin(car.id, 0).readBytes(), "R0 is the tuned file the user picked")
             assertNotWritable(store.revisionBin(car.id, 0))

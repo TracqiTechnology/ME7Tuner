@@ -4,7 +4,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.runComposeUiTest
-import data.preferences.mlhfm.MlhfmPreferences
+import domain.port.CalibrationMapSlot
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -47,14 +47,14 @@ class Me7MboxMlhfmReplayTest : ReplayTestBase() {
         workspace.applyMBoxProfile()
 
         runComposeUiTest {
-            setContent { MlhfmScreen() }
+            setContent { workspace.fixture.ProvideKoin { MlhfmScreen() } }
             waitForIdle()
             // The status line shows "<title> <description>" of the selected table.
             onNodeWithText("MLHFM Linearization of MAF voltage", substring = true)
                 .assertTextEquals("MLHFM Linearization of MAF voltage")
         }
 
-        val selected = assertNotNull(MlhfmPreferences.getSelectedMap(), "MLHFM selection")
+        val selected = assertNotNull(workspace.fixture.findMap(CalibrationMapSlot.MLHFM), "MLHFM selection")
         assertEquals("kg/h", selected.first.zAxis.unit)
         assertEquals(0x14254, selected.first.zAxis.address)
         val z = selected.second.zAxis

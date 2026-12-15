@@ -20,7 +20,6 @@ import data.parser.xdf.TableDefinition
 import domain.model.fueltrim.FuelTrimBulkApply
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Tag
-import support.GlobalTestStateSnapshot
 import support.RequiresPrivateTestData
 import ui.components.LocalFileChooser
 import ui.screens.fueltrim.FuelTrimScreen
@@ -68,7 +67,6 @@ class FuelTrimW3ReplayTest {
     }
 
     private fun session(binPath: String) {
-        val globalState = GlobalTestStateSnapshot.capture()
         val xdf = FuelTrimW3.file(FuelTrimW3.XDF)
         val snapshots = Files.createTempDirectory("mxt-w3").toFile()
         var session: ReplaySession? = null
@@ -87,13 +85,16 @@ class FuelTrimW3ReplayTest {
                 )
             }
 
+            val activeFixture = mutableStateOf(open.fixture)
             val generation = mutableStateOf(0)
             val logs = listOf(FuelTrimW3.COLD_LOG, FuelTrimW3.WARM_LOG, FuelTrimW3.REGRESSION_LOG).map(FuelTrimW3::file)
             CarLogs.open(logs)
             // Several whole-BIN re-reads and three reopens: more than the default minute on CI.
             runComposeUiTest(testTimeout = 10.minutes) {
                 setContent {
-                    key(generation.value) { FuelTrimScreen() }
+                    key(generation.value) {
+                        activeFixture.value.ProvideKoin { FuelTrimScreen() }
+                    }
                 }
                 // The three logs are R0's: the screen reads them together before one is picked at a time. Nothing
                 // is selected before that read is done: it clears the selection and shifts the grid under the click.
@@ -118,7 +119,7 @@ class FuelTrimW3ReplayTest {
                 onNodeWithText("Show (", substring = true).performScrollTo().performClick()
                 onNodeWithTag("fuel-trim-bulk-apply").performScrollTo()
                     .assertTextEquals("Apply to Selected (${FuelTrimW3.RKW_TABLES}) to R1 draft")
-                val parseMutex = checkNotNull(ReplayHarness.parseMutex()) { "BinParser.parseMutex not found" }
+                val parseMutex = checkNotNull(ReplayHarness.parseMutex()) { "StoreCalibrationRepository.parseMutex not found" }
                 val first: ByteArray
                 val second: ByteArray
                 runBlocking { parseMutex.lock() }
@@ -192,6 +193,7 @@ class FuelTrimW3ReplayTest {
                 // ── 5a. The same car after a restart: its draft is open again and shows what was written ──
                 DraftSessions.reopenSameCar(open)
                 FuelTrimW3.applyProfile()
+                activeFixture.value = open.fixture
                 generation.value++
                 waitForIdle()
                 assertInputShows(inputRaws(third))
@@ -203,6 +205,7 @@ class FuelTrimW3ReplayTest {
                     open.close()
                     open = DraftSessions.open(xdf, file, family = EcuPlatform.MED17).also { session = it }
                     FuelTrimW3.applyProfile()
+                    activeFixture.value = open.fixture
                     generation.value++
                     waitForIdle()
                     assertInputShows(inputRaws(image))
@@ -214,7 +217,6 @@ class FuelTrimW3ReplayTest {
                 session?.close()
             } finally {
                 snapshots.deleteRecursively()
-                globalState.restore()
             }
         }
     }

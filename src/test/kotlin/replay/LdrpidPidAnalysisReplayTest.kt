@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Tag
 import replay.LdrpidW4Interactions.applyProfile
 import replay.LdrpidW4Interactions.exists
 import replay.LdrpidW4Interactions.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.screens.ldrpid.LdrpidScreen
@@ -52,11 +51,11 @@ class LdrpidPidAnalysisReplayTest {
     @Test
     fun `a 551M log with no setpoint column shows Not logged in the three error columns and still counts its WOT rows`() {
         val pair = LdrpidW4.me7Pairs().first()
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         val temp = Files.createTempDirectory("mxt-no-setpoint").toFile()
         try {
-            session = DraftSessions.open(ReplayFixtures.file(pair.platform.xdf), ReplayFixtures.file(pair.bin), family = pair.platform.ecu)
+            val active = DraftSessions.open(ReplayFixtures.file(pair.platform.xdf), ReplayFixtures.file(pair.bin), family = pair.platform.ecu)
+                .also { session = it }
             applyProfile(pair)
             // DERIVED from the tuner's 2018 log: only the header row's plsol cell is renamed; every data row is unchanged.
             val source = ReplayFixtures.file(pair.platform.logs.first())
@@ -68,7 +67,7 @@ class LdrpidPidAnalysisReplayTest {
             )
             CarLogs.open(listOf(log))
             runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { LdrpidScreen() }
+                setContent { active.fixture.ProvideKoin { LdrpidScreen() } }
                 openPid()
                 assertEquals("No setpoint column in these logs", textUnder("ldrpid-setpoint-source"))
                 val rows = LdrpidPidLiterals.all.getValue(pair.expected.label)
@@ -90,7 +89,6 @@ class LdrpidPidAnalysisReplayTest {
                 session?.close()
             } finally {
                 temp.deleteRecursively()
-                globalState.restore()
             }
         }
     }
@@ -98,13 +96,13 @@ class LdrpidPidAnalysisReplayTest {
     @Test
     fun `the PID header names plsol's step when the logger definition sits beside the log`() {
         val pair = LdrpidW4.me7Pairs().first()
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         val temp = Files.createTempDirectory("mxt-ecu-beside").toFile()
         try {
-            session = DraftSessions.open(ReplayFixtures.file(pair.platform.xdf), ReplayFixtures.file(pair.bin), family = pair.platform.ecu)
+            val active = DraftSessions.open(ReplayFixtures.file(pair.platform.xdf), ReplayFixtures.file(pair.bin), family = pair.platform.ecu)
+                .also { session = it }
             applyProfile(pair)
-            val origin = DraftSessions.originOf(session)
+            val origin = DraftSessions.originOf(active)
             // The 2018 log (plsol only) copied to a temp dir, with a minimal definition beside it. The definition is
             // the one the log names (my_8D0907551M-5120.ecu); only what the app reads is in it: the plsol and plsol_w
             // lines of ME7Logger v1.20 ecus/my_8D0907551M-5120.ecu:257-258 (factors 20 and 0.078125), in its format.
@@ -121,7 +119,7 @@ class LdrpidPidAnalysisReplayTest {
             // would beside a log the tuner keeps with its definition.
             definition.copyTo(File(origin.store.revisionLogDir(origin.car.id, 0), definition.name))
             runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { LdrpidScreen() }
+                setContent { active.fixture.ProvideKoin { LdrpidScreen() } }
                 openPid()
                 assertEquals("Setpoint from plsol on 1 of 1 log (20 hPa steps)", textUnder("ldrpid-setpoint-source"))
             }
@@ -130,7 +128,6 @@ class LdrpidPidAnalysisReplayTest {
                 session?.close()
             } finally {
                 temp.deleteRecursively()
-                globalState.restore()
             }
         }
     }
@@ -147,15 +144,15 @@ class LdrpidPidAnalysisReplayTest {
     }
 
     private fun session(pair: LdrpidW4.Pair, file: (String) -> File) {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         try {
-            session = DraftSessions.open(file(pair.platform.xdf), file(pair.bin), family = pair.platform.ecu)
+            val active = DraftSessions.open(file(pair.platform.xdf), file(pair.bin), family = pair.platform.ecu)
+                .also { session = it }
             applyProfile(pair)
             CarLogs.open(pair.platform.logs.map(file))
             val rows = LdrpidPidLiterals.all.getValue(pair.expected.label)
             runComposeUiTest(testTimeout = 10.minutes) {
-                setContent { LdrpidScreen() }
+                setContent { active.fixture.ProvideKoin { LdrpidScreen() } }
                 openPid()
                 val wrong = rows.flatMap { row ->
                     listOf(
@@ -240,11 +237,7 @@ class LdrpidPidAnalysisReplayTest {
                 }
             }
         } finally {
-            try {
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            session?.close()
         }
     }
 

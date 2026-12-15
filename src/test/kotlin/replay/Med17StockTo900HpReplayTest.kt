@@ -25,19 +25,10 @@ import androidx.compose.ui.test.performTextReplacement
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.MapPreference
-import data.preferences.kfldimx.KfldimxPreferences
-import data.preferences.kfldrl.KfldrlPreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.plsol.PlsolPreferences
 import data.project.ProjectStore
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimBulkApply
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.grid
 import replay.AxisRescalerKfzwSession.tagText
@@ -60,7 +51,6 @@ import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.listedSharers
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.components.ChartSeriesKey
@@ -68,8 +58,6 @@ import java.io.File
 import java.io.FileInputStream
 import kotlin.math.abs
 import kotlin.math.sqrt
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -129,19 +117,6 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
             (1.2929 * (2.48 / 5.0) * 60_000.0) / (100.0 * afr * injCc * fuelDensity)
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-        PlsolPreferences.pbrints = 0.0
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
         File(File(store.carDir(carId), "draft"), "R$number.bin")
 
@@ -150,20 +125,16 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
 
     private fun findDiskMap(
         maps: List<Pair<TableDefinition, Map3d>>,
-        pref: MapPreference,
+        slot: CalibrationMapSlot,
         label: String
     ): Map3d {
-        val sel = checkNotNull(pref.getSelectedMap()) { "$label: no selected map in preference" }.first
-        val hit = maps.firstOrNull { (d, _) ->
-            d.tableName == sel.tableName &&
-                d.tableDescription == sel.tableDescription &&
-                d.zAxis.unit == sel.zAxis.unit
-        }
-        return checkNotNull(hit) { "$label: map '${sel.tableName}' not found on disk" }.second
+        return checkNotNull(
+            projectFixture!!.storeCalibration.findMapByStorageKey(slot.storageKey, maps)
+        ) { "$label: map for slot ${slot.name} not found on disk" }.second
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(projectFixture!!.tables) }
         waitForIdle()
     }
 
@@ -270,14 +241,14 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
 
                 openSection("Setup")
                 awaitMapParsed {
-                    KrktePfiPreferences.getSelectedMap() != null &&
-                        KrkteGdiPreferences.getSelectedMap() != null &&
-                        KfmiopPreferences.getSelectedMap() != null &&
-                        KfmirlPreferences.getSelectedMap() != null &&
-                        KfzwopPreferences.getSelectedMap() != null &&
-                        KfzwPreferences.getSelectedMap() != null &&
-                        KfldrlPreferences.getSelectedMap() != null &&
-                        KfldimxPreferences.getSelectedMap() != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KRKTE_GDI) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFMIRL) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFZWOP) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFLDRL) != null &&
+                        projectFixture!!.findMap(CalibrationMapSlot.KFLDIMX) != null &&
                         FuelTrimBulkApply.enumerateRkwTables(it).size == FuelTrimW3.RKW_TABLES
                 }
 
@@ -297,7 +268,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 val r1 = draftBin(store, carId, 1)
                 waitUntil(timeoutMillis = WAIT_MS) {
                     ReplayHarness.mapSource()?.value?.canonicalFile == r1.canonicalFile &&
-                        KrktePfiPreferences.getSelectedMap() != null
+                        projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null
                 }
 
                 // ── R1 Step 1a: Fueling KRKATE (980cc E85 + Offset Slider + Dual Fuel Mode) ─
@@ -326,7 +297,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 safeClickText("Write KRKATE to R1")
                 safeClickText("Yes")
                 assertEquals("Written successfully", tagText("krkte-write-status"), "R1 KRKATE write status")
-                val diskPfiR1 = findDiskMap(parseFromDisk(r1, defs), KrktePfiPreferences, "KRKTE_PFI R1").zAxis[0][0]
+                val diskPfiR1 = findDiskMap(parseFromDisk(r1, defs), CalibrationMapSlot.KRKTE_PFI, "KRKTE_PFI R1").zAxis[0][0]
                 assertEquals(fr980E85, diskPfiR1, 0.0002, "R1 980cc E85 KRKTE_PFI round-trip on disk")
 
                 // ── R1 Step 1b: Fueling -> Injector Scaling (TVUB + 4.0 bar) ─────
@@ -395,7 +366,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 confirm("Yes")
                 assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "R1 KFLMIOP write status")
                 awaitMapParsed {
-                    val iop = KfmiopPreferences.getSelectedMap()?.second
+                    val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                     iop != null && abs(iop.yAxis[15] - 7800.0) < 1.0 && iop.xAxis[13] in 335.0..355.0
                 }
                 assertEquals("3500", analyzedPressures()[1], "R1 KFLMIOP analyzed boost pressure exact 3500 mbar")
@@ -407,7 +378,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 confirm("Yes")
                 assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"), "R1 KFLMIRL write status")
                 awaitMapParsed {
-                    val irl = KfmirlPreferences.getSelectedMap()?.second
+                    val irl = projectFixture!!.findMap(CalibrationMapSlot.KFMIRL)?.second
                     irl != null && irl.zAxis.maxOf { row -> row.max() } > 300.0
                 }
 
@@ -436,7 +407,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 val r2 = draftBin(store, carId, 2)
                 waitUntil(timeoutMillis = WAIT_MS) {
                     ReplayHarness.mapSource()?.value?.canonicalFile == r2.canonicalFile &&
-                        KrktePfiPreferences.getSelectedMap() != null
+                        projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null
                 }
 
                 // ── R2 Step 5: Fueling KRKATE -> 1700 cc/min E85 ─────────────────
@@ -448,7 +419,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 safeClickText("Write KRKATE to R2")
                 safeClickText("Yes")
                 assertEquals("Written successfully", tagText("krkte-write-status"), "R2 1700cc KRKATE write status")
-                val pfiAfterStep5 = findDiskMap(parseFromDisk(r2, defs), KrktePfiPreferences, "KRKTE_PFI after Step 5").zAxis[0][0]
+                val pfiAfterStep5 = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KRKTE_PFI, "KRKTE_PFI after Step 5").zAxis[0][0]
                 assertEquals(fr1700E85, pfiAfterStep5, 0.0002, "R2 1700cc E85 KRKTE_PFI on disk")
 
                 // ── R2 Step 6a: Dual Injection -> Port Bernoulli (1700cc@4bar -> 2000cc@5bar) ─
@@ -463,13 +434,13 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 safeClickText("Write KRKATE_PFI to R2")
                 safeClickText("Yes")
                 assertEquals("Written successfully", tagText("dual-injection-write-status"), "R2 Port 2000cc@5bar status")
-                val diskPfi900 = findDiskMap(parseFromDisk(r2, defs), KrktePfiPreferences, "KRKTE_PFI 900HP").zAxis[0][0]
+                val diskPfi900 = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KRKTE_PFI, "KRKTE_PFI 900HP").zAxis[0][0]
                 assertEquals(expectedPfi900Hp, diskPfi900, 0.00015, "R2 Bernoulli 2000cc@5bar KRKTE_PFI on disk")
 
                 // ── R2 Step 6b: Dual Injection -> Direct Bernoulli (380cc@200bar -> 650cc@250bar) ─
                 openTab("Direct Injector")
                 waitUntil(timeoutMillis = WAIT_MS) { exists("dual-injection-gdi-current") }
-                val gdiBeforeStep6b = findDiskMap(parseFromDisk(r2, defs), KrkteGdiPreferences, "KRKTE_GDI stock").zAxis[0][0]
+                val gdiBeforeStep6b = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KRKTE_GDI, "KRKTE_GDI stock").zAxis[0][0]
                 InjectionW7.run { field("Flow Rate (cc/min)", 0) }.performScrollTo().performTextReplacement("380")
                 InjectionW7.run { field("Fuel Pressure (bar, absolute)", 0) }.performScrollTo().performTextReplacement("200.0")
                 InjectionW7.run { field("Flow Rate (cc/min)", 1) }.performScrollTo().performTextReplacement("650")
@@ -479,7 +450,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 safeClickText("Write KRKATE_GDI to R2")
                 safeClickText("Yes")
                 assertEquals("Written successfully", tagText("dual-injection-write-status"), "R2 Direct 650cc@250bar status")
-                val diskGdi900 = findDiskMap(parseFromDisk(r2, defs), KrkteGdiPreferences, "KRKTE_GDI 900HP").zAxis[0][0]
+                val diskGdi900 = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KRKTE_GDI, "KRKTE_GDI 900HP").zAxis[0][0]
                 assertEquals(expectedGdi900Hp, diskGdi900, 0.00015, "R2 Bernoulli 650cc@250bar KRKTE_GDI on disk")
 
                 // ── R2 Step 6c: Dual Injection -> Split Calculator on 4200 mbar aggressive log ─
@@ -533,7 +504,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
 
                 // Wait for BIN re-parse after 63-table bulk write, then pick a corrected cell, click Keep (revert to R1), and single-table write!
                 waitUntil(timeoutMillis = WAIT_MS) {
-                    FuelTrimBulkApply.enumerateRkwTables(BinParser.mapList.value).size == FuelTrimW3.RKW_TABLES
+                    FuelTrimBulkApply.enumerateRkwTables(projectFixture!!.tables).size == FuelTrimW3.RKW_TABLES
                 }
                 waitForIdle()
                 var keptCell: Pair<Int, Int>? = null
@@ -598,12 +569,12 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 assertTrue(textUnder("shared-axis-affected-list").isEmpty(), "404E KFLMIOP has dedicated axes")
                 confirm("Yes")
                 assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "R2 5200/5200 KFLMIOP status")
-                r2KflmiopWritten = findDiskMap(parseFromDisk(r2, defs), KfmiopPreferences, "KFLMIOP R2")
+                r2KflmiopWritten = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KFMIOP, "KFLMIOP R2")
                 assertEquals(8200.0, r2KflmiopWritten.yAxis[14], 1.0, "R2 KFLMIOP RPM[14]=8200 on disk")
                 assertEquals(8800.0, r2KflmiopWritten.yAxis[15], 1.0, "R2 KFLMIOP RPM[15]=8800 on disk")
                 assertTrue(r2KflmiopWritten.xAxis[13] > 505.0, "R2 5200 mbar KFLMIOP top load must exceed 505%, got ${r2KflmiopWritten.xAxis[13]}")
                 awaitMapParsed {
-                    val iop = KfmiopPreferences.getSelectedMap()?.second
+                    val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                     iop != null && abs(iop.yAxis[15] - 8800.0) < 1.0 && iop.xAxis[13] > 505.0
                 }
                 assertEquals(listOf("5200", "5200"), analyzedPressures(), "R2 KFLMIOP analyzed pressures exact 5200/5200 (no offset!)")
@@ -612,7 +583,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 openTab("KFLMIRL")
                 assertEquals("A calculated KFLMIOP result is available from the KFLMIOP tab.", textUnder("kfmirl-workspace-status"))
                 click("kfmirl-use-kfmiop")
-                val irlMapShape = checkNotNull(KfmirlPreferences.getSelectedMap()?.second)
+                val irlMapShape = checkNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFMIRL)?.second)
                 val irlRows = irlMapShape.yAxis.size
                 val irlCols = irlMapShape.xAxis.size
                 val iopCols = r2KflmiopWritten.xAxis.size
@@ -633,17 +604,17 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 clickWrite("kfmirl-write-button")
                 confirm("Yes")
                 assertTrue(textUnder("kfmirl-write-status").contains("Written successfully"), "R2 900HP KFLMIRL status")
-                r2KflmirlWritten = findDiskMap(parseFromDisk(r2, defs), KfmirlPreferences, "KFLMIRL R2")
+                r2KflmirlWritten = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KFMIRL, "KFLMIRL R2")
                 assertEquals(8800.0, r2KflmirlWritten.yAxis[irlRows - 1], 1.0, "R2 KFLMIRL RPM top=8800 on disk")
                 assertEquals(irlPeakAfter, r2KflmirlWritten.zAxis[irlRows - 1][irlCols - 1], 0.2, "R2 KFLMIRL peak load matches UI")
                 awaitMapParsed {
-                    val irl = KfmirlPreferences.getSelectedMap()?.second
+                    val irl = projectFixture!!.findMap(CalibrationMapSlot.KFMIRL)?.second
                     irl != null && abs(irl.yAxis[irlRows - 1] - 8800.0) < 1.0 && abs(irl.zAxis[irlRows - 1][irlCols - 1] - irlPeakAfter) < 0.2
                 }
 
                 // ── R2 Step 11: KFZWOP SRLOPUW stretch + MBT timing cell edit + shared-axis batch ─
                 openTab("KFZWOP")
-                val zwopShape = checkNotNull(KfzwopPreferences.getSelectedMap()?.second)
+                val zwopShape = checkNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFZWOP)?.second)
                 val zwopLastRow = zwopShape.yAxis.size - 1
                 val zwopLastCol = zwopShape.xAxis.size - 1
                 editCell("kfzwop-output-x_cell_0_$zwopLastCol", "340.0")
@@ -655,12 +626,12 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 onNodeWithTag("write-confirm-yes").performClick()
                 waitForIdle()
                 assertEquals("Written successfully", tagText("kfzwop-write-status"), "R2 KFZWOP write status")
-                r2KfzwopWritten = findDiskMap(parseFromDisk(r2, defs), KfzwopPreferences, "KFZWOP R2")
+                r2KfzwopWritten = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KFZWOP, "KFZWOP R2")
                 assertEquals(340.0, r2KfzwopWritten.xAxis[zwopLastCol], 0.5, "R2 KFZWOP SRLOPUW[$zwopLastCol]=340% on disk")
 
                 // ── R2 Step 12: KFZW 490% Load + 8800 RPM + Safe E85 High-Load Slope + 6 Shared Siblings ─
                 openTab("KFZW")
-                val zwOrig = checkNotNull(KfzwPreferences.getSelectedMap()?.second)
+                val zwOrig = checkNotNull(projectFixture!!.findMap(CalibrationMapSlot.KFZW)?.second)
                 val zwRows = zwOrig.yAxis.size
                 val zwCols = zwOrig.xAxis.size
                 val zwXPrev = zwOrig.xAxis[zwCols - 2]
@@ -677,7 +648,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 assertEquals(TunerSession404e.SHARERS_404E.sorted(), listedSharers().sorted(), "R2 KFZW lists all 6 ignition siblings")
                 confirm("Write anyway")
                 assertTrue(textUnder("kfzw-write-status").contains("Written successfully"), "R2 900HP KFZW write status")
-                r2KfzwWritten = findDiskMap(parseFromDisk(r2, defs), KfzwPreferences, "KFZW R2")
+                r2KfzwWritten = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KFZW, "KFZW R2")
                 assertEquals(490.0, r2KfzwWritten.xAxis[zwCols - 1], 0.5, "R2 KFZW load[15]=490% on disk")
                 assertEquals(8800.0, r2KfzwWritten.yAxis[zwRows - 1], 1.0, "R2 KFZW RPM[19]=8800 on disk")
                 assertEquals(expectedZwTop.coerceAtLeast(-13.5), r2KfzwWritten.zAxis[zwRows - 1][zwCols - 1], 0.8, "R2 KFZW extrapolated E85 cell on disk")
@@ -693,7 +664,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
 
                 openTab("KFLDRL")
                 assertEquals("Written", writeLdrpidMap("KFLDRL"), "R2 LDRPID KFLDRL write status")
-                r2KfldrlWritten = findDiskMap(parseFromDisk(r2, defs), KfldrlPreferences, "KFLDRL R2")
+                r2KfldrlWritten = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KFLDRL, "KFLDRL R2")
 
                 awaitCleared()
                 reloadTool()
@@ -705,7 +676,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
 
                 openTab("KFLDIMX")
                 assertEquals("Written", writeLdrpidMap("KFLDIMX"), "R2 LDRPID KFLDIMX write status")
-                val imxAfterLdrpid = findDiskMap(parseFromDisk(r2, defs), KfldimxPreferences, "KFLDIMX after LDRPID")
+                val imxAfterLdrpid = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KFLDIMX, "KFLDIMX after LDRPID")
                 assertTrue(imxAfterLdrpid.xAxis.all { it.isFinite() } && imxAfterLdrpid.xAxis.last() <= 2560.0, "KFLDIMX x-axis within 404E encodable limit")
 
                 // ── R2 Step 14: Optimizer Multi-Log DS1 + KFLDIMX Overhead Sweep + R2 Export ─
@@ -727,7 +698,7 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
                 waitUntil(timeoutMillis = WAIT_MS) { "kfldimx" in offeredExports() }
                 for (key in offeredExports()) if (key != "kfldimx") uncheckExport(key)
                 assertEquals(OptimizerW9.written(1), exportSelected(1, draftNumber = 2), "R2 Optimizer KFLDIMX export")
-                r2KfldimxAfterOpt = findDiskMap(parseFromDisk(r2, defs), KfldimxPreferences, "KFLDIMX after Opt")
+                r2KfldimxAfterOpt = findDiskMap(parseFromDisk(r2, defs), CalibrationMapSlot.KFLDIMX, "KFLDIMX after Opt")
                 assertTrue(
                     r2KfldimxAfterOpt.zAxis.all { row -> row.all { it in 0.0..100.5 } },
                     "R2 Optimizer KFLDIMX duty cells must stay within [0, 100]%"
@@ -823,20 +794,20 @@ class Med17StockTo900HpReplayTest : ProjectReplayTest() {
 
         // Independently re-parse EVERY written map from persisted R2.bin and verify ZERO cross-map clobber!
         val finalDiskMaps = parseFromDisk(persistedR2, defs)
-        assertEquals(expectedPfi900Hp, findDiskMap(finalDiskMaps, KrktePfiPreferences, "Final KRKTE_PFI").zAxis[0][0], 0.00015, "Final KRKTE_PFI intact")
-        assertEquals(expectedGdi900Hp, findDiskMap(finalDiskMaps, KrkteGdiPreferences, "Final KRKTE_GDI").zAxis[0][0], 0.00015, "Final KRKTE_GDI intact")
+        assertEquals(expectedPfi900Hp, findDiskMap(finalDiskMaps, CalibrationMapSlot.KRKTE_PFI, "Final KRKTE_PFI").zAxis[0][0], 0.00015, "Final KRKTE_PFI intact")
+        assertEquals(expectedGdi900Hp, findDiskMap(finalDiskMaps, CalibrationMapSlot.KRKTE_GDI, "Final KRKTE_GDI").zAxis[0][0], 0.00015, "Final KRKTE_GDI intact")
         val finalRkw = FuelTrimBulkApply.enumerateRkwTables(finalDiskMaps)
         assertEquals(FuelTrimW3.RKW_TABLES, finalRkw.size, "All 63 rk_w tables intact after restart")
         for (entry in finalRkw) {
             val expected = assertNotNull(r2RkwSnapshots[entry.tableDefinition.tableName], "Missing snapshot for ${entry.tableDefinition.tableName}")
             assertMapClose("Final rk_w ${entry.tableDefinition.tableName}", expected, entry.map, 0.001)
         }
-        assertMapClose("Final KFLMIOP", r2KflmiopWritten, findDiskMap(finalDiskMaps, KfmiopPreferences, "KFLMIOP"), 0.1)
-        assertMapClose("Final KFLMIRL", r2KflmirlWritten, findDiskMap(finalDiskMaps, KfmirlPreferences, "KFLMIRL"), 0.1)
-        assertMapClose("Final KFZWOP", r2KfzwopWritten, findDiskMap(finalDiskMaps, KfzwopPreferences, "KFZWOP"), 0.8)
-        assertMapClose("Final KFZW", r2KfzwWritten, findDiskMap(finalDiskMaps, KfzwPreferences, "KFZW"), 0.8)
-        assertMapClose("Final KFLDRL", r2KfldrlWritten, findDiskMap(finalDiskMaps, KfldrlPreferences, "KFLDRL"), 0.1)
-        assertMapClose("Final KFLDIMX", r2KfldimxAfterOpt, findDiskMap(finalDiskMaps, KfldimxPreferences, "KFLDIMX"), 0.1)
+        assertMapClose("Final KFLMIOP", r2KflmiopWritten, findDiskMap(finalDiskMaps, CalibrationMapSlot.KFMIOP, "KFLMIOP"), 0.1)
+        assertMapClose("Final KFLMIRL", r2KflmirlWritten, findDiskMap(finalDiskMaps, CalibrationMapSlot.KFMIRL, "KFLMIRL"), 0.1)
+        assertMapClose("Final KFZWOP", r2KfzwopWritten, findDiskMap(finalDiskMaps, CalibrationMapSlot.KFZWOP, "KFZWOP"), 0.8)
+        assertMapClose("Final KFZW", r2KfzwWritten, findDiskMap(finalDiskMaps, CalibrationMapSlot.KFZW, "KFZW"), 0.8)
+        assertMapClose("Final KFLDRL", r2KfldrlWritten, findDiskMap(finalDiskMaps, CalibrationMapSlot.KFLDRL, "KFLDRL"), 0.1)
+        assertMapClose("Final KFLDIMX", r2KfldimxAfterOpt, findDiskMap(finalDiskMaps, CalibrationMapSlot.KFLDIMX, "KFLDIMX"), 0.1)
 
         // Restart UI and confirm R2 reloads read-only with 5200/5200 mbar KFLMIOP & 2000cc PFI / 650cc GDI!
         app(FakeFileChooser(), window = WINDOW) {

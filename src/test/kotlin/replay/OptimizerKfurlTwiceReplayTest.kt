@@ -17,7 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.parser.xdf.XdfParser
-import data.preferences.kfurl.KfurlPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.tagText
@@ -25,7 +25,6 @@ import replay.OptimizerW9Interactions.applyProfile
 import replay.OptimizerW9Interactions.awaitAnalysis
 import replay.OptimizerW9Interactions.offeredExports
 import replay.OptimizerW9Interactions.selectLink
-import support.GlobalTestStateSnapshot
 import ui.components.LocalFileChooser
 import ui.navigation.NavigationState
 import ui.screens.axisrescaler.InMemoryClipboard
@@ -60,13 +59,13 @@ class OptimizerKfurlTwiceReplayTest {
     @Test
     fun `551M with KFURL defined twice and none assigned says so on every tab, the patch and the report, and Setup assigns one`() {
         val pair = OptimizerW9.me7Pairs.single { it.label == "551M nyet 5120" }
-        val globalState = GlobalTestStateSnapshot.capture()
         var logs: File? = null
         var session: ReplaySession? = null
         val out = Files.createTempDirectory("mxt-kfurl-twice").toFile()
         try {
             OptimizerW9Interactions.withDefaultParameters {
-                session = DraftSessions.open(ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), family = pair.platform)
+                val open = DraftSessions.open(ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), family = pair.platform)
+                    .also { session = it }
                 applyProfile(pair, assignKfurl = false)
                 val directory = OptimizerW9Interactions.logDirectory(pair.logs.map { ReplayFixtures.file(it) }).also { logs = it }
                 OptimizerW9Interactions.openCarWithLogs(directory)
@@ -81,7 +80,7 @@ class OptimizerKfurlTwiceReplayTest {
                         CompositionLocalProvider(
                             LocalClipboardManager provides InMemoryClipboard(),
                             LocalFileChooser provides chooser
-                        ) { MxTAppWithCar(NavigationState()) }
+                        ) { MxTAppWithCar(NavigationState(), fixture = open.fixture) }
                     }
                     waitForIdle()
                     useOpenCar(pair.platform)
@@ -95,7 +94,7 @@ class OptimizerKfurlTwiceReplayTest {
                         assertTrue(
                             notice != null && "defined twice" in notice && "Setup" in notice,
                             "$tab: the notice says KFURL is defined twice and where to assign one, got: $notice\n" +
-                                "KFURL assigned: ${KfurlPreferences.getSelectedMap()?.first?.zAxis?.equation}\n${screenText().take(1500)}"
+                                "KFURL assigned: ${open.fixture.findMap(CalibrationMapSlot.KFURL)?.first?.zAxis?.equation}\n${screenText().take(1500)}"
                         )
                     }
                     openTab("Signal chain")
@@ -145,7 +144,7 @@ class OptimizerKfurlTwiceReplayTest {
                     waitForIdle()
                     onNodeWithTag("map-picker-set").performClick()
                     waitForIdle()
-                    val assigned = checkNotNull(KfurlPreferences.getSelectedMap()) { "Setup did not assign a KFURL" }
+                    val assigned = checkNotNull(open.fixture.findMap(CalibrationMapSlot.KFURL)) { "Setup did not assign a KFURL" }
                     assertTrue(
                         assigned.first.zAxis.equation.startsWith("0.000003"),
                         "the assigned table is the 2x value one: ${assigned.first.zAxis.equation}"
@@ -190,7 +189,6 @@ class OptimizerKfurlTwiceReplayTest {
             } finally {
                 logs?.deleteRecursively()
                 out.deleteRecursively()
-                globalState.restore()
             }
         }
     }

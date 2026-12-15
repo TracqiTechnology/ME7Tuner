@@ -19,6 +19,7 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import data.model.EcuPlatform
+import data.project.CarSetup
 import domain.port.CalibrationMapSlot
 import java.io.File
 import java.text.DecimalFormat
@@ -100,7 +101,12 @@ object AxisRescalerKfzwSession {
      * then optionally the profile the user applies on the Setup screen.
      */
     fun open(layout: Layout, xdf: File, bin: File, applyProfile: Boolean = true): ReplaySession {
-        val session = DraftSessions.open(xdf, bin, family = layout.platform)
+        val inheritedSetup = if (!applyProfile) {
+            ReplayHarness.activeFixture?.openCar?.setup ?: CarSetup()
+        } else {
+            CarSetup()
+        }
+        val session = DraftSessions.open(xdf, bin, family = layout.platform, setup = inheritedSetup)
         if (applyProfile) {
             session.applyBundledProfile(layout.profile)
         }

@@ -6,29 +6,24 @@ import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
-import data.logs.ProjectAccess
 import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.XdfParser
-import data.preferences.kfmiop.KfmiopPreferences
-import data.project.CurrentProject
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.model.simulator.plant.ClosedLoopEngineSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
 import domain.model.simulator.plant.EngineLogSample
 import domain.model.simulator.plant.EnginePlantCalibrator
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import ui.components.ChartSeriesKey
 import java.io.File
 import java.io.FileInputStream
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
@@ -49,18 +44,6 @@ class SimulatorScreenReplayTest : ProjectReplayTest() {
         const val MED17_STOCK_REL = "example/med17/404E/MED17_1_62_STOCK.bin"
         const val MED17_OTS2_REL = "example/med17/404E/ots/ots-stage-2.bin"
         const val MED17_LOG_REL = "example/med17/logs/stock-moderate/2023-05-19_21.31.12_log.csv"
-    }
-
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureState() {
-        globalState = GlobalTestStateSnapshot.capture()
-    }
-
-    @AfterTest
-    fun restoreState() {
-        globalState.restore()
     }
 
     private fun prepareMe7CarFiles(prefix: String): File {
@@ -113,11 +96,11 @@ class SimulatorScreenReplayTest : ProjectReplayTest() {
             addCustomer("SimME7")
             val car = createCar(chooser, bin, "ME7 S4")
             // Import real ME7 WOT log into R0 so plant calibrates from actual pulls
-            ProjectAccess.logs().import(car, 0, listOf(ME7_LOG))
+            projectFixture!!.logLibrary.import(car, 0, listOf(ME7_LOG))
 
             // Open Calibration, create Draft R1, edit KFMIOP, write to Draft
             click("rail-sub-Calibration")
-            waitUntil(timeoutMillis = WAIT_MS) { KfmiopPreferences.getSelectedMap() != null }
+            waitUntil(timeoutMillis = WAIT_MS) { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
             click("draft-create")
 
             openTab("KFMIOP")
@@ -192,12 +175,12 @@ class SimulatorScreenReplayTest : ProjectReplayTest() {
             val car = createCar(chooser, stockBin, "RS3 404E", chooseProfileOption = 0)
 
             // Import real DS1 log into R0 and import OTS Stage 2 BIN as R1
-            ProjectAccess.logs().import(car, 0, listOf(ds1Log))
+            projectFixture!!.logLibrary.import(car, 0, listOf(ds1Log))
             store.importRevision(car.id, ots2Bin, "OTS Stage 2", flashedOn = null, onTheCar = false)
-            CurrentProject.openRevision(1)
+            projectFixture!!.controller.openRevision(1)
 
             // Wait for BIN + XDF parse, then open Simulate
-            waitUntil(timeoutMillis = 60_000) { BinParser.mapList.value.isNotEmpty() }
+            waitUntil(timeoutMillis = 60_000) { projectFixture!!.tables.isNotEmpty() }
             click("rail-sub-Simulate")
             awaitTag("sim-title")
             awaitTag("sim-kpi-boost", timeoutMs = 60_000)

@@ -15,11 +15,10 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
-import data.preferences.kfzwop.KfzwopPreferences
 import data.writer.BinWriter
 import domain.math.map.Map3d
+import domain.port.CalibrationMapSlot
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.test.Test
@@ -104,7 +103,7 @@ class Med17KfzwopSharedAxisReplayTest : ReplayTestBase() {
             maps.firstOrNull { it.first.tableName == KFZWOP_NAME }?.second?.xAxis
                 ?.lastOrNull()?.let { abs(it - 9387 * LOAD_SCALE) < 1e-9 } == true
         }
-        stockParsed = BinParser.mapList.value.toMap()
+        stockParsed = workspace.fixture.tables.toMap()
         workspace.applyBundledProfile(PROFILE)
     }
 
@@ -121,7 +120,7 @@ class Med17KfzwopSharedAxisReplayTest : ReplayTestBase() {
      * hand count. One entry per z storage (the writer lists each storage once).
      */
     private fun family(kfzwop: TableDefinition): List<TableDefinition> =
-        BinWriter.sharedAxisSiblings(kfzwop, BinParser.mapList.value.map { it.first })
+        BinWriter.sharedAxisSiblings(kfzwop, workspace.fixture.tables.map { it.first })
             .filter { d -> listOfNotNull(d.xAxis, d.yAxis).any { it.address == LOAD_AXIS } }
             .filter { it.zAxis.address != kfzwop.zAxis.address }
             .distinctBy { it.zAxis.address }
@@ -134,7 +133,7 @@ class Med17KfzwopSharedAxisReplayTest : ReplayTestBase() {
 
     @Test
     fun `404E - KFZWOP load-axis change writes the resampled linked-axis family in one confirmed batch`() {
-        val kfzwop = assertNotNull(KfzwopPreferences.getSelectedMap(), "MED17 profile KFZWOP").first
+        val kfzwop = assertNotNull(workspace.fixture.findMap(CalibrationMapSlot.KFZWOP), "MED17 profile KFZWOP").first
         assertEquals(KFZWOP_NAME, kfzwop.tableName)
         assertEquals(KFZWOP_Z, kfzwop.zAxis.address)
         assertEquals(LOAD_AXIS, kfzwop.xAxis?.address)
@@ -147,7 +146,7 @@ class Med17KfzwopSharedAxisReplayTest : ReplayTestBase() {
         )
 
         runComposeUiTest {
-            setContent { KfzwopScreen() }
+            setContent { workspace.fixture.ProvideKoin { KfzwopScreen() } }
             waitForIdle()
             val last = onNodeWithTag("kfzwop-output-x_cell_0_${COLS - 1}")
             last.performScrollTo()
@@ -194,7 +193,7 @@ class Med17KfzwopSharedAxisReplayTest : ReplayTestBase() {
 
         // Every family member: unmoved breakpoints keep their values, the moved one
         // holds the resample of its stock row (re-parsed by the app, compared in raw counts).
-        val reparsed = BinParser.mapList.value.toMap()
+        val reparsed = workspace.fixture.tables.toMap()
         for (d in family) {
             val before = assertNotNull(stockParsed[d], "stock parse of '${d.tableName}'")
             val now = assertNotNull(reparsed[d], "re-parse of '${d.tableName}'")
@@ -230,7 +229,7 @@ class Med17KfzwopSharedAxisReplayTest : ReplayTestBase() {
 
         // Reopen the screen after the app's own re-parse: it shows the resampled values.
         runComposeUiTest {
-            setContent { KfzwopScreen() }
+            setContent { workspace.fixture.ProvideKoin { KfzwopScreen() } }
             waitForIdle()
             onNodeWithTag("kfzwop-input-cell-0-${COLS - 1}").assertTextEquals(ROW0_LAST_DISPLAY)
             onNodeWithTag("kfzwop-input-cell-15-${COLS - 1}").assertTextEquals(ROW15_LAST_DISPLAY)

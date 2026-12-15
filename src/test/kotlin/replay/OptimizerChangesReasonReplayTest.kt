@@ -3,11 +3,10 @@ package replay
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.runComposeUiTest
-import data.preferences.kfldimx.KfldimxPreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.OptimizerW9Interactions.applyProfile
 import replay.OptimizerW9Interactions.awaitAnalysis
-import support.GlobalTestStateSnapshot
 import ui.screens.optimizer.OptimizerScreen
 import java.io.File
 import kotlin.test.Test
@@ -30,9 +29,9 @@ class OptimizerChangesReasonReplayTest {
         listOf("log_typical_20190714_085416.csv", "log_typical_20200829_210803.csv", "log_typical_20200906_111205.csv")
             .map { File("example/me7/logs/me7/$it") },
         unassignKfldimx = false
-    ) {
+    ) { open ->
         runComposeUiTest(testTimeout = 10.minutes) {
-            setContent { OptimizerScreen() }
+            setContent { open.fixture.ProvideKoin { OptimizerScreen() } }
             waitForIdle()
             awaitAnalysis(0)
             val reason = textOfTag("opt-changes-empty")
@@ -45,9 +44,9 @@ class OptimizerChangesReasonReplayTest {
     @Test
     fun `logs with KFLDIMX not assigned name KFLDIMX and Setup instead of saying there are no logs`() = session(
         pair.logs.map { ReplayFixtures.file(it) }, unassignKfldimx = true
-    ) {
+    ) { open ->
         runComposeUiTest(testTimeout = 10.minutes) {
-            setContent { OptimizerScreen() }
+            setContent { open.fixture.ProvideKoin { OptimizerScreen() } }
             waitForIdle()
             try {
                 waitUntil(timeoutMillis = 60_000) { textOfTag("opt-changes-empty") != null }
@@ -63,25 +62,24 @@ class OptimizerChangesReasonReplayTest {
         }
     }
 
-    private fun session(logFiles: List<File>, unassignKfldimx: Boolean, test: () -> Unit) {
-        val globalState = GlobalTestStateSnapshot.capture()
+    private fun session(logFiles: List<File>, unassignKfldimx: Boolean, test: (ReplaySession) -> Unit) {
         var logs: File? = null
         var session: ReplaySession? = null
         try {
             OptimizerW9Interactions.withDefaultParameters {
-                session = DraftSessions.open(ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), family = pair.platform)
+                val open = DraftSessions.open(ReplayFixtures.file(pair.xdf), ReplayFixtures.file(pair.bin), family = pair.platform)
+                    .also { session = it }
                 applyProfile(pair)
-                if (unassignKfldimx) KfldimxPreferences.setSelectedMap(null)
+                if (unassignKfldimx) open.fixture.clearMap(CalibrationMapSlot.KFLDIMX)
                 logs = OptimizerW9Interactions.logDirectory(logFiles)
                 OptimizerW9Interactions.openCarWithLogs(logs!!)
-                test()
+                test(open)
             }
         } finally {
             try {
                 session?.close()
             } finally {
                 logs?.deleteRecursively()
-                globalState.restore()
             }
         }
     }

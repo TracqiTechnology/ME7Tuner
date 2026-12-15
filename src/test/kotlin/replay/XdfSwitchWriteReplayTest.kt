@@ -4,16 +4,13 @@ import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
-import data.preferences.bin.BinFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
-import data.writer.BinWriter
 import domain.math.map.Map3d
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import support.TestCarFixture
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
@@ -49,7 +46,6 @@ class XdfSwitchWriteReplayTest : ReplayTestBase() {
             val variant = File(dir, "404E_previous.xdf").also { it.writeBytes(changed.toByteArray(Charsets.ISO_8859_1)) }
             val first = bin.copyTo(File(dir, "first.bin"))
             val second = bin.copyTo(File(dir, "second.bin"))
-            EcuPlatformPreference.platform = EcuPlatform.MED17
 
             val realDefs = BinParser.mergeDefinitions(
                 XdfParser.parseToList(ByteArrayInputStream(real.readBytes())).second, emptyList()
@@ -62,53 +58,72 @@ class XdfSwitchWriteReplayTest : ReplayTestBase() {
             val probe = realDefs[i]
             val variantProbe = variantDefs[i]
 
-            XdfFilePreferences.setFile(variant)
-            BinFilePreferences.setFile(first)
-            awaitUntil("the first BIN decoded with the previous XDF") {
-                BinParser.mapSource.value == first && BinParser.mapList.value.any { it.first == variantProbe }
-            }
-            // Tables both XDFs define the same way, with the values the BIN holds: a write of them changes nothing.
-            val sameInBoth = BinParser.mapList.value.filter { it.first != variantProbe && it.first in realDefs }
+            TestCarFixture().use { active ->
+                ReplayHarness.setActiveFixture(active)
+                active.openCar(
+                    family = EcuPlatform.MED17,
+                    bin = first,
+                    xdf = variant,
+                    openDraft = false,
+                    awaitParse = false,
+                    awaitDefinitions = false,
+                )
+                awaitUntil("the first BIN decoded with the previous XDF") {
+                    TestCarFixture.sameFile(active.calibration.state.value.mapSource, first) &&
+                        active.tables.any { it.first == variantProbe }
+                }
+                // Tables both XDFs define the same way, with the values the BIN holds: a write of them changes nothing.
+                val sameInBoth = active.tables.filter { it.first != variantProbe && it.first in realDefs }
 
-            XdfParser.stopCollectorsForTesting()
-            val published = Collections.synchronizedList(mutableListOf<Pair<File, List<Pair<TableDefinition, Map3d>>>>())
-            val recorder = CoroutineScope(Dispatchers.Unconfined)
-            recorder.launch {
-                BinParser.mapSource.filterNotNull().collect { source -> published += source to BinParser.mapList.value }
-            }
-            try {
-                XdfFilePreferences.setFile(real)
-                BinFilePreferences.setFile(second)
-                Thread.sleep(1_000)
-
-                val commitsBefore = BinWriter.commitCount.value
-                var written: TableDefinition? = null
-                for ((def, map) in sameInBoth.take(200)) {
-                    try {
-                        BinWriter.write(second, def, map)
-                        written = def
-                        break
-                    } catch (_: IllegalArgumentException) {
-                        // a table the writer refuses; the next one
+                val mutex = active.storeCalibration.parseMutex
+                runBlocking { mutex.lock() }
+                var held = true
+                val published = Collections.synchronizedList(mutableListOf<Pair<File, List<Pair<TableDefinition, Map3d>>>>())
+                val recorder = CoroutineScope(Dispatchers.Unconfined)
+                recorder.launch {
+                    active.calibration.state.collect { state ->
+                        state.mapSource?.let { source -> published += source to state.tables }
                     }
                 }
-                assertNotNull(written, "no table of the 404E XDF could be written back unchanged")
-                assertEquals(commitsBefore + 1, BinWriter.commitCount.value, "the write committed")
-                Thread.sleep(3_000)
+                try {
+                    active.controller.switchDefinitionFile(xdf = real)
+                    active.controller.setWorkingBin(second)
+                    Thread.sleep(1_000)
 
-                val stale = published.filter { (source, list) -> source == second && list.any { it.first == variantProbe } }
-                assertTrue(
-                    stale.isEmpty(),
-                    "${stale.size} publications of ${second.name} after the write of '${written.tableName}' held the " +
-                        "previous XDF's table '${probe.tableName}' (z ${variantProbe.zAxis.equation})"
-                )
+                    val commitsBefore = active.binWriter.commitCount.value
+                    var written: TableDefinition? = null
+                    for ((def, map) in sameInBoth.take(200)) {
+                        try {
+                            active.binWriter.writeBatchToFile(second, listOf(def to map))
+                            written = def
+                            break
+                        } catch (_: IllegalArgumentException) {
+                            // a table the writer refuses; the next one
+                        }
+                    }
+                    assertNotNull(written, "no table of the 404E XDF could be written back unchanged")
+                    assertEquals(commitsBefore + 1, active.binWriter.commitCount.value, "the write committed")
+                    Thread.sleep(3_000)
 
-                XdfParser.init()
-                awaitUntil("the second BIN decoded with the new XDF") {
-                    BinParser.mapSource.value == second && BinParser.mapList.value.any { it.first == probe }
+                    val stale = published.filter { (source, list) ->
+                        TestCarFixture.sameFile(source, second) && list.any { it.first == variantProbe }
+                    }
+                    assertTrue(
+                        stale.isEmpty(),
+                        "${stale.size} publications of ${second.name} after the write of '${written.tableName}' held the " +
+                            "previous XDF's table '${probe.tableName}' (z ${variantProbe.zAxis.equation})"
+                    )
+
+                    mutex.unlock()
+                    held = false
+                    awaitUntil("the second BIN decoded with the new XDF") {
+                        TestCarFixture.sameFile(active.calibration.state.value.mapSource, second) &&
+                            active.tables.any { it.first == probe }
+                    }
+                } finally {
+                    if (held) mutex.unlock()
+                    recorder.cancel()
                 }
-            } finally {
-                recorder.cancel()
             }
         } finally {
             dir.deleteRecursively()

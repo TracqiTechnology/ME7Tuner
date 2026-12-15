@@ -5,7 +5,6 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runComposeUiTest
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import replay.ComposeInteractions.clickWriteAndConfirm
 import replay.ComposeInteractions.editCell
 import org.junit.jupiter.api.Tag
@@ -84,7 +83,7 @@ class Med17KfmiopReplayTest : ReplayTestBase() {
         )
 
         runComposeUiTest {
-            setContent { ui.screens.kfmiop.KfmiopScreen() }
+            setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
 
             // 1. Shown output comes from the real parse.
             onNodeWithTag(CELL_TAG).assertTextEquals("5500.00")
@@ -105,9 +104,9 @@ class Med17KfmiopReplayTest : ReplayTestBase() {
                 "Bytes on disk at y[$EDIT_INDEX] after the write"
             )
 
-            // 5. The write event makes BinParser.init()'s collector re-parse from disk.
+            // 5. The write event makes StoreCalibrationRepository re-parse from disk.
             waitUntil(timeoutMillis = REPARSE_TIMEOUT_MS) {
-                BinParser.mapList.value.find { it.first.tableName == KFMIOP_TITLE }
+                tune.fixture.tables.find { it.first.tableName == KFMIOP_TITLE }
                     ?.second?.yAxis?.getOrNull(EDIT_INDEX) == NEW_RPM
             }
 

@@ -20,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Tag
 import replay.RevisionLogsInteractions.toolLogsLabel
-import support.GlobalTestStateSnapshot
 import support.RequiresPrivateTestData
 import ui.screens.fueltrim.FuelTrimScreen
 import java.util.concurrent.CountDownLatch
@@ -54,7 +53,7 @@ class FuelTrimLoadStabilityReplayTest {
     fun `a cell picked while the logs load keeps its inspector and the grid does not move`() = onStockCar {
         IoHold().use { hold ->
             hold.engage()
-            setContent { FuelTrimScreen() }
+            setContent { ReplayHarness.currentFixture().ProvideKoin { FuelTrimScreen() } }
             awaitTag("fuel-trim-status", 120_000) { it == LOADING }
             hold.assertStillLoading(this)
 
@@ -74,7 +73,7 @@ class FuelTrimLoadStabilityReplayTest {
 
     @Test
     fun `a cell picked before a log read keeps its inspector through the read`() = onStockCar {
-        setContent { FuelTrimScreen() }
+        setContent { ReplayHarness.currentFixture().ProvideKoin { FuelTrimScreen() } }
         awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") }
         selectGridCell(5, 5)
         assertInspectorOnCell55()
@@ -105,7 +104,7 @@ class FuelTrimLoadStabilityReplayTest {
 
     @Test
     fun `the grid does not move when the logs are reloaded after a write left nothing to write`() = onStockCar {
-        setContent { FuelTrimScreen() }
+        setContent { ReplayHarness.currentFixture().ProvideKoin { FuelTrimScreen() } }
         awaitTag("fuel-trim-status", 120_000) { it.startsWith("✓ Loaded 1 file(s)") }
         waitUntil(timeoutMillis = 120_000) { writeEnabled() }
         onNodeWithTag("fuel-trim-write").performScrollTo().performClick()
@@ -197,7 +196,6 @@ class FuelTrimLoadStabilityReplayTest {
     }
 
     private fun onStockCar(steps: ComposeUiTest.() -> Unit) {
-        val globalState = GlobalTestStateSnapshot.capture()
         var session: ReplaySession? = null
         try {
             val open = DraftSessions.open(
@@ -211,11 +209,7 @@ class FuelTrimLoadStabilityReplayTest {
                 assertEquals("1 log from R0", toolLogsLabel(), "the logs the screen reads")
             }
         } finally {
-            try {
-                session?.close()
-            } finally {
-                globalState.restore()
-            }
+            session?.close()
         }
     }
 

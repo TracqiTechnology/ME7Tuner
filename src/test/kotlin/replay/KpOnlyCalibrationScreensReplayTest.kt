@@ -20,20 +20,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.diagnostics.DiagnosticCollector
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
-import data.parser.kp.KpHintParser
 import data.parser.kp.LegacyKpFixtures
-import data.parser.xdf.XdfParser
-import data.preferences.MapPreference
-import data.preferences.bin.BinFilePreferences
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfmirl.KfmirlPreferences
-import data.preferences.kfvpdksd.KfvpdksdPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.kfzwop.KfzwopPreferences
-import data.preferences.kp.KpFilePreferences
-import data.preferences.platform.EcuPlatformPreference
-import data.preferences.xdf.XdfFilePreferences
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.axisTexts
 import replay.AxisRescalerKfzwSession.openRail
@@ -204,13 +192,13 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
 
                 assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
                 waitForIdle()
                 openTab("KFZW (Comparison)")
                 assertEquals("-9.75", tagText("kfzw-original-cell-0-8"), "the re-read KFZW")
             }
             reopened(s) { fresh ->
-                assertEquals("KFZW", selected(KfzwPreferences).tableName, "the selection after reopening")
+                assertEquals("KFZW", selected(CalibrationMapSlot.KFZW).tableName, "the selection after reopening")
                 app {
                     openRail("Calibration")
                     openTab("KFZW")
@@ -273,7 +261,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
                 assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
                 assertEquals(0xC1, s.bytes().u8(KFZWMS_CELL), "KFZWMS z[7][2], resampled from signed bytes")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
                 waitForIdle()
                 openTab("KFZW (Comparison)")
                 assertEquals("33", tagText("kfzw-original-x-2"), "the re-read third load breakpoint")
@@ -320,7 +308,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
                 assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
                 assertEquals(0xC1, s.bytes().u8(KFZWMS_CELL), "KFZWMS z[7][2], resampled from signed bytes")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
                 waitForIdle()
                 openTab("KFZW (Comparison)")
                 assertEquals("33", tagText("kfzw-original-x-2"), "the re-read third load breakpoint")
@@ -378,7 +366,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
 
                 assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
                 waitForIdle()
                 openTab("KFZW (Comparison)")
                 assertEquals("4760", tagText("kfzw-original-y-12"), "the re-read rpm breakpoint 12")
@@ -448,7 +436,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
                 assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
                 assertEquals(0x01, s.bytes().u8(KFZWMS_ROW_12_CELL), "KFZWMS z[12][3], resampled from signed bytes")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
                 waitForIdle()
                 openTab("KFZW (Comparison)")
                 assertEquals("4760", tagText("kfzw-original-y-12"), "the re-read rpm breakpoint 12")
@@ -485,7 +473,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
             assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
             assertEquals(0x01, s.bytes().u8(KFZWMS_ROW_12_CELL), "KFZWMS z[12][3], resampled from signed bytes")
             assertImage(want, s.bytes())
-            s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+            s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
             waitForIdle()
             openTab("KFZW (Comparison)")
             assertEquals("4760", tagText("kfzw-original-y-12"), "the re-read rpm breakpoint 12")
@@ -520,7 +508,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
     }
 
     /** The app's parse of the map [name] (the one whose load axis is at [loadAt], when given) as the map list holds it. */
-    private fun parsed(name: String, loadAt: Int? = null) = BinParser.mapList.value
+    private fun parsed(name: String, loadAt: Int? = null) = ReplayHarness.currentFixture().tables
         .first { (def, _) -> def.tableName == name && (loadAt == null || def.xAxis?.address == loadAt) }
         .second
 
@@ -562,7 +550,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
                 assertEquals("Written successfully", tagText("kfzw-write-status"), "write status")
                 assertEquals(0xC1, s.bytes().u8(KFZWMS_CELL), "KFZWMS z[7][2], resampled from signed bytes")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
                 waitForIdle()
                 openTab("KFZW (Comparison)")
                 assertEquals("33", tagText("kfzw-original-x-2"), "the re-read third load breakpoint")
@@ -580,7 +568,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
 
     /** After a refused write: what the app holds is the disk, with the stock load axis. */
     private fun ComposeUiTest.assertStockLoadAxisHeld(s: ReplaySession) {
-        s.awaitShownMatchesDisk(listOf(selected(KfzwPreferences)))
+        s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZW)))
         waitForIdle()
         openTab("KFZW (Comparison)")
         assertEquals("27", tagText("kfzw-original-x-2"), "the third load breakpoint the app holds")
@@ -602,14 +590,15 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
     }
 
     private fun reopenedWithTheXdf(s: ReplaySession, xdf: File, withKp: Boolean, block: (ReplaySession) -> Unit) {
-        forgetBin(s)
-        XdfFilePreferences.clear()
-        KpFilePreferences.clear()
-        AxisRescalerKfzwSession.open(AxisRescalerKfzwSession.ME7, xdf, s.binFile, applyProfile = false).use { fresh ->
-            assertTrue(fresh.xdfLoaded, "the app never finished reloading ${xdf.name}")
-            if (withKp) addKp(fresh) else awaitNoKp(fresh)
-            block(fresh)
+        DraftSessions.reopenSameCar(s)
+        if (withKp) {
+            ConfigurationW6.awaitKpDefinitions(ReplayFixtures.file(KP))
+            awaitMapList("the app never reloaded the KP's maps") { names -> "KFZW 16" in names }
+            s.awaitShownMatchesDisk()
+        } else {
+            awaitNoKp(s)
         }
+        block(s)
     }
 
     /** `xxd -s 0x100ff -l 12` = 0d 18 24 34 43 ...; `xxd -s 0x11c04 -l 4` = 81 81 81 01. */
@@ -639,7 +628,8 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
     /** Loads a private copy of the KP beside the open XDF and waits for a map only the KP adds. */
     private fun addKp(s: ReplaySession) {
         val kp = ReplayFixtures.file(KP)
-        KpFilePreferences.setFile(kp.copyTo(File(s.binFile.parentFile, kp.name), overwrite = true))
+        val kpCopy = kp.copyTo(File(s.binFile.parentFile, kp.name), overwrite = true)
+        s.fixture.controller.switchDefinitionFile(kp = kpCopy, clearMapsOnNew = false)
         ConfigurationW6.awaitKpDefinitions(kp)
         awaitMapList("the app never added the KP's maps") { names -> "KFZW 16" in names }
         s.awaitShownMatchesDisk()
@@ -652,14 +642,14 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
 
     /** Waits until the map list holds the KP's maps only, not also an XDF's left over from the session before. */
     private fun awaitKpMapListOnly(s: ReplaySession) {
-        val kpNames = KpHintParser.definitions.value.mapTo(HashSet()) { it.name }
+        val kpNames = s.fixture.calibration.state.value.kpDefinitions.mapTo(HashSet()) { it.name }
         awaitMapList("the maps of an earlier session are still shown") { names -> kpNames.containsAll(names) }
         s.awaitShownMatchesDisk()
     }
 
     private fun awaitMapList(what: String, predicate: (Set<String>) -> Boolean) {
         val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while (BinParser.mapList.value.mapTo(HashSet()) { it.first.tableName }.let { it.isEmpty() || !predicate(it) }) {
+        while (ReplayHarness.currentFixture().tables.mapTo(HashSet()) { it.first.tableName }.let { it.isEmpty() || !predicate(it) }) {
             assertTrue(System.currentTimeMillis() < deadline, what)
             Thread.sleep(50)
         }
@@ -675,7 +665,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
             assertEquals(1, count(NOTHING_SELECTED), "nothing is selected yet")
             pick(0, "Select KFMIOP Map", "KFMIOP")
             // CSV row "KFMIOP (AR 167FE)": z 0x16186.
-            assertSelected(KfmiopPreferences, "KFMIOP", 0x16186)
+            assertSelected(CalibrationMapSlot.KFMIOP, "KFMIOP", 0x16186)
             assertEquals(0, count(NOTHING_SELECTED), "the screen names the map")
         }
     }
@@ -687,11 +677,11 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
             openTab("KFMIRL")
             assertEquals(2, count(NOTHING_SELECTED), "nothing is selected yet")
             pick(0, "Select KFMIOP Map", "KFMIOP")
-            assertSelected(KfmiopPreferences, "KFMIOP", 0x16186)
+            assertSelected(CalibrationMapSlot.KFMIOP, "KFMIOP", 0x16186)
             assertEquals(1, count(NOTHING_SELECTED), "the screen names KFMIOP")
             pick(1, "Select KFMIRL Map", "KFMIRL")
             // CSV row "KFMIRL (AR 14A1C)": z 0x14bee.
-            assertSelected(KfmirlPreferences, "KFMIRL", 0x14BEE)
+            assertSelected(CalibrationMapSlot.KFMIRL, "KFMIRL", 0x14BEE)
             assertEquals(0, count(NOTHING_SELECTED), "the screen names KFMIRL")
         }
     }
@@ -705,7 +695,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
             assertTrue(count("Not configured") > 0, "nothing is selected yet")
             pick(0, "Select KFVPDKSD Map", "KFVPDKSD")
             // CSV row "KFVPDKSD (AR 1565C, RS4 15704)": z 0x1546a.
-            assertSelected(KfvpdksdPreferences, "KFVPDKSD", 0x1546A)
+            assertSelected(CalibrationMapSlot.KFVPDKSD, "KFVPDKSD", 0x1546A)
             // #211: the screen follows the pick without re-entering the tab (it used to read it only on re-entry).
             assertEquals(0, count("Not configured"), "the screen counts the map as configured")
             assertTrue(count("KFVPDKSD") > 0, "the screen names the map")
@@ -720,7 +710,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
             assertEquals(1, count(NOTHING_SELECTED), "nothing is selected yet")
             pick(0, "Select KFZWOP Map", "KFZWOP")
             // CSV row "KFZWOP (AR 116AE)": z 0x1140e.
-            assertSelected(KfzwopPreferences, "KFZWOP", 0x1140E)
+            assertSelected(CalibrationMapSlot.KFZWOP, "KFZWOP", 0x1140E)
             assertEquals(0, count(NOTHING_SELECTED), "the screen names the map")
         }
     }
@@ -747,7 +737,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
                 KFMIOP_ROW_12_U16.forEachIndexed { col, word -> image.putU16Le(0x16186 + 12 * 22 + col * 2, word) }
             }
             app(onConfiguration = true) {
-                awaitProfileSelection(KfzwopPreferences, "KFZWOP")
+                awaitProfileSelection(CalibrationMapSlot.KFZWOP, "KFZWOP")
                 openRail("Calibration")
                 openTab("KFZWOP")
                 openTab("KFZWOP (Input)")
@@ -770,7 +760,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
 
                 assertEquals("Written successfully", tagText("kfzwop-write-status"), "write status")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfzwopPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFZWOP)))
                 waitForIdle()
                 openTab("KFZWOP (Comparison)")
                 assertEquals("4760", tagText("kfzwop-original-y-12"), "re-read KFZWOP rpm[12]")
@@ -813,7 +803,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
                 .forEach { it.copyTo(File(logs, it.name)).deleteOnExit() }
             val chooser = FakeFileChooser()
             app(onConfiguration = true, chooser = chooser) {
-                awaitProfileSelection(KfvpdksdPreferences, "KFVPDKSD")
+                awaitProfileSelection(CalibrationMapSlot.KFVPDKSD, "KFVPDKSD")
                 openRail("Calibration")
                 openTab("KFVPDKSD/E")
                 importOnTool(chooser, logs.listFiles()!!.toList())
@@ -831,7 +821,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
 
                 assertEquals("Written successfully", tagText("kfvpdksd-write-status"), "write status")
                 assertImage(want, s.bytes())
-                s.awaitShownMatchesDisk(listOf(selected(KfvpdksdPreferences)))
+                s.awaitShownMatchesDisk(listOf(selected(CalibrationMapSlot.KFVPDKSD)))
                 waitForIdle()
                 openTab("KFVPDKSD Table")
                 assertEquals("1.05", tagText("kfvpdksd-current-x-0"), "re-read first ratio breakpoint")
@@ -868,7 +858,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
                 .forEach { it.copyTo(File(logs, it.name)).deleteOnExit() }
             val chooser = FakeFileChooser()
             app(onConfiguration = true, chooser = chooser) {
-                awaitProfileSelection(KfvpdksdPreferences, "KFVPDKSD")
+                awaitProfileSelection(CalibrationMapSlot.KFVPDKSD, "KFVPDKSD")
                 openRail("Calibration")
                 openTab("KFVPDKSD/E")
                 importOnTool(chooser, logs.listFiles()!!.toList())
@@ -894,26 +884,25 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
     // ── the bug report ────────────────────────────────────────────────────
 
     @Test
-    fun `KP only - the bug report counts the KP's maps`() = kpOnly {
+    fun `KP only - the bug report counts the KP's maps`() = kpOnly { s ->
         val export = assertNotNull(ConfigurationW6.winOlsExport(ReplayFixtures.file(KP)), "the 2019 KP has a CSV export")
         // One map per name of the export that the app offers from this KP (ConfigurationW6.winOlsExport).
-        assertEquals(export.required.size, reportedMapCount(), "Map count")
+        assertEquals(export.required.size, reportedMapCount(s), "Map count")
     }
 
     @Test
     fun `XDF only - the bug report counts the XDF's tables`() = ConfigurationW6.withOwnPreferences {
-        EcuPlatformPreference.platform = EcuPlatform.ME7
         val xdf = PrivateTestData.file(XDF)
         val blocks = Regex("""<(XDFTABLE|XDFCONSTANT)[\s>]""").findAll(xdf.readText(Charsets.ISO_8859_1)).count()
-        DraftSessions.open(xdf, PrivateTestData.file(BIN)).use { s ->
+        DraftSessions.open(xdf, PrivateTestData.file(BIN), family = EcuPlatform.ME7).use { s ->
             assertTrue(s.xdfLoaded, "the app never finished loading ${xdf.name}")
-            assertEquals(blocks, reportedMapCount(), "Map count: one per <XDFTABLE> and <XDFCONSTANT> of ${xdf.name}")
+            assertEquals(blocks, reportedMapCount(s), "Map count: one per <XDFTABLE> and <XDFCONSTANT> of ${xdf.name}")
         }
     }
 
-    private fun reportedMapCount(): Int {
-        val calState = di.MxTKoin.defaultKoin.get<domain.port.CalibrationRepository>().state.value
-        val wsState = di.MxTKoin.defaultKoin.get<domain.port.ProjectWorkspaceRepository>().state.value
+    private fun reportedMapCount(s: ReplaySession): Int {
+        val calState = s.fixture.calibration.state.value
+        val wsState = s.fixture.workspace.state.value
         val report = DiagnosticCollector.collect(
             platform = wsState.openCarFamily,
             binFile = wsState.binFile,
@@ -927,49 +916,32 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
 
     // ── opening and driving the app ───────────────────────────────────────
 
-    /** The KP and the BIN through their file preferences, no XDF, and no map selected. */
+    /** The KP and the BIN on an isolated car, no XDF, and no map selected. */
     private fun kpOnly(kp: File = ReplayFixtures.file(KP), block: (ReplaySession) -> Unit) =
         ConfigurationW6.withOwnPreferences {
-            EcuPlatformPreference.platform = EcuPlatform.ME7
-            ConfigurationW6.openKp(kp, ReplayFixtures.file(BIN)).use { s ->
-                assertTrue(XdfParser.tableDefinitions.value.isEmpty(), "no XDF is open")
+            ConfigurationW6.openKp(kp, ReplayFixtures.file(BIN), family = EcuPlatform.ME7).use { s ->
+                assertTrue(s.fixture.calibration.state.value.xdfDefinitions.isEmpty(), "no XDF is open")
                 awaitKpMapListOnly(s)
-                assertNull(KfzwPreferences.getSelectedMap(), "no map is selected before the user picks one")
+                assertNull(s.fixture.findMap(CalibrationMapSlot.KFZW), "no map is selected before the user picks one")
                 block(s)
             }
         }
 
     /**
-     * The app closed and the written BIN opened again with the KP. The parsers live as long as the test JVM, so
-     * they are first given a blank file and no KP: what shows afterwards was read from disk again.
+     * The app closed and the same car reopened in a fresh fixture over the same store root: what shows
+     * afterwards was read from disk again.
      */
     private fun reopened(s: ReplaySession, block: (ReplaySession) -> Unit) {
-        forgetBin(s)
-        KpFilePreferences.clear()
-        ConfigurationW6.openKp(ReplayFixtures.file(KP), s.binFile).use { fresh ->
-            awaitKpMapListOnly(fresh)
-            block(fresh)
-        }
-    }
-
-    /** Gives the app a blank file in place of the session's BIN, then none. */
-    private fun forgetBin(s: ReplaySession) {
-        val blank = File(s.binFile.parentFile, "blank.bin")
-        blank.writeBytes(ByteArray(s.bytes().size))
-        val held = s.shown
-        BinFilePreferences.setFile(blank)
-        val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while (s.shown === held) {
-            assertTrue(System.currentTimeMillis() < deadline, "the app never read the blank BIN")
-            Thread.sleep(50)
-        }
-        BinFilePreferences.clear()
+        DraftSessions.reopenSameCar(s)
+        ConfigurationW6.awaitKpDefinitions(ReplayFixtures.file(KP))
+        awaitKpMapListOnly(s)
+        block(s)
     }
 
     private fun app(
         onConfiguration: Boolean = false, chooser: FakeFileChooser = FakeFileChooser(), test: ComposeUiTest.() -> Unit
     ) {
-        val navState = NavigationState() // after the platform preference, which it reads once
+        val navState = NavigationState()
         // The default profile selects every map by itself on Setup, which the user now opens from the car (the app
         // opens on its Revisions). The sessions about picking on the calibration screens come up on Calibration.
         if (!onConfiguration) navState.navigateToCalibration()
@@ -986,9 +958,9 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
         }
     }
 
-    private fun ComposeUiTest.awaitProfileSelection(preference: MapPreference, name: String) {
+    private fun ComposeUiTest.awaitProfileSelection(slot: CalibrationMapSlot, name: String) {
         val deadline = System.currentTimeMillis() + ReplayHarness.DEFAULT_TIMEOUT_MS
-        while (preference.getSelectedMap() == null) {
+        while (ReplayHarness.currentFixture().findMap(slot) == null) {
             assertTrue(System.currentTimeMillis() < deadline, "the default profile never selected $name")
             waitForIdle()
             Thread.sleep(50)
@@ -1002,7 +974,7 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
         pick(0, "Select KFZW Map", "KFZW")
         // KFMIOP only has to be configured for Write to be enabled; its values are not read here.
         pick(1, "Select KFMIOP Map", "KFMIOP")
-        val kfzw = selected(KfzwPreferences)
+        val kfzw = selected(CalibrationMapSlot.KFZW)
         assertEquals(KFZW_Z to KFZW_X, kfzw.zAxis.address to kfzw.xAxis?.address, "the 8-bit KFZW is selected")
         assertEquals(0, count(NOTHING_SELECTED), "the screen names both maps")
     }
@@ -1036,11 +1008,11 @@ class KpOnlyCalibrationScreensReplayTest : ReplayTestBase() {
         waitForIdle()
     }
 
-    private fun selected(preference: MapPreference) =
-        assertNotNull(preference.getSelectedMap(), "no map is selected").first
+    private fun selected(slot: CalibrationMapSlot) =
+        assertNotNull(ReplayHarness.currentFixture().findMap(slot), "no map is selected").first
 
-    private fun assertSelected(preference: MapPreference, name: String, zAddress: Int) {
-        val def = selected(preference)
+    private fun assertSelected(slot: CalibrationMapSlot, name: String, zAddress: Int) {
+        val def = selected(slot)
         assertEquals(name to zAddress, def.tableName to def.zAxis.address, "the selected map")
     }
 

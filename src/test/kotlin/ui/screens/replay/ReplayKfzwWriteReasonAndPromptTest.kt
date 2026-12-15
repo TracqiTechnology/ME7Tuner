@@ -90,7 +90,7 @@ class ReplayKfzwWriteReasonAndPromptTest : Med17RealWiringTestBase() {
         )
         val preWriteHash = sha256(tempBinFile)
         val e = kotlin.test.assertFailsWith<IllegalArgumentException> {
-            data.writer.BinWriter.write(tempBinFile, kfzwDef, edited)
+            fixture.binWriter.writeBatchToFile(tempBinFile, listOf(kfzwDef to edited))
         }
         val message = e.message ?: ""
         // The writer counts maps, not titles: all 68 XDF consumers of 0x9D98D6
@@ -110,7 +110,7 @@ class ReplayKfzwWriteReasonAndPromptTest : Med17RealWiringTestBase() {
         val preWriteHash = sha256(tempBinFile)
 
         runComposeUiTest {
-            setContent { ui.screens.kfzw.KfzwScreen() }
+            setFixtureContent { ui.screens.kfzw.KfzwScreen() }
             waitForIdle()
 
             // Edit one KFZW ignition cell to a value the 8-bit signed storage
@@ -171,7 +171,7 @@ class ReplayKfzwWriteReasonAndPromptTest : Med17RealWiringTestBase() {
         val flapTitle = "Ignition closed charge flap/exh cam control"
         fun flapMaps(list: List<Pair<data.parser.xdf.TableDefinition, domain.math.map.Map3d>>) =
             list.filter { (def, _) -> def.tableName == flapTitle && def.xAxis?.address == kfzwDef.xAxis!!.address }
-        val flapStock = flapMaps(data.parser.bin.BinParser.mapList.value)
+        val flapStock = flapMaps(fixture.tables)
         assertEquals(
             listOf(0x54a77, 0x590ee), flapStock.map { it.first.zAxis.address }.sorted(),
             "both same-title '$flapTitle' maps must read KFZW's load axis"
@@ -182,7 +182,7 @@ class ReplayKfzwWriteReasonAndPromptTest : Med17RealWiringTestBase() {
         }
 
         runComposeUiTest {
-            setContent { ui.screens.kfzw.KfzwScreen() }
+            setFixtureContent { ui.screens.kfzw.KfzwScreen() }
             waitForIdle()
 
             // Edit the last load breakpoint (16-point axis, native 10..260,
@@ -244,7 +244,7 @@ class ReplayKfzwWriteReasonAndPromptTest : Med17RealWiringTestBase() {
         assertEquals(preWriteHash, sha256(tempBinFile), "cancelling the shared-axis prompt must not write")
 
         runComposeUiTest {
-            setContent { ui.screens.kfzw.KfzwScreen() }
+            setFixtureContent { ui.screens.kfzw.KfzwScreen() }
             waitForIdle()
             val cell = onNodeWithTag("kfzw-input-x_cell_0_15")
             cell.performClick(); waitForIdle()

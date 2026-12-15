@@ -8,7 +8,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.model.EcuPlatform
-import data.preferences.plsol.PlsolPreferences
 import replay.AxisRescalerKfzwSession.openRail
 import replay.AxisRescalerKfzwSession.openTab
 import replay.ClosedOpenLoopW8.exists
@@ -22,7 +21,6 @@ import ui.navigation.CalibrationTab
 import ui.navigation.NavigationState
 import java.io.File
 import java.nio.file.Files
-import java.util.prefs.Preferences
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -72,27 +70,20 @@ class PlsolMed17PbrintsReplayTest : ReplayTestBase() {
         return File(dir, name).also { it.writeText(text); it.deleteOnExit() }
     }
 
-    private fun resetSavedInputs() {
-        PlsolPreferences.barometricPressure = 1013.0
-        PlsolPreferences.intakeAirTemperature = 20.0
-        PlsolPreferences.kfurl = 0.1037
-        Preferences.userNodeForPackage(PlsolPreferences::class.java).remove("pbrints_preference")
-    }
-
     private fun session(logFile: File, test: SkikoComposeUiTest.() -> Unit) =
         ClosedOpenLoopW8.onPlatform(EcuPlatform.MED17) {
-            resetSavedInputs()
-            LogsCar.install(EcuPlatform.MED17, bin, xdf)
-            val chooser = FakeFileChooser()
-            val nav = NavigationState() // after the platform preference, which it reads once
-            runSkikoComposeUiTest(size = Size(1800f, 1400f), testTimeout = 5.minutes) {
-                showCarApp(chooser, nav)
-                runOnUiThread { nav.navigateToCalibration(CalibrationTab.PLSOL) }
-                waitForIdle()
-                val results = importOnTool(chooser, listOf(logFile))
-                assertTrue(results.any { it.startsWith("Imported ") }, "the log is imported: $results")
-                assertTrue(waitFor(30_000) { chartSeries().size == 3 }, "the logged series never appeared")
-                test()
+            LogsCar.install(EcuPlatform.MED17, bin, xdf).use { car ->
+                val chooser = FakeFileChooser()
+                val nav = NavigationState()
+                runSkikoComposeUiTest(size = Size(1800f, 1400f), testTimeout = 5.minutes) {
+                    showCarApp(chooser, nav, fixture = car.fixture)
+                    runOnUiThread { nav.navigateToCalibration(CalibrationTab.PLSOL) }
+                    waitForIdle()
+                    val results = importOnTool(chooser, listOf(logFile))
+                    assertTrue(results.any { it.startsWith("Imported ") }, "the log is imported: $results")
+                    assertTrue(waitFor(30_000) { chartSeries().size == 3 }, "the logged series never appeared")
+                    test()
+                }
             }
         }
 
@@ -194,28 +185,28 @@ class PlsolMed17PbrintsReplayTest : ReplayTestBase() {
     @Test
     fun `a typed pbrints_w is not reported as missing on return when no log is loaded (#220)`() {
         ClosedOpenLoopW8.onPlatform(EcuPlatform.MED17) {
-            resetSavedInputs()
-            LogsCar.install(EcuPlatform.MED17, bin, xdf)
-            val chooser = FakeFileChooser()
-            val nav = NavigationState()
-            runSkikoComposeUiTest(size = Size(1800f, 1400f), testTimeout = 5.minutes) {
-                showCarApp(chooser, nav)
-                runOnUiThread { nav.navigateToCalibration(CalibrationTab.PLSOL) }
-                waitForIdle()
-                fieldHolding("0.0").performTextReplacement("340")
-                waitForIdle()
-                assertEquals("pbrints_w entered by hand: using 340.0 hPa", textUnderTag("plsol-pbrints-note"))
+            LogsCar.install(EcuPlatform.MED17, bin, xdf).use { car ->
+                val chooser = FakeFileChooser()
+                val nav = NavigationState()
+                runSkikoComposeUiTest(size = Size(1800f, 1400f), testTimeout = 5.minutes) {
+                    showCarApp(chooser, nav, fixture = car.fixture)
+                    runOnUiThread { nav.navigateToCalibration(CalibrationTab.PLSOL) }
+                    waitForIdle()
+                    fieldHolding("0.0").performTextReplacement("340")
+                    waitForIdle()
+                    assertEquals("pbrints_w entered by hand: using 340.0 hPa", textUnderTag("plsol-pbrints-note"))
 
-                openRail("Calibration")
-                openTab("KFZWOP")
-                openTab("PLSOL")
-                waitForIdle()
-                assertTrue(holds("340.0"), "the typed pbrints_w is kept")
-                assertEquals(
-                    "pbrints_w is not in this log: using the saved 340.0 hPa",
-                    textUnderTag("plsol-pbrints-note"),
-                    "the note under the field after returning with no log loaded",
-                )
+                    openRail("Calibration")
+                    openTab("KFZWOP")
+                    openTab("PLSOL")
+                    waitForIdle()
+                    assertTrue(holds("340.0"), "the typed pbrints_w is kept")
+                    assertEquals(
+                        "pbrints_w is not in this log: using the saved 340.0 hPa",
+                        textUnderTag("plsol-pbrints-note"),
+                        "the note under the field after returning with no log loaded",
+                    )
+                }
             }
         }
     }

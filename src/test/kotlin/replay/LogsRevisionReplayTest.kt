@@ -4,9 +4,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.runSkikoComposeUiTest
-import data.logs.ProjectAccess
 import data.model.EcuPlatform
-import data.project.CurrentProject
 import replay.RevisionLogsInteractions.importOnTool
 import replay.RevisionLogsInteractions.keepOnly
 import replay.RevisionLogsInteractions.toolLogsLabel
@@ -72,7 +70,7 @@ class LogsRevisionReplayTest : ReplayTestBase() {
             awaitLabel("3 logs from R0")
 
             // The copies are byte for byte the files the tuner picked.
-            val stored = ProjectAccess.logs().list(car.id, 0).associateBy { it.name }
+            val stored = car.fixture.logLibrary.list(car.id, 0).associateBy { it.name }
             for (log in me7Logs) assertEquals(sha(log), sha(stored.getValue(log.name).file), "${log.name} as stored")
 
             for (tab in listOf(CalibrationTab.PLSOL, CalibrationTab.CLOSED_LOOP)) {
@@ -114,7 +112,7 @@ class LogsRevisionReplayTest : ReplayTestBase() {
 
     @Test
     fun `MED9 car refuses a Dyno Spectrum log on screen with what it is and what the car reads`() {
-        LogsCar.install(EcuPlatform.MED9, med9Bin, med9Xdf)
+        val car = LogsCar.install(EcuPlatform.MED9, med9Bin, med9Xdf)
         val nav = NavigationState()
         val chooser = FakeFileChooser()
         val ds1 = File.createTempFile("2025-01-21_16.24.32_log", ".csv").also {
@@ -128,7 +126,7 @@ class LogsRevisionReplayTest : ReplayTestBase() {
             assertTrue(reason.startsWith("Refused ${ds1.name}: a Dyno Spectrum DS1 log (MED17)."), reason)
             assertTrue("This car is MED9; it reads ME7Logger CSV" in reason, reason)
             awaitLabel("No logs in R0 yet")
-            assertEquals(0, ProjectAccess.logs().count(CurrentProject.car.value!!.id, 0), "a refused log is not stored")
+            assertEquals(0, car.fixture.logLibrary.count(car.id, 0), "a refused log is not stored")
         }
     }
 

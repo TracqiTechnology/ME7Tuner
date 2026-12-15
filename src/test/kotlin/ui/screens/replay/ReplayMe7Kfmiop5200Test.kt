@@ -9,7 +9,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runComposeUiTest
-import data.preferences.kfmiop.KfmiopPreferences
 import org.junit.jupiter.api.Tag
 import support.Me7RealWiringTestBase
 import support.nodeText
@@ -54,7 +53,7 @@ class ReplayMe7Kfmiop5200Test : Me7RealWiringTestBase() {
             kfzwopMap.zAxis
         )
         val e = kotlin.test.assertFailsWith<data.writer.SharedAxisWriteRefusedException> {
-            data.writer.BinWriter.write(tempBinFile, kfzwopDef, edited)
+            fixture.binWriter.writeBatchToFile(tempBinFile, listOf(kfzwopDef to edited))
         }
         val message = e.message ?: ""
         assertTrue(
@@ -70,11 +69,11 @@ class ReplayMe7Kfmiop5200Test : Me7RealWiringTestBase() {
 
     @Test
     fun me7Kfmiop5200WithProfileMapSensorRefusesAndNamesTheCells() {
-        assertEquals(2550.0, KfmiopPreferences.maxMapPressure, "premise: the MBox profile's MAP sensor max")
+        assertEquals(2550.0, fixture.settings.loadKfmiopSettings().maxMapPressure, "premise: the MBox profile's MAP sensor max")
         val preWriteHash = sha256(tempBinFile)
 
         runComposeUiTest {
-            setContent { ui.screens.kfmiop.KfmiopScreen() }
+            setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
             waitForIdle()
             typeKfmiopTargetBoost("5200")
 
@@ -97,7 +96,7 @@ class ReplayMe7Kfmiop5200Test : Me7RealWiringTestBase() {
         val preWriteHash = sha256(tempBinFile)
 
         runComposeUiTest {
-            setContent { ui.screens.kfmiop.KfmiopScreen() }
+            setFixtureContent { ui.screens.kfmiop.KfmiopScreen() }
             waitForIdle()
             // Bug #15 follow-up: with the MAP sensor max also at 5200 the
             // hand-derived peak torque is 100.000 % <= 100.006 %, so it writes.

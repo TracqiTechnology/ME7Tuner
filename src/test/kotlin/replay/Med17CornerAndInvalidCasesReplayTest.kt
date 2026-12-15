@@ -18,14 +18,8 @@ import data.logs.LogDetector
 import data.logs.LogKind
 import data.logs.LogPolicy
 import data.model.EcuPlatform
-import data.parser.bin.BinParser
 import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
-import data.preferences.kfmiop.KfmiopPreferences
-import data.preferences.kfzw.KfzwPreferences
-import data.preferences.krkte.KrkteGdiPreferences
-import data.preferences.krkte.KrktePfiPreferences
-import data.preferences.plsol.PlsolPreferences
 import data.project.ProjectStore
 import data.writer.BinWriter
 import domain.math.map.Map3d
@@ -36,6 +30,7 @@ import domain.model.pfi.PressureCompensationMode
 import domain.model.fueltrim.FuelTrimAnalyzer
 import domain.model.fueltrim.FuelTrimSettings
 import domain.model.plsol.Plsol
+import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.tagText
 import replay.ComposeInteractions.editCell
@@ -46,13 +41,10 @@ import replay.RevisionLogsInteractions.importOnTool
 import replay.RevisionLogsInteractions.keepOnly
 import replay.TunerSession404e.allTexts
 import replay.TunerSession404e.textUnder
-import support.GlobalTestStateSnapshot
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.io.File
 import kotlin.math.abs
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -91,19 +83,6 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
         const val DS1_NO_RLSOL_LOG = "example/med17/logs/2026-03-22_18.13.11_log.csv"
     }
 
-    private lateinit var globalState: GlobalTestStateSnapshot
-
-    @BeforeTest
-    fun captureGlobalState() {
-        globalState = GlobalTestStateSnapshot.capture()
-        PlsolPreferences.pbrints = 0.0
-    }
-
-    @AfterTest
-    fun restoreGlobalState() {
-        globalState.restore()
-    }
-
     private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
         File(File(store.carDir(carId), "draft"), "R$number.bin")
 
@@ -116,7 +95,7 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
     }
 
     private fun SkikoComposeUiTest.awaitMapParsed(predicate: (List<Pair<TableDefinition, Map3d>>) -> Boolean) {
-        waitUntil(timeoutMillis = WAIT_MS) { predicate(BinParser.mapList.value) }
+        waitUntil(timeoutMillis = WAIT_MS) { predicate(projectFixture!!.tables) }
         waitForIdle()
     }
 
@@ -152,7 +131,7 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
                 addCustomer("Bug1 Customer")
                 val car = createCar(chooser, stockBin, "RS3 Bug1", chooseProfileOption = 0)
                 openSection("Setup")
-                awaitMapParsed { KfmiopPreferences.getSelectedMap() != null }
+                awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
                 openSection("Calibration")
                 click("draft-create")
                 waitForTag("draft-banner")
@@ -260,7 +239,7 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
             addCustomer("Bug2 Customer")
             createCar(chooser, stockBin, "RS3 Bug2", chooseProfileOption = 0)
             openSection("Setup")
-            awaitMapParsed { KfmiopPreferences.getSelectedMap() != null }
+            awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
             openSection("Calibration")
             openTab("PLSOL")
 
@@ -324,10 +303,10 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
             // Bug 5 on MED17: go straight to Calibration without clicking Setup!
             openSection("Calibration")
             waitUntil(timeoutMillis = WAIT_MS) {
-                KrktePfiPreferences.getSelectedMap() != null &&
-                    KrkteGdiPreferences.getSelectedMap() != null &&
-                    KfmiopPreferences.getSelectedMap() != null &&
-                    KfzwPreferences.getSelectedMap() != null
+                projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE_GDI) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KFZW) != null
             }
 
             click("draft-create")
@@ -405,7 +384,10 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
             addCustomer("DI Edge Customer")
             val car = createCar(chooser, stockBin, "RS3 DI Edge", chooseProfileOption = 0)
             openSection("Setup")
-            awaitMapParsed { KrktePfiPreferences.getSelectedMap() != null && KrkteGdiPreferences.getSelectedMap() != null }
+            awaitMapParsed {
+                projectFixture!!.findMap(CalibrationMapSlot.KRKTE_PFI) != null &&
+                    projectFixture!!.findMap(CalibrationMapSlot.KRKTE_GDI) != null
+            }
             openSection("Calibration")
             click("draft-create")
             waitForTag("draft-banner")
@@ -531,7 +513,7 @@ class Med17CornerAndInvalidCasesReplayTest : ProjectReplayTest() {
                 addCustomer("MED17 Corner5")
                 val car = createCar(chooser, stockBin, "RS3 Corner5", chooseProfileOption = 0)
                 openSection("Setup")
-                awaitMapParsed { KfmiopPreferences.getSelectedMap() != null }
+                awaitMapParsed { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
                 openSection("Calibration")
                 click("draft-create")
                 waitForTag("draft-banner")
