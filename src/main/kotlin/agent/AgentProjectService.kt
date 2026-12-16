@@ -405,6 +405,7 @@ internal object AgentProjectService {
         engine.tableDefs = defs
         engine.mapList = parsed
         engine.cachedPlant = null
+        engine.cachedPlantKey = null
         engine.pendingProposals.clear()
     }
 
@@ -412,6 +413,8 @@ internal object AgentProjectService {
         val bin = engine.activeBinFile ?: return
         if (engine.tableDefs.isEmpty() || !bin.isFile) return
         engine.mapList = FileInputStream(bin).use { BinParser.parseToList(it, engine.tableDefs) }
+        engine.cachedPlant = null
+        engine.cachedPlantKey = null
     }
 
     private fun resolveCarDefinitionFile(car: Car, revNum: Int?): File? {

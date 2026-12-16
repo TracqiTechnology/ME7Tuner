@@ -47,15 +47,32 @@ internal object AgentSimulationAndExportService {
                 val baseBin = args.str("base_bin")?.let { File(it) } ?: engine.baseBinFile ?: engine.activeBinFile!!
                 val candBin = args.str("candidate_bin")?.let { File(it) } ?: engine.writableDraftBin() ?: engine.activeBinFile!!
                 val selectedMaps = engine.activeCar()?.setup?.maps.orEmpty()
-                val baseSnap = EcuCalibrationSnapshot.fromBin(baseBin, engine.tableDefs, engine.platform, label = baseBin.name, hack5120 = engine.hack5120, selectedMaps = selectedMaps)
-                val candSnap = EcuCalibrationSnapshot.fromBin(candBin, engine.tableDefs, engine.platform, label = candBin.name, hack5120 = engine.hack5120, selectedMaps = selectedMaps)
+                val mapSwitch = args.str("map_switch") ?: "Gasoline 0"
+                val baseSnap = EcuCalibrationSnapshot.fromBin(
+                    baseBin, engine.tableDefs, engine.platform,
+                    label = baseBin.name, ds1MapSwitchLabel = mapSwitch, hack5120 = engine.hack5120, selectedMaps = selectedMaps
+                )
+                val candSnap = EcuCalibrationSnapshot.fromBin(
+                    candBin, engine.tableDefs, engine.platform,
+                    label = candBin.name, ds1MapSwitchLabel = mapSwitch, hack5120 = engine.hack5120, selectedMaps = selectedMaps
+                )
 
                 val samples = if (engine.loadedLogFiles.isNotEmpty()) {
                     PlantLogLoader.loadFiles(engine.loadedLogFiles, engine.platform, hack5120Fallback = engine.hack5120)
                 } else emptyList()
 
-                val plant = engine.cachedPlant?.takeIf { it.baseCalibration.binFile?.canonicalFile == baseBin.canonicalFile }
-                    ?: EnginePlantCalibrator.calibrate(samples, baseSnap).also { engine.cachedPlant = it }
+                val plantCacheKey = buildString {
+                    append(baseBin.canonicalPath).append('|').append(baseBin.lastModified()).append('|').append(baseBin.length())
+                    append('|').append(engine.platform.name).append('|').append(engine.hack5120).append('|').append(mapSwitch)
+                    for (lf in engine.loadedLogFiles) {
+                        append(';').append(lf.canonicalPath).append(':').append(lf.lastModified()).append(':').append(lf.length())
+                    }
+                }
+                val plant = engine.cachedPlant?.takeIf { engine.cachedPlantKey == plantCacheKey }
+                    ?: EnginePlantCalibrator.calibrate(samples, baseSnap).also {
+                        engine.cachedPlant = it
+                        engine.cachedPlantKey = plantCacheKey
+                    }
 
                 val defaults = ClosedLoopEngineSimulator.defaultConditionsFor(plant)
                 val cond = SimulationConditions(
@@ -66,6 +83,7 @@ internal object AgentSimulationAndExportService {
                     gear = args.int("gear") ?: defaults.gear,
                     hardwareInjectorFlowRatio = args.dbl("injector_flow_ratio") ?: 1.0,
                     targetLoadOverridePct = args.dbl("target_load_pct"),
+                    ethanolPctOverride = args.dbl("ethanol_pct"),
                 )
 
                 val cmp = ClosedLoopEngineSimulator.compareBins(plant, baseSnap, candSnap, cond)
@@ -95,7 +113,19 @@ internal object AgentSimulationAndExportService {
                 val load = args.reqDbl("load")
                 val baro = args.dbl("baro_mbar") ?: 1013.0
                 val iat = args.dbl("iat_c") ?: 25.0
+                val gear = args.int("gear") ?: 3
+                val mapSwitch = args.str("map_switch") ?: "Gasoline 0"
                 val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+                val selectedMaps = engine.activeCar()?.setup?.maps.orEmpty()
+                val snap = EcuCalibrationSnapshot.fromMapList(
+                    mapList = engine.mapList,
+                    platform = engine.platform,
+                    label = engine.activeBinFile?.name ?: "Active BIN",
+                    binFile = engine.activeBinFile,
+                    ds1MapSwitchLabel = mapSwitch,
+                    hack5120 = engine.hack5120,
+                    selectedMaps = selectedMaps
+                )
                 val kfurlMap = engine.findMap("KFURL")?.second
                 val kfprgMap = engine.findMap("KFPRG")?.second
                 val ldrxnVal = engine.findMap("LDRXN")?.second?.zAxis?.firstOrNull()?.firstOrNull() ?: 191.0
@@ -109,28 +139,21 @@ internal object AgentSimulationAndExportService {
                     kfprgMap = kfprgMap,
                     ldrxn = ldrxnVal,
                 )
-                val params = EcuPhysicsModel.LoadPressureParams(
-                    baroMbar = baro,
-                    intakeTempC = iat,
-                    coolantTempC = 96.0,
-                    kfurl = cal.kfurlAt(rpm),
-                    fupsrls = args.dbl("fupsrls") ?: 0.1037,
-                    pbrintsMbar = args.dbl("pbrints_mbar") ?: 0.0,
-                    useNativeMed17Model = ecuModule.physics.usesAdaptiveVeModel && args.bool("use_native_med17_model", default = true),
+                val res = ecuModule.simulator.simulateStaticPoint(
+                    ecu.api.EcuSimulatorAdapter.StaticPointRequest(
+                        rpm = rpm,
+                        requestedLoadPct = load,
+                        baroMbar = baro,
+                        iatC = iat,
+                        gear = gear,
+                        fupsrls = args.dbl("fupsrls") ?: 0.1037,
+                        pbrintsMbar = args.dbl("pbrints_mbar") ?: 0.0,
+                        useNativeModel = args.bool("use_native_med17_model", default = true),
+                        snapshot = snap,
+                        me7Calibration = cal,
+                        physics = ecuModule.physics
+                    )
                 )
-                val estPressure = ecuModule.physics.loadToPressure(load, params).coerceAtLeast(baro)
-                val entry = OptimizerCalculator.WotLogEntry(
-                    rpm = rpm,
-                    requestedLoad = load,
-                    actualLoad = load,
-                    requestedMap = estPressure,
-                    actualMap = estPressure,
-                    barometricPressure = baro,
-                    wgdc = 50.0,
-                    throttleAngle = 100.0,
-                    intakeAirTemp = iat,
-                )
-                val res = Me7Simulator.simulateEntry(entry, cal)
                 okObj {
                     put("mode", "static_4link_chain")
                     put("rpm", num(rpm, 0))

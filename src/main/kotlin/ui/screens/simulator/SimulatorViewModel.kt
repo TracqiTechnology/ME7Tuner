@@ -105,6 +105,7 @@ class SimulatorViewModel(
     private var lastCarIdInitialized = false
     private var lastDefaultBaseId: String = ""
     private var lastDefaultCandidateId: String = ""
+    private var gearCustomized = false
     private var lastRunKey: SimulationRunKey? = null
     private var runSequence = 0L
     private var simulationJob: Job? = null
@@ -179,7 +180,10 @@ class SimulatorViewModel(
     }
 
     fun selectGear(gear: Int) {
-        synchronized(stateLock) { _uiState.update { it.copy(selectedGear = gear) } }
+        synchronized(stateLock) {
+            gearCustomized = true
+            _uiState.update { it.copy(selectedGear = gear) }
+        }
         recomputeAndMaybeSimulate()
     }
 
@@ -246,7 +250,9 @@ class SimulatorViewModel(
             val nextIatText = if (carChanged) "" else current.iatText
             val nextInjRatioText = if (carChanged) "1.00" else current.injRatioText
             val nextTargetLoadText = if (carChanged) "" else current.targetLoadText
+            if (carChanged) gearCustomized = false
             val nextSelectedGear = if (carChanged) 3 else current.selectedGear
+            val requestGear = if (gearCustomized) nextSelectedGear else 0
             val nextDs1Label = if (carChanged) "Gasoline 0" else current.ds1MapSwitchLabel
 
             lastCarId = ws.openCarId
@@ -289,7 +295,7 @@ class SimulatorViewModel(
                 iatText = nextIatText,
                 injRatioText = nextInjRatioText,
                 targetLoadText = nextTargetLoadText,
-                selectedGear = nextSelectedGear,
+                selectedGear = requestGear,
                 ds1MapSwitchLabel = nextDs1Label
             )
 
@@ -318,7 +324,7 @@ class SimulatorViewModel(
                     iatOverrideC = nextIatText.parseDecimalOrNull()?.takeIf { it in -20.0..110.0 },
                     injectorFlowRatio = nextInjRatioText.parseDecimalOrNull()?.takeIf { it in 0.3..3.5 } ?: 1.0,
                     targetLoadOverridePct = nextTargetLoadText.parseDecimalOrNull()?.takeIf { it in 50.0..480.0 },
-                    gear = nextSelectedGear,
+                    gear = requestGear,
                     ds1MapSwitchLabel = nextDs1Label,
                     selectedMaps = session.calibration.selectedMapAssignments()
                 )
@@ -355,7 +361,15 @@ class SimulatorViewModel(
                     }
                     synchronized(stateLock) {
                         if (runId == runSequence) {
-                            _uiState.update { it.copy(comparison = result, isRunning = false, errorMessage = null) }
+                            val syncedGear = if (!gearCustomized) result.baseResult.conditions.gear else _uiState.value.selectedGear
+                            _uiState.update {
+                                it.copy(
+                                    comparison = result,
+                                    selectedGear = syncedGear,
+                                    isRunning = false,
+                                    errorMessage = null
+                                )
+                            }
                         }
                     }
                 } catch (e: CancellationException) {

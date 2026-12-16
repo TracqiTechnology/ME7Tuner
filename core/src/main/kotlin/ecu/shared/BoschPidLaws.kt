@@ -125,4 +125,17 @@ object BoschPidLaws {
         kfurl = params.kfurl,
         rlsol = loadPercent
     )
+
+    /**
+     * Sanitizes a PID gain cell in its native Bosch map unit, preserving intentional `0.0` cells
+     * while substituting [default] only when absent, non-finite, or negative.
+     */
+    fun normalizePidGain(
+        raw: Double?,
+        default: Double,
+        maxGain: Double
+    ): Double {
+        if (raw == null || !raw.isFinite() || raw < 0.0) return default
+        return raw.coerceIn(0.0, maxGain)
+    }
 }

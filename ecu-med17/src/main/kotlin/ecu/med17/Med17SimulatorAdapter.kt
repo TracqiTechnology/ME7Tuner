@@ -4,11 +4,17 @@ import domain.model.logplotter.VehicleDynoProfile
 import domain.model.plsol.Plsol
 import domain.model.rlsol.Rlsol
 import domain.model.simulator.Me7Simulator
+import domain.model.simulator.PidSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
 import domain.model.simulator.plant.EnginePlantModel
+import domain.model.simulator.plant.PullSimulationResult
 import domain.model.simulator.plant.SimulationConditions
 import domain.model.simulator.plant.interpolateGrid
+import ecu.api.EcuPhysicsModel
 import ecu.api.EcuSimulatorAdapter
+import ecu.shared.BoschPidLaws
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -50,7 +56,7 @@ object Med17SimulatorAdapter : EcuSimulatorAdapter {
 
         var torqueCapped = false
         val overrideLoad = conditions.targetLoadOverridePct
-        val rlsol = when {
+        var rlsol = when {
             overrideLoad != null -> overrideLoad
             med17RlFromTorque != null || med17RlFromTemp != null -> {
                 val tqRl = med17RlFromTorque ?: Double.POSITIVE_INFINITY
@@ -72,11 +78,54 @@ object Med17SimulatorAdapter : EcuSimulatorAdapter {
             else -> 185.0
         }.coerceIn(40.0, 480.0)
 
+        val uncappedTarget = rlsol
+
+        // Enforce KFLMIOP <-> KFLMIRL torque-structure consistency ceiling (catches unextended KFLMIOP
+        // load axes or KFLMIOP rescaled for a new MDNORM without synchronizing KFLMIRL).
+        if (overrideLoad == null && rpm >= 3200.0) {
+            val iopCappedLoad = applyKfmiopRoundTripCap(calibration, rpm, uncappedTarget, rlsol)
+            if (iopCappedLoad != null) {
+                rlsol = iopCappedLoad
+                torqueCapped = true
+            }
+        }
+
         return EcuSimulatorAdapter.TargetLoadResult(
             rlsol = rlsol,
-            uncappedTarget = rlsol,
+            uncappedTarget = uncappedTarget,
             torqueCapped = torqueCapped
         )
+    }
+
+    private fun applyKfmiopRoundTripCap(
+        calibration: EcuCalibrationSnapshot,
+        rpm: Double,
+        uncappedTarget: Double,
+        currentRlsol: Double
+    ): Double? {
+        val iopMaxAxis = calibration.kfmiopMaxLoadAxis() ?: return null
+        if (calibration.kfmiop == null || calibration.kfmirl == null) return null
+        val maxTqFromIop = calibration.kfmiopAt(rpm, min(uncappedTarget, iopMaxAxis)) ?: return null
+        if (maxTqFromIop <= 0.0) return null
+        val loadFromIopTq = calibration.kfmirlAt(rpm, maxTqFromIop) ?: return null
+        return if (loadFromIopTq < currentRlsol * 0.95) loadFromIopTq.coerceIn(40.0, 480.0) else null
+    }
+
+    private fun applyPressureCeilings(
+        calibration: EcuCalibrationSnapshot,
+        rpm: Double,
+        baroMbar: Double,
+        iatC: Double,
+        rawPressureMbar: Double
+    ): Double {
+        var pressureCeiling = 5500.0
+        calibration.kfldhbnAt(rpm, iatC)?.let { pr -> pressureCeiling = min(pressureCeiling, baroMbar * pr) }
+        calibration.kfvntuxsAt(rpm, baroMbar)?.let { pr -> pressureCeiling = min(pressureCeiling, baroMbar * pr) }
+        calibration.kfvvtvatuAt(rpm, iatC)?.let { pr -> pressureCeiling = min(pressureCeiling, baroMbar * pr) }
+        calibration.pvdsrxabs?.takeIf { it in 1200.0..5500.0 }?.let { absMax ->
+            pressureCeiling = min(pressureCeiling, absMax)
+        }
+        return min(rawPressureMbar, pressureCeiling).coerceAtLeast(baroMbar)
     }
 
     override fun computeTargetPressures(
@@ -114,16 +163,7 @@ object Med17SimulatorAdapter : EcuSimulatorAdapter {
         }
 
         if (conditions.targetLoadOverridePct == null) {
-            var pressureCeiling = 5500.0
-            calibration.kfldhbnAt(rpm, iatC)?.let { pr -> pressureCeiling = min(pressureCeiling, baroMbar * pr) }
-            calibration.kfvntuxsAt(rpm, baroMbar)?.let { pr -> pressureCeiling = min(pressureCeiling, baroMbar * pr) }
-            calibration.kfvvtvatuAt(rpm, iatC)?.let { pr -> pressureCeiling = min(pressureCeiling, baroMbar * pr) }
-            calibration.pvdsrxabs?.takeIf { it in 1200.0..5500.0 }?.let { absMax ->
-                pressureCeiling = min(pressureCeiling, absMax)
-            }
-            if (plsol > pressureCeiling) {
-                plsol = pressureCeiling.coerceAtLeast(baroMbar)
-            }
+            plsol = applyPressureCeilings(calibration, rpm, baroMbar, iatC, plsol)
         }
 
         return EcuSimulatorAdapter.TargetPressureResult(plsol = plsol, pssol = plsol, ecuKfurl = ecuKfurl)
@@ -160,5 +200,152 @@ object Med17SimulatorAdapter : EcuSimulatorAdapter {
             ).coerceIn(5.0, 500.0)
         }
         return EcuSimulatorAdapter.MeasuredLoadResult(rlEcu = rlEcu, mlhfmRatio = 1.0)
+    }
+
+    override fun computeClosedLoopPidStep(
+        pidMode: PidSimulator.PidMode,
+        timeSec: Double,
+        dtSec: Double,
+        rpm: Double,
+        lde: Double,
+        prevLde: Double,
+        dynamicThreshold: Double,
+        calibration: EcuCalibrationSnapshot,
+        physics: EcuPhysicsModel
+    ): EcuPhysicsModel.PidStepResult {
+        // Bosch MED17.1.62 FR (LDRPID 4.5.2): KFLDRQ0, KFLDRQ1, and KFLDRQ2 are 16-bit unsigned
+        // (X * 0.005, max 327.675). Never apply ME7 <1.0 ×100 auto-scaling (small low-lde cells are
+        // genuinely <1.0). KFLDRQ0 and KFLDRQ1 are in %/100 hPa (×10 into Med17PhysicsModel's /1000
+        // parallel step) with T0 = 50 ms integration period; KFLDRQ2 stays unsaturated in native units.
+        val maxGain = Med17PhysicsModel.defaultMaxPidGain
+        val q0Native = BoschPidLaws.normalizePidGain(
+            calibration.pidGainAt(calibration.kfldrq0, rpm, lde), default = 5.5, maxGain = maxGain
+        )
+        val q1Native = BoschPidLaws.normalizePidGain(
+            calibration.pidGainAt(calibration.kfldrq1, rpm, lde), default = 4.5, maxGain = maxGain
+        )
+        val q2Native = BoschPidLaws.normalizePidGain(
+            calibration.pidGainAt(calibration.kfldrq2, rpm, lde), default = 6.0, maxGain = maxGain
+        )
+        return physics.computePidStep(
+            mode = pidMode,
+            stepIndex = if (timeSec > 0.0) 1 else 0,
+            lde = lde,
+            previousLde = if (timeSec > 0.0) prevLde else lde,
+            q0 = q0Native * 10.0,
+            q1 = q1Native * 10.0,
+            q2 = q2Native,
+            ldrq0s = q0Native * 3.5,
+            ldrq1st = q1Native * 3.5,
+            dtMs = dtSec * 1000.0,
+            referenceCycleMs = 50.0
+        )
+    }
+
+    override fun simulateStaticPoint(
+        request: EcuSimulatorAdapter.StaticPointRequest
+    ): EcuSimulatorAdapter.StaticPointResult {
+        if (!request.useNativeModel) return super.simulateStaticPoint(request)
+        val snap = request.snapshot
+        val rpm = request.rpm
+        val tqLimPct = snap.med17MaxTorquePctAt(rpm, request.gear)
+        val rlFromTorque = tqLimPct?.let { snap.kfmirlAt(rpm, it) ?: snap.kfmirlMaxLoadAt(rpm) }
+        val rlFromTemp = snap.kfrlxtsrnAt(rpm, request.iatC)
+        var targetCeiling = listOfNotNull(rlFromTorque, rlFromTemp).minOrNull()
+            ?: snap.kfmirlMaxLoadAt(rpm)
+            ?: 191.0
+        if (rpm >= 3200.0) {
+            applyKfmiopRoundTripCap(snap, rpm, targetCeiling, targetCeiling)?.let { targetCeiling = it }
+        }
+        val effectiveLoad = minOf(request.requestedLoadPct, targetCeiling)
+        val torqueLimited = effectiveLoad < request.requestedLoadPct - 0.5
+
+        val params = EcuPhysicsModel.LoadPressureParams(
+            baroMbar = request.baroMbar,
+            intakeTempC = request.iatC,
+            coolantTempC = 96.0,
+            fupsrls = request.fupsrls,
+            pbrintsMbar = request.pbrintsMbar,
+            useNativeMed17Model = true
+        )
+        val rawPsrs = (snap.ds1BoostTargetAt(rpm) ?: request.physics.loadToPressure(effectiveLoad, params))
+            .coerceAtLeast(request.baroMbar)
+        val plsol = applyPressureCeilings(snap, rpm, request.baroMbar, request.iatC, rawPsrs)
+        val relSetpoint = (plsol - request.baroMbar).coerceAtLeast(0.0)
+        val imxDuty = snap.kfldimxAt(rpm, relSetpoint, plsol)?.coerceIn(0.0, maxWgdcPct) ?: 50.0
+        val predWgdc = snap.kfldrlAt(rpm, imxDuty)?.coerceIn(0.0, maxWgdcPct) ?: imxDuty
+        val predLoad = request.physics.pressureToLoad(plsol, params).coerceAtLeast(0.0)
+        val dominant = if (torqueLimited) Me7Simulator.ErrorSource.TORQUE_CAPPED else Me7Simulator.ErrorSource.ON_TARGET
+
+        return EcuSimulatorAdapter.StaticPointResult(
+            ldrxnTarget = targetCeiling,
+            torqueLimited = torqueLimited,
+            simulatedPssol = rawPsrs,
+            simulatedPlsol = plsol,
+            predictedWgdc = predWgdc,
+            simulatedRlFromPressure = predLoad,
+            kfpbrkCorrectionFactor = 1.0,
+            dominantError = dominant
+        )
+    }
+
+    override fun checkCalibrationWarnings(
+        base: EcuCalibrationSnapshot,
+        refEthanolPct: Double?
+    ): List<String> {
+        val eth = refEthanolPct ?: return emptyList()
+        val sw = base.ds1MapSwitchLabel ?: return emptyList()
+        val out = mutableListOf<String>()
+        // Match Ds1MapWriteTargetPolicy thresholds (>=60% Ethanol / <=20% Gasoline; E21..E59 mid-blend silent).
+        if (eth >= 60.0 && sw.startsWith("Gasoline", ignoreCase = true)) {
+            out += "Logged fuel is E${String.format(Locale.ROOT, "%.0f", eth)} but simulator map switch is '$sw' — select the matching Ethanol switch slot."
+        } else if (eth <= 20.0 && sw.startsWith("Ethanol", ignoreCase = true)) {
+            out += "Logged fuel is E${String.format(Locale.ROOT, "%.0f", eth)} but simulator map switch is '$sw' — select the matching Gasoline switch slot."
+        }
+        return out
+    }
+
+    override fun formatBottleneck(source: Me7Simulator.ErrorSource): String = when (source) {
+        Me7Simulator.ErrorSource.TORQUE_CAPPED -> "Torque capped (KLMDMXNMOT/KFLMIOP/KFLMIRL)"
+        Me7Simulator.ErrorSource.PSSOL_WRONG -> "VE forward error (psrs_w / fupsrls_w)"
+        Me7Simulator.ErrorSource.BOOST_SHORTFALL -> "Boost shortfall (KFLDRL/KFLDIMX)"
+        Me7Simulator.ErrorSource.VE_MISMATCH -> "VE mismatch (fupsrls_w / pbrints_w)"
+        Me7Simulator.ErrorSource.ON_TARGET -> "On target"
+    }
+
+    override fun formatTorqueCapHighlight(torqueCappedSteps: Int): String =
+        "Torque structure cap detected: KLMDMXNMOT/KFLMIOP/KFLMIRL caps requested load below target on $torqueCappedSteps steps."
+
+    override fun buildPlatformHighlights(
+        base: EcuCalibrationSnapshot,
+        candidate: EcuCalibrationSnapshot,
+        baseResult: PullSimulationResult,
+        candidateResult: PullSimulationResult
+    ): List<String> {
+        val out = mutableListOf<String>()
+        val baseMdnorm = base.mdnorm?.takeIf { it.isFinite() && it > 100.0 }
+        val candMdnorm = candidate.mdnorm?.takeIf { it.isFinite() && it > 100.0 }
+        if (baseMdnorm != null && candMdnorm != null && base.kfmiop != null && candidate.kfmiop != null) {
+            val refLoad = minOf(
+                200.0,
+                base.kfmiopMaxLoadAxis() ?: 200.0,
+                candidate.kfmiopMaxLoadAxis() ?: 200.0
+            ).coerceAtLeast(80.0)
+            val baseIop = base.kfmiopAt(5000.0, refLoad)
+            val candIop = candidate.kfmiopAt(5000.0, refLoad)
+            if (baseIop != null && candIop != null && baseIop > 5.0 && candIop > 5.0) {
+                val baseNm = baseIop / 100.0 * baseMdnorm
+                val candNm = candIop / 100.0 * candMdnorm
+                val driftRatio = (candNm / baseNm) - 1.0
+                if (abs(driftRatio) > 0.12) {
+                    out += String.format(
+                        Locale.ROOT,
+                        "MDNORM/KFLMIOP torque-model mismatch: ECU modeled torque shifts %+.0f%% (%.0f -> %.0f Nm at %.0f%% load) — rescale KFLMIOP and KFLMIRL together with MDNORM to preserve DSG/torque-monitor calibration.",
+                        driftRatio * 100.0, baseNm, candNm, refLoad
+                    )
+                }
+            }
+        }
+        return out
     }
 }

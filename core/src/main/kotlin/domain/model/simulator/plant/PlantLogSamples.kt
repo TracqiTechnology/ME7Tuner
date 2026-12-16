@@ -9,6 +9,7 @@ import org.apache.commons.csv.CSVFormat
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.round
 
 /**
  * A single time-aligned log sample in platform-neutral engineering units, extracted from
@@ -88,14 +89,11 @@ object PlantLogLoader {
         for (file in files) {
             if (!file.isFile) continue
             val facts = LogDetector.inspect(file)
-            when (facts.kind) {
-                LogKind.DS1_CSV -> all += parseDs1Csv(file)
-                LogKind.ME7LOGGER_CSV, LogKind.MXT_LOGGER_CSV -> all += parseMe7Csv(file, hack5120Fallback)
-                else -> {
-                    // Fallback: attempt platform-matched parse if user imported a custom CSV
-                    if (platform == EcuPlatform.MED17) all += parseDs1Csv(file)
-                    else all += parseMe7Csv(file, hack5120Fallback)
-                }
+            val useDs1StyleParser = LogKind.DS1_CSV in ecu.registry.EcuModules.forPlatform(platform).logs.acceptedLogKinds
+            if (facts.kind == LogKind.DS1_CSV || useDs1StyleParser) {
+                all += parseDs1Csv(file)
+            } else {
+                all += parseMe7Csv(file, hack5120Fallback)
             }
         }
         return all
@@ -381,6 +379,7 @@ object PlantLogLoader {
         val result = mutableListOf<EngineLogSample>()
         try {
             val delimiter = detectCsvDelimiter(file)
+            val timeScale = detectDs1TimeScale(file, delimiter)
             file.bufferedReader(Charsets.ISO_8859_1).use { reader ->
                 val parser = CSVFormat.RFC4180.withDelimiter(delimiter).parse(reader)
                 var colMap: Map<String, Int>? = null
@@ -394,24 +393,33 @@ object PlantLogLoader {
                 for (rec in parser) {
                     if (colMap == null) {
                         val first = rec.getOrNull(0)?.trim()?.removePrefix("\uFEFF")?.removePrefix("\u00EF\u00BB\u00BF")?.removeSurrounding("\"")?.trim() ?: ""
-                        if (first.startsWith("DS1 firmware", ignoreCase = true) || first.isBlank()) continue
+                        if (first.startsWith("DS1 firmware", ignoreCase = true) || first.startsWith(";") || first.isBlank()) continue
                         val map = mutableMapOf<String, Int>()
                         val kr = mutableListOf<Int>()
                         for (i in 0 until rec.size()) {
-                            val raw = rec.get(i).trim().removePrefix("\uFEFF").removeSurrounding("\"").trim()
+                            val raw = rec.get(i).trim().removePrefix("\uFEFF").removePrefix("\u00EF\u00BB\u00BF").removeSurrounding("\"").trim()
                             if (raw.isEmpty()) continue
-                            // DS1 headers look like: "Eng spd(nmot_w)(1/min)" or "Time(s)"
-                            map.putIfAbsent(raw.lowercase(Locale.ROOT), i)
+                            // DS1 headers look like: "Eng spd(nmot_w)(1/min)" or "Time(s)";
+                            // MxT Logger MED17 exports use bare signal names like "nmot_w", "wkrv_1", "wkrmav".
+                            val rawLower = raw.lowercase(Locale.ROOT)
+                            map.putIfAbsent(rawLower, i)
                             val parens = extractDs1SignalName(raw)
                             if (parens != null) {
                                 map.putIfAbsent(parens.lowercase(Locale.ROOT), i)
-                                if (parens.startsWith("wkrv", ignoreCase = true) ||
-                                    parens.equals("wkrmav", ignoreCase = true)
-                                ) {
-                                    kr += i
-                                }
                             }
-                            if (raw.startsWith("Time(", ignoreCase = true) || raw.equals("Time", ignoreCase = true)) {
+                            val signalName = parens ?: raw
+                            if (signalName.startsWith("wkrv", ignoreCase = true) ||
+                                signalName.equals("wkrmav", ignoreCase = true) ||
+                                signalName.startsWith("dwkrz", ignoreCase = true) ||
+                                signalName.startsWith("wkrdya", ignoreCase = true) ||
+                                signalName.startsWith("igctl_agknkcor", ignoreCase = true)
+                            ) {
+                                kr += i
+                            }
+                            if (raw.startsWith("Time(", ignoreCase = true) ||
+                                raw.equals("Time", ignoreCase = true) ||
+                                raw.equals("TimeStamp", ignoreCase = true)
+                            ) {
                                 map.putIfAbsent("time", i)
                             }
                         }
@@ -426,8 +434,9 @@ object PlantLogLoader {
                     }
 
                     val cm = colMap
-                    val time = rec.firstDouble(cm, delimiter, "time", "time(s)")
-                    if (!time.isFinite()) continue
+                    val rawTime = rec.firstDouble(cm, delimiter, "time", "time(s)", "timestamp")
+                    if (!rawTime.isFinite()) continue
+                    val time = rawTime * timeScale
 
                     // Update sample-and-hold buffer for every populated cell in this tick
                     val limit = minOf(rec.size(), colCount)
@@ -458,7 +467,7 @@ object PlantLogLoader {
                     val clt = held(30.0, "tmot", "tmotlin").let { if (it.isFinite()) it else 90.0 }
                     val rlsol = held(0.50, "rlsol_w", "rlmds_w")
                     val rl = held(0.50, "rl_w", "rl")
-                    val pssol = held(0.50, "pvds_w", "pssol_w")
+                    val pssol = held(0.50, "pvds_w", "pssol_w", "plsol_w", "plsol")
                     val pvdks = held(0.50, "pvdg1_w", "psrg_w", "pvdks_w")
                     val wgdc = held(0.50, "ldtvm_w", "tvldste_w", "ldtvm")
                     val stft = held(0.75, "frm_w", "fr_w", "fr_w_b1")
@@ -473,9 +482,9 @@ object PlantLogLoader {
                     val fupsrls = held(2.0, "fupsrls_w")
                     val pbrints = held(2.0, "pbrints_w")
                     val pfiShare = held(1.0, "injsys_facprtnpfitar", "injsys_facprtnpfispunlimmodnew")
-                    val vBat = held(10.0, "ubsq", "ub")
+                    val vBat = held(10.0, "ubsq", "ub", "wub", "ubatt")
                     val mapSwitch = held(30.0, "mapswitch").let { if (it.isFinite()) Math.round(it).toInt() else -1 }
-                    val ethPct = held(30.0, "eth", "ethanol", "injsys_rateth")
+                    val ethPct = held(30.0, "ethanolpercent", "eth", "ethanol", "injsys_rateth")
                     val maxKr = knockCols.mapNotNull { idx ->
                         if (idx < colCount && lastVal[idx].isFinite() && (time - lastTime[idx]) in -0.05..0.50) {
                             abs(lastVal[idx])
@@ -518,6 +527,68 @@ object PlantLogLoader {
             // Skip corrupt/unreadable logs safely
         }
         return result
+    }
+
+    /**
+     * Detects whether a DS1 CSV's `Time(s)` column is actually recorded in integer milliseconds
+     * (some DS1 firmware exports emit e.g. `3453, 3463, 3473` for 10 ms ticks). Returns `0.001`
+     * when consecutive positive deltas have a median in `5.0..500.0` and timestamps are integer-valued,
+     * otherwise `1.0`.
+     */
+    private fun detectDs1TimeScale(file: File, delimiter: Char): Double {
+        return try {
+            file.bufferedReader(Charsets.ISO_8859_1).use { reader ->
+                val parser = CSVFormat.RFC4180.withDelimiter(delimiter).parse(reader)
+                var timeIdx = -1
+                val times = mutableListOf<Double>()
+                val deltas = mutableListOf<Double>()
+                var prevTime = Double.NaN
+                var rowsScanned = 0
+                for (rec in parser) {
+                    if (timeIdx < 0) {
+                        val first = rec.getOrNull(0)?.trim()?.removePrefix("\uFEFF")?.removePrefix("\u00EF\u00BB\u00BF")?.removeSurrounding("\"")?.trim() ?: ""
+                        if (first.startsWith("DS1 firmware", ignoreCase = true) || first.startsWith(";") || first.isBlank()) continue
+                        var hasRpm = false
+                        var candidateTimeIdx = -1
+                        for (i in 0 until rec.size()) {
+                            val raw = rec.get(i).trim().removePrefix("\uFEFF").removePrefix("\u00EF\u00BB\u00BF").removeSurrounding("\"").trim()
+                            val paren = extractDs1SignalName(raw)
+                            if (raw.equals("nmot_w", true) || raw.equals("nmot", true) ||
+                                paren?.equals("nmot_w", true) == true || paren?.equals("nmot", true) == true
+                            ) {
+                                hasRpm = true
+                            }
+                            if (candidateTimeIdx < 0 && (raw.startsWith("Time(", true) ||
+                                    raw.equals("Time", true) || raw.equals("TimeStamp", true))
+                            ) {
+                                candidateTimeIdx = i
+                            }
+                        }
+                        if (hasRpm && candidateTimeIdx >= 0) timeIdx = candidateTimeIdx
+                        continue
+                    }
+                    rowsScanned++
+                    val t = rec.doubleAt(timeIdx, delimiter)
+                    if (t.isFinite()) {
+                        times += t
+                        if (prevTime.isFinite() && t > prevTime) {
+                            deltas += (t - prevTime)
+                        }
+                        prevTime = t
+                        if (deltas.size >= 32 || rowsScanned >= 512) break
+                    } else if (rowsScanned >= 512) {
+                        break
+                    }
+                }
+                if (times.size < 6 || deltas.size < 5) return 1.0
+                deltas.sort()
+                val medianDt = deltas[deltas.size / 2]
+                val intLikeCount = times.count { abs(it - round(it)) < 1e-4 }
+                if (medianDt in 5.0..500.0 && intLikeCount * 5 >= times.size * 4) 0.001 else 1.0
+            }
+        } catch (_: Exception) {
+            1.0
+        }
     }
 
     /**

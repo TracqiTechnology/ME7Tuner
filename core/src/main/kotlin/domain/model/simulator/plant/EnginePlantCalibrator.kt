@@ -77,6 +77,12 @@ object EnginePlantCalibrator {
         val maxRelBoost = wotSamples.map { it.relativeBoostMbar }.filter { it.isFinite() }.maxOrNull() ?: 0.0
         val maxLoggedLoad = wotSamples.map { it.actualLoadPct }.filter { it.isFinite() }.maxOrNull() ?: 0.0
         val knockActiveCount = samples.count { it.maxKnockRetardDeg >= 0.75 && it.rpm >= 1800.0 }
+        val refEthanolPct = medianOrNull(samples.map { it.ethanolPct }.filter { it.isFinite() && it in 0.0..100.0 })
+        if (refEthanolPct != null) {
+            notes += "Logged fuel: E${String.format(Locale.ROOT, "%.0f", refEthanolPct)}"
+        }
+        warnings += ecu.registry.EcuModules.forPlatform(baseCalibration.platform)
+            .simulator.checkCalibrationWarnings(baseCalibration, refEthanolPct)
 
         // Flag obvious Base BIN <-> Log mismatches (e.g. a stock BIN paired with Stage 3 logs)
         if (wotSamples.size >= 15 && maxLoggedLoad > 120.0) {
@@ -110,7 +116,8 @@ object EnginePlantCalibrator {
             refIatC = refIat,
             dominantGear = dyno.calibratedGear,
             warnings = warnings,
-            notes = notes
+            notes = notes,
+            refEthanolPct = refEthanolPct
         )
 
         return EnginePlantModel(
@@ -674,6 +681,7 @@ object EnginePlantCalibrator {
         } else null
 
         val refVBat = medianOrNull(samples.map { it.batteryVolts }.filter { it.isFinite() && it in 10.0..16.0 }) ?: 14.0
+        val refEth = medianOrNull(samples.map { it.ethanolPct }.filter { it.isFinite() && it in 0.0..100.0 }) ?: 10.0
         val hasWidebandClosedLoopWot = ecuModule.simulator.wotWidebandClosedLoop ||
             (wotWithClFlagCount >= 10 && wotClosedLoopCount.toDouble() / wotWithClFlagCount > 0.5)
 
@@ -728,7 +736,8 @@ object EnginePlantCalibrator {
             fuelSampleCount = obs.size,
             hasWidebandClosedLoopWot = hasWidebandClosedLoopWot,
             pfiShareByRpm = pfiShareByRpm,
-            refBatteryVolts = refVBat
+            refBatteryVolts = refVBat,
+            refEthanolPct = refEth
         )
     }
 

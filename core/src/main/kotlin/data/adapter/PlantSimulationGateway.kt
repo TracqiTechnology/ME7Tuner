@@ -146,7 +146,7 @@ class PlantSimulationGateway : SimulationGateway {
         val cond = defaultCond.copy(
             baroMbar = request.baroOverrideMbar ?: defaultCond.baroMbar,
             iatC = request.iatOverrideC ?: defaultCond.iatC,
-            gear = request.gear,
+            gear = if (request.gear in 1..7) request.gear else defaultCond.gear,
             hardwareInjectorFlowRatio = request.injectorFlowRatio,
             targetLoadOverridePct = request.targetLoadOverridePct
         )

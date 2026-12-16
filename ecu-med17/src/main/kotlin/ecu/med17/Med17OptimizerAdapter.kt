@@ -1,5 +1,6 @@
 package ecu.med17
 
+import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
 import data.model.EcuPlatform
 import domain.model.optimizer.OptimizerCalculator
@@ -9,6 +10,7 @@ import domain.model.optimizer.SuggestedMaps
 import domain.model.optimizer.PidGainOptimizer
 import domain.model.optimizer.PullSegmenter
 import domain.model.optimizer.SignalChain
+import domain.model.plsol.Plsol
 import domain.model.simulator.EnvironmentalCorrector
 import domain.model.simulator.Me7Simulator
 import domain.model.simulator.MechanicalLimitDetector
@@ -81,8 +83,36 @@ object Med17OptimizerAdapter : EcuOptimizerAdapter {
             )
         } else null
 
-        // ── Synthetic torque-cap detection (speed-density MED17) ────
-        val syntheticSimResults = wotEntries.map { entry ->
+        // ── MED17 native simulation rows (speed-density BGRLSOL psrs_w + KFLDRL/KFLDIMX) ────
+        val rawRpm = rawMed17Values?.get(Med17LogFileContract.Header.RPM_COLUMN_HEADER)
+            ?: values[Me7LogFileContract.Header.RPM_COLUMN_HEADER]
+        val rawThrottle = rawMed17Values?.get(Med17LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER)
+            ?: values[Me7LogFileContract.Header.THROTTLE_PLATE_ANGLE_HEADER]
+        val rawPbrints = rawMed17Values?.get(Med17LogFileContract.Header.PBRINTS_HEADER)
+        val rawFups = fupsrlsValues
+        val rawInj = rawMed17Values?.get(Med17LogFileContract.Header.FUEL_INJECTOR_ON_TIME_HEADER)
+        val wotIndices = if (rawThrottle != null) {
+            val bound = if (rawRpm != null) minOf(rawRpm.size, rawThrottle.size) else rawThrottle.size
+            (0 until bound).filter { rawThrottle[it].isFinite() && rawThrottle[it] >= minThrottleAngle }
+        } else null
+        val medianFups = (wotIndices?.mapNotNull { rawFups?.getOrNull(it) } ?: rawFups)
+            ?.filter { it.isFinite() && it > 0.01 }?.sorted()
+            ?.takeIf { it.isNotEmpty() }?.let { it[it.size / 2] }
+        val medianPbrints = (wotIndices?.mapNotNull { rawPbrints?.getOrNull(it) } ?: rawPbrints)
+            ?.filter { it.isFinite() && it >= 0.0 }?.sorted()
+            ?.takeIf { it.isNotEmpty() }?.let { it[it.size / 2] } ?: 0.0
+
+        val syntheticSimResults = wotEntries.mapIndexed { idx, entry ->
+            val rawIdx = wotIndices?.getOrNull(idx)
+            val fups = (rawIdx?.let { rawFups?.getOrNull(it) }?.takeIf { it.isFinite() && it > 0.01 }) ?: medianFups
+            val pbrints = (rawIdx?.let { rawPbrints?.getOrNull(it) }?.takeIf { it.isFinite() && it >= 0.0 }) ?: medianPbrints
+            val simPsrs = if (fups != null) Plsol.psrs(entry.requestedLoad, fups, pbrints) else 0.0
+            val simRl = if (fups != null) ((entry.actualMap - pbrints).coerceAtLeast(0.0) * fups).coerceAtLeast(0.0) else 0.0
+            val predWgdc = if (kfldrlMap != null && kfldimxMap != null) {
+                val relReq = entry.relativeRequestedMbar.coerceAtLeast(0.0)
+                val imxDuty = kfldimxMap.lookup(relReq, entry.rpm).takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
+                kfldrlMap.lookup(imxDuty, entry.rpm).takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: imxDuty
+            } else 0.0
             val isCapped = OptimizerCalculator.isMed17TorqueCapped(entry, ldrxnTarget)
             Me7Simulator.SimulationResult(
                 rpm = entry.rpm,
@@ -90,16 +120,16 @@ object Med17OptimizerAdapter : EcuOptimizerAdapter {
                 rlsol = entry.requestedLoad,
                 torqueLimited = isCapped,
                 torqueHeadroom = if (isCapped) ldrxnTarget - entry.requestedLoad else 0.0,
-                simulatedPssol = 0.0,
+                simulatedPssol = simPsrs,
                 actualPssol = entry.requestedMap,
                 pssolError = 0.0,
-                simulatedPlsol = 0.0,
+                simulatedPlsol = simPsrs,
                 actualPvdks = entry.actualMap,
                 boostError = maxOf(entry.requestedMap - entry.actualMap, 0.0),
-                predictedWgdc = 0.0,
+                predictedWgdc = predWgdc,
                 actualWgdc = entry.wgdc,
                 kfldrlCorrection = 0.0,
-                simulatedRlFromPressure = 0.0,
+                simulatedRlFromPressure = simRl,
                 actualRl = entry.actualLoad,
                 kfpbrkCorrectionFactor = 1.0,
                 dominantError = when {
@@ -139,10 +169,15 @@ object Med17OptimizerAdapter : EcuOptimizerAdapter {
         val safetyModes = SafetyModeDetector.detect(wotEntries)
         val transients = TransientDetector.detect(wotEntries, ldrxnTarget)
         val environmental = EnvironmentalCorrector.analyzeSummary(wotEntries)
+        val wotInjectorOnTimes = filteredData.injectorOnTimes
+            ?.takeIf { list -> list.any { it.isFinite() && it > 0.0 } }
+            ?: if (rawInj != null && wotIndices != null && wotIndices.size == wotEntries.size && rawInj.size >= (wotIndices.lastOrNull()?.plus(1) ?: 0)) {
+                wotIndices.map { rawInj[it] }.takeIf { list -> list.any { it.isFinite() && it > 0.0 } }
+            } else null
         val mechanicalLimits = MechanicalLimitDetector.detect(
             wotEntries = wotEntries,
             mafValues = null,
-            injectorOnTimes = null,
+            injectorOnTimes = wotInjectorOnTimes,
             rpms = wotEntries.map { it.rpm },
             mafVoltages = null
         )

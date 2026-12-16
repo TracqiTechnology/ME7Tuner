@@ -155,7 +155,9 @@ object PidSimulator {
             return PidSimulationResult(emptyList(), emptyDiagnosis())
         }
 
-        val physics = EcuModules.forPlatform(platform).physics
+        val ecuModule = EcuModules.forPlatform(platform)
+        val physics = ecuModule.physics
+        val maxWgdc = ecuModule.simulator.maxWgdcPct
         val states = mutableListOf<PidState>()
         var previousLde = 0.0
         var lditv = 0.0  // I-term accumulator
@@ -237,13 +239,13 @@ object PidSimulator {
             val plsolrMbar = entry.relativeRequestedMbar.coerceAtLeast(0.0)
             val imaxLimit = if (kfldimx != null && plsolrMbar > 0.0) {
                 kfldimx.lookup(plsolrMbar, rpm)
-            } else MAX_WGDC
+            } else maxWgdc
 
-            val safeImax = if (imaxLimit.isFinite()) imaxLimit.coerceAtLeast(0.0) else MAX_WGDC
+            val safeImax = if (imaxLimit.isFinite()) imaxLimit.coerceAtLeast(0.0) else maxWgdc
             lditv = lditv.coerceIn(0.0, safeImax)
 
             // Total PID output
-            val ldtv = (ldptv + lditv + ldrdtv).coerceIn(MIN_WGDC, MAX_WGDC)
+            val ldtv = (ldptv + lditv + ldrdtv).coerceIn(MIN_WGDC, maxWgdc)
 
             // Linearize through KFLDRL: x-axis is duty cycle (%), not boost pressure
             val ldtvLinearized = if (kfldrl != null) {

@@ -4,11 +4,14 @@ import domain.model.logplotter.VehicleDynoProfile
 import domain.model.plsol.Plsol
 import domain.model.rlsol.Rlsol
 import domain.model.simulator.Me7Simulator
+import domain.model.simulator.PidSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
 import domain.model.simulator.plant.EnginePlantModel
 import domain.model.simulator.plant.SimulationConditions
 import domain.model.simulator.plant.interpolateGrid
+import ecu.api.EcuPhysicsModel
 import ecu.api.EcuSimulatorAdapter
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -162,6 +165,72 @@ open class Me7StyleSimulatorAdapter(
             rlEcu = (baseModelRl * mlhfmRatio).coerceIn(5.0, 500.0),
             mlhfmRatio = mlhfmRatio
         )
+    }
+
+    override fun computeClosedLoopPidStep(
+        pidMode: PidSimulator.PidMode,
+        timeSec: Double,
+        dtSec: Double,
+        rpm: Double,
+        lde: Double,
+        prevLde: Double,
+        dynamicThreshold: Double,
+        calibration: EcuCalibrationSnapshot,
+        physics: EcuPhysicsModel
+    ): EcuPhysicsModel.PidStepResult {
+        // Always read dynamic Q0/Q1 (2D KFLDRQ0/1 or 1D LDRQ0DY/LDRQ1DY) separately from stationary
+        // LDRQ0S/LDRQ1ST so stationary fallbacks and LDEIAU overboost pullback stay coupled to dynamic gains.
+        val q0DynRaw = calibration.pidGainAt(calibration.kfldrq0, rpm, lde)
+            ?: calibration.me7Pid1dGain(true, 'P', rpm)
+        val q1DynRaw = calibration.pidGainAt(calibration.kfldrq1, rpm, lde)
+            ?: calibration.me7Pid1dGain(true, 'I', rpm)
+        val q2Raw = calibration.pidGainAt(calibration.kfldrq2, rpm, lde)
+
+        val q0Per100 = BoschPidLaws.normalizePidGain(q0DynRaw, default = 5.5, maxGain = 60.0)
+        val q1DynPer100 = BoschPidLaws.normalizePidGain(q1DynRaw, default = 4.5, maxGain = 40.0)
+        val q2Native = BoschPidLaws.normalizePidGain(q2Raw, default = 0.6, maxGain = 60.0)
+
+        val ldrq0s = if (calibration.kfldrq0 == null && calibration.ldrq0s != null) {
+            BoschPidLaws.normalizePidGain(calibration.ldrq0s, default = q0Per100 * 0.35, maxGain = 30.0)
+        } else {
+            q0Per100 * 0.35
+        }
+        val ldrq1st = if (calibration.kfldrq1 == null && calibration.ldrq1st != null) {
+            BoschPidLaws.normalizePidGain(
+                calibration.me7Pid1dGain(false, 'I', rpm),
+                default = q1DynPer100 * 0.35,
+                maxGain = 20.0
+            )
+        } else {
+            q1DynPer100 * 0.35
+        }
+        // Bosch FR LDEIAU overboost pullback: once prevLde <= 0 and overshoot exceeds -dynamicThreshold,
+        // unwind lditv using dynamic Q1 instead of staying pinned on gentle stationary LDRQ1ST.
+        val effectiveStatI = if (pidMode == PidSimulator.PidMode.QUASI_STATIONARY && lde < -dynamicThreshold && prevLde <= 0.0) {
+            max(ldrq1st, q1DynPer100 * 0.5)
+        } else ldrq1st
+
+        // Velocity-form ME7: keep D-term full q2Native while preventing (Q0 - Q2) P-term inversion
+        // on stock BINs where KFLDRQ2 exceeds LDRQ0DY at mid-RPM.
+        val clampedQ2ForVelocityP = min(q2Native, q0Per100 * 0.6)
+        val baseStep = physics.computePidStep(
+            mode = pidMode,
+            stepIndex = if (timeSec > 0.0) 1 else 0,
+            lde = lde,
+            previousLde = if (timeSec > 0.0) prevLde else lde,
+            q0 = q0Per100,
+            q1 = q1DynPer100,
+            q2 = clampedQ2ForVelocityP,
+            ldrq0s = ldrq0s,
+            ldrq1st = effectiveStatI,
+            dtMs = dtSec * 1000.0,
+            referenceCycleMs = 20.0
+        )
+        val fullD = if (pidMode == PidSimulator.PidMode.DYNAMIC && timeSec > 0.0 && q2Native > clampedQ2ForVelocityP) {
+            val dtScale = (20.0 / (dtSec * 1000.0)).coerceIn(0.1, 4.0)
+            q2Native * (lde - prevLde) * dtScale / 100.0
+        } else baseStep.ldrdtv
+        return EcuPhysicsModel.PidStepResult(baseStep.ldptv, baseStep.deltaLditv, fullD)
     }
 
     companion object {

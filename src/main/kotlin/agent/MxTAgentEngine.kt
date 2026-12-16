@@ -112,8 +112,9 @@ class MxTAgentEngine(
     internal val pendingProposals: MutableMap<String, Pair<TableDefinition, Map3d>> = linkedMapOf()
     internal val latestDeltas: MutableMap<String, Pair<TableDefinition, MapDelta>> = linkedMapOf()
 
-    /** Cached calibrated 50 Hz plant model (invalidated when base BIN or logs change). */
+    /** Cached calibrated 50 Hz plant model (invalidated when base BIN, switch, or logs change). */
     internal var cachedPlant: EnginePlantModel? = null
+    internal var cachedPlantKey: String? = null
 
     // ── Public Tool Entrypoint (Dispatched by both MCP & CLI) ─────────────
 
@@ -277,6 +278,7 @@ class MxTAgentEngine(
         pendingProposals.clear()
         latestDeltas.clear()
         cachedPlant = null
+        cachedPlantKey = null
     }
 
     override fun close() {

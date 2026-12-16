@@ -326,11 +326,13 @@ object MechanicalLimitDetector {
         val rpmValues = rpms ?: wotEntries.map { it.rpm }
         if (injectorOnTimes.size != rpmValues.size) return Triple(false, "", 0.0)
 
-        val dutyCycles = rpmValues.indices.map { i ->
-            if (rpmValues[i] > 0) {
-                val engineCycleMs = (1.0 / ((rpmValues[i] / 2.0) / 60.0)) * 1000.0
-                injectorOnTimes[i] / engineCycleMs
-            } else 0.0
+        val dutyCycles = rpmValues.indices.mapNotNull { i ->
+            val rpm = rpmValues[i]
+            val injMs = injectorOnTimes[i]
+            if (rpm.isFinite() && rpm > 0.0 && injMs.isFinite() && injMs > 0.0) {
+                val engineCycleMs = (1.0 / ((rpm / 2.0) / 60.0)) * 1000.0
+                injMs / engineCycleMs
+            } else null
         }
 
         val maxDc = dutyCycles.maxOrNull() ?: 0.0

@@ -60,7 +60,8 @@ object Me7MapCatalog : EcuMapCatalog {
             val resolved0s = if (ctx.effectiveHack5120) {
                 Me7ProtectionMaps.resolve(ctx.mapList, Me7ProtectionMaps.Me7MapSpec.LDRQ0S, hack5120 = true)
             } else null
-            val raw0s = ctx.scalar(resolved0s?.second ?: ctx.symbol("LDRQ0S", requireScalar = true))
+            val raw0s = (resolved0s?.second ?: ctx.symbol("LDRQ0S", requireScalar = true))
+                ?.zAxis?.firstOrNull()?.firstOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
             val zSlope = Hack5120Mode.linearSlope(resolved0s?.first?.zAxis)
             if (ctx.effectiveHack5120 && raw0s != null && zSlope != null && zSlope > 0.035) raw0s * 0.5 else raw0s
         }

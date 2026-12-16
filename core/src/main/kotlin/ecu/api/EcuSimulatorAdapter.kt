@@ -1,9 +1,12 @@
 package ecu.api
 
 import domain.model.logplotter.VehicleDynoProfile
+import domain.model.optimizer.OptimizerCalculator
 import domain.model.simulator.Me7Simulator
+import domain.model.simulator.PidSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
 import domain.model.simulator.plant.EnginePlantModel
+import domain.model.simulator.plant.PullSimulationResult
 import domain.model.simulator.plant.SimulationConditions
 
 /**
@@ -30,6 +33,33 @@ interface EcuSimulatorAdapter {
         val plsol: Double,
         val pssol: Double,
         val ecuKfurl: Double
+    )
+
+    /** Inputs for a single operating-point static 4-link chain evaluation (`mxt_simulate(mode="static")`). */
+    data class StaticPointRequest(
+        val rpm: Double,
+        val requestedLoadPct: Double,
+        val baroMbar: Double = 1013.0,
+        val iatC: Double = 25.0,
+        val gear: Int = 3,
+        val fupsrls: Double = 0.1037,
+        val pbrintsMbar: Double = 0.0,
+        val useNativeModel: Boolean = true,
+        val snapshot: EcuCalibrationSnapshot,
+        val me7Calibration: Me7Simulator.CalibrationSet,
+        val physics: EcuPhysicsModel
+    )
+
+    /** Outputs of a single operating-point static 4-link chain evaluation. */
+    data class StaticPointResult(
+        val ldrxnTarget: Double,
+        val torqueLimited: Boolean,
+        val simulatedPssol: Double,
+        val simulatedPlsol: Double,
+        val predictedWgdc: Double,
+        val simulatedRlFromPressure: Double,
+        val kfpbrkCorrectionFactor: Double,
+        val dominantError: Me7Simulator.ErrorSource
     )
 
     /** True when closed-loop engine simulation is supported for this ECU family. */
@@ -101,4 +131,81 @@ interface EcuSimulatorAdapter {
         me7Cal: Me7Simulator.CalibrationSet,
         plant: EnginePlantModel
     ): MeasuredLoadResult
+
+    /** Link 3: compute closed-loop boost PID step (`ldptv`, `deltaLditv`, `ldrdtv`) for this ECU family. */
+    fun computeClosedLoopPidStep(
+        pidMode: PidSimulator.PidMode,
+        timeSec: Double,
+        dtSec: Double,
+        rpm: Double,
+        lde: Double,
+        prevLde: Double,
+        dynamicThreshold: Double,
+        calibration: EcuCalibrationSnapshot,
+        physics: EcuPhysicsModel
+    ): EcuPhysicsModel.PidStepResult
+
+    /** Evaluate a single static operating point (`mxt_simulate(mode="static")`) using platform-native chain math. */
+    fun simulateStaticPoint(request: StaticPointRequest): StaticPointResult {
+        val params = EcuPhysicsModel.LoadPressureParams(
+            baroMbar = request.baroMbar,
+            intakeTempC = request.iatC,
+            coolantTempC = 96.0,
+            kfurl = request.me7Calibration.kfurlAt(request.rpm),
+            fupsrls = request.fupsrls,
+            pbrintsMbar = request.pbrintsMbar,
+            useNativeMed17Model = false
+        )
+        val estPressure = request.physics.loadToPressure(request.requestedLoadPct, params)
+            .coerceAtLeast(request.baroMbar)
+        val entry = OptimizerCalculator.WotLogEntry(
+            rpm = request.rpm,
+            requestedLoad = request.requestedLoadPct,
+            actualLoad = request.requestedLoadPct,
+            requestedMap = estPressure,
+            actualMap = estPressure,
+            barometricPressure = request.baroMbar,
+            wgdc = 50.0,
+            throttleAngle = 100.0,
+            intakeAirTemp = request.iatC
+        )
+        val res = Me7Simulator.simulateEntry(entry, request.me7Calibration)
+        return StaticPointResult(
+            ldrxnTarget = res.ldrxnTarget,
+            torqueLimited = res.torqueLimited,
+            simulatedPssol = res.simulatedPssol,
+            simulatedPlsol = res.simulatedPlsol,
+            predictedWgdc = res.predictedWgdc,
+            simulatedRlFromPressure = res.simulatedRlFromPressure,
+            kfpbrkCorrectionFactor = res.kfpbrkCorrectionFactor,
+            dominantError = res.dominantError
+        )
+    }
+
+    /** Platform-authentic bottleneck label naming this ECU family's torque/VE/boost maps. */
+    fun formatBottleneck(source: Me7Simulator.ErrorSource): String = when (source) {
+        Me7Simulator.ErrorSource.TORQUE_CAPPED -> "Torque capped (KFMIOP/KFMIRL)"
+        Me7Simulator.ErrorSource.PSSOL_WRONG -> "VE forward error (PLSOL)"
+        Me7Simulator.ErrorSource.BOOST_SHORTFALL -> "Boost shortfall (KFLDRL/KFLDIMX)"
+        Me7Simulator.ErrorSource.VE_MISMATCH -> "VE mismatch (KFPBRK)"
+        Me7Simulator.ErrorSource.ON_TARGET -> "On target"
+    }
+
+    /** Platform-authentic torque-structure cap highlight text. */
+    fun formatTorqueCapHighlight(torqueCappedSteps: Int): String =
+        "Torque structure cap detected: KFMIOP/KFMIRL caps requested load below target on $torqueCappedSteps steps."
+
+    /** Platform-specific calibration warnings during plant fitting (e.g. DS1 switch vs logged ethanol mismatch). */
+    fun checkCalibrationWarnings(
+        base: EcuCalibrationSnapshot,
+        refEthanolPct: Double?
+    ): List<String> = emptyList()
+
+    /** Additional platform-specific highlights comparing [base] vs [candidate] (e.g. MED17 MDNORM consistency). */
+    fun buildPlatformHighlights(
+        base: EcuCalibrationSnapshot,
+        candidate: EcuCalibrationSnapshot,
+        baseResult: PullSimulationResult,
+        candidateResult: PullSimulationResult
+    ): List<String> = emptyList()
 }

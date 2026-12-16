@@ -421,8 +421,9 @@ class Med17LogParser(
         map[H.REQUESTED_PRESSURE_MAX_HEADER]!!.add(getDouble(record, H.REQUESTED_PRESSURE_MAX_HEADER) ?: Double.NaN)
         map[H.WIDE_BAND_O2_HEADER]!!.add(getDouble(record, H.WIDE_BAND_O2_HEADER) ?: Double.NaN)
 
-        // Optional: fupsrls_w (live VE factor — row-aligned with NaN when absent)
+        // Optional: fupsrls_w and pbrints_w (live VE factor + residual gas offset — row-aligned with NaN when absent)
         map[H.FUPSRLS_HEADER]!!.add(getDouble(record, H.FUPSRLS_HEADER) ?: Double.NaN)
+        map[H.PBRINTS_HEADER]!!.add(getDouble(record, H.PBRINTS_HEADER) ?: Double.NaN)
         // Optional MED17 fueling / PFI / flex-fuel health channels (strictly NaN-aligned, never drops rows)
         val diTime = getDouble(record, H.FUEL_INJECTOR_ON_TIME_HEADER)
             ?: getDouble(record, H.FUEL_INJECTOR_ON_TIME_DIRECT_HEADER)
@@ -816,6 +817,7 @@ class Med17LogParser(
                 map[H.REQUESTED_LOAD_HEADER] = mutableListOf()
                 map[H.ENGINE_LOAD_HEADER] = mutableListOf()
                 map[H.FUPSRLS_HEADER] = mutableListOf()
+                map[H.PBRINTS_HEADER] = mutableListOf()
                 map[H.FUEL_INJECTOR_ON_TIME_HEADER] = mutableListOf()
                 map[H.PFI_SPLIT_FACTOR_HEADER] = mutableListOf()
                 map[H.STFT_MIXED_COLUMN_HEADER] = mutableListOf()

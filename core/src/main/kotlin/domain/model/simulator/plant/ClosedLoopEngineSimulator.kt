@@ -3,6 +3,7 @@ package domain.model.simulator.plant
 import data.contract.Me7LogFileContract
 import data.contract.Med17LogFileContract
 import data.model.EcuPlatform
+import domain.model.optimizer.OptimizerCalculator
 import domain.model.plsol.Plsol
 import domain.model.rlsol.Rlsol
 import domain.model.simulator.Me7Simulator
@@ -26,7 +27,9 @@ data class SimulationConditions(
     /** Optional What-If max target load override (%, overrides LDRXN/baseline load ceiling when non-null). */
     val targetLoadOverridePct: Double? = null,
     /** Optional initial manifold pressure (mbar) at start of pull; null uses pre-spool default. */
-    val initialPressureMbar: Double? = null
+    val initialPressureMbar: Double? = null,
+    /** Optional What-If ethanol content override (0..100%) for flex-fuel stoichiometry simulation. */
+    val ethanolPctOverride: Double? = null
 )
 
 /** One 50 Hz time-step of a closed-loop simulated WOT pull. */
@@ -189,11 +192,12 @@ object ClosedLoopEngineSimulator {
         candidate: EcuCalibrationSnapshot,
         conditions: SimulationConditions = defaultConditionsFor(plant)
     ): BinComparisonResult {
-        val baseRes = simulatePull(plant, base, conditions, referenceBase = base)
-        val candRes = simulatePull(plant, candidate, conditions, referenceBase = base)
-        val changes = base.diffAgainst(candidate)
-        val knockAudit = plant.knock.auditKfzwTable(base, candidate)
-        val highlights = buildHighlights(baseRes, candRes, candidate, changes, knockAudit)
+        val (effBase, effCand) = base.reconcilePairForComparison(candidate)
+        val baseRes = simulatePull(plant, effBase, conditions, referenceBase = effBase)
+        val candRes = simulatePull(plant, effCand, conditions, referenceBase = effBase)
+        val changes = effBase.diffAgainst(effCand)
+        val knockAudit = plant.knock.auditKfzwTable(effBase, effCand)
+        val highlights = buildHighlights(baseRes, candRes, effBase, effCand, changes, knockAudit)
         return BinComparisonResult(
             plant = plant,
             baseResult = baseRes,
@@ -380,7 +384,9 @@ object ClosedLoopEngineSimulator {
         referenceBase: EcuCalibrationSnapshot,
         conditions: SimulationConditions
     ): StepTransition {
-        val simAdapter = ecu.registry.EcuModules.forPlatform(calibration.platform).simulator
+        val ecuModule = ecu.registry.EcuModules.forPlatform(calibration.platform)
+        val simAdapter = ecuModule.simulator
+        val physics = ecuModule.physics
 
         // ── Link 1: Torque & Load Ceilings -> rlsol ────────────────────
         val targetLoad = simAdapter.computeTargetLoadCeiling(
@@ -438,50 +444,24 @@ object ClosedLoopEngineSimulator {
             nextLditv = 0.0
             wgdc = 0.0
         } else {
-            val isDynamic = pidMode == PidSimulator.PidMode.DYNAMIC
-            val q0Map = calibration.kfldrq0 ?: if (isDynamic) calibration.ldrq0dy else null
-            val q1Map = calibration.kfldrq1 ?: if (isDynamic) calibration.ldrq1dy else calibration.ldrq1st
-            val q0Raw = calibration.pidGainAt(calibration.kfldrq0, rpm, lde)
-                ?: calibration.me7Pid1dGain(isDynamic, 'P', rpm)
-            val q1Raw = calibration.pidGainAt(calibration.kfldrq1, rpm, lde)
-                ?: calibration.me7Pid1dGain(isDynamic, 'I', rpm)
-            val q2Raw = calibration.pidGainAt(calibration.kfldrq2, rpm, lde)
-            // Normalize typical Bosch Q0/Q1/Q2 scaling consistently per map (no discontinuous jump at 0.5)
-            val pGainDyn = normalizePidGain(q0Map, q0Raw, default = 5.5, maxGain = 18.0)
-            val pGainStat = if (calibration.kfldrq0 == null && calibration.ldrq0s != null) {
-                normalizePidGain(null, calibration.ldrq0s, default = pGainDyn * 0.35, maxGain = 18.0)
-            } else {
-                pGainDyn * 0.35
-            }
-            val iGainDyn = normalizePidGain(q1Map, q1Raw, default = 4.5, maxGain = 14.0)
-            val iGainStat = if (calibration.kfldrq1 == null && calibration.ldrq1st != null) {
-                normalizePidGain(calibration.ldrq1st, calibration.me7Pid1dGain(false, 'I', rpm), default = iGainDyn * 0.35, maxGain = 14.0)
-            } else {
-                iGainDyn * 0.35
-            }
-            val dGainDyn = normalizePidGain(calibration.kfldrq2, q2Raw, default = 0.6, maxGain = 8.0)
+            val pidStep = simAdapter.computeClosedLoopPidStep(
+                pidMode = pidMode,
+                timeSec = timeSec,
+                dtSec = dt,
+                rpm = rpm,
+                lde = lde,
+                prevLde = prevLde,
+                dynamicThreshold = dynamicThreshold,
+                calibration = calibration,
+                physics = physics
+            )
 
-            val dtScale = dt / 0.02
-            val ldptv: Double
-            val ldrdtv: Double
-            when (pidMode) {
-                PidSimulator.PidMode.DYNAMIC -> {
-                    ldptv = (pGainDyn - dGainDyn * 0.3).coerceAtLeast(0.5) * (lde / 100.0)
-                    ldrdtv = if (timeSec > 0.0) dGainDyn * ((lde - prevLde) / 100.0) / dtScale.coerceAtLeast(0.25) else 0.0
-                }
-                PidSimulator.PidMode.QUASI_STATIONARY -> {
-                    ldptv = pGainStat * (lde / 100.0)
-                    ldrdtv = 0.0
-                }
-            }
-
-            val effectiveIGain = if (pidMode == PidSimulator.PidMode.DYNAMIC) iGainDyn else iGainStat
             val rawImx = calibration.kfldimxAt(rpm, relSetpointMbar, plsol)
             val imxAmb = calibration.imxAmbOffsetAt(rpm, iat)
-            imxLimit = ((rawImx?.takeIf { it.isFinite() && it > 0.0 } ?: maxWgdcPct) + imxAmb).coerceIn(0.0, maxWgdcPct)
-            nextLditv = (lditvIn + effectiveIGain * (lde / 100.0) * dtScale).coerceIn(0.0, imxLimit)
+            imxLimit = ((rawImx?.takeIf { it.isFinite() && it >= 0.0 } ?: maxWgdcPct) + imxAmb).coerceIn(0.0, maxWgdcPct)
+            nextLditv = (lditvIn + pidStep.deltaLditv).coerceIn(0.0, imxLimit)
 
-            val ldtv = (ldptv + nextLditv + ldrdtv).coerceIn(0.0, maxWgdcPct)
+            val ldtv = (pidStep.ldptv + nextLditv + pidStep.ldrdtv).coerceIn(0.0, maxWgdcPct)
             wgdc = (calibration.kfldrlAt(rpm, ldtv) ?: ldtv).coerceIn(0.0, maxWgdcPct)
         }
 
@@ -529,7 +509,8 @@ object ClosedLoopEngineSimulator {
             trueAirflowKgH = airflowKgH,
             hardwareInjectorFlowRatio = conditions.hardwareInjectorFlowRatio,
             targetLambda = targetLam,
-            batteryVolts = plant.fueling.refBatteryVolts
+            batteryVolts = plant.fueling.refBatteryVolts,
+            ethanolPctOverride = conditions.ethanolPctOverride
         )
         val totalFuelErrorFactor = (baseTrim / fuelRatio).coerceIn(0.50, 1.60)
         // Closed-loop wideband (MED17 / ME7.5) absorbs up to ±25% via STFT before lambda drifts off target;
@@ -608,24 +589,6 @@ object ClosedLoopEngineSimulator {
         )
 
         return StepTransition(step, nextPvdks, nextLditv, pidMode)
-    }
-
-    /**
-     * Normalizes Bosch PID gain table units (which vary between raw `%/100mbar` and `%/mbar`
-     * across ME7/MED17 XDFs) into `duty-% per 100 mbar` consistently for the entire map,
-     * eliminating the discontinuous per-cell jump when a cell crosses `0.5`.
-     */
-    private fun normalizePidGain(map: domain.math.map.Map3d?, raw: Double?, default: Double, maxGain: Double): Double {
-        if (raw == null || !raw.isFinite() || raw <= 0.0) return default
-        val mapMax = map?.zAxis
-            ?.flatMap { it.asList() }
-            ?.filter { it.isFinite() && it > 0.0 }
-            ?.maxOrNull()
-        val unitMultiplier = when {
-            mapMax != null -> if (mapMax < 1.0) 100.0 else 1.0
-            else -> if (raw < 1.0) 100.0 else 1.0
-        }
-        return (raw * unitMultiplier).coerceIn(0.2, maxGain)
     }
 
     // ── Metrics & Takeaways ──────────────────────────────────────────────
@@ -708,11 +671,13 @@ object ClosedLoopEngineSimulator {
     private fun buildHighlights(
         base: PullSimulationResult,
         cand: PullSimulationResult,
+        baseSnapshot: EcuCalibrationSnapshot,
         candidate: EcuCalibrationSnapshot,
         changes: List<MapChangeSummary>,
         knockAudit: List<KnockRiskAssessment>
     ): List<String> {
         val out = mutableListOf<String>()
+        val simAdapter = ecu.registry.EcuModules.forPlatform(candidate.platform).simulator
         val bm = base.metrics
         val cm = cand.metrics
 
@@ -750,7 +715,7 @@ object ClosedLoopEngineSimulator {
         }
 
         if (cm.torqueCappedSteps > 0) {
-            out += "Torque structure cap detected: KFMIOP/KFMIRL caps requested load below target on ${cm.torqueCappedSteps} steps."
+            out += simAdapter.formatTorqueCapHighlight(cm.torqueCappedSteps)
         }
         if (cm.maxOvershootMbar > 120.0) {
             out += String.format(
@@ -759,12 +724,21 @@ object ClosedLoopEngineSimulator {
                 cm.maxOvershootMbar
             )
         }
-        if (cm.windupPctOfPull > 35.0 && cm.dominantBottleneck == Me7Simulator.ErrorSource.BOOST_SHORTFALL) {
-            out += String.format(
-                java.util.Locale.ROOT,
-                "I-term clamped at KFLDIMX for %.0f%% of pull with boost shortfall — raise KFLDIMX or check turbo headroom.",
-                cm.windupPctOfPull
-            )
+        val candFeedForward = OptimizerCalculator.detectBoostControlMode(
+            candidate.kfldimx, candidate.kfldrl
+        ) == OptimizerCalculator.BoostControlMode.FEED_FORWARD_PRECONTROL
+        if (cm.dominantBottleneck == Me7Simulator.ErrorSource.BOOST_SHORTFALL &&
+            (cm.windupPctOfPull > 35.0 || (candFeedForward && cm.meanAbsBoostErrorMbar > 80.0))
+        ) {
+            if (candFeedForward) {
+                out += "Feed-forward pre-control active (uniform KFLDIMX): adjust KFLDRL duty cells rather than raising KFLDIMX to reach target boost."
+            } else {
+                out += String.format(
+                    java.util.Locale.ROOT,
+                    "I-term clamped at KFLDIMX for %.0f%% of pull with boost shortfall — raise KFLDIMX or check turbo headroom.",
+                    cm.windupPctOfPull
+                )
+            }
         }
         if (cm.worstLeanLambdaError > 0.04) {
             out += String.format(
@@ -784,6 +758,7 @@ object ClosedLoopEngineSimulator {
         if (highRiskCells > 0) {
             out += "Knock risk warning: $highRiskCells KFZW cell(s) advance timing over previously knock-active or unlogged load regions."
         }
+        out += simAdapter.buildPlatformHighlights(baseSnapshot, candidate, base, cand)
         return out
     }
 }

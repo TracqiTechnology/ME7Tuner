@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import data.model.EcuPlatform
 import data.model.StabilityLevel
 import di.rememberSimulatorViewModel
 import domain.model.simulator.Me7Simulator
@@ -25,6 +26,7 @@ import domain.model.simulator.plant.KnockRiskLevel
 import domain.model.simulator.plant.PlantCalibrationSummary
 import domain.port.SimulationBinChoice
 import domain.port.SimulationLogRef
+import ecu.registry.EcuModules
 import ui.components.ChartSeries
 import ui.components.LineChart
 import ui.components.StabilityBadge
@@ -336,72 +338,7 @@ fun SimulatorScreen() {
         }
 
         // ── Executive KPI Delta Strip ────────────────────────────────────
-        val bm = cmp.baseResult.metrics
-        val cm = cmp.candidateResult.metrics
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            KpiDeltaCard(
-                title = "PEAK BOOST",
-                value = "${fmt0(cm.peakBoostMbar)} mbar",
-                sub = "${fmt1(cm.peakBoostPsi)} PSI (base ${fmt0(bm.peakBoostMbar)})",
-                delta = fmtSigned(cm.peakBoostMbar - bm.peakBoostMbar, 0, " mbar"),
-                deltaColor = if (abs(cm.peakBoostMbar - bm.peakBoostMbar) < 15.0) c.text2 else tq.amber,
-                tag = "sim-kpi-boost",
-                modifier = Modifier.weight(1f)
-            )
-            KpiDeltaCard(
-                title = "PEAK LOAD",
-                value = "${fmt1(cm.peakLoadPct)}%",
-                sub = "Base ${fmt1(bm.peakLoadPct)}%",
-                delta = fmtSigned(cm.peakLoadPct - bm.peakLoadPct, 1, "%"),
-                deltaColor = if (cm.torqueCappedSteps > 0) c.bad else c.text2,
-                tag = "sim-kpi-load",
-                modifier = Modifier.weight(1f)
-            )
-            KpiDeltaCard(
-                title = "VIRTUAL DYNO",
-                value = "${fmt0(cm.peakPowerHp)} HP",
-                sub = "${fmt0(cm.peakTorqueNm)} Nm · ${fmt2(cm.pullTimeSec)}s pull",
-                delta = fmtSigned(cm.peakPowerHp - bm.peakPowerHp, 0, " HP"),
-                deltaColor = when {
-                    cm.peakPowerHp - bm.peakPowerHp >= 3.0 -> tq.lime
-                    cm.peakPowerHp - bm.peakPowerHp <= -3.0 -> c.bad
-                    else -> c.text2
-                },
-                tag = "sim-kpi-dyno",
-                modifier = Modifier.weight(1f)
-            )
-            KpiDeltaCard(
-                title = "FUELING (STFT)",
-                value = fmtSigned(cm.meanStftPct, 1, "%"),
-                sub = "Max |trim| ${fmt1(cm.maxAbsStftPct)}% · base ${fmtSigned(bm.meanStftPct, 1, "%")}",
-                delta = if (cm.worstLeanLambdaError > 0.04) "LEAN +${fmt3(cm.worstLeanLambdaError)}λ" else "On target",
-                deltaColor = when {
-                    cm.worstLeanLambdaError > 0.04 || cm.maxAbsStftPct > 10.0 -> c.bad
-                    abs(cm.meanStftPct) < abs(bm.meanStftPct) - 1.0 -> tq.lime
-                    else -> tq.lime
-                },
-                tag = "sim-kpi-fuel",
-                modifier = Modifier.weight(1f)
-            )
-            val highKr = cmp.knockAudit.count { it.level == KnockRiskLevel.HIGH }
-            val modKr = cmp.knockAudit.count { it.level == KnockRiskLevel.MODERATE }
-            KpiDeltaCard(
-                title = "BOOST & KNOCK",
-                value = if (highKr > 0) "$highKr HIGH KR" else "${fmt0(cm.maxOvershootMbar)} mbar OS",
-                sub = "Chain: ${formatBottleneck(cm.dominantBottleneck)}",
-                delta = if (highKr > 0) "$highKr high / $modKr mod cells" else "$modKr mod KR · ${cm.oscillationCount} osc",
-                deltaColor = when {
-                    highKr > 0 || cm.maxOvershootMbar > 150.0 -> c.bad
-                    modKr > 0 || cm.maxOvershootMbar > 80.0 -> tq.amber
-                    else -> tq.lime
-                },
-                tag = "sim-kpi-safety",
-                modifier = Modifier.weight(1f)
-            )
-        }
+        SimulatorKpiCards(cmp)
 
         // ── 4 Analysis Tabs ──────────────────────────────────────────────
         val tabs = listOf("Boost & Load", "Fueling & Trims", "Virtual Dyno", "Timing & Knock Risk")
@@ -437,10 +374,85 @@ fun SimulatorScreen() {
     }
 }
 
-// ── Tab 1: Boost & Load ──────────────────────────────────────────────────
+// ── Executive KPI Delta Strip ────────────────────────────────────────────
 
 @Composable
-private fun BoostAndLoadTab(cmp: BinComparisonResult) {
+internal fun SimulatorKpiCards(cmp: BinComparisonResult) {
+    val c = projectColors()
+    val tq = TqTheme.colors
+    val bm = cmp.baseResult.metrics
+    val cm = cmp.candidateResult.metrics
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        KpiDeltaCard(
+            title = "PEAK BOOST",
+            value = "${fmt0(cm.peakBoostMbar)} mbar",
+            sub = "${fmt1(cm.peakBoostPsi)} PSI (base ${fmt0(bm.peakBoostMbar)})",
+            delta = fmtSigned(cm.peakBoostMbar - bm.peakBoostMbar, 0, " mbar"),
+            deltaColor = if (abs(cm.peakBoostMbar - bm.peakBoostMbar) < 15.0) c.text2 else tq.amber,
+            tag = "sim-kpi-boost",
+            modifier = Modifier.weight(1f)
+        )
+        KpiDeltaCard(
+            title = "PEAK LOAD",
+            value = "${fmt1(cm.peakLoadPct)}%",
+            sub = "Base ${fmt1(bm.peakLoadPct)}%",
+            delta = fmtSigned(cm.peakLoadPct - bm.peakLoadPct, 1, "%"),
+            deltaColor = if (cm.torqueCappedSteps > 0) c.bad else c.text2,
+            tag = "sim-kpi-load",
+            modifier = Modifier.weight(1f)
+        )
+        KpiDeltaCard(
+            title = "VIRTUAL DYNO",
+            value = "${fmt0(cm.peakPowerHp)} HP",
+            sub = "${fmt0(cm.peakTorqueNm)} Nm · ${fmt2(cm.pullTimeSec)}s pull",
+            delta = fmtSigned(cm.peakPowerHp - bm.peakPowerHp, 0, " HP"),
+            deltaColor = when {
+                cm.peakPowerHp - bm.peakPowerHp >= 3.0 -> tq.lime
+                cm.peakPowerHp - bm.peakPowerHp <= -3.0 -> c.bad
+                else -> c.text2
+            },
+            tag = "sim-kpi-dyno",
+            modifier = Modifier.weight(1f)
+        )
+        KpiDeltaCard(
+            title = "FUELING (STFT)",
+            value = fmtSigned(cm.meanStftPct, 1, "%"),
+            sub = "Max |trim| ${fmt1(cm.maxAbsStftPct)}% · base ${fmtSigned(bm.meanStftPct, 1, "%")}",
+            delta = if (cm.worstLeanLambdaError > 0.04) "LEAN +${fmt3(cm.worstLeanLambdaError)}λ" else "On target",
+            deltaColor = when {
+                cm.worstLeanLambdaError > 0.04 || cm.maxAbsStftPct > 10.0 -> c.bad
+                abs(cm.meanStftPct) < abs(bm.meanStftPct) - 1.0 -> tq.lime
+                else -> tq.lime
+            },
+            tag = "sim-kpi-fuel",
+            modifier = Modifier.weight(1f)
+        )
+        val highKr = cmp.knockAudit.count { it.level == KnockRiskLevel.HIGH }
+        val modKr = cmp.knockAudit.count { it.level == KnockRiskLevel.MODERATE }
+        KpiDeltaCard(
+            title = "BOOST & KNOCK",
+            value = if (highKr > 0) "$highKr HIGH KR" else "${fmt0(cm.maxOvershootMbar)} mbar OS",
+            sub = "Chain: ${formatBottleneck(cmp.plant.platform, cm.dominantBottleneck)}",
+            delta = if (highKr > 0) "$highKr high / $modKr mod cells" else "$modKr mod KR · ${cm.oscillationCount} osc",
+            deltaColor = when {
+                highKr > 0 || cm.maxOvershootMbar > 150.0 -> c.bad
+                modKr > 0 || cm.maxOvershootMbar > 80.0 -> tq.amber
+                else -> tq.lime
+            },
+            tag = "sim-kpi-safety",
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+// ── Tab 1: Boost & Load ──────────────────────────────────────────────────
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun BoostAndLoadTab(cmp: BinComparisonResult) {
     val c = projectColors()
     val tq = TqTheme.colors
     val base = cmp.baseResult.steps
@@ -510,15 +522,22 @@ private fun BoostAndLoadTab(cmp: BinComparisonResult) {
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth().border(1.dp, c.border, RoundedCornerShape(10.dp))
         ) {
-            Row(
-                Modifier.padding(14.dp).fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+            FlowRow(
+                modifier = Modifier.padding(14.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Dominant Chain Bottleneck: ${formatBottleneck(cm.dominantBottleneck)}", style = ProjectType.body(), color = c.text)
+                Text(
+                    "Dominant Chain Bottleneck: ${formatBottleneck(cmp.plant.platform, cm.dominantBottleneck)}",
+                    style = ProjectType.body(),
+                    color = c.text,
+                    modifier = Modifier.testTag("sim-dominant-bottleneck")
+                )
                 Text(
                     "Mean |Boost Error|: ${fmt0(cm.meanAbsBoostErrorMbar)} mbar · Max Overshoot: ${fmt0(cm.maxOvershootMbar)} mbar · I-Term Clamped: ${fmt0(cm.windupPctOfPull)}% · Oscillations: ${cm.oscillationCount}",
                     style = ProjectType.mono(),
-                    color = c.text2
+                    color = c.text2,
+                    modifier = Modifier.testTag("sim-boost-telemetry")
                 )
             }
         }
@@ -846,13 +865,8 @@ private fun CompactParamField(
     )
 }
 
-private fun formatBottleneck(src: Me7Simulator.ErrorSource): String = when (src) {
-    Me7Simulator.ErrorSource.TORQUE_CAPPED -> "Torque capped (KFMIOP/KFMIRL)"
-    Me7Simulator.ErrorSource.PSSOL_WRONG -> "VE forward error (PLSOL)"
-    Me7Simulator.ErrorSource.BOOST_SHORTFALL -> "Boost shortfall (KFLDRL/KFLDIMX)"
-    Me7Simulator.ErrorSource.VE_MISMATCH -> "VE mismatch (KFPBRK)"
-    Me7Simulator.ErrorSource.ON_TARGET -> "On target"
-}
+private fun formatBottleneck(platform: EcuPlatform, src: Me7Simulator.ErrorSource): String =
+    EcuModules.forPlatform(platform).simulator.formatBottleneck(src)
 
 private fun fmt0(v: Double): String = if (v.isFinite()) String.format(Locale.ROOT, "%.0f", v) else "—"
 private fun fmt1(v: Double): String = if (v.isFinite()) String.format(Locale.ROOT, "%.1f", v) else "—"

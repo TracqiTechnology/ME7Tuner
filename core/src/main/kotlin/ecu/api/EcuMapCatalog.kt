@@ -68,7 +68,12 @@ interface EcuMapCatalog {
         val rkw: Map3d? = null,
         val kflbts: Map3d? = null,
         val tabgbts: Double? = null,
-        val kfzw: Map3d? = null
+        val kfzw: Map3d? = null,
+        val krkte: Double? = null,
+        val krktePfi: Double? = null,
+        val krkteGdi: Double? = null,
+        val slotKrktePfi: Double? = null,
+        val slotKrkteGdi: Double? = null
     )
 
     /** Ordered Setup -> Map Definitions slots for this ECU family. */

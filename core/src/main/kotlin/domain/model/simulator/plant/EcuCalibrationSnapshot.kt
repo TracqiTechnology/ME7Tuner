@@ -75,6 +75,12 @@ data class EcuCalibrationSnapshot(
     // Physical metadata
     val displacementLiters: Double = ecu.registry.EcuModules.forPlatform(platform).physics.defaultDisplacementLiters,
     val cylinders: Int = ecu.registry.EcuModules.forPlatform(platform).physics.defaultCylinders,
+    /** Active DS1 map-switch slot label when resolved on map-switching platforms (e.g. `"Gasoline 0"`, `"Ethanol 2"`). */
+    val ds1MapSwitchLabel: String? = null,
+    /** Explicit Setup-assigned `KRKTE_PFI` scalar on default `"Gasoline 0"` when DS1 switch slots also exist. */
+    val slotKrktePfi: Double? = null,
+    /** Explicit Setup-assigned `KRKTE_GDI` scalar on default `"Gasoline 0"` when DS1 switch slots also exist. */
+    val slotKrkteGdi: Double? = null,
 ) {
     /** Effective scalar KRKTE used for fuel-scaling ratio comparisons across platforms. */
     val effectiveKrkte: Double?
@@ -179,7 +185,7 @@ data class EcuCalibrationSnapshot(
         'P' -> if (isDynamic) ldrq0dy?.let { lookup1dByRpm(it, rpm) } else ldrq0s
         'I' -> if (isDynamic) ldrq1dy?.let { lookup1dByRpm(it, rpm) } else ldrq1st?.let { lookup1dByRpm(it, rpm) }
         else -> null
-    }?.takeIf { it.isFinite() && it > 0.0 }
+    }?.takeIf { it.isFinite() && it >= 0.0 }
 
     /**
      * Look up MED17 maximum indicated torque ceiling (% of MDNORM) at [rpm] and [gear],
@@ -344,8 +350,43 @@ data class EcuCalibrationSnapshot(
             ldrxn = ldrxnAt(5000.0) ?: defaultLdrxn
         )
 
+    /**
+     * When comparing two `"Gasoline 0"` snapshots where DS1 switch slots were left untouched and
+     * uniform (stock clones) in both [this] (`base`) and [candidate] while the user edited their
+     * explicit Setup-assigned native `KRKTE_PFI` / `KRKTE_GDI` slots (including chained revisions
+     * such as `R0 -> R1 -> R2` via MxT's Fueling / Dual Injection screens), reconciles both
+     * snapshots to use those Setup slot scalars. Whenever DS1 switch slots diverge or differ
+     * between revisions, the active DS1 switch slots always win.
+     */
+    fun reconcilePairForComparison(
+        candidate: EcuCalibrationSnapshot
+    ): Pair<EcuCalibrationSnapshot, EcuCalibrationSnapshot> {
+        var b = this
+        var c = candidate
+        if (b.krktePfi != null && c.krktePfi != null && abs(b.krktePfi - c.krktePfi) < 1e-6 &&
+            b.slotKrktePfi != null && c.slotKrktePfi != null &&
+            abs(b.slotKrktePfi - c.slotKrktePfi) > 1e-6
+        ) {
+            b = b.copy(krktePfi = b.slotKrktePfi, krkte = b.krkteGdi ?: b.slotKrktePfi)
+            c = c.copy(krktePfi = c.slotKrktePfi, krkte = c.krkteGdi ?: c.slotKrktePfi)
+        }
+        if (b.krkteGdi != null && c.krkteGdi != null && abs(b.krkteGdi - c.krkteGdi) < 1e-6 &&
+            b.slotKrkteGdi != null && c.slotKrkteGdi != null &&
+            abs(b.slotKrkteGdi - c.slotKrkteGdi) > 1e-6
+        ) {
+            b = b.copy(krkteGdi = b.slotKrkteGdi, krkte = b.slotKrkteGdi)
+            c = c.copy(krkteGdi = c.slotKrkteGdi, krkte = c.slotKrkteGdi)
+        }
+        return b to c
+    }
+
     /** Summary of every calibration map that differs between `this` (base) and [candidate] (draft). */
     fun diffAgainst(candidate: EcuCalibrationSnapshot): List<MapChangeSummary> {
+        val (baseEff, candEff) = reconcilePairForComparison(candidate)
+        return baseEff.diffAgainstRaw(candEff)
+    }
+
+    private fun diffAgainstRaw(candidate: EcuCalibrationSnapshot): List<MapChangeSummary> {
         val changes = mutableListOf<MapChangeSummary>()
         fun compareMap(name: String, unit: String, a: Map3d?, b: Map3d?) {
             if (a == null || b == null) return
@@ -568,12 +609,22 @@ data class EcuCalibrationSnapshot(
                 return null
             }
 
-            fun byScalar(vararg names: String, preferUnitContains: String? = null): Map3d? {
+            fun byScalar(
+                vararg names: String,
+                preferUnitContains: String? = null,
+                excludeContains: String? = null
+            ): Map3d? {
                 fun isScalar(m: Map3d) = m.zAxis.size == 1 && (m.zAxis.firstOrNull()?.size ?: 0) == 1
+                fun isAllowed(d: TableDefinition) = !isCodewordOrSwitch(d) && (
+                    excludeContains == null || (
+                        !d.tableName.contains(excludeContains, ignoreCase = true) &&
+                            !d.tableDescription.contains(excludeContains, ignoreCase = true)
+                        )
+                    )
                 if (preferUnitContains != null) {
                     for (name in names) {
                         val preferred = mapList.firstOrNull { (d, m) ->
-                            d.tableName.equals(name, ignoreCase = true) && isScalar(m) && !isCodewordOrSwitch(d) &&
+                            d.tableName.equals(name, ignoreCase = true) && isScalar(m) && isAllowed(d) &&
                                 d.zAxis.unit.contains(preferUnitContains, ignoreCase = true)
                         }?.second
                         if (preferred != null) return preferred
@@ -581,13 +632,13 @@ data class EcuCalibrationSnapshot(
                 }
                 for (name in names) {
                     val exact = mapList.firstOrNull { (d, m) ->
-                        d.tableName.equals(name, ignoreCase = true) && isScalar(m) && !isCodewordOrSwitch(d)
+                        d.tableName.equals(name, ignoreCase = true) && isScalar(m) && isAllowed(d)
                     }?.second
                     if (exact != null) return exact
                 }
                 for (name in names) {
                     val contains = mapList.firstOrNull { (d, m) ->
-                        !isCodewordOrSwitch(d) && isScalar(m) &&
+                        isAllowed(d) && isScalar(m) &&
                             (d.tableName.contains(name, ignoreCase = true) ||
                                 d.tableDescription.contains(name, ignoreCase = true))
                     }?.second
@@ -728,7 +779,7 @@ data class EcuCalibrationSnapshot(
             val mlhfm = bySlot(CalibrationMapSlot.MLHFM)?.second ?: byProfile("MLHFM") ?: byNameAny("MLHFM")
             val krkteMap = bySlot(CalibrationMapSlot.KRKTE)?.second ?: byProfile("KRKTE") ?: byProfile("KRKATE") ?: byScalar("KRKTE", "KRKATE", preferUnitContains = "ms")
             val krktePfiMap = bySlot(CalibrationMapSlot.KRKTE_PFI)?.second ?: byProfile("KRKTE_PFI") ?: byScalar("KRKTE_PFI", "KRKATEPFI", preferUnitContains = "ms")
-            val krkteGdiMap = bySlot(CalibrationMapSlot.KRKTE_GDI)?.second ?: byProfile("KRKTE_GDI") ?: byScalar("KRKTE_GDI", "KRKATE", preferUnitContains = "ms")
+            val krkteGdiMap = bySlot(CalibrationMapSlot.KRKTE_GDI)?.second ?: byProfile("KRKTE_GDI") ?: byScalar("KRKTE_GDI", "KRKATE", preferUnitContains = "ms", excludeContains = "KRKATEPFI")
             val tvub = bySlot(CalibrationMapSlot.TVUB_PFI)?.second ?: byProfile("TVUB_PFI") ?: byNameAny("TVUB", "TVUBAT")
             val lamfa = byBoschSymbol("LAMFA", require2d = true)
             val kfzwop = bySlot(CalibrationMapSlot.KFZWOP)?.second ?: byProfile("KFZWOP") ?: byName2d("KFZWOP", "TrqMod_agOpt_GM")
@@ -802,9 +853,9 @@ data class EcuCalibrationSnapshot(
                 ldrq1st = ldrq1st,
                 ldrq0s = ldrq0s,
                 mlhfm = mlhfm,
-                krkte = scalar(krkteMap),
-                krktePfi = scalar(krktePfiMap),
-                krkteGdi = scalar(krkteGdiMap),
+                krkte = extras.krkte ?: scalar(krkteMap),
+                krktePfi = extras.krktePfi ?: scalar(krktePfiMap),
+                krkteGdi = extras.krkteGdi ?: scalar(krkteGdiMap),
                 tvub = tvub,
                 pfiSplitWarm = pfiSplitWarm,
                 rkw = rkw,
@@ -814,7 +865,10 @@ data class EcuCalibrationSnapshot(
                 kfzw = kfzw,
                 kfzwop = kfzwop,
                 displacementLiters = displacementLiters,
-                cylinders = cylinders
+                cylinders = cylinders,
+                ds1MapSwitchLabel = ds1MapSwitchLabel.takeIf { ecuModule.writeTargetPolicy.supportsMapSwitching },
+                slotKrktePfi = extras.slotKrktePfi,
+                slotKrkteGdi = extras.slotKrkteGdi
             )
         }
 

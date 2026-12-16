@@ -47,7 +47,9 @@ data class PlantCalibrationSummary(
     val refIatC: Double,
     val dominantGear: Int,
     val warnings: List<String> = emptyList(),
-    val notes: List<String> = emptyList()
+    val notes: List<String> = emptyList(),
+    /** Median logged ethanol content (%) when present in logs (e.g. DS1 `ethanolpercent`). */
+    val refEthanolPct: Double? = null
 ) {
     /** Qualitative confidence rating based on sample count and turbo/load residuals. */
     val confidenceLabel: String
@@ -209,7 +211,9 @@ data class FuelingPlantModel(
     /** Observed or default MED17 PFI fuel share (0..1) on [rpmGrid]. */
     val pfiShareByRpm: DoubleArray? = null,
     /** Median logged battery voltage (V) for TVUB dead-time evaluation. */
-    val refBatteryVolts: Double = 14.0
+    val refBatteryVolts: Double = 14.0,
+    /** Baseline logged ethanol content (%) used for What-If flex-fuel stoichiometry scaling. */
+    val refEthanolPct: Double = 10.0
 ) {
     /** Baseline fuel trim factor (`> 1.0` means base tune ran lean and needed ECU to add fuel). */
     fun baseTrimFactorAt(rpm: Double, loadPct: Double): Double =
@@ -266,7 +270,8 @@ data class FuelingPlantModel(
         trueAirflowKgH: Double,
         hardwareInjectorFlowRatio: Double = 1.0,
         targetLambda: Double = 0.85,
-        batteryVolts: Double = refBatteryVolts
+        batteryVolts: Double = refBatteryVolts,
+        ethanolPctOverride: Double? = null
     ): Double {
         var ratio = 1.0
 
@@ -316,7 +321,25 @@ data class FuelingPlantModel(
             ratio *= hardwareInjectorFlowRatio
         }
 
+        // 6) What-If ethanol content change (stoichiometric AFR shifts linearly 14.7 at E0 -> 9.0 at E100):
+        // raising ethanol without scaling KRKATE reduces delivered equivalence fuel (runs leaner).
+        if (ethanolPctOverride != null && ethanolPctOverride.isFinite()) {
+            val baseStoich = ethanolStoichAfr(refEthanolPct)
+            val candStoich = ethanolStoichAfr(ethanolPctOverride)
+            if (baseStoich > 1.0 && candStoich > 1.0) {
+                ratio *= (candStoich / baseStoich)
+            }
+        }
+
         return ratio.coerceIn(0.25, 4.0)
+    }
+
+    companion object {
+        /** Stoichiometric air-fuel ratio for gasoline/ethanol blends (`14.7` at E0 to `9.0` at E100). */
+        fun ethanolStoichAfr(ethanolPct: Double): Double {
+            val frac = ethanolPct.coerceIn(0.0, 100.0) / 100.0
+            return 14.7 - (14.7 - 9.0) * frac
+        }
     }
 }
 
