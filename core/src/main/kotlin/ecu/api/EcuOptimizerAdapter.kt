@@ -37,6 +37,9 @@ interface EcuOptimizerAdapter {
         val kfldimxOverheadPercent: Double = 8.0,
         val logSummaries: List<LogSummary> = emptyList(),
         val kfmiopMaxEncodable: Double? = null,
+        val kfldrq0MaxEncodable: Double? = null,
+        val kfldrq1MaxEncodable: Double? = null,
+        val kfldrq2MaxEncodable: Double? = null,
         val invertThroughKfldrl: Boolean = false,
         val boostControlMode: OptimizerCalculator.BoostControlMode = OptimizerCalculator.BoostControlMode.AUTO
     )

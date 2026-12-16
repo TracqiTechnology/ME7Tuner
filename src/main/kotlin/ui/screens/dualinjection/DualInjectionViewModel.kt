@@ -125,11 +125,16 @@ class DualInjectionViewModel(
             saveDualPrefs {
                 it.copy(
                     portInjectorFlowRateCcMin = oldSpec.flowRateCcPerMin,
-                    portInjectorFuelPressureBar = oldSpec.fuelPressureBar,
+                    referencePortDifferentialPressureBar = oldSpec.fuelPressureBar,
                     portInjectorDeadTimeMs = oldSpec.deadTimeMs
                 )
             }
-            updatePort { it.copy(scalingResult = scaling, tvubResult = tvub, errorMessage = null) }
+            _uiState.update { state ->
+                state.copy(
+                    port = state.port.copy(scalingResult = scaling, tvubResult = tvub, errorMessage = null),
+                    split = state.split.copy(referencePfiPressure = oldSpec.fuelPressureBar.toString())
+                )
+            }
         } catch (e: Exception) {
             updatePort { it.copy(scalingResult = null, tvubResult = null, errorMessage = e.message ?: "Calculation error") }
         }
@@ -805,6 +810,19 @@ class DualInjectionViewModel(
                 operatingManifoldPressureBarGauge = context.operatingManifoldGaugeBar,
                 referenceDirectPressureBarAbsolute = context.referenceGdiRailBarAbsolute,
                 directInjectorFuelPressureBar = context.operatingGdiRailBarAbsolute
+            )
+        }
+        val syncedRefPressure = context.referencePfiDifferentialBar.toString()
+        updatePort {
+            val oldNum = it.oldPressure.parseDecimalOrNull()
+            val newNum = it.newPressure.parseDecimalOrNull()
+            val matched = it.newPressure == it.oldPressure ||
+                (oldNum != null && newNum != null && kotlin.math.abs(oldNum - newNum) <= 1e-9)
+            val changed = oldNum == null || kotlin.math.abs(oldNum - context.referencePfiDifferentialBar) > 1e-9
+            it.copy(
+                oldPressure = syncedRefPressure,
+                newPressure = if (matched) syncedRefPressure else it.newPressure,
+                scalingResult = if (changed) null else it.scalingResult
             )
         }
         return context

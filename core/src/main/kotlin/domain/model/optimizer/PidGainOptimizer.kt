@@ -69,7 +69,10 @@ object PidGainOptimizer {
         kfldimx: Map3d?,
         platform: EcuPlatform = EcuPlatform.MED17,
         toleranceMbar: Double = 50.0,
-        minSamplesPerCell: Int = 3
+        minSamplesPerCell: Int = 3,
+        maxEncodableQ0: Double? = null,
+        maxEncodableQ1: Double? = null,
+        maxEncodableQ2: Double? = null
     ): PidOptimizationResult? {
         val nonEmptyPulls = pulls.filter { it.size >= 5 }
         if (nonEmptyPulls.isEmpty()) return null
@@ -97,7 +100,8 @@ object PidGainOptimizer {
                 minSamples = minSamplesPerCell,
                 role = GainRole.P,
                 platform = platform,
-                referencePMap = null
+                referencePMap = null,
+                maxEncodable = maxEncodableQ0
             )
         }
         val q1Out = kfldrq1?.let { map ->
@@ -109,7 +113,8 @@ object PidGainOptimizer {
                 minSamples = minSamplesPerCell,
                 role = GainRole.I,
                 platform = platform,
-                referencePMap = null
+                referencePMap = null,
+                maxEncodable = maxEncodableQ1
             )
         }
         val q2Out = kfldrq2?.let { map ->
@@ -121,7 +126,8 @@ object PidGainOptimizer {
                 minSamples = minSamplesPerCell,
                 role = GainRole.D,
                 platform = platform,
-                referencePMap = q0Out?.first ?: kfldrq0
+                referencePMap = q0Out?.first ?: kfldrq0,
+                maxEncodable = maxEncodableQ2
             )
         }
 
@@ -221,7 +227,8 @@ object PidGainOptimizer {
         minSamples: Int,
         role: GainRole,
         platform: EcuPlatform,
-        referencePMap: Map3d?
+        referencePMap: Map3d?,
+        maxEncodable: Double? = null
     ): Triple<Map3d, Int, Array<IntArray>> {
         val rows = map.yAxis.size
         val cols = map.xAxis.size
@@ -398,7 +405,15 @@ object PidGainOptimizer {
                     candidate = physics.enforcePidDConstraints(candidate, map.yAxis[r], map.xAxis[c], referencePMap)
                 }
 
-                candidate = candidate.coerceAtLeast(0.0)
+                val upperCeiling = when {
+                    maxEncodable != null && maxEncodable.isFinite() && maxEncodable > 0.0 -> maxEncodable
+                    else -> physics.defaultMaxPidGain?.takeIf { it.isFinite() && it > 0.0 }?.let { maxOf(it, oldVal) }
+                }
+                candidate = if (upperCeiling != null) {
+                    candidate.coerceIn(0.0, upperCeiling)
+                } else {
+                    candidate.coerceAtLeast(0.0)
+                }
                 if (abs(candidate - oldVal) >= maxOf(0.005, abs(oldVal) * 0.015)) {
                     newZ[r][c] = candidate
                     changedCount++

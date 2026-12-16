@@ -80,6 +80,9 @@ internal object AgentOptimizerRunner {
                     kfldrq1Map = kfldrq1Pair?.second,
                     kfldrq2Map = kfldrq2Pair?.second,
                     kfmiopMaxEncodable = kfmiopMaxEncodable,
+                    kfldrq0MaxEncodable = kfldrq0Pair?.first?.let { engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive },
+                    kfldrq1MaxEncodable = kfldrq1Pair?.first?.let { engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive },
+                    kfldrq2MaxEncodable = kfldrq2Pair?.first?.let { engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive },
                     boostControlMode = boostMode,
                 )
             )
@@ -107,6 +110,19 @@ internal object AgentOptimizerRunner {
         registerDelta("KFPBRK", kfpbrkPair, result.suggestedMaps.kfpbrk)
         registerDelta("KFMIOP", kfmiopPair, result.suggestedMaps.kfmiop)
         registerDelta("KFMIRL", kfmirlPair, result.suggestedMaps.kfmirl)
+        result.pidOptimization?.let { pid ->
+            fun registerPid(name: String, pair: Pair<TableDefinition, Map3d>?, suggested: Map3d?) {
+                if (pair == null || suggested == null) return
+                val zOnly = Map3d(emptyArray(), emptyArray(), suggested.zAxis)
+                engine.pendingProposals[name] = pair.first to zOnly
+                if (name in wantedTargets) {
+                    proposedWrites += pair.first to zOnly
+                }
+            }
+            registerPid("KFLDRQ0", kfldrq0Pair, pid.suggestedKfldrq0)
+            registerPid("KFLDRQ1", kfldrq1Pair, pid.suggestedKfldrq1)
+            registerPid("KFLDRQ2", kfldrq2Pair, pid.suggestedKfldrq2)
+        }
 
         val writeRes = if ((apply || dryRun) && proposedWrites.isNotEmpty()) {
             engine.commitMultiTableBatch(proposedWrites, dryRun = dryRun)

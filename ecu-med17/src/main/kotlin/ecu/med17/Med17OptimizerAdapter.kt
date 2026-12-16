@@ -161,7 +161,10 @@ object Med17OptimizerAdapter : EcuOptimizerAdapter {
                 kfldrl = kfldrlMap,
                 kfldimx = kfldimxMap,
                 platform = EcuPlatform.MED17,
-                toleranceMbar = toleranceMbar
+                toleranceMbar = toleranceMbar,
+                maxEncodableQ0 = request.kfldrq0MaxEncodable,
+                maxEncodableQ1 = request.kfldrq1MaxEncodable,
+                maxEncodableQ2 = request.kfldrq2MaxEncodable
             )
         } else null
         val pidSimulation = if (kfldrq0Map != null || kfldrq1Map != null || kfldrq2Map != null) {

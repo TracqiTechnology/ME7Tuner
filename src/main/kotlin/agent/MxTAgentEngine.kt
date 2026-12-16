@@ -229,6 +229,12 @@ class MxTAgentEngine(
     internal fun findMap(name: String): Pair<TableDefinition, Map3d>? =
         mapList.firstOrNull { it.first.tableName == name }
             ?: mapList.firstOrNull { it.first.tableName.equals(name, ignoreCase = true) }
+            ?: mapList.firstOrNull { it.first.tableDescription.trim().equals(name, ignoreCase = true) }
+            ?: mapList.firstOrNull {
+                val desc = it.first.tableDescription.trimStart()
+                desc.startsWith(name, ignoreCase = true) &&
+                    (desc.length == name.length || (!desc[name.length].isLetterOrDigit() && desc[name.length] != '_'))
+            }
             ?: mapList.firstOrNull { it.first.tableName.contains(name, ignoreCase = true) }
             ?: mapList.firstOrNull { it.first.tableDescription.contains(name, ignoreCase = true) }
 

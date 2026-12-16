@@ -138,7 +138,7 @@ internal object AgentMed17Calibrators {
             "scale_injector" -> {
                 val oldFlow = args.reqDbl("old_flow_cc")
                 val newFlow = args.reqDbl("new_flow_cc")
-                val oldBar = args.dbl("old_pressure_bar") ?: 4.0
+                val oldBar = args.dbl("old_pressure_bar") ?: 3.0
                 val newBar = args.dbl("new_pressure_bar") ?: oldBar
                 val res = InjectorScalingSolver.computeKrkteScaling(
                     oldSpec = InjectorSpec(flowRateCcPerMin = oldFlow, fuelPressureBar = oldBar),
@@ -210,7 +210,7 @@ internal object AgentMed17Calibrators {
                 var writeRes: JsonObject? = null
                 if ((apply || dryRun) && targets.isNotEmpty()) {
                     val writes = targets.map { (def, currentMap) ->
-                        def to PfiShareCalculator.resampleForPfiSplitMap(rev, currentMap)
+                        def to PfiShareCalculator.resampleForPfiSplitMap(rev, currentMap, zOnly = true)
                     }
                     engine.pendingProposals["PFI_SPLIT_WARM"] = writes.first()
                     writeRes = if (writes.size == 1) {

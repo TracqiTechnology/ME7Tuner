@@ -83,6 +83,9 @@ interface EcuPhysicsModel {
     /** True when this ECU family forbids non-zero D-gain at [rpm] (e.g. ME7 FR Finding 10: < 2500 RPM). */
     fun isPidDForbiddenAtRpm(rpm: Double): Boolean = false
 
+    /** Default 16-bit encodable upper ceiling for KFLDRQ0/Q1/Q2 when no XDF definition range is supplied. */
+    val defaultMaxPidGain: Double? get() = null
+
     /** Enforce platform-specific `KFLDRQ2` bounds during PID gain optimization. */
     fun enforcePidDConstraints(
         candidate: Double,

@@ -4,6 +4,7 @@ import data.contract.Med17LogFileContract
 import data.contract.Med17LogFileContract.Header as H
 import data.logger.detectCsvDelimiter
 import data.logger.parseLogDouble
+import domain.model.fueltrim.FuelTrimAnalyzer
 import org.apache.commons.csv.CSVFormat
 import org.apache.commons.csv.CSVRecord
 import java.io.File
@@ -132,6 +133,22 @@ class Med17LogParser(
         callback: ProgressCallback
     ): Map<Med17LogFileContract.Header, List<Double>> {
         optimizerBoostHeaders.clear()
+        if (files.size > 1 && (logType == LogType.FUEL_TRIM || logType == LogType.PFI_SPLIT)) {
+            val perFile = mutableListOf<Map<H, List<Double>>>()
+            val numFiles = files.size
+            var count = 0
+            for (file in files) {
+                val single = generateMap(logType)
+                parse(file, logType, single)
+                perFile.add(single)
+                callback.onProgress(++count, numFiles)
+            }
+            return if (logType == LogType.FUEL_TRIM) {
+                FuelTrimAnalyzer.mergeAlignedLogs(perFile)
+            } else {
+                mergePfiSplitFilesAligned(perFile)
+            }
+        }
         val map = generateMap(logType)
         val numFiles = files.size
         var count = 0
@@ -142,6 +159,35 @@ class Med17LogParser(
         }
 
         return map
+    }
+
+    private fun mergePfiSplitFilesAligned(
+        logs: List<Map<H, List<Double>>>
+    ): Map<H, List<Double>> {
+        val output = generateMap(LogType.PFI_SPLIT)
+        val presentOptional = output.keys.filter { h ->
+            h != H.START_TIME_HEADER &&
+                h != H.TIME_STAMP_COLUMN_HEADER &&
+                h != H.RPM_COLUMN_HEADER &&
+                h != H.PFI_SPLIT_FACTOR_HEADER &&
+                logs.any { !it[h].isNullOrEmpty() }
+        }
+        for (log in logs) {
+            val rpm = log[H.RPM_COLUMN_HEADER].orEmpty()
+            val pfi = log[H.PFI_SPLIT_FACTOR_HEADER].orEmpty()
+            val rowCount = minOf(rpm.size, pfi.size)
+            if (rowCount == 0) continue
+            val time = log[H.TIME_STAMP_COLUMN_HEADER].orEmpty()
+            for (i in 0 until rowCount) {
+                output.getValue(H.TIME_STAMP_COLUMN_HEADER).add(time.getOrNull(i) ?: Double.NaN)
+                output.getValue(H.RPM_COLUMN_HEADER).add(rpm[i])
+                output.getValue(H.PFI_SPLIT_FACTOR_HEADER).add(pfi[i])
+                for (header in presentOptional) {
+                    output.getValue(header).add(log[header]?.getOrNull(i) ?: Double.NaN)
+                }
+            }
+        }
+        return output
     }
 
     fun parseLogFile(
@@ -376,9 +422,7 @@ class Med17LogParser(
         map[H.WIDE_BAND_O2_HEADER]!!.add(getDouble(record, H.WIDE_BAND_O2_HEADER) ?: Double.NaN)
 
         // Optional: fupsrls_w (live VE factor — row-aligned with NaN when absent)
-        if (H.FUPSRLS_HEADER in columnIndices) {
-            map[H.FUPSRLS_HEADER]!!.add(getDouble(record, H.FUPSRLS_HEADER) ?: Double.NaN)
-        }
+        map[H.FUPSRLS_HEADER]!!.add(getDouble(record, H.FUPSRLS_HEADER) ?: Double.NaN)
         // Optional MED17 fueling / PFI / flex-fuel health channels (strictly NaN-aligned, never drops rows)
         val diTime = getDouble(record, H.FUEL_INJECTOR_ON_TIME_HEADER)
             ?: getDouble(record, H.FUEL_INJECTOR_ON_TIME_DIRECT_HEADER)
@@ -470,7 +514,14 @@ class Med17LogParser(
         // Bug #6: additive adaptation, map switch, and contamination filter
         // channels. All NaN-aligned optional — a missing value never drops a row.
         for (header in FUEL_TRIM_OPTIONAL_HEADERS) {
-            if (header in columnIndices) {
+            if (header == H.PFI_SPLIT_FACTOR_HEADER) {
+                if (H.PFI_SPLIT_FACTOR_HEADER in columnIndices || H.PFI_SPLIT_FACTOR_UNLIM_HEADER in columnIndices) {
+                    val pfiVal = getDouble(record, H.PFI_SPLIT_FACTOR_HEADER)
+                        ?: getDouble(record, H.PFI_SPLIT_FACTOR_UNLIM_HEADER)
+                        ?: Double.NaN
+                    map[header]?.add(pfiVal)
+                }
+            } else if (header in columnIndices) {
                 map[header]?.add(getDouble(record, header) ?: Double.NaN)
             }
         }

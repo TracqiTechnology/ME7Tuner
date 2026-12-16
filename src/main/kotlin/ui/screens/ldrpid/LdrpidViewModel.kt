@@ -520,6 +520,9 @@ class LdrpidViewModel(
                 q0Map = state.kfldrq0Pair?.second,
                 q1Map = state.kfldrq1Pair?.second,
                 q2Map = state.kfldrq2Pair?.second,
+                q0MaxEncodable = state.kfldrq0Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
+                q1MaxEncodable = state.kfldrq1Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
+                q2MaxEncodable = state.kfldrq2Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
                 parsedSpringPsi = state.parsedSpringPsi,
                 filterSpoolTransients = state.filterSpoolTransients,
                 allowExpandKfldimxAxis = state.allowExpandKfldimxAxis,
@@ -540,6 +543,9 @@ class LdrpidViewModel(
         val q0Map: Map3d?,
         val q1Map: Map3d?,
         val q2Map: Map3d?,
+        val q0MaxEncodable: Double?,
+        val q1MaxEncodable: Double?,
+        val q2MaxEncodable: Double?,
         val parsedSpringPsi: Double?,
         val filterSpoolTransients: Boolean,
         val allowExpandKfldimxAxis: Boolean,
@@ -590,6 +596,9 @@ class LdrpidViewModel(
                         q0Map = req.q0Map,
                         q1Map = req.q1Map,
                         q2Map = req.q2Map,
+                        q0MaxEncodable = req.q0MaxEncodable,
+                        q1MaxEncodable = req.q1MaxEncodable,
+                        q2MaxEncodable = req.q2MaxEncodable,
                         kfldrlMap = req.kfldrlPair.second,
                         kfldimxMap = req.kfldimxScaled.second
                     )
@@ -685,6 +694,9 @@ class LdrpidViewModel(
         q0Map: Map3d?,
         q1Map: Map3d?,
         q2Map: Map3d?,
+        q0MaxEncodable: Double?,
+        q1MaxEncodable: Double?,
+        q2MaxEncodable: Double?,
         kfldrlMap: Map3d,
         kfldimxMap: Map3d
     ): PidGainOptimizer.PidOptimizationResult? {
@@ -730,7 +742,10 @@ class LdrpidViewModel(
                 kfldrq2 = q2Map,
                 kfldrl = kfldrlMap,
                 kfldimx = kfldimxMap,
-                platform = session.context.family
+                platform = session.context.family,
+                maxEncodableQ0 = q0MaxEncodable,
+                maxEncodableQ1 = q1MaxEncodable,
+                maxEncodableQ2 = q2MaxEncodable
             )
         }.getOrNull()
     }

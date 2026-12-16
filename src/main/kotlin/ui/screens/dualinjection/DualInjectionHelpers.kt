@@ -21,7 +21,8 @@ internal object DualInjectionHelpers {
         state.copy(
             port = state.port.copy(
                 oldFlowRate = prefs.portInjectorFlowRateCcMin.let { if (it > 0) it.toString() else "" },
-                oldPressure = prefs.portInjectorFuelPressureBar.toString(),
+                oldPressure = prefs.referencePortDifferentialPressureBar.toString(),
+                newPressure = prefs.referencePortDifferentialPressureBar.toString(),
                 oldDeadTime = prefs.portInjectorDeadTimeMs.let { if (it > 0) it.toString() else "" }
             ),
             direct = state.direct.copy(

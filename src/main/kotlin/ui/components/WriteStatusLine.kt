@@ -33,6 +33,8 @@ import ui.theme.TqTheme
 sealed interface BinWriteStatus {
     data object Idle : BinWriteStatus
     data object Success : BinWriteStatus
+    /** Pre-write validation/refusal notice (amber warning, no "Write failed:" prefix). */
+    data class Blocked(val reason: String) : BinWriteStatus
     data class Error(val reason: String) : BinWriteStatus
 }
 
@@ -67,16 +69,41 @@ fun WriteStatusLine(
     AnimatedVisibility(visible = status != BinWriteStatus.Idle) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
             val isSuccess = status is BinWriteStatus.Success
+            val isBlocked = status is BinWriteStatus.Blocked
             Icon(
                 imageVector = if (isSuccess) Icons.Default.Check else Icons.Default.Warning,
-                contentDescription = null,
-                tint = if (isSuccess) TqTheme.colors.ok else TqTheme.colors.bad,
+                contentDescription = if (isBlocked) "Write blocked" else null,
+                tint = when {
+                    isSuccess -> TqTheme.colors.ok
+                    isBlocked -> TqTheme.colors.warn
+                    else -> TqTheme.colors.bad
+                },
                 // Beside the first line of a long reason, not floating halfway down it.
                 modifier = Modifier.size(16.dp)
                     .align(if (isSuccess) Alignment.CenterVertically else Alignment.Top)
             )
             Spacer(modifier = Modifier.width(4.dp))
             when (status) {
+                is BinWriteStatus.Blocked -> {
+                    val text: @Composable () -> Unit = {
+                        SelectionContainer {
+                            Text(
+                                text = status.reason,
+                                style = TqTheme.typography.bodySmall,
+                                color = TqTheme.colors.warn,
+                                maxLines = maxErrorLines,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (maxErrorLines == Int.MAX_VALUE) text() else {
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                            tooltip = { PlainTooltip { Text(status.reason) } },
+                            state = rememberTooltipState()
+                        ) { text() }
+                    }
+                }
                 is BinWriteStatus.Error -> {
                     val message = "Write failed: ${status.reason}"
                     val text: @Composable () -> Unit = {

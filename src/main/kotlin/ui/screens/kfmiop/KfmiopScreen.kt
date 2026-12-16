@@ -362,8 +362,8 @@ fun KfmiopScreen(
             kfmiopMapName = state.kfmiopMapName,
             canWrite = state.canWrite,
             writeTarget = writeTarget,
-            writeStatus = state.writeRefusal?.let { BinWriteStatus.Error(it) } ?: writeStatus,
-            refused = state.writeRefusal != null,
+            writeStatus = writeStatus,
+            writeRefusal = state.writeRefusal,
             atMaximumNotice = state.atMaximumNotice,
             onWriteClick = { vm.requestWrite(writeTarget) },
             mapLabel = state.mapLabel,
@@ -1131,13 +1131,19 @@ private fun WriteToBinarySection(
     canWrite: Boolean,
     writeTarget: WriteTarget,
     writeStatus: BinWriteStatus,
-    refused: Boolean,
+    writeRefusal: String?,
     atMaximumNotice: String?,
     onWriteClick: () -> Unit,
     mapLabel: String = "KFMIOP",
     isScalar: Boolean = false
 ) {
     val writeButtonText = writeTarget.writeLabel(if (isScalar) "Max Load Ceiling" else mapLabel)
+    val refused = writeRefusal != null
+    val primaryStatus = when {
+        writeStatus != BinWriteStatus.Idle -> writeStatus
+        writeRefusal != null -> BinWriteStatus.Blocked(writeRefusal)
+        else -> BinWriteStatus.Idle
+    }
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -1177,8 +1183,16 @@ private fun WriteToBinarySection(
                 Spacer(modifier = Modifier.width(12.dp))
 
                 BoundedWriteStatusLine(
-                    status = writeStatus,
+                    status = primaryStatus,
                     modifier = Modifier.testTag("kfmiop-write-status")
+                )
+            }
+
+            if (writeStatus != BinWriteStatus.Idle && writeRefusal != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                BoundedWriteStatusLine(
+                    status = BinWriteStatus.Blocked(writeRefusal),
+                    modifier = Modifier.testTag("kfmiop-write-refusal-note")
                 )
             }
 

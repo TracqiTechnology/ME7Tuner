@@ -232,7 +232,7 @@ class KfmiopViewModel(
     private var lastIsScalar: Boolean? = null
     private var lastScalarValue: Double? = null
     private var lastCurrentMdnorm: Double? = null
-    private var lastWrittenPinKey: Triple<String, TableDefinition?, Int>? = null
+    private var lastWrittenPinKey: List<Any?>? = null
     private var writtenCalculatedMap: Map3d? = null
     private var kfmirlSyncYAxis: Array<Double>? = null
 
@@ -289,7 +289,7 @@ class KfmiopViewModel(
     }
 
     fun updateEditedScalarValue(value: String) {
-        rebuildState { it.copy(editedScalarValue = value) }
+        rebuildState { it.copy(editedScalarValue = value, writeOutcome = null) }
     }
 
     fun updateScalarBoostPressureInput(value: String) {
@@ -298,7 +298,7 @@ class KfmiopViewModel(
 
     fun applySuggestedScalarLoad() {
         val suggested = _uiState.value.suggestedScalarLoad ?: return
-        rebuildState { it.copy(editedScalarValue = String.format(Locale.ROOT, "%.2f", suggested)) }
+        rebuildState { it.copy(editedScalarValue = String.format(Locale.ROOT, "%.2f", suggested), writeOutcome = null) }
     }
 
     fun updateDesiredMaxMapPressure(value: String) {
@@ -307,7 +307,7 @@ class KfmiopViewModel(
             val current = session.settings.loadKfmiopSettings()
             session.settings.saveKfmiopSettings(current.copy(maxMapPressure = parsed))
         }
-        rebuildState { it.copy(desiredMaxMapPressure = value) }
+        rebuildState { it.copy(desiredMaxMapPressure = value, writeOutcome = null) }
     }
 
     fun updateDesiredMaxBoostPressure(value: String) {
@@ -316,24 +316,24 @@ class KfmiopViewModel(
             val current = session.settings.loadKfmiopSettings()
             session.settings.saveKfmiopSettings(current.copy(maxBoostPressure = parsed))
         }
-        rebuildState { it.copy(desiredMaxBoostPressure = value) }
+        rebuildState { it.copy(desiredMaxBoostPressure = value, writeOutcome = null) }
     }
 
     fun updateEditedYAxis(axis: Array<Array<Double>>) {
         writtenCalculatedMap = null
         yAxisUserEdited = true
-        rebuildState { it.copy(editedYAxis = axis) }
+        rebuildState { it.copy(editedYAxis = axis, writeOutcome = null) }
     }
 
     fun applySyncYAxis(axis: Array<Double>) {
         writtenCalculatedMap = null
         yAxisUserEdited = true
-        rebuildState { it.copy(editedYAxis = arrayOf(axis.copyOf())) }
+        rebuildState { it.copy(editedYAxis = arrayOf(axis.copyOf()), writeOutcome = null) }
     }
 
     fun updateTargetMdnormText(value: String) {
         writtenCalculatedMap = null
-        rebuildState { it.copy(targetMdnormText = value) }
+        rebuildState { it.copy(targetMdnormText = value, writeOutcome = null) }
     }
 
     fun autoFitMdnorm() {
@@ -341,13 +341,13 @@ class KfmiopViewModel(
         val cur = _uiState.value.currentMdnormNm ?: return
         if (rec > cur + 0.5) {
             writtenCalculatedMap = null
-            rebuildState { it.copy(targetMdnormText = rec.toLong().toString()) }
+            rebuildState { it.copy(targetMdnormText = rec.toLong().toString(), writeOutcome = null) }
         }
     }
 
     fun setUseMed17PlsolModel(enabled: Boolean) {
         writtenCalculatedMap = null
-        rebuildState { it.copy(useMed17PlsolModel = enabled) }
+        rebuildState { it.copy(useMed17PlsolModel = enabled, writeOutcome = null) }
     }
 
     fun applyLogPlsolModel() {
@@ -360,7 +360,8 @@ class KfmiopViewModel(
             it.copy(
                 med17Fupsrls = logFupsrls,
                 med17Pbrints = nextPbrints,
-                useMed17PlsolModel = true
+                useMed17PlsolModel = true,
+                writeOutcome = null
             )
         }
     }
@@ -560,8 +561,9 @@ class KfmiopViewModel(
             session.binWriter.encodableRange(z)?.let { range -> TorqueEncoding(range.endInclusive, z.sizeBits) }
         }
 
-        val pinKey = Triple(cal.binFile?.absolutePath ?: "", kfmiopPair?.first, lastProfileVersion)
-        if (pinKey != lastWrittenPinKey) {
+        val pinKey = listOf<Any?>(cal.binFile?.absolutePath ?: "", kfmiopPair?.first, mdnormPair?.first, lastProfileVersion)
+        val pinChanged = pinKey != lastWrittenPinKey
+        if (pinChanged) {
             lastWrittenPinKey = pinKey
             writtenCalculatedMap = null
             yAxisUserEdited = false
@@ -766,6 +768,7 @@ class KfmiopViewModel(
                 publishedKfmiop = publishedKfmiop,
                 atMaximumNotice = atMaximumNotice,
                 writeRefusal = writeRefusal,
+                writeOutcome = if (pinChanged) null else state.writeOutcome,
                 torqueRefusal = torqueRefusal,
                 currentPeakBoost = currentPeakBoost,
                 targetPeakBoost = targetPeakBoost,

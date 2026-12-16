@@ -62,10 +62,10 @@ sealed interface DualInjectionPendingWrite {
 
 data class PortInjectorTabState(
     val oldFlowRate: String = "145.0",
-    val oldPressure: String = "4.0",
+    val oldPressure: String = "3.0",
     val oldDeadTime: String = "",
     val newFlowRate: String = "",
-    val newPressure: String = "4.0",
+    val newPressure: String = "3.0",
     val newDeadTime: String = "",
     val newTvubPairs: String = "",
     val scalingResult: KrkteScalingResult? = null,
@@ -120,7 +120,7 @@ data class SplitCalculatorTabState(
     val pfiShareSource: PfiShareSource = PfiShareSource.DEFAULT_CURVE,
     val manualPfiShare: String = "30.0",
     val pressureAlreadyCompensated: Boolean = false,
-    val referencePfiPressure: String = "4.0",
+    val referencePfiPressure: String = "3.0",
     val operatingPfiRailPressure: String = "4.0",
     val operatingManifoldPressure: String = "0.0",
     val referenceGdiPressure: String = "240.0",

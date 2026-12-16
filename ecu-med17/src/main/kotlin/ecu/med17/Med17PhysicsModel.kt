@@ -54,6 +54,9 @@ object Med17PhysicsModel : EcuPhysicsModel {
 
     override fun isPidDForbiddenAtRpm(rpm: Double): Boolean = false
 
+    // MED17.1.62 KFLDRQ0/Q1/Q2 are 16-bit unsigned with scaling X * 0.005 (65535 * 0.005 = 327.675).
+    override val defaultMaxPidGain: Double = 327.675
+
     override fun enforcePidDConstraints(
         candidate: Double,
         rpm: Double,

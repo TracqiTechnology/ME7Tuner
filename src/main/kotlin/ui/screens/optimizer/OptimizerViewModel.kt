@@ -721,6 +721,9 @@ class OptimizerViewModel(
                             kfldimxOverheadPercent = launch.params.kfldimxOverhead,
                             logSummaries = parsedLogs.logSummaries,
                             kfmiopMaxEncodable = launch.kfmiopMaxEncodable,
+                            kfldrq0MaxEncodable = launch.kfldrq0Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
+                            kfldrq1MaxEncodable = launch.kfldrq1Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
+                            kfldrq2MaxEncodable = launch.kfldrq2Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
                             invertThroughKfldrl = launch.invertThroughKfldrl,
                             boostControlMode = launch.boostControlMode
                         )
