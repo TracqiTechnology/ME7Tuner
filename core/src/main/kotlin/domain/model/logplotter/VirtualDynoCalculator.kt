@@ -224,7 +224,8 @@ object VirtualDynoCalculator {
         // prefer the higher-resolution VSS signal automatically.
         val ratio = profile.totalRatioForGear(gear)
         val tireCircM = PI * (profile.tireDiameterMm / 1000.0)
-        val vssAvailable = speedCh != null && rowIndices.count { speedCh.values[it].isFinite() && speedCh.values[it] > 5.0 } >= m * 0.7
+        val vssSpeedMs = speedCh?.let { buildVssSpeedMs(it, rowIndices, tRel) }
+        val vssAvailable = vssSpeedMs != null
         val rpmLooksCoarse = looksCoarseQuantized(rpmArr)
 
         val useGearing = when (profile.speedSource) {
@@ -239,13 +240,17 @@ object VirtualDynoCalculator {
         val effectiveRatio = ratio ?: 5.061
         val speedSourceUsed = if (useGearing) "RPM + G$gear (${String.format(java.util.Locale.ROOT, "%.2f", effectiveRatio)}:1)" else "Logged VSS"
 
-        val rawSpeedMs = DoubleArray(m) { k ->
-            val idx = rowIndices[k]
-            if (useGearing) {
-                (rpmArr[k] / (60.0 * effectiveRatio)) * tireCircM
-            } else {
-                val kmh = speedCh?.values?.get(idx) ?: Double.NaN
-                if (kmh.isFinite()) kmh / 3.6 else (rpmArr[k] / (60.0 * effectiveRatio)) * tireCircM
+        val rawSpeedMs = if (!useGearing && vssSpeedMs != null) {
+            vssSpeedMs
+        } else {
+            DoubleArray(m) { k ->
+                val idx = rowIndices[k]
+                if (useGearing) {
+                    (rpmArr[k] / (60.0 * effectiveRatio)) * tireCircM
+                } else {
+                    val kmh = speedCh?.values?.get(idx) ?: Double.NaN
+                    if (kmh.isFinite()) kmh / 3.6 else (rpmArr[k] / (60.0 * effectiveRatio)) * tireCircM
+                }
             }
         }
 
@@ -255,6 +260,14 @@ object VirtualDynoCalculator {
         val halfWindowSec = if (level == 0) 0.0 else 0.12 + level * 0.11
         val minHalfSamples = if (level == 0) 0 else maxOf(2, level)
         val (smoothSpeedMs, accelMs2) = localQuadraticSmoothAndDerivativeByTime(tRel, rawSpeedMs, halfWindowSec, minHalfSamples)
+
+        // Acceleration curve (g) derives directly from logged VSS velocity when available
+        // (unless the user explicitly forced RPM + gearing), falling back to RPM + gearing otherwise.
+        val accelCurveMs2 = if (vssSpeedMs != null && useGearing && profile.speedSource != DynoSpeedSource.RPM_AND_GEARING) {
+            localQuadraticSmoothAndDerivativeByTime(tRel, vssSpeedMs, halfWindowSec, minHalfSamples).second
+        } else {
+            accelMs2
+        }
 
         // Atmospheric baro & ambient temp detection for air density and SAE/STD correction gating
         val ambientCh = table.channel(DerivedChannelIds.AMBIENT_C)
@@ -325,7 +338,7 @@ object VirtualDynoCalculator {
             val v = smoothSpeedMs[k].coerceAtLeast(0.0)
             val a = accelMs2[k]
             speedKmh[k] = v * 3.6
-            accelG[k] = a / GRAVITY_MS2
+            accelG[k] = accelCurveMs2[k] / GRAVITY_MS2
             val fTotal = effMass * a + aeroCoeff * v * v + rollForce + gradeForce
             val wheelWatts = (fTotal * v).coerceAtLeast(0.0)
             rawWhp[k] = (wheelWatts / WATTS_PER_HP) * correctionFactor
@@ -412,6 +425,70 @@ object VirtualDynoCalculator {
             peakCrankTqNm = (peakWtqLbFt * VehicleDynoProfile.LBFT_TO_NM) / lossKeep,
             peakAirflowHp = peakAirflowHp,
         )
+    }
+
+    /**
+     * Extracts logged vehicle speed (m/s) across [rowIndices] when a live VSS signal is present
+     * (>=70% finite samples >5 km/h with >2 km/h span), linearly interpolating isolated non-finite
+     * or zero/sub-5 km/h dropout gaps against [tRel] and extrapolating truncated boundary samples
+     * from the adjacent slope so velocity differentiation stays spike-free.
+     */
+    private fun buildVssSpeedMs(
+        speedCh: LogChannel,
+        rowIndices: IntArray,
+        tRel: DoubleArray,
+    ): DoubleArray? {
+        val m = rowIndices.size
+        if (m == 0) return null
+        val rawMs = DoubleArray(m) { Double.NaN }
+        var movingCount = 0
+        var minKmh = Double.POSITIVE_INFINITY
+        var maxKmh = Double.NEGATIVE_INFINITY
+        for (k in 0 until m) {
+            val kmh = speedCh.values[rowIndices[k]]
+            if (kmh.isFinite() && kmh > 5.0) {
+                rawMs[k] = kmh / 3.6
+                movingCount++
+                if (kmh < minKmh) minKmh = kmh
+                if (kmh > maxKmh) maxKmh = kmh
+            }
+        }
+        if (movingCount < m * 0.7 || (maxKmh - minKmh) <= 2.0) return null
+
+        // Fill isolated missing/dropout samples: interior by clamped linear interpolation in time,
+        // leading/trailing edges by linear extrapolation from the nearest valid pair (or constant if only 1).
+        var k = 0
+        while (k < m) {
+            if (rawMs[k].isFinite()) {
+                k++
+                continue
+            }
+            val gapStart = k
+            while (k < m && !rawMs[k].isFinite()) k++
+            val gapEnd = k - 1
+            val prevIdx = gapStart - 1
+            val nextIdx = if (k < m) k else -1
+            for (j in gapStart..gapEnd) {
+                rawMs[j] = when {
+                    prevIdx >= 0 && nextIdx >= 0 -> {
+                        val dt = tRel[nextIdx] - tRel[prevIdx]
+                        val frac = if (abs(dt) > 1e-6) ((tRel[j] - tRel[prevIdx]) / dt).coerceIn(0.0, 1.0) else 0.5
+                        rawMs[prevIdx] + frac * (rawMs[nextIdx] - rawMs[prevIdx])
+                    }
+                    prevIdx >= 0 -> {
+                        val prev2 = (prevIdx - 1 downTo 0).firstOrNull { rawMs[it].isFinite() }
+                        val slope = if (prev2 != null) safeSlope(tRel[prev2], rawMs[prev2], tRel[prevIdx], rawMs[prevIdx]) else 0.0
+                        (rawMs[prevIdx] + slope * (tRel[j] - tRel[prevIdx])).coerceAtLeast(0.0)
+                    }
+                    else -> {
+                        val next2 = ((nextIdx + 1) until m).firstOrNull { rawMs[it].isFinite() }
+                        val slope = if (next2 != null) safeSlope(tRel[nextIdx], rawMs[nextIdx], tRel[next2], rawMs[next2]) else 0.0
+                        (rawMs[nextIdx] + slope * (tRel[j] - tRel[nextIdx])).coerceAtLeast(0.0)
+                    }
+                }
+            }
+        }
+        return rawMs
     }
 
     /**

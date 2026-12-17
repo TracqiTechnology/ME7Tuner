@@ -235,8 +235,12 @@ internal fun buildUnifiedAggregatePlotPanes(
             suffix = if (showStdBands) "Mean ± 1σ" else "Mean",
         )
         val hasImpPower = isImp && cfg.leftChannelIds.any { it in IMPERIAL_POWER_IDS }
-        val forceLeftZero = cfg.leftChannelIds.isNotEmpty() && cfg.leftChannelIds.all { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.MAX_KNOCK_DEG }
-        val forceRightZero = cfg.rightChannelIds.isNotEmpty() && cfg.rightChannelIds.all { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.MAX_KNOCK_DEG }
+        val forceLeftZero = cfg.leftChannelIds.isNotEmpty() && cfg.leftChannelIds.all {
+            it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.DYNO_ACCEL_G || it == DerivedChannelIds.MAX_KNOCK_DEG
+        }
+        val forceRightZero = cfg.rightChannelIds.isNotEmpty() && cfg.rightChannelIds.all {
+            it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.DYNO_ACCEL_G || it == DerivedChannelIds.MAX_KNOCK_DEG
+        }
 
         PlotPaneSpec(
             title = title,
@@ -391,8 +395,12 @@ internal fun buildUnifiedPlotPanes(
         val (title, leftUnit, rightUnit) = buildPaneTitleAndAxes(paneIdx, leftLegend, rightLegend)
         val isRpmX = xAxisSelection == PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
         val hasImpPower = isImp && isRpmX && cfg.leftChannelIds.any { it in IMPERIAL_POWER_IDS }
-        val forceLeftZero = cfg.leftChannelIds.isNotEmpty() && cfg.leftChannelIds.all { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.MAX_KNOCK_DEG }
-        val forceRightZero = cfg.rightChannelIds.isNotEmpty() && cfg.rightChannelIds.all { it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.MAX_KNOCK_DEG }
+        val forceLeftZero = cfg.leftChannelIds.isNotEmpty() && cfg.leftChannelIds.all {
+            it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.DYNO_ACCEL_G || it == DerivedChannelIds.MAX_KNOCK_DEG
+        }
+        val forceRightZero = cfg.rightChannelIds.isNotEmpty() && cfg.rightChannelIds.all {
+            it in DYNO_POWER_OR_TORQUE_IDS || it == DerivedChannelIds.DYNO_ACCEL_G || it == DerivedChannelIds.MAX_KNOCK_DEG
+        }
 
         PlotPaneSpec(
             title = title,

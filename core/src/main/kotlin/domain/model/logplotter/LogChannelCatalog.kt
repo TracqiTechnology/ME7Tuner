@@ -742,21 +742,30 @@ object LogChannelCatalog {
                 }
                 if (isAggregateSets) {
                     listOf(
-                        PlotPaneConfig(0, leftChannelIds = listOf(pwrId)),
+                        PlotPaneConfig(0, leftChannelIds = listOf(pwrId), rightChannelIds = listOf(DerivedChannelIds.DYNO_ACCEL_G)),
                         PlotPaneConfig(1, leftChannelIds = listOfNotNull(actBoost)),
                         PlotPaneConfig(2, leftChannelIds = listOfNotNull(tim)),
                     )
                 } else {
-                    val p3Right = if (knockCylIds.size >= 3) knockCylIds else listOfNotNull(maxKnock)
-                    listOf(
-                        PlotPaneConfig(
-                            paneId = 0,
-                            leftChannelIds = if (isImp) listOf(pwrId, tqId) else listOf(pwrId),
-                            rightChannelIds = if (isImp) emptyList() else listOf(tqId),
-                        ),
-                        PlotPaneConfig(1, leftChannelIds = listOfNotNull(actBoost, reqBoost), rightChannelIds = listOfNotNull(wgdc)),
-                        PlotPaneConfig(2, leftChannelIds = listOfNotNull(tim), rightChannelIds = p3Right),
-                    )
+                    val knockRight = if (knockCylIds.size >= 3) knockCylIds else listOfNotNull(maxKnock)
+                    if (isImp) {
+                        listOf(
+                            PlotPaneConfig(
+                                paneId = 0,
+                                leftChannelIds = listOf(pwrId, tqId),
+                                rightChannelIds = listOf(DerivedChannelIds.DYNO_ACCEL_G),
+                            ),
+                            PlotPaneConfig(1, leftChannelIds = listOfNotNull(actBoost, reqBoost), rightChannelIds = listOfNotNull(wgdc)),
+                            PlotPaneConfig(2, leftChannelIds = listOfNotNull(tim), rightChannelIds = knockRight),
+                        )
+                    } else {
+                        listOf(
+                            PlotPaneConfig(paneId = 0, leftChannelIds = listOf(pwrId), rightChannelIds = listOf(tqId)),
+                            PlotPaneConfig(paneId = 1, leftChannelIds = listOf(DerivedChannelIds.DYNO_ACCEL_G)),
+                            PlotPaneConfig(2, leftChannelIds = listOfNotNull(actBoost, reqBoost), rightChannelIds = listOfNotNull(wgdc)),
+                            PlotPaneConfig(3, leftChannelIds = listOfNotNull(tim), rightChannelIds = knockRight),
+                        )
+                    }
                 }
             }
 

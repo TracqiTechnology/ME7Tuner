@@ -649,15 +649,22 @@ class LogPlotterAndVirtualDynoTest {
 
         // 3. autoTargetAxis matches existing unit axis first, then empty right axis, then new pane
         val presets = LogChannelCatalog.presetPaneConfigs(PlotterPreset.DYNO, listOf(me7Table), PlotterUnits.IMPERIAL, showCrank = false)
-        assertEquals(3, presets.size, "Default Dyno view should have 3 synchronized panes")
+        assertEquals(3, presets.size, "Default Imperial Dyno view should have 3 synchronized panes")
+        assertEquals(listOf(DerivedChannelIds.DYNO_ACCEL_G), presets[0].rightChannelIds, "Default Imperial Dyno P1 right should plot Acceleration (g)")
         val wgdcTarget = LogChannelCatalog.autoTargetAxis(byId["wdkba"]!!, presets, byId) // % matches P2 right (ldtvm %)
         assertEquals(ChannelTargetAxis.PaneAxis(1, true), wgdcTarget, "Throttle (%) should auto-route to P2 right (% axis)")
 
         val degTarget = LogChannelCatalog.autoTargetAxis(byId["wkrmdy_w"]!!, presets, byId) // °KW matches P3 left (zwout °KW)
         assertEquals(ChannelTargetAxis.PaneAxis(2, false), degTarget, "wkrmdy_w (°KW) should auto-route to P3 left (°KW axis)")
 
-        val gsTarget = LogChannelCatalog.autoTargetAxis(byId["mshfm_w"]!!, presets, byId) // g/s has no matching unit; P1 right is empty!
-        assertEquals(ChannelTargetAxis.PaneAxis(0, true), gsTarget, "mshfm_w (g/s) should land on first empty right axis (P1 right)")
+        val gsTarget = LogChannelCatalog.autoTargetAxis(byId["mshfm_w"]!!, presets, byId) // g/s has no matching unit & all 3 right axes are occupied -> NewPane
+        assertEquals(ChannelTargetAxis.NewPane, gsTarget, "mshfm_w (g/s) should route to a new pane when all 3 right axes are occupied")
+
+        val metricCatalog = LogChannelCatalog.buildCatalog(listOf(me7Table), PlotterUnits.METRIC, includeDyno = true).associateBy { it.id }
+        val metricPresets = LogChannelCatalog.presetPaneConfigs(PlotterPreset.DYNO, listOf(me7Table), PlotterUnits.METRIC, showCrank = false)
+        assertEquals(4, metricPresets.size, "Default Metric Dyno view should give Acceleration its own 2nd pane")
+        val metricGsTarget = LogChannelCatalog.autoTargetAxis(metricCatalog["mshfm_w"]!!, metricPresets, metricCatalog) // Metric P2 right (beside Accel) is empty!
+        assertEquals(ChannelTargetAxis.PaneAxis(1, true), metricGsTarget, "mshfm_w (g/s) should land on first empty right axis (Metric P2 right)")
 
         // 4. Ranked substring search computes exact match highlight offsets
         val ranked = LogChannelCatalog.searchRanked(catalog, "dwkr")
