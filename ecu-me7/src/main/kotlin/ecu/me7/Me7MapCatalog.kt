@@ -527,7 +527,7 @@ object Me7MapCatalog : EcuMapCatalog {
         return u.contains("cc") || u.contains("lb") || u.contains("g/min") || v !in 0.001..2.0
     }
 
-    private val KFLDRL_WORD_REGEX = Regex("""(?<![A-Za-z0-9_])KFLDRL(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
+    private val KFLDRL_WORD_REGEX = Regex("""(?<![A-Za-z0-9_])KFLDRL(?:_0(?:_|\b)|(?![A-Za-z0-9_]))""", RegexOption.IGNORE_CASE)
     private val KFLDRL_DESC_PREFIX_REGEX = Regex("""^\[?KFLDRL(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
     private val KRKTE_WORD_REGEX = Regex("""(?<![A-Za-z0-9_])KRKA?TE(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
     private val KRKTE_DESC_PREFIX_REGEX = Regex("""^\[?KRKA?TE(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
@@ -536,7 +536,7 @@ object Me7MapCatalog : EcuMapCatalog {
         RegexOption.IGNORE_CASE
     )
     private val KFZW_SECONDARY_OR_DELTA_NAME_REGEX = Regex(
-        """(?<![A-Za-z0-9_])(?:KFZW(?:[2-9]|_(?:0[0-9]|10(?![0-9])|[1-9](?![0-9]))|_?(?:OP|MN|WL|MS)|_U[MC])|KFDZW)""",
+        """(?<![A-Za-z0-9_])(?:KFZW(?:[2-9]|_(?:0[1-9]|10(?![0-9])|[1-9](?![0-9]))|_?(?:OP|MN|WL|MS)|_U[MC])|KFDZW)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -601,6 +601,10 @@ object Me7MapCatalog : EcuMapCatalog {
             td.equals("KRKATE", ignoreCase = true)
     }
 
+    private fun isSecondaryKfldrlVariant(d: TableDefinition): Boolean =
+        d.tableName.trim().startsWith("KFLDRL_", ignoreCase = true) &&
+            !KFLDRL_WORD_REGEX.containsMatchIn(d.tableName)
+
     private fun isPhysicallyValidKfldrl(
         pair: Pair<TableDefinition, Map3d>,
         mapList: List<Pair<TableDefinition, Map3d>>
@@ -611,15 +615,18 @@ object Me7MapCatalog : EcuMapCatalog {
         val isZeroed = (m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) <= 1.0
         // Allow a constant non-erased KFLDRL (0% spring-only or 50% fixed-duty) only when no
         // higher-tier primary KFLDRL exists in mapList (calibrated beats all constant; fixed-duty
-        // >1% beats zeroed 0..1% shadows, matching resolveKfldrl).
+        // >1% beats zeroed 0..1% shadows; calibrated name-matched KFLDRL also beats zeroed shadows).
         return mapList.none { (otherDef, otherMap) ->
             otherDef !== d && is2d(otherMap) && !isAlternateMapSwitchVariant(otherDef) &&
                 !hasNonPrimaryKfldrlName(otherDef) &&
-                !otherDef.tableName.trim().startsWith("KFLDRL_", ignoreCase = true) &&
-                matchesSymbolOrExactDescription(otherDef, "KFLDRL") &&
+                !isSecondaryKfldrlVariant(otherDef) &&
                 isNonErasedKfldrl(otherMap) && (
-                    isNonConstant(otherMap) ||
-                        (isZeroed && (otherMap.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) > 1.0)
+                    (matchesSymbolOrExactDescription(otherDef, "KFLDRL") && (
+                        isNonConstant(otherMap) ||
+                            (isZeroed && (otherMap.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) > 1.0)
+                        )) ||
+                        (isZeroed && !Me7ProtectionMaps.isAxisOrPointerTable(otherDef) &&
+                            KFLDRL_WORD_REGEX.containsMatchIn(otherDef.tableName) && isNonConstant(otherMap))
                     )
         }
     }
@@ -659,9 +666,9 @@ object Me7MapCatalog : EcuMapCatalog {
         }
         if (validCanonical.isNotEmpty()) {
             val primaryNames = validCanonical.filterNot { (d, _) ->
-                d.tableName.trim().startsWith("KFLDRL_", ignoreCase = true)
+                isSecondaryKfldrlVariant(d)
             }.ifEmpty { validCanonical }
-            // Within primaryNames (excluding KFLDRL_* variants and erased <0% / >=99.5% NOR flash):
+            // Within primaryNames (excluding KFLDRL_* secondary variants and erased <0% / >=99.5% NOR flash):
             // prefer calibrated non-constant tables, then non-zero locked fixed-duty (> 1.0%, over
             // blank 0x00 shadows), then intentionally zeroed 0..1% spring-only base tunes.
             val preferred = primaryNames.filter { (_, m) -> isNonConstant(m) }.ifEmpty {
@@ -669,8 +676,17 @@ object Me7MapCatalog : EcuMapCatalog {
                     (m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) > 1.0
                 }.ifEmpty { primaryNames }
             }
-            return preferred.firstOrNull { (d, _) -> d.tableName.trim().equals("KFLDRL", ignoreCase = true) }
+            val bestCanonical = preferred.firstOrNull { (d, _) -> d.tableName.trim().equals("KFLDRL", ignoreCase = true) }
                 ?: preferred.first()
+            val bestCanonicalIsZeroed = !isNonConstant(bestCanonical.second) &&
+                (bestCanonical.second.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) <= 1.0
+            if (!bestCanonicalIsZeroed) return bestCanonical
+            val calibratedNameFallback = mapList.firstOrNull { (d, m) ->
+                !Me7ProtectionMaps.isAxisOrPointerTable(d) && !hasNonPrimaryKfldrlName(d) &&
+                    KFLDRL_WORD_REGEX.containsMatchIn(d.tableName) && is2d(m) &&
+                    !isAlternateMapSwitchVariant(d) && isNonErasedKfldrl(m) && isNonConstant(m)
+            }
+            return calibratedNameFallback ?: bestCanonical
         }
         val validFallback = mapList.filter { (d, m) ->
             !Me7ProtectionMaps.isAxisOrPointerTable(d) &&

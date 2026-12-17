@@ -1144,12 +1144,24 @@ class EcuModuleArchitectureTest {
             ).zAxis[1][1],
             1e-6
         )
-        // Exact inclusive bounds [-5.0, 105.0] and padded description prefix ("  KFLDRL - ...") resolve cleanly
+        // Exact inclusive bounds [-5.0, 105.0] and padded description prefix ("  KFLDRL - ...") resolve cleanly;
+        // 0-indexed DAMOS [KFLDRL_0_A] / Boost Linearization (KFLDRL_0_A) resolve AND calibrated primary/name-matched
+        // KFLDRL beats a blank all-0.0% shadow in both canonical and snapshot paths!
         val kfldrlExactBounds = def2d("KFLDRL", "Exact -5..105 bounds", "%", 0x2C347) to
             Map3d(duty, rpm, arrayOf(arrayOf(-5.0, 50.0), arrayOf(25.0, 105.0)))
         val kfldrlPaddedDesc = def2d("WGDC Map", "  KFLDRL - Padded desc", "%", 0x2C348) to kfldrlPrimary.second
+        val kfldrl0ABracketed = def2d("[KFLDRL_0_A]", "DAMOS primary KFLDRL", "%", 0x2C349) to kfldrlPrimary.second
+        val kfldrl0AParen = def2d("Boost Linearization (KFLDRL_0_A)", "DAMOS primary KFLDRL", "%", 0x2C34A) to kfldrlPrimary.second
+        val kfldrl0ACanon = def2d("KFLDRL_0_A", "DAMOS primary KFLDRL", "%", 0x2C34B) to kfldrlPrimary.second
         assertEquals(0x2C347, assertNotNull(me7Catalog.resolveCanonicalMap("KFLDRL", listOf(kfldrlExactBounds))).first.zAxis.address)
         assertEquals(0x2C348, assertNotNull(me7Catalog.resolveCanonicalMap("KFLDRL", listOf(kfldrlPaddedDesc))).first.zAxis.address)
+        assertEquals(0x2C349, assertNotNull(me7Catalog.resolveCanonicalMap("KFLDRL", listOf(kfldrl0ABracketed))).first.zAxis.address)
+        assertEquals(0x2C34A, assertNotNull(me7Catalog.resolveCanonicalMap("KFLDRL", listOf(kfldrl0AParen))).first.zAxis.address)
+        assertEquals(95.0, assertNotNull(domain.model.simulator.plant.EcuCalibrationSnapshot.fromMapList(listOf(kfldrl0ABracketed), EcuPlatform.ME7, "kfldrl-0a-bracketed", profile = null).kfldrl).zAxis[1][1], 1e-6)
+        assertEquals(0x2C34B, assertNotNull(me7Catalog.resolveCanonicalMap("KFLDRL", listOf(exactZeroKfldrl, kfldrl0ACanon))).first.zAxis.address)
+        assertEquals(95.0, assertNotNull(domain.model.simulator.plant.EcuCalibrationSnapshot.fromMapList(listOf(exactZeroKfldrl, kfldrl0ACanon), EcuPlatform.ME7, "kfldrl-0a-beats-zero-shadow").kfldrl).zAxis[1][1], 1e-6)
+        assertEquals(0x2C320, assertNotNull(me7Catalog.resolveCanonicalMap("KFLDRL", listOf(exactZeroKfldrl, kfldrlContainsValid))).first.zAxis.address)
+        assertEquals(95.0, assertNotNull(domain.model.simulator.plant.EcuCalibrationSnapshot.fromMapList(listOf(exactZeroKfldrl, kfldrlContainsValid), EcuPlatform.ME7, "kfldrl-fallback-cal-beats-zero-shadow").kfldrl).zAxis[1][1], 1e-6)
         // All-caps descriptive titles ("BOOST Linearization", "WGDC Linearization") with description starting with
         // "KFLDRL" or "[KFLDRL]" resolve cleanly; table-name match ("Main KFLDRL Linearization") still beats desc-prefix match!
         val boostAllCapsDescKfldrl = def2d("BOOST Linearization", "KFLDRL - Map for linearization of boost pressure = f(TV)", "%", 0x2C340) to
@@ -1443,7 +1455,6 @@ class EcuModuleArchitectureTest {
             def2d("KFZW_WL", "Warmup timing", "gradKW", 0x13291) to kfzwWlDecoy.second,
             def2d("KFZW_MS", "Min spark timing", "gradKW", 0x13292) to kfzwMnDecoy.second,
             def2d("KFZW_10", "Bank 10 timing", "gradKW", 0x13293) to kfzw2.second,
-            def2d("KFZW_00", "Sub 00 timing", "gradKW", 0x13294) to kfzw2.second,
             def2d("KFZW_UM", "Monitor KFZW", "gradKW", 0x1326F) to kfzwUm.second,
             def2d("KFZW_UC", "Level-2 command test optimal timing", "gradKW", 0x132A0) to
                 Map3d(rpm, load, arrayOf(arrayOf(9.0, 35.0), arrayOf(20.0, 49.5))),
@@ -1540,6 +1551,7 @@ class EcuModuleArchitectureTest {
         // Real-world primary KFZW naming styles (including 16-bit/octane suffixes, "Spark Adv", & inline cross-reference) MUST resolve!
         val primaryKfzwVariants = listOf(
             "KFZW_16bit" to 0x13281,
+            "KFZW_00" to 0x13294,
             "KFZW_16" to 0x13282,
             "KFZW_98RON" to 0x13283,
             "KFZW_93" to 0x13284,
@@ -2555,7 +2567,32 @@ class EcuModuleArchitectureTest {
             assertNotNull(med9Catalog.resolveCanonicalMap("LAMFA", listOf(descLamfa1))).first.zAxis.address
         )
 
-        // All-AFR fallback still returns first candidate, and empty list / non-LAMFA name returns null
+        // Real MED9 DAMOS filter map KFZKLAMFAW with "- LAMFA ..." gloss must not beat LAMFA_0_A (or match alone);
+        // erased 0.0 / 255.0 LAMFA shadows must not override valid LAMFA (AFR) in the all-AFR fallback!
+        val kfzkLamfawGloss = def2d("KFZKLAMFAW - LAMFA enrichment filter time constant", "", "s", 0x1D6F31) to
+            Map3d(x, y, arrayOf(arrayOf(0.5, 1.5), arrayOf(0.8, 2.0)))
+        assertNull(med9Catalog.resolveCanonicalMap("LAMFA", listOf(kfzkLamfawGloss)))
+        assertEquals(
+            0x1D6FD6,
+            assertNotNull(med9Catalog.resolveCanonicalMap("LAMFA", listOf(kfzkLamfawGloss, lamfa0))).first.zAxis.address
+        )
+        val lamfaErasedZero = def2d("LAMFA", "Unpatched slot", "-", 0x1D6F32) to
+            Map3d(x, y, arrayOf(arrayOf(0.0, 0.0), arrayOf(0.0, 0.0)))
+        val lamfaErased255 = def2d("LAMFA", "Erased 0xFF", "-", 0x1D6F33) to
+            Map3d(x, y, arrayOf(arrayOf(255.0, 255.0), arrayOf(255.0, 255.0)))
+        val lamfaErasedBoschFf = def2d("LAMFA", "Bosch 0xFF (UBYTE*2/256)", "-", 0x1D6F34) to
+            Map3d(x, y, arrayOf(arrayOf(1.9921875, 1.9921875), arrayOf(1.9921875, 1.9921875)))
+        assertNull(med9Catalog.resolveCanonicalMap("LAMFA", listOf(lamfaErasedZero, lamfaErased255, lamfaErasedBoschFf)))
+        assertEquals(
+            0x1D6FD6,
+            assertNotNull(med9Catalog.resolveCanonicalMap("LAMFA", listOf(lamfaErasedBoschFf, lamfa0))).first.zAxis.address
+        )
+        assertEquals(
+            0x1D6F00,
+            assertNotNull(med9Catalog.resolveCanonicalMap("LAMFA", listOf(lamfaErasedZero, lamfaErased255, lamfaErasedBoschFf, lamfaAfrNamed))).first.zAxis.address
+        )
+
+        // All-AFR fallback still returns first valid AFR candidate, and empty list / non-LAMFA name returns null
         assertEquals(0x1D6F00, assertNotNull(med9Catalog.resolveCanonicalMap("LAMFA", listOf(lamfaAfrNamed))).first.zAxis.address)
         assertNull(med9Catalog.resolveCanonicalMap("LAMFA", emptyList()))
         assertNull(med9Catalog.resolveCanonicalMap("UNRELATED", maps))
