@@ -55,6 +55,7 @@ import java.util.Locale
 internal fun AggregateSetsPanelBody(
     cohorts: List<LogCohortDefinition>,
     cohortResults: List<AggregatedCohortResult>,
+    isLoadingCohorts: Boolean,
     availableRevisions: List<Int>,
     otherCars: List<Car>,
     pullFilter: PullFilterConfig,
@@ -151,12 +152,24 @@ internal fun AggregateSetsPanelBody(
                 }
 
                 // Counts & source summary
-                val countText = if (res != null && (res.logCount > 0 || res.pullCount > 0)) {
-                    "${res.logCount} ${if (res.logCount == 1) "log" else "logs"} · ${res.pullCount} pulls used"
+                val hasSources = cohort.revisions.isNotEmpty() || cohort.otherCarIds.isNotEmpty() ||
+                    cohort.folders.isNotEmpty() || cohort.files.isNotEmpty()
+                if (isLoadingCohorts && hasSources) {
+                    PlotterLoadingRow(
+                        label = "Loading set logs…",
+                        testTag = "plotter-cohort-loading-$idx",
+                        tq = tq,
+                    )
                 } else {
-                    "No logs assigned yet"
+                    val countText = if (res != null && (res.logCount > 0 || res.pullCount > 0)) {
+                        "${res.logCount} ${if (res.logCount == 1) "log" else "logs"} · ${res.pullCount} pulls used"
+                    } else if (hasSources) {
+                        "No WOT pulls detected"
+                    } else {
+                        "No logs assigned yet"
+                    }
+                    Text(countText, style = TqTheme.typography.bodySmall, color = tq.text2)
                 }
-                Text(countText, fontSize = 12.5.sp, color = tq.text2)
                 Text(sourceSummary, fontSize = 11.sp, fontFamily = TqFonts.Mono, color = tq.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
                 // Action links

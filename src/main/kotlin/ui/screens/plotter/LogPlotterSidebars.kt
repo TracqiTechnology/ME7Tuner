@@ -73,6 +73,9 @@ internal fun PlotterDataPanel(
     logsByRevision: List<Pair<Int, List<StoredLog>>>,
     externalLogs: List<ExternalLogSource>,
     selectedLogIds: Set<String>,
+    loadedLogIds: Set<String>,
+    isLoadingLogs: Boolean,
+    isLoadingCohorts: Boolean,
     onToggleLog: (String) -> Unit,
     onLoadRevisionLogs: (Int) -> Unit,
     onSelectAllLogs: () -> Unit,
@@ -185,6 +188,8 @@ internal fun PlotterDataPanel(
                 logsByRevision = logsByRevision,
                 externalLogs = externalLogs,
                 selectedLogIds = selectedLogIds,
+                loadedLogIds = loadedLogIds,
+                isLoadingLogs = isLoadingLogs,
                 onLoadRevisionLogs = onLoadRevisionLogs,
                 allDetectedPulls = allDetectedPulls,
                 filteredPulls = filteredPulls,
@@ -206,6 +211,7 @@ internal fun PlotterDataPanel(
             PlotMode.AGGREGATE_SETS -> AggregateSetsPanelBody(
                 cohorts = cohorts,
                 cohortResults = cohortResults,
+                isLoadingCohorts = isLoadingCohorts,
                 availableRevisions = availableRevisions,
                 otherCars = otherCars,
                 pullFilter = pullFilter,
@@ -251,6 +257,8 @@ private fun PullsPanelBody(
     logsByRevision: List<Pair<Int, List<StoredLog>>>,
     externalLogs: List<ExternalLogSource>,
     selectedLogIds: Set<String>,
+    loadedLogIds: Set<String>,
+    isLoadingLogs: Boolean,
     onLoadRevisionLogs: (Int) -> Unit,
     allDetectedPulls: List<PlotterWotPull>,
     filteredPulls: List<PlotterWotPull>,
@@ -340,13 +348,18 @@ private fun PullsPanelBody(
         } else {
             logsByRevision.forEach { (rev, revLogs) ->
                 val isOpen = rev in openRevisions
-                val anyLoaded = revLogs.any { it.id in selectedLogIds }
+                val anySelected = revLogs.any { it.id in selectedLogIds }
+                val isRevLoading = isLoadingLogs && revLogs.any { it.id in selectedLogIds && it.id !in loadedLogIds }
                 val visPulls = filteredByRev[rev].orEmpty()
                 val totalPulls = allByRev[rev].orEmpty()
                 val hiddenCount = (totalPulls.size - visPulls.size).coerceAtLeast(0)
                 val logWord = if (revLogs.size == 1) "log" else "logs"
                 val pullWord = if (visPulls.size == 1) "pull" else "pulls"
-                val meta = if (anyLoaded) "${revLogs.size} $logWord · ${visPulls.size} $pullWord" else "${revLogs.size} $logWord"
+                val meta = when {
+                    isRevLoading -> "${revLogs.size} $logWord · loading…"
+                    anySelected -> "${revLogs.size} $logWord · ${visPulls.size} $pullWord"
+                    else -> "${revLogs.size} $logWord"
+                }
 
                 RevisionGroupHeader(
                     title = RevisionLogStore.revisionLabel(rev),
@@ -354,7 +367,7 @@ private fun PullsPanelBody(
                     expanded = isOpen,
                     testTag = "plotter-rev-group-$rev",
                     onClick = {
-                        if (!anyLoaded) {
+                        if (!anySelected) {
                             onLoadRevisionLogs(rev)
                             openRevisions = openRevisions + rev
                         } else {
@@ -365,13 +378,20 @@ private fun PullsPanelBody(
                 )
 
                 if (isOpen) {
-                    if (!anyLoaded) {
+                    if (!anySelected) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 2.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             AmberLink("Load ${revLogs.size} $logWord", "plotter-load-rev-$rev", onClick = { onLoadRevisionLogs(rev) }, tq = tq)
                         }
+                    } else if (isRevLoading && visPulls.isEmpty()) {
+                        PlotterLoadingRow(
+                            label = "Loading ${revLogs.size} $logWord…",
+                            testTag = "plotter-rev-loading-$rev",
+                            tq = tq,
+                            modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 10.dp),
+                        )
                     } else if (visPulls.isEmpty()) {
                         Text(
                             text = if (hiddenCount > 0) {
@@ -403,10 +423,18 @@ private fun PullsPanelBody(
                                 tq = tq,
                             )
                         }
+                        if (isRevLoading) {
+                            PlotterLoadingRow(
+                                label = "Loading logs…",
+                                testTag = "plotter-rev-loading-$rev",
+                                tq = tq,
+                                modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 10.dp),
+                            )
+                        }
                         if (hiddenCount > 0) {
                             Text(
                                 text = "$hiddenCount other ${if (hiddenCount == 1) "pull" else "pulls"} hidden by the filters",
-                                fontSize = 11.5.sp,
+                                style = TqTheme.typography.bodySmall,
                                 color = tq.text3,
                                 modifier = Modifier.padding(start = 24.dp, top = 2.dp, bottom = 10.dp),
                             )
@@ -419,44 +447,86 @@ private fun PullsPanelBody(
                 val extPulls = filteredByRev[null].orEmpty()
                 val extAll = allByRev[null].orEmpty()
                 val hiddenCount = (extAll.size - extPulls.size).coerceAtLeast(0)
+                val anyExtSelected = externalLogs.any { it.id in selectedLogIds }
+                val isExtLoading = isLoadingLogs && externalLogs.any { it.id in selectedLogIds && it.id !in loadedLogIds }
                 val logWord = if (externalLogs.size == 1) "log" else "logs"
                 val pullWord = if (extPulls.size == 1) "pull" else "pulls"
+                val extMeta = when {
+                    isExtLoading -> "${externalLogs.size} $logWord · loading…"
+                    anyExtSelected -> "${externalLogs.size} $logWord · ${extPulls.size} $pullWord"
+                    else -> "${externalLogs.size} $logWord"
+                }
 
                 RevisionGroupHeader(
                     title = "External",
-                    meta = "${externalLogs.size} $logWord · ${extPulls.size} $pullWord",
+                    meta = extMeta,
                     expanded = externalGroupOpen,
                     testTag = "plotter-rev-group-external",
                     onClick = { externalGroupOpen = !externalGroupOpen },
                     tq = tq,
                 )
                 if (externalGroupOpen) {
-                    extPulls.forEach { pull ->
-                        val checked = pull.pullId in selectedPullIds
-                        val activeIdx = activeOrdered.indexOfFirst { it.pullId == pull.pullId }
-                        val cbAccent = when {
-                            !checked -> tq.violet
-                            activeOrdered.size > 1 && activeIdx >= 0 -> entityPalette[activeIdx % entityPalette.size]
-                            else -> tq.violet
-                        }
-                        PullRowItem(
-                            pull = pull,
-                            checked = checked,
-                            checkboxAccent = cbAccent,
-                            isImp = isImp,
-                            showCrank = showCrank,
-                            pwrUnit = pwrUnit,
-                            onToggle = { onTogglePull(pull.pullId) },
-                            tq = tq,
-                        )
-                    }
-                    if (hiddenCount > 0) {
+                    if (!anyExtSelected) {
                         Text(
-                            text = "$hiddenCount other ${if (hiddenCount == 1) "pull" else "pulls"} hidden by the filters",
-                            fontSize = 11.5.sp,
+                            text = "No external logs selected.",
+                            style = TqTheme.typography.bodySmall,
                             color = tq.text3,
                             modifier = Modifier.padding(start = 24.dp, top = 2.dp, bottom = 10.dp),
                         )
+                    } else if (isExtLoading && extPulls.isEmpty()) {
+                        PlotterLoadingRow(
+                            label = "Loading ${externalLogs.size} $logWord…",
+                            testTag = "plotter-rev-loading-external",
+                            tq = tq,
+                            modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 10.dp),
+                        )
+                    } else if (extPulls.isEmpty()) {
+                        Text(
+                            text = if (hiddenCount > 0) {
+                                "$hiddenCount other ${if (hiddenCount == 1) "pull" else "pulls"} hidden by the filters"
+                            } else {
+                                "No WOT pulls detected in External."
+                            },
+                            style = TqTheme.typography.bodySmall,
+                            color = tq.text3,
+                            modifier = Modifier.padding(start = 24.dp, top = 2.dp, bottom = 10.dp),
+                        )
+                    } else {
+                        extPulls.forEach { pull ->
+                            val checked = pull.pullId in selectedPullIds
+                            val activeIdx = activeOrdered.indexOfFirst { it.pullId == pull.pullId }
+                            val cbAccent = when {
+                                !checked -> tq.violet
+                                activeOrdered.size > 1 && activeIdx >= 0 -> entityPalette[activeIdx % entityPalette.size]
+                                else -> tq.violet
+                            }
+                            PullRowItem(
+                                pull = pull,
+                                checked = checked,
+                                checkboxAccent = cbAccent,
+                                isImp = isImp,
+                                showCrank = showCrank,
+                                pwrUnit = pwrUnit,
+                                onToggle = { onTogglePull(pull.pullId) },
+                                tq = tq,
+                            )
+                        }
+                        if (isExtLoading) {
+                            PlotterLoadingRow(
+                                label = "Loading logs…",
+                                testTag = "plotter-rev-loading-external",
+                                tq = tq,
+                                modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 10.dp),
+                            )
+                        }
+                        if (hiddenCount > 0) {
+                            Text(
+                                text = "$hiddenCount other ${if (hiddenCount == 1) "pull" else "pulls"} hidden by the filters",
+                                style = TqTheme.typography.bodySmall,
+                                color = tq.text3,
+                                modifier = Modifier.padding(start = 24.dp, top = 2.dp, bottom = 10.dp),
+                            )
+                        }
                     }
                 }
             }

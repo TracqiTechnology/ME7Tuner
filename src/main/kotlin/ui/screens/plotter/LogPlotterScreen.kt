@@ -201,6 +201,9 @@ fun LogPlotterScreen(
             logsByRevision = state.logsByRevision,
             externalLogs = state.externalLogs,
             selectedLogIds = state.selectedLogIds,
+            loadedLogIds = tablesById.keys,
+            isLoadingLogs = state.isLoadingLogs,
+            isLoadingCohorts = state.isLoadingCohorts,
             onToggleLog = vm::toggleLog,
             onLoadRevisionLogs = vm::loadRevisionLogs,
             onSelectAllLogs = vm::selectAllLogs,
@@ -425,12 +428,21 @@ fun LogPlotterScreen(
                 }
 
                 // 2. Compact Chamfered Summary Plate (Single Pull KPIs / Multi-Pull Table / Aggregate Sets Table)
-                if (state.isLoadingLogs || state.isLoadingCohorts) {
+                val isLoadingActiveMode = if (plotMode == PlotMode.AGGREGATE_SETS) state.isLoadingCohorts else state.isLoadingLogs
+                val hasPlottedContent = panes.any { pane -> pane.traces.any { it.points.isNotEmpty() } }
+                val loadingMessage = if (plotMode == PlotMode.AGGREGATE_SETS) {
+                    state.cohortLoadProgress ?: "Loading set logs and aggregating WOT pulls…"
+                } else {
+                    "Loading logs and detecting WOT pulls…"
+                }
+
+                if (isLoadingActiveMode && hasPlottedContent) {
                     Plate(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = tq.amber)
-                            Text(state.cohortLoadProgress ?: "Parsing log channels and computing dyno curves…", fontSize = 12.sp, color = tq.text2)
-                        }
+                        PlotterLoadingRow(
+                            label = loadingMessage,
+                            testTag = "plotter-summary-loading",
+                            tq = tq,
+                        )
                     }
                 } else if (plotMode == PlotMode.AGGREGATE_SETS) {
                     if (nonEmptyCohortResults.isNotEmpty()) {
@@ -443,7 +455,7 @@ fun LogPlotterScreen(
                             entityPalette = entityPalette,
                             tq = tq,
                         )
-                    } else {
+                    } else if (!isLoadingActiveMode) {
                         Plate(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = "Assign revisions, folders of CSV logs, or cars to your sets on the left to compare mean power, torque, and times.",
@@ -509,6 +521,8 @@ fun LogPlotterScreen(
                             onSelect = vm::selectXAxis,
                         )
                     },
+                    isLoading = isLoadingActiveMode,
+                    loadingMessage = loadingMessage,
                     emptyMessage = emptyText,
                     overlayContent = state.activePicker?.let { (pIdx, right) ->
                         {
