@@ -33,6 +33,55 @@ data class Kfmiop(
         /** Ambient pressure used by KfmiopScreen's forward Rlsol.rlsol calls; the
          * reverse conversion below must run under the same conditions. */
         const val AMBIENT_PRESSURE_MBAR = 1030.0
+
+        /**
+         * One count of a 16-bit torque cell, in percent (`100 / 65536`).
+         * Cells hitting exactly `100.0%` exceed the 16-bit unsigned maximum (`65535 * 100/65536 = 99.99847%`)
+         * by one count; a small `1e-6%` margin accommodates truncated XDF slopes such as `0.001525878906*X`.
+         */
+        const val TORQUE_COUNT_PERCENT: Double = 100.0 / 65536.0
+        const val TORQUE_SINGLE_COUNT_TOLERANCE: Double = TORQUE_COUNT_PERCENT + 1e-6
+
+        /** Result of checking a calculated KFMIOP map against the Z-axis encodable maximum. */
+        data class EncodableCapResult(
+            val writableMap: Map3d,
+            val aboveMaxCount: Int,
+            val maxExceededValue: Double?,
+            val withinSingleCount: Boolean,
+        )
+
+        /**
+         * Checks whether every cell in [map] above [zMax] stays within one 16-bit count
+         * ([TORQUE_SINGLE_COUNT_TOLERANCE]) of [zMax]. If so, returns a copy capped to [zMax]
+         * for the BIN write payload (leaving the displayed/proposed map untouched); if any cell
+         * exceeds that single-count boundary, returns [map] unclamped so `BinWriter` / UI refuses it.
+         */
+        fun capSingleCountAtMaximum(map: Map3d, zMax: Double): EncodableCapResult {
+            var aboveCount = 0
+            var maxAbove: Double? = null
+            var withinSingle = true
+            for (row in map.zAxis) {
+                for (v in row) {
+                    if (!v.isFinite()) {
+                        withinSingle = false
+                    } else if (v > zMax + 1e-9) {
+                        aboveCount++
+                        if (maxAbove == null || v > maxAbove) maxAbove = v
+                        if (v > zMax + TORQUE_SINGLE_COUNT_TOLERANCE) withinSingle = false
+                    }
+                }
+            }
+            val writable = if (aboveCount > 0 && withinSingle) {
+                Map3d(
+                    map.xAxis,
+                    map.yAxis,
+                    Array(map.zAxis.size) { r ->
+                        Array(map.zAxis[r].size) { c -> minOf(map.zAxis[r][c], zMax) }
+                    }
+                )
+            } else map
+            return EncodableCapResult(writable, aboveCount, maxAbove, withinSingle)
+        }
         private const val TANS = 0.0
         private const val TMOT = 96.0
         private const val KFURL = 0.106

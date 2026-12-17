@@ -43,9 +43,6 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/** One count of a 16-bit torque cell, in percent: the most a cell may exceed the maximum and still be written. */
-internal const val TORQUE_COUNT_PERCENT = 100.0 / 65536
-
 /** What the torque cells can hold: up to [max] percent, in [bits]-bit counts. */
 data class TorqueEncoding(val max: Double, val bits: Int)
 
@@ -133,11 +130,7 @@ data class KfmiopUiState(
 object KfmiopUiMapper {
 
     fun atEncodableMaximum(map: Map3d, max: Double): Map3d =
-        Map3d(
-            map.xAxis,
-            map.yAxis,
-            Array(map.zAxis.size) { r -> Array(map.zAxis[r].size) { c -> minOf(map.zAxis[r][c], max) } }
-        )
+        Kfmiop.capSingleCountAtMaximum(map, max).writableMap
 
     fun writtenAtMaximumNotice(map: Map3d, encoding: TorqueEncoding): String? {
         val above = map.zAxis.flatMap { row -> row.filter { it > encoding.max + 1e-9 } }
@@ -152,7 +145,7 @@ object KfmiopUiMapper {
 
     fun torqueAboveMaximumRefusal(map: Map3d, encoding: TorqueEncoding, mapLabel: String): String? {
         val max = encoding.max
-        if (map.zAxis.none { row -> row.any { it > max + TORQUE_COUNT_PERCENT + 1e-9 } }) return null
+        if (map.zAxis.none { row -> row.any { it > max + Kfmiop.TORQUE_SINGLE_COUNT_TOLERANCE } }) return null
         val cells = map.zAxis.indices.flatMap { r ->
             map.zAxis[r].indices.filter { map.zAxis[r][it] > max + 1e-9 }.map { c ->
                 val rpm = map.yAxis[r]
@@ -693,7 +686,7 @@ class KfmiopViewModel(
                     maxEncodableNm = maxMdnormNm
                 )
             } else 0.0
-            val needsHigherMdnorm = zEncoding != null && rawPeakTorquePct > zEncoding.max + TORQUE_COUNT_PERCENT
+            val needsHigherMdnorm = zEncoding != null && rawPeakTorquePct > zEncoding.max + Kfmiop.TORQUE_SINGLE_COUNT_TOLERANCE
 
             val editedYAxis = if (normalizedChanged) {
                 if (!isScalar && normalizedKfmiop != null && normalizedKfmiop.yAxis.isNotEmpty()) {

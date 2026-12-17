@@ -76,10 +76,10 @@ class OpenLoopMlhfmCorrectionManager(
         val newKghr = Array(oldKghr.size) { i ->
             val old = oldKghr[i]
             val factor = totalCorrectionError[voltage[i]]!! + 1.0
-            val updated = if (mlofsKgH > 0.0) {
-                if (old <= mlofsKgH) old else maxOf(mlofsKgH, (old - mlofsKgH) * factor + mlofsKgH)
+            val updated = if (old <= mlofsKgH) {
+                old
             } else {
-                maxOf(0.0, old * factor)
+                maxOf(mlofsKgH, (old - mlofsKgH) * factor + mlofsKgH)
             }
             arrayOf(updated)
         }

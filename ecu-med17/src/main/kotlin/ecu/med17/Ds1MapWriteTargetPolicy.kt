@@ -17,6 +17,9 @@ import ecu.api.MapWriteTargetPolicy.SwitchSlot
  */
 object Ds1MapWriteTargetPolicy : MapWriteTargetPolicy {
 
+    private const val ETHANOL_THRESHOLD_PCT = 60.0
+    private const val GASOLINE_THRESHOLD_PCT = 20.0
+
     override val supportsMapSwitching: Boolean = true
 
     private val KRKATE_GDI_GAS_REGEX = Regex("""\bKRKATE\s+Gasoline\s+(\d+)\b""", RegexOption.IGNORE_CASE)
@@ -71,14 +74,51 @@ object Ds1MapWriteTargetPolicy : MapWriteTargetPolicy {
         }
 
         when {
-            ethanolPercent != null && ethanolPercent >= 60.0 -> addAll(catalog.ethanolSlots)
-            ethanolPercent != null && ethanolPercent <= 20.0 -> addAll(catalog.gasolineSlots)
+            ethanolPercent != null && ethanolPercent >= ETHANOL_THRESHOLD_PCT -> addAll(catalog.ethanolSlots)
+            ethanolPercent != null && ethanolPercent <= GASOLINE_THRESHOLD_PCT -> addAll(catalog.gasolineSlots)
             else -> {
                 addAll(catalog.gasolineSlots)
                 addAll(catalog.ethanolSlots)
             }
         }
         return chosen
+    }
+
+    override fun resolveFuelSlotWeights(
+        family: CalibrationMapFamily,
+        maps: List<Pair<TableDefinition, Map3d>>,
+        targetDef: TableDefinition?,
+        mapSwitch: Int?,
+        ethanolPercent: Double?,
+    ): MapWriteTargetPolicy.FuelSlotWeights {
+        val catalog = discoverTargets(family, maps)
+        val slot = targetDef?.let { def ->
+            (catalog.gasolineSlots + catalog.ethanolSlots)
+                .firstOrNull { it.definition.zAxis.address == def.zAxis.address }
+        }
+        if (slot != null) {
+            return MapWriteTargetPolicy.FuelSlotWeights(primaryLabel = "${slot.fuelType} ${slot.mapSwitchIndex}")
+        }
+        val requestedIdx = mapSwitch ?: 0
+        fun resolveIdx(bank: List<SwitchSlot>): Int =
+            if (bank.isEmpty() || bank.any { it.mapSwitchIndex == requestedIdx }) {
+                requestedIdx
+            } else {
+                bank.first().mapSwitchIndex
+            }
+        return when {
+            ethanolPercent != null && ethanolPercent >= ETHANOL_THRESHOLD_PCT ->
+                MapWriteTargetPolicy.FuelSlotWeights(primaryLabel = "Ethanol ${resolveIdx(catalog.ethanolSlots)}")
+            ethanolPercent != null && ethanolPercent <= GASOLINE_THRESHOLD_PCT ->
+                MapWriteTargetPolicy.FuelSlotWeights(primaryLabel = "Gasoline ${resolveIdx(catalog.gasolineSlots)}")
+            ethanolPercent != null ->
+                MapWriteTargetPolicy.FuelSlotWeights(
+                    primaryLabel = "Gasoline ${resolveIdx(catalog.gasolineSlots)}",
+                    secondaryLabel = "Ethanol ${resolveIdx(catalog.ethanolSlots)}",
+                    secondaryWeight = (ethanolPercent / 100.0).coerceIn(0.0, 1.0),
+                )
+            else -> MapWriteTargetPolicy.FuelSlotWeights(primaryLabel = "Gasoline ${resolveIdx(catalog.gasolineSlots)}")
+        }
     }
 
     override fun nativeWriteOverwriteWarning(

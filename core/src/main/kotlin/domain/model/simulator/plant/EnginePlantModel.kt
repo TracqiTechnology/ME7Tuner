@@ -362,7 +362,7 @@ data class DynoPlantModel(
 ) {
     /**
      * Predicts brake torque (Nm) from cylinder load and ignition timing relative to MBT (`KFZWOP`).
-     * Uses Bosch's parabolic spark efficiency curve `eta_ign = 1 - 0.00055 * (zwop - zw)^2`.
+     * Uses Bosch's `ETAZWBM` smooth spark efficiency curve (see [ignitionEfficiency]).
      */
     fun predictTorqueNm(
         rpm: Double,
@@ -382,7 +382,7 @@ data class DynoPlantModel(
         } else {
             etaCand
         }
-        val ignScale = if (etaBase > 0.5) (etaCand / etaBase).coerceIn(0.75, 1.20) else 1.0
+        val ignScale = (etaCand / etaBase).coerceIn(0.60, 1.35)
         return (baseTq * ignScale).coerceAtLeast(0.0)
     }
 
@@ -405,12 +405,13 @@ data class DynoPlantModel(
             (torqueNm * rpm) / 7120.9
 
         /**
-         * Symmetric parabolic spark-advance efficiency relative to MBT (`KFZWOP`), capped at [0.75, 1.0].
-         * Both retarding below MBT and over-advancing past MBT lose cylinder work symmetrically.
+         * Bosch `ETAZWBM`-faithful smooth spark-advance efficiency relative to MBT (`KFZWOP`).
+         * Retains smooth sensitivity across real turbo WOT retard ranges (20–40° below MBT) instead
+         * of flatlining at a 21.3° floor, while losing work symmetrically past MBT.
          */
         fun ignitionEfficiency(actualDeg: Double, optimalDeg: Double): Double {
             val delta = abs(optimalDeg - actualDeg)
-            return (1.0 - 0.00055 * delta * delta).coerceIn(0.75, 1.0)
+            return kotlin.math.exp(-0.00044 * delta * delta).coerceIn(0.25, 1.0)
         }
 
         /** Returns `r_ref / r_target` using the platform module's default drivetrain gear ratios. */

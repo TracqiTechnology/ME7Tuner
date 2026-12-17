@@ -227,17 +227,32 @@ class MxTAgentEngine(
         activeDraft?.binFile?.takeIf { it.isFile }
             ?: standaloneDraftBin?.takeIf { it.isFile }
 
-    internal fun findMap(name: String): Pair<TableDefinition, Map3d>? =
-        mapList.firstOrNull { it.first.tableName == name }
-            ?: mapList.firstOrNull { it.first.tableName.equals(name, ignoreCase = true) }
-            ?: mapList.firstOrNull { it.first.tableDescription.trim().equals(name, ignoreCase = true) }
-            ?: mapList.firstOrNull {
+    internal fun findMap(name: String): Pair<TableDefinition, Map3d>? {
+        ecu.registry.EcuModules.forPlatform(platform).mapCatalog.resolveCanonicalMap(
+            name = name,
+            mapList = mapList,
+            hack5120 = hack5120
+        )?.let { return it }
+        fun isAxisView(def: TableDefinition): Boolean {
+            val n = def.tableName.trim().lowercase(java.util.Locale.ROOT)
+            val d = def.tableDescription.trim().lowercase(java.util.Locale.ROOT)
+            return d == "x axis" || d == "y axis" ||
+                n.startsWith("axis:") || n.endsWith(" axis") || n.contains(" addr")
+        }
+        val primary = mapList.filterNot { isAxisView(it.first) }
+        return primary.firstOrNull { it.first.tableName == name }
+            ?: primary.firstOrNull { it.first.tableName.equals(name, ignoreCase = true) }
+            ?: primary.firstOrNull { it.first.tableDescription.trim().equals(name, ignoreCase = true) }
+            ?: primary.firstOrNull {
                 val desc = it.first.tableDescription.trimStart()
                 desc.startsWith(name, ignoreCase = true) &&
                     (desc.length == name.length || (!desc[name.length].isLetterOrDigit() && desc[name.length] != '_'))
             }
-            ?: mapList.firstOrNull { it.first.tableName.contains(name, ignoreCase = true) }
-            ?: mapList.firstOrNull { it.first.tableDescription.contains(name, ignoreCase = true) }
+            ?: primary.firstOrNull { it.first.tableName.contains(name, ignoreCase = true) }
+            ?: primary.firstOrNull { it.first.tableDescription.contains(name, ignoreCase = true) }
+            ?: mapList.firstOrNull { it.first.tableName == name }
+            ?: mapList.firstOrNull { it.first.tableName.equals(name, ignoreCase = true) }
+    }
 
     internal fun currentLogHeaderConfig(): LogHeaderConfig {
         val settings = activeCar()?.setup?.settings

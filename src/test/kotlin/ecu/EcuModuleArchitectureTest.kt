@@ -316,6 +316,45 @@ class EcuModuleArchitectureTest {
     }
 
     @Test
+    fun `MapWriteTargetPolicy resolveFuelSlotWeights handles per-bank asymmetric fallback and non-DS1 default`() {
+        val med17Policy = EcuModules.forPlatform(EcuPlatform.MED17).writeTargetPolicy
+        val me7Policy = EcuModules.forPlatform(EcuPlatform.ME7).writeTargetPolicy
+        val unit2x2 = Map3d(arrayOf(50.0, 200.0), arrayOf(2000.0, 6000.0), arrayOf(arrayOf(0.5, 0.5), arrayOf(0.5, 0.5)))
+        val gas1Def = TableDefinition(
+            "PFI share normal op HOM warm Gasoline 1", "PFI Gas 1", null, null,
+            data.parser.xdf.AxisDefinition("z", 0x02, 0x10, 4, 16, 2, 2, "-", "0.000030517578125 * X", "X", emptyList())
+        )
+        val eth0Def = TableDefinition(
+            "PFI share normal op HOM warm Ethanol 0", "PFI Eth 0", null, null,
+            data.parser.xdf.AxisDefinition("z", 0x02, 0x20, 4, 16, 2, 2, "-", "0.000030517578125 * X", "X", emptyList())
+        )
+        val asymMaps = listOf(gas1Def to unit2x2, eth0Def to unit2x2)
+
+        // Asymmetric per-bank fallback with targetDef == null across all 4 ethanolPercent branches:
+        val e85 = med17Policy.resolveFuelSlotWeights(CalibrationMapFamily.PFI_SHARE_WARM, asymMaps, targetDef = null, mapSwitch = 99, ethanolPercent = 85.0)
+        assertEquals("Ethanol 0", e85.primaryLabel)
+        assertNull(e85.secondaryLabel)
+
+        val e10 = med17Policy.resolveFuelSlotWeights(CalibrationMapFamily.PFI_SHARE_WARM, asymMaps, targetDef = null, mapSwitch = 99, ethanolPercent = 10.0)
+        assertEquals("Gasoline 1", e10.primaryLabel)
+        assertNull(e10.secondaryLabel)
+
+        val e40 = med17Policy.resolveFuelSlotWeights(CalibrationMapFamily.PFI_SHARE_WARM, asymMaps, targetDef = null, mapSwitch = 99, ethanolPercent = 40.0)
+        assertEquals("Gasoline 1", e40.primaryLabel)
+        assertEquals("Ethanol 0", e40.secondaryLabel)
+        assertEquals(0.40, e40.secondaryWeight, 1e-6)
+
+        val noEth = med17Policy.resolveFuelSlotWeights(CalibrationMapFamily.PFI_SHARE_WARM, asymMaps, targetDef = null, mapSwitch = 99, ethanolPercent = null)
+        assertEquals("Gasoline 1", noEth.primaryLabel)
+        assertNull(noEth.secondaryLabel)
+
+        // Non-DS1 default interface method:
+        val me7Default = me7Policy.resolveFuelSlotWeights(CalibrationMapFamily.PFI_SHARE_WARM, asymMaps, targetDef = null, mapSwitch = 2, ethanolPercent = 85.0)
+        assertEquals("Gasoline 0", me7Default.primaryLabel)
+        assertNull(me7Default.secondaryLabel)
+    }
+
+    @Test
     fun `refactored shared shell and domain files contain zero hardcoded EcuPlatform branches`() {
         val guardedFiles = listOf(
             "domain/model/simulator/PidSimulator.kt",

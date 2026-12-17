@@ -4,6 +4,7 @@ import agent.AgentJson.bool
 import agent.AgentJson.dbl
 import agent.AgentJson.dblList
 import agent.AgentJson.doubleArrayJson
+import agent.AgentJson.int
 import agent.AgentJson.matrixJson
 import agent.AgentJson.num
 import agent.AgentJson.okObj
@@ -16,8 +17,12 @@ import domain.model.kfmirl.KfmirlInverse
 import domain.model.kfzw.Kfzw
 import domain.model.kfzw.KfzwKnockOverlay
 import ecu.api.EcuPhysicsModel
+import ecu.api.MapWriteTargetPolicy
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.util.Locale
@@ -105,18 +110,51 @@ internal object AgentSharedCalibrators {
         val maxBoostLoad = ecuModule.physics.pressureToLoad(targetBoostMbar, physicsParams)
 
         val baseWorking = Map3d(ecuModule.physics.normalizeKfmiop(baseMap, def))
-        if (targetMaxRpm != null && baseWorking.yAxis.size >= 2 && targetMaxRpm > baseWorking.yAxis.first()) {
-            baseWorking.yAxis = RescaleAxis.rescaleAxis(baseWorking.yAxis, targetMaxRpm)
+        val calc = Kfmiop.calculateKfmiop(
+            baseKfmiop = baseWorking,
+            maxMapSensorLoad = maxMapLoad,
+            maxBoostPressureLoad = maxBoostLoad,
+            loadToPressureFn = { load -> ecuModule.physics.loadToPressure(load, physicsParams) },
+        ) ?: throw IllegalStateException("KFMIOP calculation failed for target_map_mbar=$targetMapMbar, target_boost_mbar=$targetBoostMbar")
+
+        var outputKfmiop = calc.outputKfmiop
+        if (targetMaxRpm != null && outputKfmiop.yAxis.size >= 2 && targetMaxRpm > outputKfmiop.yAxis.first()) {
+            val rescaledY = RescaleAxis.rescaleAxis(outputKfmiop.yAxis, targetMaxRpm)
+            outputKfmiop = AxisRescaler.rescaleMap(outputKfmiop, newYAxis = rescaledY).rescaledMap
         }
 
-        val calc = Kfmiop.calculateKfmiop(baseWorking, maxMapLoad, maxBoostLoad)
-            ?: throw IllegalStateException("KFMIOP calculation failed for target_map_mbar=$targetMapMbar, target_boost_mbar=$targetBoostMbar")
+        // Share Kfmiop.capSingleCountAtMaximum with KfmiopViewModel: keep outputKfmiop unclamped for
+        // display/proposals, cap only the BIN write payload when cells exceed zMax by at most one 16-bit
+        // torque count (100/65536% + 1e-6 XDF rounding slack), emit an explicit notice, and leave genuine
+        // out-of-range torque unclamped so BinWriter refuses it.
+        val zMax = engine.binWriteGateway.encodableRange(def.zAxis)?.endInclusive
+        val capResult = zMax?.let { Kfmiop.capSingleCountAtMaximum(outputKfmiop, it) }
+        val writableKfmiop = capResult?.writableMap ?: outputKfmiop
+        val encodableOverflow = capResult != null && !capResult.withinSingleCount
+        val atMaximumNotice = if (zMax != null && capResult != null && capResult.aboveMaxCount > 0 && capResult.withinSingleCount) {
+            val peakText = "%.3f".format(Locale.ROOT, capResult.maxExceededValue ?: 100.0).trimEnd('0').trimEnd('.')
+            "${capResult.aboveMaxCount} cell(s) at $peakText% written as ${"%.3f".format(Locale.ROOT, zMax)}%, the ${def.zAxis.sizeBits}-bit maximum"
+        } else null
+        val encodableOverflowWarning = if (zMax != null && encodableOverflow) {
+            val peak = capResult.maxExceededValue
+            if (peak == null) {
+                "KFMIOP calculation produced non-finite value(s); proposal not staged"
+            } else {
+                val peakText = "%.3f".format(Locale.ROOT, peak).trimEnd('0').trimEnd('.')
+                "${capResult.aboveMaxCount} cell(s) peak at $peakText%, exceeding the ${def.zAxis.sizeBits}-bit maximum (${"%.3f".format(Locale.ROOT, zMax)}%); proposal not staged"
+            }
+        } else null
 
-        engine.pendingProposals["KFMIOP"] = def to calc.outputKfmiop
-        val writeMap = ecuModule.physics.denormalizeKfmiopForWrite(calc.outputKfmiop, def)
+        if (encodableOverflow) {
+            engine.pendingProposals.remove("KFMIOP")
+        }
+        val writeMap = ecuModule.physics.denormalizeKfmiopForWrite(writableKfmiop, def)
         val writeRes = if (apply || dryRun) {
             engine.commitOrPreviewBatch(def to writeMap, baseMap, dryRun = dryRun)
         } else null
+        if (!encodableOverflow && (writeRes == null || writeRes["ok"]?.jsonPrimitive?.booleanOrNull == true)) {
+            engine.pendingProposals["KFMIOP"] = def to outputKfmiop
+        }
 
         return okObj {
             put("calculator", "kfmiop")
@@ -127,10 +165,12 @@ internal object AgentSharedCalibrators {
             put("max_boost_load_pct", num(maxBoostLoad, 2))
             put("current_max_map_mbar", num(calc.maxMapSensorPressure, 1))
             put("current_max_boost_mbar", num(calc.maxBoostPressure, 1))
-            put("rescaled_load_axis", doubleArrayJson(calc.outputKfmiop.xAxis, 2))
-            put("rpm_axis", doubleArrayJson(calc.outputKfmiop.yAxis, 0))
+            put("rescaled_load_axis", doubleArrayJson(outputKfmiop.xAxis, 2))
+            put("rpm_axis", doubleArrayJson(outputKfmiop.yAxis, 0))
+            atMaximumNotice?.let { put("at_maximum_notice", it) }
+            encodableOverflowWarning?.let { put("encodable_overflow_warning", it) }
             if (args.bool("include_map", default = false)) {
-                put("z_values", matrixJson(calc.outputKfmiop.zAxis, 2))
+                put("z_values", matrixJson(outputKfmiop.zAxis, 2))
             }
             writeRes?.let { put("write_result", it) }
         }
@@ -178,12 +218,30 @@ internal object AgentSharedCalibrators {
         dryRun: Boolean,
     ): JsonObject {
         val defaultName = if (isKfzwop) "KFZWOP" else "KFZW"
-        val pair = engine.findMap(args.str("map_name") ?: defaultName)
-            ?: throw IllegalArgumentException("$defaultName map not found")
-        val (def, baseMap) = pair
-        var result = Map3d(baseMap)
-
         val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+        val explicitMapName = args.str("map_name")
+        val isCanonicalKfzwAlias = explicitMapName == null ||
+            explicitMapName.equals("KFZW", ignoreCase = true) ||
+            explicitMapName.equals("KFZW_MAIN", ignoreCase = true)
+        val targets: List<Pair<data.parser.xdf.TableDefinition, Map3d>> =
+            if (!isKfzwop && isCanonicalKfzwAlias && ecuModule.writeTargetPolicy.supportsMapSwitching) {
+                val fuelFilter = args.str("fuel_type")?.uppercase(Locale.ROOT)
+                val ethanolArg = args.dbl("ethanol_pct") ?: when (fuelFilter) {
+                    "ETHANOL" -> 85.0
+                    "GASOLINE" -> 0.0
+                    else -> null
+                }
+                ecuModule.writeTargetPolicy.resolveActiveTargets(
+                    family = MapWriteTargetPolicy.CalibrationMapFamily.KFZW_MAIN,
+                    maps = engine.mapList,
+                    mapSwitch = args.int("map_switch"),
+                    ethanolPercent = ethanolArg,
+                ).ifEmpty { listOfNotNull(engine.findMap(defaultName)) }
+            } else {
+                listOfNotNull(engine.findMap(explicitMapName ?: defaultName))
+            }
+        if (targets.isEmpty()) throw IllegalArgumentException("$defaultName map not found")
+
         val normalizedKfmiop by lazy {
             engine.pendingProposals["KFMIOP"]?.second
                 ?: engine.findMap("KFMIOP")?.let { (iopDef, iopMap) ->
@@ -191,55 +249,90 @@ internal object AgentSharedCalibrators {
                 }
         }
 
-        val newLoadAxis = args.dblList("new_x_axis").takeIf { it.isNotEmpty() }?.toTypedArray()
+        val explicitX = args.dblList("new_x_axis").takeIf { it.isNotEmpty() }?.toTypedArray()
             ?: args.dblList("new_load_axis").takeIf { it.isNotEmpty() }?.toTypedArray()
-            ?: args.dbl("target_max_load")?.let { RescaleAxis.rescaleAxis(baseMap.xAxis, it) }
-            ?: if (args.bool("sync_x_from_kfmiop", default = false)) {
-                normalizedKfmiop?.xAxis
-            } else null
+        val explicitY = args.dblList("new_y_axis").takeIf { it.isNotEmpty() }?.toTypedArray()
+        val targetMaxLoad = args.dbl("target_max_load")
+        val targetMaxRpm = args.dbl("target_max_rpm")
+        val syncX = args.bool("sync_x_from_kfmiop", default = false)
+        val syncY = args.bool("sync_y_from_kfmiop", default = false)
+        val applyKnock = args.bool("apply_knock_retard", default = false) && engine.loadedLogFiles.isNotEmpty()
+        val knockThreshold = args.dbl("knock_threshold_deg") ?: 1.5
+        val knockSafety = args.dbl("knock_safety_factor") ?: 1.0
 
-        if (newLoadAxis != null && newLoadAxis.size == baseMap.xAxis.size) {
-            val newZ = Kfzw.generateKfzw(baseMap.xAxis, baseMap.zAxis, newLoadAxis)
-            result = Map3d(newLoadAxis, result.yAxis, newZ)
+        data class ComputedKfzwTarget(
+            val def: data.parser.xdf.TableDefinition,
+            val base: Map3d,
+            val result: Map3d,
+            val axesChanged: Boolean,
+            val knockPulled: Int
+        )
+
+        val computedTargets = targets.map { (def, baseMap) ->
+            var res = Map3d(baseMap)
+            var axesChanged = false
+            val newLoadAxis = explicitX
+                ?: targetMaxLoad?.let { RescaleAxis.rescaleAxis(baseMap.xAxis, it) }
+                ?: if (syncX) normalizedKfmiop?.xAxis else null
+            if (newLoadAxis != null && newLoadAxis.size == baseMap.xAxis.size) {
+                val newZ = Kfzw.generateKfzw(baseMap.xAxis, baseMap.zAxis, newLoadAxis)
+                res = Map3d(newLoadAxis, res.yAxis, newZ)
+                axesChanged = true
+            }
+            val newRpmAxis = explicitY
+                ?: targetMaxRpm?.let { RescaleAxis.rescaleAxis(res.yAxis, it) }
+                ?: if (syncY) normalizedKfmiop?.yAxis else null
+            if (newRpmAxis != null && newRpmAxis.size == res.yAxis.size) {
+                res = AxisRescaler.rescaleYAxis(res, newRpmAxis).rescaledMap
+                axesChanged = true
+            }
+            var targetKnockPulled = 0
+            if (applyKnock) {
+                val overlay = KfzwKnockOverlay.analyzeFiles(
+                    files = engine.loadedLogFiles,
+                    platform = engine.platform,
+                    targetMap = res,
+                    knockThresholdDeg = knockThreshold,
+                    safetyMarginFactor = knockSafety,
+                )
+                res = KfzwKnockOverlay.applySafeKnockRetard(res, overlay)
+                targetKnockPulled = overlay.affectedCellCount
+            }
+            ComputedKfzwTarget(def, baseMap, res, axesChanged, targetKnockPulled)
         }
 
-        val newRpmAxis = args.dblList("new_y_axis").takeIf { it.isNotEmpty() }?.toTypedArray()
-            ?: args.dbl("target_max_rpm")?.let { RescaleAxis.rescaleAxis(result.yAxis, it) }
-            ?: if (args.bool("sync_y_from_kfmiop", default = false)) {
-                normalizedKfmiop?.yAxis
-            } else null
-
-        if (newRpmAxis != null && newRpmAxis.size == result.yAxis.size) {
-            result = AxisRescaler.rescaleYAxis(result, newRpmAxis).rescaledMap
-        }
-
-        var knockCellsPulled = 0
-        if (args.bool("apply_knock_retard", default = false) && engine.loadedLogFiles.isNotEmpty()) {
-            val overlay = KfzwKnockOverlay.analyzeFiles(
-                files = engine.loadedLogFiles,
-                platform = engine.platform,
-                targetMap = result,
-                knockThresholdDeg = args.dbl("knock_threshold_deg") ?: 1.5,
-                safetyMarginFactor = args.dbl("knock_safety_factor") ?: 1.0,
-            )
-            result = KfzwKnockOverlay.applySafeKnockRetard(result, overlay)
-            knockCellsPulled = overlay.affectedCellCount
-        }
-
-        engine.pendingProposals[defaultName] = def to result
+        val primary = computedTargets.first()
+        val def = primary.def
+        val baseMap = primary.base
+        val result = primary.result
         val delta = engine.summarizeMapDelta(baseMap, result)
         val writeRes = if (apply || dryRun) {
-            engine.commitOrPreviewBatch(def to result, baseMap, dryRun = dryRun)
+            if (computedTargets.size == 1) {
+                val writePayload = if (primary.axesChanged) result else Map3d(emptyArray(), emptyArray(), result.zAxis)
+                engine.commitOrPreviewBatch(def to writePayload, baseMap, dryRun = dryRun)
+            } else {
+                val writes = computedTargets.map { t ->
+                    val payload = if (t.axesChanged) t.result else Map3d(emptyArray(), emptyArray(), t.result.zAxis)
+                    t.def to payload
+                }
+                engine.commitMultiTableBatch(writes, dryRun = dryRun)
+            }
         } else null
+        if (writeRes == null || writeRes["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+            engine.pendingProposals[defaultName] = def to result
+        }
 
         return okObj {
             put("calculator", defaultName.lowercase(Locale.ROOT))
             put("map", def.tableName)
+            putJsonArray("kfzw_targets") {
+                computedTargets.forEach { t -> add(t.def.tableName) }
+            }
             put("x_axis_bits", def.xAxis?.sizeBits)
             put("x_axis", doubleArrayJson(result.xAxis, 2))
             put("y_axis", doubleArrayJson(result.yAxis, 0))
             put("changed_cells", delta.changedCells)
-            put("knock_cells_pulled", knockCellsPulled)
+            put("knock_cells_pulled", primary.knockPulled)
             put("min_delta_deg", num(delta.minDelta, 2))
             put("max_delta_deg", num(delta.maxDelta, 2))
             writeRes?.let { put("write_result", it) }

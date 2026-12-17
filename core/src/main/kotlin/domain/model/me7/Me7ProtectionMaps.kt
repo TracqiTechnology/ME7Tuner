@@ -43,13 +43,33 @@ object Hack5120Mode {
      */
     fun detectHintFromBin(mapList: List<Pair<TableDefinition, Map3d>>): String? {
         if (mapList.isEmpty()) return null
-        val kfurl = mapList.firstOrNull { (d, m) ->
-            d.tableName.equals("KFURL", ignoreCase = true) && m.zAxis.isNotEmpty()
-        }
+        // Prefer native-slope KFURL (~4.58e-6) over 5120-display alias (~3e-6) when dual views exist
+        // so opening a 5120 BIN with a dual XDF reliably detects doubled raw KFURL counts.
+        val kfurl = mapList
+            .filter { (d, m) ->
+                val tn = d.tableName.trim()
+                val maxZ = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
+                val slope = linearSlope(d.zAxis)
+                val isExact = tn.equals("KFURL", ignoreCase = true)
+                val isPrefix = isExact ||
+                    tn.startsWith("KFURL_", ignoreCase = true) ||
+                    tn.startsWith("KFURL ", ignoreCase = true) ||
+                    tn.startsWith("[KFURL]", ignoreCase = true)
+                val slopeValid = (slope != null && slope < 1e-4) || (isExact && (slope == null || slope == 1.0))
+                m.zAxis.isNotEmpty() &&
+                    !Me7ProtectionMaps.isAxisOrPointerTable(d) &&
+                    maxZ in 0.02..0.45 &&
+                    isPrefix &&
+                    slopeValid
+            }
+            .maxByOrNull { (d, _) -> linearSlope(d.zAxis) ?: 0.0 }
         val maxKfurl = kfurl?.second?.zAxis?.flatMap { it.asList() }?.filter { it.isFinite() }?.maxOrNull()
         val kfurlSlope = linearSlope(kfurl?.first?.zAxis)
-        // Only treat KFURL > 0.17 as doubled 5120 when not already using a halved 5120-display XDF equation
-        if (maxKfurl != null && maxKfurl in 0.17..0.32 && (kfurlSlope == null || kfurlSlope > 3.4e-6)) {
+        // Only treat KFURL as authoritative when not already using a halved 5120-display XDF equation (slope > 3.4e-6):
+        // doubled 0.17..0.45 confirms 5120 immediately; stock 0.02..0.17 vetoes only the weak KFDLULS/KFLDRQ2
+        // axis-max heuristics below (never an explicit halved DSLGRAD from a staged 5120 MAP conversion).
+        val nativeKfurlAuthoritative = maxKfurl != null && (kfurlSlope == null || kfurlSlope > 3.4e-6)
+        if (nativeKfurlAuthoritative && maxKfurl!! in 0.17..0.45) {
             return String.format(
                 Locale.ROOT,
                 "5120-hack indicators detected in BIN: KFURL peaks at %.4f %%/hPa (~2× standard 0.106).",
@@ -70,17 +90,28 @@ object Hack5120Mode {
                 )
             }
         }
-        // Real 5120 BINs also halve KFDLULS / KFLDRQ2 pressure axes (e.g. KFDLULS max X 2000 -> 1000 hPa,
-        // KFLDRQ2 max X 700 -> 350 hPa) even when viewed through a 5120-scaled XDF.
-        val kfdlulsMaxX = mapList.firstOrNull { (d, m) ->
-            d.tableName.equals("KFDLULS", ignoreCase = true) && m.xAxis.size >= 4
-        }?.second?.xAxis?.maxOrNull()
-        val kfldrq2MaxX = mapList.firstOrNull { (d, m) ->
-            d.tableName.equals("KFLDRQ2", ignoreCase = true) && m.xAxis.size >= 4
-        }?.second?.xAxis?.maxOrNull()
-        if ((kfdlulsMaxX != null && kfdlulsMaxX in 700.0..1150.0) ||
-            (kfldrq2MaxX != null && kfldrq2MaxX in 250.0..420.0)
-        ) {
+        if (nativeKfurlAuthoritative && maxKfurl!! in 0.02..0.17) return null
+        // Real 5120 BINs also halve KFDLULS / KFLDRQ2 pressure axes (e.g. KFDLULS max 2000 -> 1000 hPa,
+        // KFLDRQ2 max 700 -> 350 hPa) even when prefixed/transposed or viewed through a 5120-scaled XDF.
+        val kfdlulsMaxP = Me7ProtectionMaps.resolve(mapList, Me7ProtectionMaps.Me7MapSpec.KFDLULS)?.second?.let { m ->
+            val xM = m.xAxis.maxOrNull() ?: 0.0
+            val yM = m.yAxis.maxOrNull() ?: 0.0
+            when {
+                m.xAxis.size >= 4 && xM in 700.0..1150.0 -> xM
+                m.yAxis.size >= 4 && xM > 2200.0 && yM in 700.0..1150.0 -> yM
+                else -> null
+            }
+        }
+        val kfldrq2MaxP = Me7ProtectionMaps.resolve(mapList, Me7ProtectionMaps.Me7MapSpec.KFLDRQ2)?.second?.let { m ->
+            val xM = m.xAxis.maxOrNull() ?: 0.0
+            val yM = m.yAxis.maxOrNull() ?: 0.0
+            when {
+                m.xAxis.size >= 4 && xM in 250.0..420.0 -> xM
+                m.yAxis.size >= 4 && xM > 1000.0 && yM in 250.0..420.0 -> yM
+                else -> null
+            }
+        }
+        if (kfdlulsMaxP != null || kfldrq2MaxP != null) {
             return "5120-hack indicators detected in BIN: halved boost-deviation pressure axes (KFDLULS / KFLDRQ2)."
         }
         return null
@@ -227,29 +258,60 @@ object Me7ProtectionMaps {
         TABGBTS("TABGBTS", "TABGBTS (°C)", "Exhaust-gas temperature threshold activating KFLBTS", isFuelingGroup = true)
     }
 
+    private val PRESSURE_UNIT_TOKEN_REGEX = Regex("""(?<![a-z])(psi|m?bar)(?![a-z])""", RegexOption.IGNORE_CASE)
+
+    /** True when [d] is a codeword, RAM address pointer, or standalone X/Y axis view rather than a calibration map. */
+    fun isAxisOrPointerTable(d: TableDefinition): Boolean {
+        val n = d.tableName.trim().lowercase(Locale.ROOT)
+        val desc = d.tableDescription.trim().lowercase(Locale.ROOT)
+        return n.startsWith("cw") || n.contains("codeword") || n.contains("code word") ||
+            n.contains(" addr") ||
+            desc == "x axis" || desc == "y axis" ||
+            n.startsWith("axis:") ||
+            n.endsWith(" axis") ||
+            n.contains(" x nmot") || n.contains(" y nmot")
+    }
+
     /** Resolve an ME7 table from [mapList] while disambiguating dual-view aliases (PSI vs %, AFR vs λ, 1/2 vs native). */
     fun resolve(
         mapList: List<Pair<TableDefinition, Map3d>>,
         spec: Me7MapSpec,
         hack5120: Boolean = false
     ): Pair<TableDefinition, Map3d>? {
-        fun isCodewordOrAxis(d: TableDefinition): Boolean {
-            val n = d.tableName.trim().lowercase()
-            val desc = d.tableDescription.trim().lowercase()
-            return n.startsWith("cw") || n.contains("codeword") || n.contains("code word") ||
-                desc == "x axis" || desc == "y axis" || n.startsWith("axis:")
-        }
         fun maxZ(m: Map3d): Double = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
 
+        fun is2d(m: Map3d): Boolean = m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2
+        val requires2d = spec in setOf(
+            Me7MapSpec.KFLDHBN, Me7MapSpec.KFTARX, Me7MapSpec.KFMIZUFIL,
+            Me7MapSpec.KFLDRQ2, Me7MapSpec.LAMFA, Me7MapSpec.KFLBTS
+        )
+
         val candidates = mapList.filter { (d, m) ->
-            if (m.zAxis.isEmpty() || isCodewordOrAxis(d)) return@filter false
+            if (m.zAxis.isEmpty() || isAxisOrPointerTable(d)) return@filter false
+            if (requires2d && !is2d(m)) return@filter false
             val tn = d.tableName.trim()
             when (spec) {
                 Me7MapSpec.LDRXN -> !tn.contains("LDRXNZK", ignoreCase = true) &&
-                    (tn.equals("LDRXN", ignoreCase = true) || tn.startsWith("LDRXN_", ignoreCase = true) || tn.startsWith("LDRXN ", ignoreCase = true))
-                Me7MapSpec.KFLDHBN -> tn.equals("KFLDHBN", ignoreCase = true)
-                Me7MapSpec.KFLBTS -> tn.equals("KFLBTS", ignoreCase = true) || tn.startsWith("KFLBTS_", ignoreCase = true)
-                else -> tn.equals(spec.key, ignoreCase = true) || tn.startsWith("${spec.key}_", ignoreCase = true)
+                    (tn.equals("LDRXN", ignoreCase = true) ||
+                        tn.startsWith("LDRXN_", ignoreCase = true) ||
+                        tn.startsWith("LDRXN ", ignoreCase = true) ||
+                        tn.startsWith("[LDRXN]", ignoreCase = true))
+                Me7MapSpec.KFLDHBN -> tn.equals("KFLDHBN", ignoreCase = true) ||
+                    tn.startsWith("KFLDHBN_", ignoreCase = true) ||
+                    tn.startsWith("KFLDHBN ", ignoreCase = true) ||
+                    tn.startsWith("[KFLDHBN]", ignoreCase = true)
+                Me7MapSpec.KFLBTS -> tn.equals("KFLBTS", ignoreCase = true) ||
+                    tn.startsWith("KFLBTS_", ignoreCase = true) ||
+                    tn.startsWith("KFLBTS ", ignoreCase = true) ||
+                    tn.startsWith("[KFLBTS]", ignoreCase = true)
+                Me7MapSpec.LAMFA -> tn.equals("LAMFA", ignoreCase = true) ||
+                    tn.startsWith("LAMFA ", ignoreCase = true) ||
+                    tn.startsWith("[LAMFA]", ignoreCase = true) ||
+                    (tn.startsWith("LAMFA_", ignoreCase = true) && !tn.startsWith("LAMFA_W", ignoreCase = true))
+                else -> tn.equals(spec.key, ignoreCase = true) ||
+                    tn.startsWith("${spec.key}_", ignoreCase = true) ||
+                    tn.startsWith("${spec.key} ", ignoreCase = true) ||
+                    tn.startsWith("[${spec.key}]", ignoreCase = true)
             }
         }
         if (candidates.isEmpty()) return null
@@ -263,6 +325,16 @@ object Me7ProtectionMaps {
                 }.ifEmpty { candidates }
                 nonPressure.maxByOrNull { (_, m) -> maxZ(m) }
             }
+            Me7MapSpec.KFLDHBN -> {
+                // Prefer dimensionless compressor pressure ratio views (0.5..8.0) over gauge mbar/bar or PSI views,
+                // using word boundaries so "barometric" / "baro" descriptions are never misclassified as gauge bar,
+                // and falling back to in-range views (e.g. "bar/bar" ratio) before out-of-range PSI/mbar candidates.
+                val inRatioRange = candidates.filter { (_, m) -> maxZ(m) in 0.5..8.0 }
+                val ratioViews = inRatioRange.filterNot { (d, _) ->
+                    PRESSURE_UNIT_TOKEN_REGEX.containsMatchIn("${d.tableName} ${d.tableDescription} ${d.zAxis.unit}")
+                }.ifEmpty { inRatioRange }.ifEmpty { candidates }
+                ratioViews.first()
+            }
             Me7MapSpec.LAMFA, Me7MapSpec.KFLBTS -> {
                 // Prefer lambda (0.5..1.2) over AFR (9..16) view!
                 val lambdaViews = candidates.filter { (d, m) ->
@@ -274,20 +346,24 @@ object Me7ProtectionMaps {
                 lambdaViews.firstOrNull() ?: candidates.minByOrNull { (_, m) -> abs(maxZ(m) - 1.0) }
             }
             Me7MapSpec.KFDLULS -> {
+                // Real ECUs define KFDLULS as 2D (e.g., 551M 8×8) OR 1D Kennlinie (e.g., 2350WRHJ 1×8).
+                // Prefer 2D when present so a 1D KFDLULS_ERR scalar/vector decoy never shadows 2D KFDLULS,
+                // while still resolving genuine 1D KFDLULS tables on single-axis ECUs.
+                val kfdlulsCands = candidates.filter { (_, m) -> is2d(m) }.ifEmpty { candidates }
                 // In 5120 mode, KFDLULS 5120 display view has larger per-count hPa slope (e.g. 20 vs 10 hPa/count,
                 // or "1/2" in description); in stock mode prefer the smaller native slope without "1/2".
                 val byDesc = if (hack5120) {
-                    candidates.filter { (d, _) -> d.tableDescription.contains("1/2") || d.tableName.contains("5120") }
+                    kfdlulsCands.filter { (d, _) -> d.tableDescription.contains("1/2") || d.tableName.contains("5120") }
                 } else {
-                    candidates.filterNot { (d, _) -> d.tableDescription.contains("1/2") || d.tableName.contains("5120") }
+                    kfdlulsCands.filterNot { (d, _) -> d.tableDescription.contains("1/2") || d.tableName.contains("5120") }
                 }
-                if (byDesc.isNotEmpty() && byDesc.size < candidates.size) {
+                if (byDesc.isNotEmpty() && byDesc.size < kfdlulsCands.size) {
                     byDesc.first()
-                } else if (candidates.size > 1) {
-                    if (hack5120) candidates.maxByOrNull { (d, _) -> Hack5120Mode.linearSlope(d.zAxis) ?: 0.0 }
-                    else candidates.minByOrNull { (d, _) -> Hack5120Mode.linearSlope(d.zAxis) ?: Double.POSITIVE_INFINITY }
+                } else if (kfdlulsCands.size > 1) {
+                    if (hack5120) kfdlulsCands.maxByOrNull { (d, _) -> Hack5120Mode.linearSlope(d.zAxis) ?: 0.0 }
+                    else kfdlulsCands.minByOrNull { (d, _) -> Hack5120Mode.linearSlope(d.zAxis) ?: Double.POSITIVE_INFINITY }
                 } else {
-                    candidates.first()
+                    kfdlulsCands.first()
                 }
             }
             Me7MapSpec.KFLDRQ2, Me7MapSpec.LDRQ0DY, Me7MapSpec.LDRQ1DY, Me7MapSpec.LDRQ1ST, Me7MapSpec.LDRQ0S -> {

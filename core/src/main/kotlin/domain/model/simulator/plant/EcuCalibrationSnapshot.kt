@@ -81,6 +81,8 @@ data class EcuCalibrationSnapshot(
     val slotKrktePfi: Double? = null,
     /** Explicit Setup-assigned `KRKTE_GDI` scalar on default `"Gasoline 0"` when DS1 switch slots also exist. */
     val slotKrkteGdi: Double? = null,
+    /** True when this ECU family always indexes `KFLDIMX` by relative boost (`plsolr_w`), even >= 800 hPa. */
+    val kfldimxIsRelativePressure: Boolean = false,
 ) {
     /** Effective scalar KRKTE used for fuel-scaling ratio comparisons across platforms. */
     val effectiveKrkte: Double?
@@ -276,9 +278,9 @@ data class EcuCalibrationSnapshot(
         val pMin = pressureAxis.minOrNull() ?: 0.0
         val pMax = pressureAxis.maxOrNull() ?: 0.0
         val query = when {
-            pMax in 0.1..6.0 -> (if (pMin >= 0.8) absPressureMbar else relPressureMbar) / 1000.0
-            pMax in 6.0..60.0 -> (if (pMin >= 11.0) absPressureMbar else relPressureMbar) * 0.0145038
-            pMin >= 800.0 -> absPressureMbar
+            pMax in 0.1..6.0 -> (if (!kfldimxIsRelativePressure && pMin >= 0.8) absPressureMbar else relPressureMbar) / 1000.0
+            pMax in 6.0..60.0 -> (if (!kfldimxIsRelativePressure && pMin >= 11.0) absPressureMbar else relPressureMbar) * 0.0145038
+            !kfldimxIsRelativePressure && pMin >= 800.0 -> absPressureMbar
             else -> relPressureMbar.coerceAtLeast(0.0)
         }
         return lookupByRpmAndSecondary(map, rpm, query).takeIf { it.isFinite() }
@@ -553,61 +555,77 @@ data class EcuCalibrationSnapshot(
                 m.yAxis.copyOf(),
                 Array(m.zAxis.size) { r -> m.zAxis[r].copyOf() }
             )
-            fun byProfile(key: String): Map3d? {
-                val ref: MapDefinitionRef = profile?.mapDefinitions?.get(key) ?: return null
-                val exact = mapList.firstOrNull { (d, m) ->
-                    d.tableName == ref.tableName &&
-                        (ref.tableDescription.isEmpty() || d.tableDescription == ref.tableDescription) &&
-                        (ref.unit.isEmpty() || d.zAxis.unit == ref.unit) &&
-                        m.zAxis.isNotEmpty()
-                }?.second
-                if (exact != null) return exact
-                return mapList.firstOrNull { (d, m) ->
-                    d.tableName.equals(ref.tableName, ignoreCase = true) && m.zAxis.isNotEmpty()
-                }?.second
-            }
-
             fun isCodewordOrSwitch(d: TableDefinition): Boolean {
                 val n = d.tableName.lowercase()
                 return n.contains("code word") || n.contains("codeword") || n.startsWith("cw")
             }
 
-            fun byName2d(vararg names: String): Map3d? {
+            fun isAxisView(d: TableDefinition): Boolean {
+                val n = d.tableName.trim().lowercase()
+                val desc = d.tableDescription.trim().lowercase()
+                return desc == "x axis" || desc == "y axis" ||
+                    n.startsWith("axis:") || n.endsWith(" axis") ||
+                    n.contains(" addr") || n.contains(" x nmot") || n.contains(" y nmot")
+            }
+
+            fun byProfilePair(key: String): Pair<TableDefinition, Map3d>? {
+                val ref: MapDefinitionRef = profile?.mapDefinitions?.get(key) ?: return null
+                val exact = mapList.firstOrNull { (d, m) ->
+                    !isCodewordOrSwitch(d) && !isAxisView(d) &&
+                        d.tableName == ref.tableName &&
+                        (ref.tableDescription.isEmpty() || d.tableDescription == ref.tableDescription) &&
+                        (ref.unit.isEmpty() || d.zAxis.unit == ref.unit) &&
+                        m.zAxis.isNotEmpty()
+                }
+                if (exact != null) return exact
+                return mapList.firstOrNull { (d, m) ->
+                    !isCodewordOrSwitch(d) && !isAxisView(d) &&
+                        d.tableName.equals(ref.tableName, ignoreCase = true) && m.zAxis.isNotEmpty()
+                }
+            }
+
+            fun byProfile(key: String): Map3d? = byProfilePair(key)?.second
+
+            fun byName2dPair(vararg names: String): Pair<TableDefinition, Map3d>? {
                 fun is2d(m: Map3d) = m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2
                 for (name in names) {
                     val exact = mapList.firstOrNull { (d, m) ->
-                        d.tableName.equals(name, ignoreCase = true) && is2d(m) && !isCodewordOrSwitch(d)
-                    }?.second
+                        d.tableName.equals(name, ignoreCase = true) && is2d(m) && !isCodewordOrSwitch(d) && !isAxisView(d)
+                    }
                     if (exact != null) return exact
                 }
                 for (name in names) {
                     val contains = mapList.firstOrNull { (d, m) ->
-                        !isCodewordOrSwitch(d) && is2d(m) &&
+                        !isCodewordOrSwitch(d) && !isAxisView(d) && is2d(m) &&
                             (d.tableName.contains(name, ignoreCase = true) ||
                                 d.tableDescription.contains(name, ignoreCase = true))
-                    }?.second
+                    }
                     if (contains != null) return contains
                 }
                 return null
             }
 
-            fun byNameAny(vararg names: String): Map3d? {
+            fun byName2d(vararg names: String): Map3d? = byName2dPair(*names)?.second
+
+            fun byNameAnyPair(vararg names: String): Pair<TableDefinition, Map3d>? {
                 for (name in names) {
                     val exact = mapList.firstOrNull { (d, m) ->
-                        d.tableName.equals(name, ignoreCase = true) && m.zAxis.isNotEmpty() && !isCodewordOrSwitch(d)
-                    }?.second
+                        d.tableName.equals(name, ignoreCase = true) && m.zAxis.isNotEmpty() && !isCodewordOrSwitch(d) && !isAxisView(d)
+                    }
                     if (exact != null) return exact
                 }
                 for (name in names) {
                     val contains = mapList.firstOrNull { (d, m) ->
-                        !isCodewordOrSwitch(d) && m.zAxis.isNotEmpty() &&
+                        !isCodewordOrSwitch(d) && !isAxisView(d) && m.zAxis.isNotEmpty() &&
                             (d.tableName.contains(name, ignoreCase = true) ||
                                 d.tableDescription.contains(name, ignoreCase = true))
-                    }?.second
+                    }
                     if (contains != null) return contains
                 }
                 return null
             }
+
+            fun byNameAny(vararg names: String): Map3d? = byNameAnyPair(*names)?.second
 
             fun byScalar(
                 vararg names: String,
@@ -647,17 +665,12 @@ data class EcuCalibrationSnapshot(
                 return null
             }
 
-            fun isAxisView(d: TableDefinition): Boolean {
-                val desc = d.tableDescription.trim().lowercase()
-                return desc == "x axis" || desc == "y axis"
-            }
-
-            fun byBoschSymbol(
+            fun byBoschSymbolPair(
                 vararg symbols: String,
                 require2d: Boolean = false,
                 requireScalar: Boolean = false,
                 preferNameContains: String? = null
-            ): Map3d? {
+            ): Pair<TableDefinition, Map3d>? {
                 fun dimsOk(m: Map3d): Boolean = when {
                     requireScalar -> m.zAxis.size == 1 && (m.zAxis.firstOrNull()?.size ?: 0) == 1
                     require2d -> m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2
@@ -682,12 +695,24 @@ data class EcuCalibrationSnapshot(
                     if (preferNameContains != null) {
                         candidates.firstOrNull { (d, _) ->
                             d.tableName.contains(preferNameContains, ignoreCase = true)
-                        }?.second?.let { return it }
+                        }?.let { return it }
                     }
-                    return candidates.first().second
+                    return candidates.first()
                 }
                 return null
             }
+
+            fun byBoschSymbol(
+                vararg symbols: String,
+                require2d: Boolean = false,
+                requireScalar: Boolean = false,
+                preferNameContains: String? = null
+            ): Map3d? = byBoschSymbolPair(
+                *symbols,
+                require2d = require2d,
+                requireScalar = requireScalar,
+                preferNameContains = preferNameContains
+            )?.second
 
             fun findLdrxn(): Map3d? {
                 val candidates = mapList.filter { (d, m) ->
@@ -697,7 +722,8 @@ data class EcuCalibrationSnapshot(
                     tn.equals("LDRXN", ignoreCase = true) ||
                         tn.startsWith("LDRXN ", ignoreCase = true) ||
                         tn.startsWith("LDRXN(", ignoreCase = true) ||
-                        tn.startsWith("LDRXN_", ignoreCase = true)
+                        tn.startsWith("LDRXN_", ignoreCase = true) ||
+                        tn.startsWith("[LDRXN]", ignoreCase = true)
                 }
                 if (candidates.isEmpty()) return null
                 // Exclude PSI / bar display aliases (many 5120 XDFs define both % load and (PSI) views)
@@ -729,59 +755,25 @@ data class EcuCalibrationSnapshot(
             }
             val kfmirl = bySlot(CalibrationMapSlot.KFMIRL)?.second ?: byProfile("KFMIRL") ?: byName2d("KFMIRL", "Tgt filling")
             val ldrxn = byProfile("LDRXN") ?: findLdrxn()
-            val kfldhbn = bySlot(CalibrationMapSlot.KFLDHBN)?.second ?: byProfile("KFLDHBN") ?: byBoschSymbol("KFLDHBN", require2d = true)
+            val fallbackKfldhbn = bySlot(CalibrationMapSlot.KFLDHBN)?.second ?: byProfile("KFLDHBN") ?: byBoschSymbol("KFLDHBN", require2d = true)
             val rawKfurlPair = bySlot(CalibrationMapSlot.KFURL)
                 ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFURL", ignoreCase = true) && m.zAxis.isNotEmpty() }
-            val rawKfurl = rawKfurlPair?.second ?: byProfile("KFURL") ?: byNameAny("KFURL")
-            val kfurl = rawKfurl?.let { m ->
-                val maxU = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
-                if (effectiveHack5120 && maxU > 0.17) scaleZ(m, 0.5) else m
-            }
+            val fallbackKfurl = rawKfurlPair?.second ?: byProfile("KFURL") ?: byNameAny("KFURL")
             val rawKfprgPair = bySlot(CalibrationMapSlot.KFPRG)
                 ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFPRG", ignoreCase = true) && m.zAxis.isNotEmpty() }
-            val rawKfprg = rawKfprgPair?.second ?: byProfile("KFPRG") ?: byNameAny("KFPRG")
-            val kfprg = rawKfprg?.let { m ->
-                val prgSlope = domain.model.me7.Hack5120Mode.linearSlope(rawKfprgPair?.first?.zAxis)
-                val isNativeKfprg = prgSlope == null || prgSlope < 0.055
-                if (effectiveHack5120 && isNativeKfprg) scaleZ(m, 2.0) else m
-            }
+            val fallbackKfprg = rawKfprgPair?.second ?: byProfile("KFPRG") ?: byNameAny("KFPRG")
             val kfpbrk = bySlot(CalibrationMapSlot.KFPBRK)?.second ?: byProfile("KFPBRK") ?: byName2d("KFPBRK")
             val kfldrl = bySlot(CalibrationMapSlot.KFLDRL)?.second ?: byProfile("KFLDRL") ?: byName2d("KFLDRL")
-            val rawKfldimxPair = bySlot(CalibrationMapSlot.KFLDIMX)
-                ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFLDIMX", ignoreCase = true) && m.zAxis.size >= 2 }
-            val rawKfldimx = rawKfldimxPair?.second ?: byProfile("KFLDIMX") ?: byName2d("KFLDIMX")
-            val kfldimx = rawKfldimx?.let { m ->
-                val xSlope = domain.model.me7.Hack5120Mode.linearSlope(rawKfldimxPair?.first?.xAxis)
-                val xMax = m.xAxis.maxOrNull() ?: 0.0
-                // On 5120 ME7 with native stock KFLDIMX axis (~0.039063 hPa/count, max <= 650 hPa),
-                // un-halve X-axis to physical mbar so physical relPressureMbar queries align!
-                if (effectiveHack5120 && xMax in 100.0..650.0 && (xSlope == null || xSlope < 0.055)) scaleX(m, 2.0) else m
-            }
-            fun resolvePidMap(spec: domain.model.me7.Me7ProtectionMaps.Me7MapSpec, prefPair: Pair<TableDefinition, Map3d>?, key: String): Map3d? {
-                val pair = if (effectiveHack5120) {
-                    domain.model.me7.Me7ProtectionMaps.resolve(mapList, spec, hack5120 = true) ?: prefPair
-                } else prefPair
-                val m = pair?.second ?: byProfile(key) ?: byName2d(key) ?: return null
-                var out = m
-                if (effectiveHack5120) {
-                    val zSlope = domain.model.me7.Hack5120Mode.linearSlope(pair?.first?.zAxis)
-                    if (zSlope != null && zSlope > 0.035) out = scaleZ(out, 0.5)
-                    if (spec == domain.model.me7.Me7ProtectionMaps.Me7MapSpec.KFLDRQ2) {
-                        val xMax = out.xAxis.maxOrNull() ?: 0.0
-                        if (xMax in 100.0..420.0) out = scaleX(out, 2.0)
-                    }
-                }
-                return out
-            }
-            val kfldrq0 = bySlot(CalibrationMapSlot.KFLDRQ0)?.second ?: byProfile("KFLDRQ0") ?: byName2d("KFLDRQ0")
-            val kfldrq1 = bySlot(CalibrationMapSlot.KFLDRQ1)?.second ?: byProfile("KFLDRQ1") ?: byName2d("KFLDRQ1")
-            val kfldrq2 = resolvePidMap(domain.model.me7.Me7ProtectionMaps.Me7MapSpec.KFLDRQ2, bySlot(CalibrationMapSlot.KFLDRQ2), "KFLDRQ2")
+            val fallbackKfldimx = (bySlot(CalibrationMapSlot.KFLDIMX) ?: byProfilePair("KFLDIMX") ?: byName2dPair("KFLDIMX"))?.second
+            val fallbackKfldrq0 = bySlot(CalibrationMapSlot.KFLDRQ0)?.second ?: byProfile("KFLDRQ0") ?: byName2d("KFLDRQ0")
+            val fallbackKfldrq1 = bySlot(CalibrationMapSlot.KFLDRQ1)?.second ?: byProfile("KFLDRQ1") ?: byName2d("KFLDRQ1")
+            val fallbackKfldrq2 = bySlot(CalibrationMapSlot.KFLDRQ2)?.second ?: byProfile("KFLDRQ2") ?: byName2d("KFLDRQ2")
             val mlhfm = bySlot(CalibrationMapSlot.MLHFM)?.second ?: byProfile("MLHFM") ?: byNameAny("MLHFM")
             val krkteMap = bySlot(CalibrationMapSlot.KRKTE)?.second ?: byProfile("KRKTE") ?: byProfile("KRKATE") ?: byScalar("KRKTE", "KRKATE", preferUnitContains = "ms")
             val krktePfiMap = bySlot(CalibrationMapSlot.KRKTE_PFI)?.second ?: byProfile("KRKTE_PFI") ?: byScalar("KRKTE_PFI", "KRKATEPFI", preferUnitContains = "ms")
             val krkteGdiMap = bySlot(CalibrationMapSlot.KRKTE_GDI)?.second ?: byProfile("KRKTE_GDI") ?: byScalar("KRKTE_GDI", "KRKATE", preferUnitContains = "ms", excludeContains = "KRKATEPFI")
             val tvub = bySlot(CalibrationMapSlot.TVUB_PFI)?.second ?: byProfile("TVUB_PFI") ?: byNameAny("TVUB", "TVUBAT")
-            val lamfa = byBoschSymbol("LAMFA", require2d = true)
+            val fallbackLamfa = byBoschSymbol("LAMFA", require2d = true)
             val kfzwop = bySlot(CalibrationMapSlot.KFZWOP)?.second ?: byProfile("KFZWOP") ?: byName2d("KFZWOP", "TrqMod_agOpt_GM")
 
             val extras = ecuModule.mapCatalog.resolveSnapshotExtras(
@@ -791,9 +783,15 @@ data class EcuCalibrationSnapshot(
                     ds1MapSwitchLabel = ds1MapSwitchLabel,
                     bySlot = ::bySlot,
                     byProfile = ::byProfile,
+                    byProfilePair = ::byProfilePair,
                     byName2d = { names -> byName2d(*names.toTypedArray()) },
+                    byName2dPair = { names -> byName2dPair(*names.toTypedArray()) },
+                    byNameAnyPair = { names -> byNameAnyPair(*names.toTypedArray()) },
                     byBoschSymbol = { syms, req2d, reqScalar, pref ->
                         byBoschSymbol(*syms.toTypedArray(), require2d = req2d, requireScalar = reqScalar, preferNameContains = pref)
+                    },
+                    byBoschSymbolPair = { syms, req2d, reqScalar, pref ->
+                        byBoschSymbolPair(*syms.toTypedArray(), require2d = req2d, requireScalar = reqScalar, preferNameContains = pref)
                     },
                     scalar = ::scalar,
                     scaleZ = ::scaleZ,
@@ -802,6 +800,14 @@ data class EcuCalibrationSnapshot(
                     isAxisView = ::isAxisView
                 )
             )
+            val kfldhbn = extras.kfldhbn ?: fallbackKfldhbn
+            val kfurl = extras.kfurl ?: fallbackKfurl
+            val kfprg = extras.kfprg ?: fallbackKfprg
+            val kfldimx = extras.kfldimx ?: fallbackKfldimx
+            val kfldrq0 = extras.kfldrq0 ?: fallbackKfldrq0
+            val kfldrq1 = extras.kfldrq1 ?: fallbackKfldrq1
+            val kfldrq2 = extras.kfldrq2 ?: fallbackKfldrq2
+            val lamfa = extras.lamfa ?: fallbackLamfa
             val kftarx = extras.kftarx
             val klmdmxnmot = extras.klmdmxnmot
             val kfmdrlmxnmot = extras.kfmdrlmxnmot
@@ -868,7 +874,8 @@ data class EcuCalibrationSnapshot(
                 cylinders = cylinders,
                 ds1MapSwitchLabel = ds1MapSwitchLabel.takeIf { ecuModule.writeTargetPolicy.supportsMapSwitching },
                 slotKrktePfi = extras.slotKrktePfi,
-                slotKrkteGdi = extras.slotKrkteGdi
+                slotKrkteGdi = extras.slotKrkteGdi,
+                kfldimxIsRelativePressure = extras.kfldimxIsRelativePressure
             )
         }
 

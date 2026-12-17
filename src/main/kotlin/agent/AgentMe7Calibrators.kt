@@ -24,6 +24,7 @@ import domain.model.krkte.KrkteCalculator
 import domain.model.ldrpid.LdrpidCalculator
 import domain.model.me7.MapSensorWizard
 import domain.model.me7.Me7ProtectionMaps
+import domain.model.mlhfm.MlhfmCurve
 import domain.model.mlhfm.MlhfmFitter
 import domain.model.openloopfueling.correction.OpenLoopMlhfmCorrectionManager
 import domain.model.wdkugdn.Wdkugdn
@@ -34,6 +35,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -108,7 +111,13 @@ internal object AgentMe7Calibrators {
         val mode = args.str("mode")?.lowercase(Locale.ROOT) ?: "closed"
         val mlhfmPair = engine.findMap(args.str("map_name") ?: "MLHFM")
             ?: throw IllegalArgumentException("MLHFM map not found in loaded definitions")
-        val mlofsVal = engine.findMap("MLOFS")?.second?.zAxis?.firstOrNull()?.firstOrNull() ?: 200.0
+        val xdfAlreadyNetAirflow = mlhfmPair.first.zAxis.isSigned ||
+            engine.binWriteGateway.decodeRaw(mlhfmPair.first.zAxis, 0L).let { it.isFinite() && it < -1.0 }
+        val mlofsVal = args.dbl("mlofs_kgh")
+            ?: if (xdfAlreadyNetAirflow) 0.0
+            else engine.findMap("MLOFS")?.second?.zAxis?.firstOrNull()?.firstOrNull()
+                ?.takeIf { it.isFinite() && it >= 0.0 }
+                ?: MlhfmCurve.detectMlofsKgH(mlhfmPair.second)
         val polyDegree = args.int("poly_degree")
 
         val corrected: Map3d = if (mode == "open") {
@@ -150,24 +159,29 @@ internal object AgentMe7Calibrators {
         val finalMap = if (polyDegree != null && polyDegree in 2..10) {
             MlhfmFitter.fitMlhfm(corrected, degree = polyDegree, enforceMonotone = true, mlofsKgH = mlofsVal)
         } else corrected
+        val writeMap = MlhfmCurve.forWrite(finalMap, mlhfmPair.second)
 
-        engine.pendingProposals["MLHFM"] = mlhfmPair.first to finalMap
-        val delta = engine.summarizeMapDelta(mlhfmPair.second, finalMap)
+        val delta = engine.summarizeMapDelta(mlhfmPair.second, writeMap)
         val writeRes = if (apply || dryRun) {
-            engine.commitOrPreviewBatch(mlhfmPair.first to finalMap, mlhfmPair.second, dryRun = dryRun)
+            engine.commitOrPreviewBatch(mlhfmPair.first to writeMap, mlhfmPair.second, dryRun = dryRun)
         } else null
+        if (writeRes == null || writeRes["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+            engine.pendingProposals["MLHFM"] = mlhfmPair.first to writeMap
+        }
 
+        val colBefore = MlhfmCurve.toColumn(mlhfmPair.second)
+        val colAfter = MlhfmCurve.toColumn(writeMap)
         return okObj {
             put("calculator", "me7.mlhfm")
             put("mode", mode)
             put("mlofs_kgh", num(mlofsVal, 1))
             put("poly_degree", polyDegree)
             put("changed_rows", delta.changedCells)
-            put("total_rows", finalMap.zAxis.size)
+            put("total_rows", colAfter.zAxis.size)
             put("min_delta_kgh", num(delta.minDelta, 2))
             put("max_delta_kgh", num(delta.maxDelta, 2))
-            put("top_flow_before_kgh", num(mlhfmPair.second.zAxis.lastOrNull()?.firstOrNull(), 1))
-            put("top_flow_after_kgh", num(finalMap.zAxis.lastOrNull()?.firstOrNull(), 1))
+            put("top_flow_before_kgh", num(colBefore.zAxis.lastOrNull()?.firstOrNull(), 1))
+            put("top_flow_after_kgh", num(colAfter.zAxis.lastOrNull()?.firstOrNull(), 1))
             writeRes?.let { put("write_result", it) }
         }
     }
@@ -284,12 +298,17 @@ internal object AgentMe7Calibrators {
         ecuModule.workflow.ldrpidWriteBlockedReason(kfldrlPair.first, kfldimxPair.first)?.let {
             throw IllegalStateException(it)
         }
-        val log = engine.ensureMe7LogMap(Me7LogParser.LogType.LDRPID)
+        require(engine.loadedLogFiles.isNotEmpty()) { "No ME7 log files loaded." }
+        val kfldimxSlope = domain.model.me7.Hack5120Mode.linearSlope(kfldimxPair.first.xAxis)
+        val log = ecuModule.logs.parseLdrpidLogs(
+            files = engine.loadedLogFiles,
+            label = engine.loadedLogFiles.joinToString(", ") { it.name },
+            kfldimxXSlope = kfldimxSlope,
+            carIs5120 = engine.hack5120,
+            headers = engine.currentLogHeaderConfig(),
+        ).me7FormatValues
         val res = LdrpidCalculator.calculateLdrpid(log, kfldrlPair.second, kfldimxPair.second)
         val diag = LdrpidCalculator.analyzeLogDiagnostics(log, res.kfldrl.yAxis, res.nonLinearSampleCounts)
-
-        engine.pendingProposals["KFLDRL"] = kfldrlPair.first to res.kfldrl
-        engine.pendingProposals["KFLDIMX"] = kfldimxPair.first to res.kfldimx
 
         val writes = mutableListOf<Pair<TableDefinition, Map3d>>()
         val targets = args.strList("targets").map { it.uppercase(Locale.ROOT) }.ifEmpty { listOf("KFLDRL", "KFLDIMX") }
@@ -299,6 +318,10 @@ internal object AgentMe7Calibrators {
         val writeRes = if (apply || dryRun) {
             engine.commitMultiTableBatch(writes, dryRun = dryRun)
         } else null
+        if (writeRes == null || writeRes["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+            engine.pendingProposals["KFLDRL"] = kfldrlPair.first to res.kfldrl
+            engine.pendingProposals["KFLDIMX"] = kfldimxPair.first to res.kfldimx
+        }
 
         return okObj {
             put("calculator", "me7.ldrpid")

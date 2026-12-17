@@ -6,10 +6,6 @@ import agent.AgentJson.num
 import agent.AgentJson.okObj
 import agent.AgentJson.str
 import agent.AgentJson.strList
-import data.contract.Me7LogFileContract
-import data.parser.me7log.Me7LogParser
-import data.parser.med17log.Med17LogAdapter
-import data.parser.med17log.Med17LogParser
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
 import domain.model.optimizer.MapDelta
@@ -18,6 +14,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.util.Locale
@@ -35,13 +33,21 @@ internal object AgentOptimizerRunner {
         val dryRun = args.bool("dry_run", default = false)
 
         val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
-        val rawMed17: Map<data.contract.Med17LogFileContract.Header, List<Double>>? =
-            if (ecuModule.physics.usesAdaptiveVeModel) engine.ensureMed17LogMap(Med17LogParser.LogType.OPTIMIZER) else null
-        val logMap: Map<Me7LogFileContract.Header, List<Double>> = if (rawMed17 != null) {
-            Med17LogAdapter.toMe7OptimizerFormat(rawMed17)
-        } else {
-            engine.ensureMe7LogMap(Me7LogParser.LogType.OPTIMIZER)
+        require(engine.loadedLogFiles.isNotEmpty()) { "No log files loaded." }
+        val minThrottleAngle = args.dbl("min_throttle_pct") ?: 80.0
+        val parsedLogs = ecuModule.logs.parseOptimizerLogs(
+            files = engine.loadedLogFiles,
+            label = engine.loadedLogFiles.first().name,
+            minThrottleAngle = minThrottleAngle,
+            onProgress = { _, _ -> },
+            headers = engine.currentLogHeaderConfig(),
+        )
+        if (parsedLogs.fatalError != null) {
+            throw IllegalStateException(parsedLogs.fatalError)
         }
+        val rawMed17 = parsedLogs.rawMed17Values
+        val logMap = parsedLogs.me7FormatValues
+        val effectiveHack5120 = engine.hack5120 || parsedLogs.normalizedFrom5120
 
         val kfldrlPair = engine.findMap("KFLDRL")
         val kfldimxPair = engine.findMap("KFLDIMX")
@@ -49,9 +55,19 @@ internal object AgentOptimizerRunner {
         val kfmiopPair = engine.findMap("KFMIOP")
         val kfmirlPair = engine.findMap("KFMIRL")
         val kfurlPair = engine.findMap("KFURL")
-        val kfldrq0Pair = engine.findMap("KFLDRQ0")
-        val kfldrq1Pair = engine.findMap("KFLDRQ1")
-        val kfldrq2Pair = engine.findMap("KFLDRQ2")
+        val rawKfldrq0Pair = engine.findMap("KFLDRQ0")
+        val rawKfldrq1Pair = engine.findMap("KFLDRQ1")
+        val rawKfldrq2Pair = engine.findMap("KFLDRQ2")
+        val norm = ecuModule.mapCatalog.normalizeOptimizerMaps(
+            mapList = engine.mapList,
+            kfldimxPair = kfldimxPair,
+            kfurlPair = kfurlPair,
+            kfldrq0Pair = rawKfldrq0Pair,
+            kfldrq1Pair = rawKfldrq1Pair,
+            kfldrq2Pair = rawKfldrq2Pair,
+            hack5120 = effectiveHack5120,
+            selectedMaps = engine.activeCar()?.setup?.maps.orEmpty(),
+        )
         val kfmiopMaxEncodable = kfmiopPair?.first?.let { engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive }
 
         val modeStr = args.str("boost_control_mode")?.uppercase(Locale.ROOT)
@@ -66,67 +82,80 @@ internal object AgentOptimizerRunner {
                     values = logMap,
                     rawMed17Values = rawMed17,
                     kfldrlMap = kfldrlPair?.second,
-                    kfldimxMap = kfldimxPair?.second,
+                    kfldimxMap = norm.kfldimxForAnalysis,
                     kfpbrkMap = kfpbrkPair?.second,
                     kfmiopMap = kfmiopPair?.second,
                     kfmiopDefinition = kfmiopPair?.first,
                     kfmirlMap = kfmirlPair?.second,
                     ldrxnTarget = args.dbl("ldrxn_target") ?: 191.0,
                     toleranceMbar = args.dbl("tolerance_mbar") ?: 30.0,
-                    minThrottleAngle = args.dbl("min_throttle_pct") ?: 80.0,
+                    minThrottleAngle = minThrottleAngle,
                     kfldimxOverheadPercent = args.dbl("kfldimx_overhead_pct") ?: 8.0,
-                    kfurlMap = kfurlPair?.second,
-                    kfldrq0Map = kfldrq0Pair?.second,
-                    kfldrq1Map = kfldrq1Pair?.second,
-                    kfldrq2Map = kfldrq2Pair?.second,
+                    kfurlMap = norm.kfurlForAnalysis,
+                    kfldrq0Map = norm.kfldrq0.forAnalysis,
+                    kfldrq1Map = norm.kfldrq1.forAnalysis,
+                    kfldrq2Map = norm.kfldrq2.forAnalysis,
                     kfmiopMaxEncodable = kfmiopMaxEncodable,
-                    kfldrq0MaxEncodable = kfldrq0Pair?.first?.let { engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive },
-                    kfldrq1MaxEncodable = kfldrq1Pair?.first?.let { engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive },
-                    kfldrq2MaxEncodable = kfldrq2Pair?.first?.let { engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive },
+                    kfldrq0MaxEncodable = norm.kfldrq0.pair?.first?.let {
+                        engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive?.times(norm.kfldrq0.zScale)
+                    },
+                    kfldrq1MaxEncodable = norm.kfldrq1.pair?.first?.let {
+                        engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive?.times(norm.kfldrq1.zScale)
+                    },
+                    kfldrq2MaxEncodable = norm.kfldrq2.pair?.first?.let {
+                        engine.binWriteGateway.encodableRange(it.zAxis)?.endInclusive?.times(norm.kfldrq2.zScale)
+                    },
                     boostControlMode = boostMode,
                 )
             )
         ) { "Optimizer is not supported for ECU platform ${engine.platform.name}" }
 
-        engine.latestDeltas.clear()
+        val stagedDeltas = mutableMapOf<String, Pair<TableDefinition, MapDelta>>()
         val proposedWrites = mutableListOf<Pair<TableDefinition, Map3d>>()
+        val stagedProposals = mutableMapOf<String, Pair<TableDefinition, Map3d>>()
         val wantedTargets = args.strList("targets").map { it.uppercase(Locale.ROOT) }.toSet()
 
         fun registerDelta(name: String, pair: Pair<TableDefinition, Map3d>?, delta: MapDelta?) {
             if (pair == null || delta == null || delta.cellsWithData <= 0) return
-            engine.latestDeltas[name] = pair.first to delta
-            engine.pendingProposals[name] = pair.first to delta.suggested
+            stagedDeltas[name] = pair.first to delta
+            val writeMap = when (name) {
+                "KFMIOP" -> ecuModule.physics.denormalizeKfmiopForWrite(delta.suggested, pair.first)
+                "KFLDIMX" -> norm.kfldimxWriteDenormalize(delta.suggested)
+                else -> delta.suggested
+            }
+            stagedProposals[name] = pair.first to if (name == "KFLDIMX") writeMap else delta.suggested
             if (wantedTargets.isEmpty() || name in wantedTargets) {
-                val writeMap = if (name == "KFMIOP") {
-                    ecuModule.physics.denormalizeKfmiopForWrite(delta.suggested, pair.first)
-                } else {
-                    delta.suggested
-                }
                 proposedWrites += pair.first to writeMap
             }
         }
         registerDelta("KFLDRL", kfldrlPair, result.suggestedMaps.kfldrl)
-        registerDelta("KFLDIMX", kfldimxPair, result.suggestedMaps.kfldimx)
+        registerDelta("KFLDIMX", norm.kfldimxPair ?: kfldimxPair, result.suggestedMaps.kfldimx)
         registerDelta("KFPBRK", kfpbrkPair, result.suggestedMaps.kfpbrk)
         registerDelta("KFMIOP", kfmiopPair, result.suggestedMaps.kfmiop)
         registerDelta("KFMIRL", kfmirlPair, result.suggestedMaps.kfmirl)
         result.pidOptimization?.let { pid ->
-            fun registerPid(name: String, pair: Pair<TableDefinition, Map3d>?, suggested: Map3d?) {
+            fun registerPid(name: String, pidNorm: ecu.api.EcuMapCatalog.NormalizedPidMap, suggested: Map3d?) {
+                val pair = pidNorm.pair
                 if (pair == null || suggested == null) return
-                val zOnly = Map3d(emptyArray(), emptyArray(), suggested.zAxis)
-                engine.pendingProposals[name] = pair.first to zOnly
+                val denormFull = pidNorm.writeDenormalize(suggested)
+                stagedProposals[name] = pair.first to denormFull
                 if (name in wantedTargets) {
-                    proposedWrites += pair.first to zOnly
+                    proposedWrites += pair.first to Map3d(emptyArray(), emptyArray(), denormFull.zAxis)
                 }
             }
-            registerPid("KFLDRQ0", kfldrq0Pair, pid.suggestedKfldrq0)
-            registerPid("KFLDRQ1", kfldrq1Pair, pid.suggestedKfldrq1)
-            registerPid("KFLDRQ2", kfldrq2Pair, pid.suggestedKfldrq2)
+            registerPid("KFLDRQ0", norm.kfldrq0, pid.suggestedKfldrq0)
+            registerPid("KFLDRQ1", norm.kfldrq1, pid.suggestedKfldrq1)
+            registerPid("KFLDRQ2", norm.kfldrq2, pid.suggestedKfldrq2)
         }
 
         val writeRes = if ((apply || dryRun) && proposedWrites.isNotEmpty()) {
             engine.commitMultiTableBatch(proposedWrites, dryRun = dryRun)
         } else null
+        if (writeRes == null || writeRes["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+            engine.latestDeltas.clear()
+            engine.latestDeltas.putAll(stagedDeltas)
+            engine.pendingProposals.putAll(stagedProposals)
+        }
 
         val meanAbsBoostErr = result.pressureErrors.map { abs(it.second) }.takeIf { it.isNotEmpty() }?.average()
         val maxAbsBoostErr = result.pressureErrors.maxOfOrNull { abs(it.second) }
@@ -147,7 +176,7 @@ internal object AgentOptimizerRunner {
             put("boost_shortfall_pct", num(chain.boostShortfallPercent, 1))
             put("torque_capped_pct", num(chain.torqueCappedPercent, 1))
             putJsonArray("suggested_maps") {
-                engine.latestDeltas.forEach { (name, pair) ->
+                stagedDeltas.forEach { (name, pair) ->
                     val (_, delta) = pair
                     addJsonObject {
                         put("map", name)

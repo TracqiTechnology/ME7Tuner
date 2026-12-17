@@ -1,5 +1,6 @@
 package ecu.med17
 
+import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimAnalyzer
 import domain.port.CalibrationMapSlot
@@ -9,6 +10,7 @@ import ecu.api.EcuMapCatalog.PlatformSnapshotMaps
 import ecu.api.EcuMapCatalog.SnapshotResolutionContext
 import ecu.api.MapWriteTargetPolicy.CalibrationMapFamily
 import ecu.api.MapWriteTargetPolicy.SwitchCatalog
+import java.util.Locale
 
 /**
  * Authoritative map catalog & DS1 snapshot resolver for Bosch MED17.x.
@@ -158,7 +160,13 @@ object Med17MapCatalog : EcuMapCatalog {
         family: CalibrationMapFamily,
         catalog: SwitchCatalog,
         switchLabel: String
-    ): Map3d? {
+    ): Map3d? = resolveFromCatalogPair(family, catalog, switchLabel)?.second
+
+    private fun resolveFromCatalogPair(
+        family: CalibrationMapFamily,
+        catalog: SwitchCatalog,
+        switchLabel: String
+    ): Pair<TableDefinition, Map3d>? {
         val match = DS1_SWITCH_REGEX.matchEntire(switchLabel.trim())
         val isEthanol = match?.groupValues?.get(1)?.equals("Ethanol", ignoreCase = true)
             ?: switchLabel.contains("ethanol", ignoreCase = true)
@@ -168,14 +176,102 @@ object Med17MapCatalog : EcuMapCatalog {
         if (matchingIdx.isEmpty()) return null
         if (family == CalibrationMapFamily.RKW_TRIM) {
             matchingIdx.firstOrNull { it.variantLabel.equals("HO1", ignoreCase = true) }
-                ?.let { return it.map }
+                ?.let { return it.definition to it.map }
         }
-        return matchingIdx.first().map
+        return matchingIdx.first().let { it.definition to it.map }
     }
 
-    private fun resolveMed17Kflbts(ctx: SnapshotResolutionContext, switchLabel: String): Map3d? {
-        val btsCandidates = ctx.mapList.filter { (d, m) ->
-            !ctx.isCodewordOrSwitch(d) && !ctx.isAxisView(d) && m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2 &&
+    override fun resolveCanonicalMap(
+        name: String,
+        mapList: List<Pair<TableDefinition, Map3d>>,
+        hack5120: Boolean
+    ): Pair<TableDefinition, Map3d>? {
+        fun is2d(m: Map3d): Boolean = m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2
+        fun descStartsWithToken(d: TableDefinition, sym: String): Boolean {
+            val td = d.tableDescription.trim()
+            return td.equals(sym, ignoreCase = true) ||
+                td.startsWith("$sym ", ignoreCase = true) ||
+                td.startsWith("$sym[", ignoreCase = true) ||
+                td.startsWith("$sym(", ignoreCase = true)
+        }
+        fun resolveFamily(family: CalibrationMapFamily): Pair<TableDefinition, Map3d>? {
+            val catalog = Ds1MapWriteTargetPolicy.discoverTargets(family, mapList)
+            if (catalog.hasSwitchSlots) {
+                resolveFromCatalogPair(family, catalog, "Gasoline 0")?.let { return it }
+                val fallbackSlots = catalog.gasolineSlots.ifEmpty { catalog.ethanolSlots }
+                if (family == CalibrationMapFamily.RKW_TRIM) {
+                    fallbackSlots.firstOrNull { it.variantLabel.equals("HO1", ignoreCase = true) }
+                        ?.let { return it.definition to it.map }
+                }
+                fallbackSlots.firstOrNull()?.let { return it.definition to it.map }
+            }
+            if (family == CalibrationMapFamily.RKW_TRIM) {
+                catalog.nativeTables.firstOrNull { (d, _) ->
+                    d.tableName.contains("HO1", ignoreCase = true) ||
+                        d.tableDescription.contains("Hom1", ignoreCase = true)
+                }?.let { return it }
+            }
+            return catalog.nativeTables.firstOrNull()
+        }
+
+        return when (name.trim().uppercase(Locale.ROOT)) {
+            "KFZW", "KFZW_MAIN" -> resolveFamily(CalibrationMapFamily.KFZW_MAIN)
+                ?: mapList.firstOrNull { (d, m) ->
+                    is2d(m) && (
+                        d.tableName.equals("KFZW", ignoreCase = true) ||
+                            descStartsWithToken(d, "KFZW") ||
+                            d.tableDescription.contains("IgCtl_agGDIout_GM_0_", ignoreCase = true) ||
+                            d.tableDescription.contains("IgCtl_agGDIPFIOut_GM_0_", ignoreCase = true)
+                        )
+                }
+            // Match exact Opt model ref ignition / TrqMod_agOpt_GM before any description fallback so
+            // cam-correction tables like "Correcting the opt model ref ignition in HSP exh cam..."
+            // (KFDZWOHSPA) are never matched ahead of primary KFZWOP.
+            "KFZWOP" -> mapList.firstOrNull { (d, m) ->
+                is2d(m) && (
+                    d.tableName.equals("KFZWOP", ignoreCase = true) ||
+                        d.tableName.equals("Opt model ref ignition", ignoreCase = true) ||
+                        d.tableDescription.contains("TrqMod_agOpt_GM", ignoreCase = true)
+                    )
+            } ?: mapList.firstOrNull { (d, m) -> is2d(m) && descStartsWithToken(d, "KFZWOP") }
+            "KRKTE", "KRKATE", "KRKTE_GDI", "KRKATE_GDI" -> resolveFamily(CalibrationMapFamily.KRKATE_GDI)
+            "KRKTE_PFI", "KRKATE_PFI", "KRKATEPFI" -> resolveFamily(CalibrationMapFamily.KRKATE_PFI)
+            "RKW", "RK_W", "RKW_TRIM" -> resolveFamily(CalibrationMapFamily.RKW_TRIM)
+            "PFI_SPLIT_WARM", "PFI_SHARE_WARM" -> resolveFamily(CalibrationMapFamily.PFI_SHARE_WARM)
+            "KFMIOP", "KFLMIOP" -> mapList.firstOrNull { (d, m) ->
+                is2d(m) && (
+                    d.tableName.equals("KFMIOP", ignoreCase = true) ||
+                        d.tableName.equals("KFLMIOP", ignoreCase = true) ||
+                        d.tableName.equals("Opt eng tq", ignoreCase = true) ||
+                        descStartsWithToken(d, "KFMIOP") ||
+                        descStartsWithToken(d, "KFLMIOP")
+                    )
+            }
+            "KFMIRL", "KFLMIRL" -> mapList.firstOrNull { (d, m) ->
+                is2d(m) && (
+                    d.tableName.equals("KFMIRL", ignoreCase = true) ||
+                        d.tableName.equals("KFLMIRL", ignoreCase = true) ||
+                        d.tableName.equals("Tgt filling", ignoreCase = true) ||
+                        descStartsWithToken(d, "KFMIRL") ||
+                        descStartsWithToken(d, "KFLMIRL")
+                    )
+            }
+            "KFLBTS" -> resolveMed17KflbtsPair(mapList, "Gasoline 0")
+            else -> null
+        }
+    }
+
+    private fun resolveMed17KflbtsPair(
+        mapList: List<Pair<TableDefinition, Map3d>>,
+        switchLabel: String
+    ): Pair<TableDefinition, Map3d>? {
+        val btsCandidates = mapList.filter { (d, m) ->
+            val desc = d.tableDescription.trim().lowercase(Locale.ROOT)
+            val isAxis = desc == "x axis" || desc == "y axis"
+            val isCw = d.tableName.lowercase(Locale.ROOT).let {
+                it.contains("code word") || it.contains("codeword") || it.startsWith("cw")
+            }
+            !isCw && !isAxis && m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2 &&
                 (d.tableName.startsWith("KFLBTS", ignoreCase = true) || d.tableDescription.startsWith("KFLBTS", ignoreCase = true))
         }
         val switchFiltered = btsCandidates.filter { (d, _) ->
@@ -186,7 +282,11 @@ object Med17MapCatalog : EcuMapCatalog {
                 d.zAxis.unit.contains("afr", ignoreCase = true) ||
                 (m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) > 5.0
         }.ifEmpty { switchFiltered }
-        return nonAfr.firstOrNull()?.second ?: ctx.symbol(
+        return nonAfr.firstOrNull()
+    }
+
+    private fun resolveMed17Kflbts(ctx: SnapshotResolutionContext, switchLabel: String): Map3d? {
+        return resolveMed17KflbtsPair(ctx.mapList, switchLabel)?.second ?: ctx.symbol(
             "KFLBTS",
             require2d = true,
             preferNameContains = switchLabel

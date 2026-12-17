@@ -1,6 +1,9 @@
 package ecu.me7
 
+import data.parser.xdf.TableDefinition
+import data.project.MapAssignment
 import domain.math.map.Map3d
+import domain.model.calibration.MapSlotResolver
 import domain.model.me7.Hack5120Mode
 import domain.model.me7.Me7ProtectionMaps
 import domain.port.CalibrationMapSlot
@@ -8,6 +11,7 @@ import ecu.api.EcuMapCatalog
 import ecu.api.EcuMapCatalog.MapSlot
 import ecu.api.EcuMapCatalog.PlatformSnapshotMaps
 import ecu.api.EcuMapCatalog.SnapshotResolutionContext
+import java.util.Locale
 
 /**
  * Authoritative map catalog & snapshot resolver for Bosch ME7.x.
@@ -43,26 +47,81 @@ object Me7MapCatalog : EcuMapCatalog {
 
     override fun resolveSnapshotExtras(ctx: SnapshotResolutionContext): PlatformSnapshotMaps {
         fun resolvePid1d(spec: Me7ProtectionMaps.Me7MapSpec, key: String): Map3d? {
-            val pair = if (ctx.effectiveHack5120) {
-                Me7ProtectionMaps.resolve(ctx.mapList, spec, hack5120 = true)
-            } else null
-            val m = pair?.second ?: ctx.byProfile(key) ?: ctx.name2d(key) ?: return null
+            val pair = ctx.byProfilePair(key)
+                ?: Me7ProtectionMaps.resolve(ctx.mapList, spec, hack5120 = ctx.effectiveHack5120)
+                ?: ctx.symbolPair(key)
+                ?: ctx.nameAnyPair(key)
+                ?: return null
+            val (def, m) = pair
             if (!ctx.effectiveHack5120) return m
-            val zSlope = Hack5120Mode.linearSlope(pair?.first?.zAxis)
+            val zSlope = Hack5120Mode.linearSlope(def.zAxis)
             return if (zSlope != null && zSlope > 0.035) ctx.scaleZ(m, 0.5) else m
         }
 
+        // Single authoritative ME7 physical resolution for KFLDHBN, KFURL, KFPRG, KFLDIMX, KFLDRQ0/1/2, LAMFA
+        val kfldhbn = ctx.bySlot(CalibrationMapSlot.KFLDHBN)?.second
+            ?: ctx.byProfile("KFLDHBN")
+            ?: Me7ProtectionMaps.resolve(ctx.mapList, Me7ProtectionMaps.Me7MapSpec.KFLDHBN, hack5120 = ctx.effectiveHack5120)?.second
+
+        val kfurlPair = ctx.bySlot(CalibrationMapSlot.KFURL)
+            ?: ctx.byProfilePair("KFURL")
+            ?: resolveNativeKfurl(ctx.mapList)
+            ?: ctx.nameAnyPair("KFURL")
+        val kfurl = kfurlPair?.let { (def, map) -> normalizeKfurl(def, map, ctx.effectiveHack5120) }
+
+        val kfprgPair = ctx.bySlot(CalibrationMapSlot.KFPRG)
+            ?: ctx.byProfilePair("KFPRG")
+            ?: resolveNativeKfprg(ctx.mapList)
+            ?: ctx.nameAnyPair("KFPRG")
+        val kfprg = kfprgPair?.let { (def, m) ->
+            val prgSlope = Hack5120Mode.linearSlope(def.zAxis)
+            val isNativeKfprg = prgSlope == null || prgSlope < 0.055
+            if (ctx.effectiveHack5120 && isNativeKfprg) ctx.scaleZ(m, 2.0) else m
+        }
+
+        val profImx = ctx.byProfilePair("KFLDIMX")
+        val kfldimxPair = ctx.bySlot(CalibrationMapSlot.KFLDIMX)
+            ?: profImx?.takeIf { !matchesSymbolName(it.first, "KFLDIMX") }
+            ?: resolveKfldimx(ctx.mapList, ctx.effectiveHack5120)
+            ?: profImx
+            ?: ctx.name2dPair("KFLDIMX")
+        val kfldimx = kfldimxPair?.let { (def, map) -> normalizeKfldimx(def, map, ctx.effectiveHack5120).first }
+
+        val kfldrq0Pair = ctx.bySlot(CalibrationMapSlot.KFLDRQ0)
+            ?: ctx.byProfilePair("KFLDRQ0")
+            ?: ctx.name2dPair("KFLDRQ0")
+        val kfldrq0 = kfldrq0Pair?.let { (def, map) -> normalizePid2dMap(def, map, ctx.effectiveHack5120).map }
+
+        val kfldrq1Pair = ctx.bySlot(CalibrationMapSlot.KFLDRQ1)
+            ?: ctx.byProfilePair("KFLDRQ1")
+            ?: ctx.name2dPair("KFLDRQ1")
+        val kfldrq1 = kfldrq1Pair?.let { (def, map) -> normalizePid2dMap(def, map, ctx.effectiveHack5120).map }
+
+        val kfldrq2Pair = ctx.bySlot(CalibrationMapSlot.KFLDRQ2)
+            ?: ctx.byProfilePair("KFLDRQ2")
+            ?: Me7ProtectionMaps.resolve(ctx.mapList, Me7ProtectionMaps.Me7MapSpec.KFLDRQ2, hack5120 = ctx.effectiveHack5120)
+            ?: ctx.name2dPair("KFLDRQ2")
+        val kfldrq2 = kfldrq2Pair?.let { (def, map) -> normalizePid2dMap(def, map, ctx.effectiveHack5120).map }
+        val lamfa = Me7ProtectionMaps.resolve(
+            ctx.mapList,
+            Me7ProtectionMaps.Me7MapSpec.LAMFA,
+            hack5120 = ctx.effectiveHack5120
+        )?.second
+
         val kftarx = ctx.symbol("KFTARX", require2d = true)
-        val ldrq0dy = resolvePid1d(Me7ProtectionMaps.Me7MapSpec.LDRQ0DY, "LDRQ0DY") ?: ctx.symbol("LDRQ0DY")
-        val ldrq1dy = resolvePid1d(Me7ProtectionMaps.Me7MapSpec.LDRQ1DY, "LDRQ1DY") ?: ctx.symbol("LDRQ1DY")
-        val ldrq1st = resolvePid1d(Me7ProtectionMaps.Me7MapSpec.LDRQ1ST, "LDRQ1ST") ?: ctx.symbol("LDRQ1ST")
+        val ldrq0dy = resolvePid1d(Me7ProtectionMaps.Me7MapSpec.LDRQ0DY, "LDRQ0DY")
+        val ldrq1dy = resolvePid1d(Me7ProtectionMaps.Me7MapSpec.LDRQ1DY, "LDRQ1DY")
+        val ldrq1st = resolvePid1d(Me7ProtectionMaps.Me7MapSpec.LDRQ1ST, "LDRQ1ST")
         val ldrq0s = run {
-            val resolved0s = if (ctx.effectiveHack5120) {
-                Me7ProtectionMaps.resolve(ctx.mapList, Me7ProtectionMaps.Me7MapSpec.LDRQ0S, hack5120 = true)
-            } else null
-            val raw0s = (resolved0s?.second ?: ctx.symbol("LDRQ0S", requireScalar = true))
+            val resolved0s = Me7ProtectionMaps.resolve(
+                ctx.mapList,
+                Me7ProtectionMaps.Me7MapSpec.LDRQ0S,
+                hack5120 = ctx.effectiveHack5120
+            ) ?: ctx.symbolPair("LDRQ0S", requireScalar = true)
+                ?: ctx.nameAnyPair("LDRQ0S")
+            val raw0s = resolved0s?.second
                 ?.zAxis?.firstOrNull()?.firstOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
-            val zSlope = Hack5120Mode.linearSlope(resolved0s?.first?.zAxis)
+            val zSlope = resolved0s?.first?.let { Hack5120Mode.linearSlope(it.zAxis) }
             if (ctx.effectiveHack5120 && raw0s != null && zSlope != null && zSlope > 0.035) raw0s * 0.5 else raw0s
         }
         val kflbts = resolveNonAfrKflbts(ctx, preferSwitchLabel = null)
@@ -72,6 +131,14 @@ object Me7MapCatalog : EcuMapCatalog {
             ?: ctx.name2d("KFZW", "IgCtl_agGDIout_GM_0_")
 
         return PlatformSnapshotMaps(
+            kfldhbn = kfldhbn,
+            kfurl = kfurl,
+            kfprg = kfprg,
+            kfldimx = kfldimx,
+            kfldrq0 = kfldrq0,
+            kfldrq1 = kfldrq1,
+            kfldrq2 = kfldrq2,
+            lamfa = lamfa,
             kftarx = kftarx,
             ldrq0dy = ldrq0dy,
             ldrq1dy = ldrq1dy,
@@ -79,8 +146,227 @@ object Me7MapCatalog : EcuMapCatalog {
             ldrq0s = ldrq0s,
             kflbts = kflbts,
             tabgbts = tabgbts,
-            kfzw = kfzw
+            kfzw = kfzw,
+            kfldimxIsRelativePressure = true
         )
+    }
+
+    private fun scaleMapZ(m: Map3d, factor: Double): Map3d = Map3d(
+        m.xAxis.copyOf(),
+        m.yAxis.copyOf(),
+        Array(m.zAxis.size) { r -> Array(m.zAxis[r].size) { c -> m.zAxis[r][c] * factor } }
+    )
+
+    private fun scaleMapX(m: Map3d, factor: Double): Map3d = Map3d(
+        Array(m.xAxis.size) { i -> m.xAxis[i] * factor },
+        m.yAxis.copyOf(),
+        Array(m.zAxis.size) { r -> m.zAxis[r].copyOf() }
+    )
+
+    private fun scaleMapY(m: Map3d, factor: Double): Map3d = Map3d(
+        m.xAxis.copyOf(),
+        Array(m.yAxis.size) { i -> m.yAxis[i] * factor },
+        Array(m.zAxis.size) { r -> m.zAxis[r].copyOf() }
+    )
+
+    private fun normalizeKfurl(def: TableDefinition?, map: Map3d, hack5120: Boolean): Map3d {
+        val urlSlope = def?.let { Hack5120Mode.linearSlope(it.zAxis) }
+        val maxU = map.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
+        return if (hack5120 && maxU > 0.17 && (urlSlope == null || urlSlope > 3.4e-6)) scaleMapZ(map, 0.5) else map
+    }
+
+    private data class NormalizedPid2d(val map: Map3d, val zScale: Double, val doubledLdeAxis: Boolean)
+
+    /**
+     * Normalizes 2D boost PID gain maps (`KFLDRQ0`/`KFLDRQ1`/`KFLDRQ2`) into physical mbar units
+     * in 5120 mode: halves stock `0.05*X` Z-gain, and doubles whichever axis holds boost-deviation
+     * `lde` (`100..420 hPa`, supporting both canonical `x=lde, y=RPM` and transposed `x=RPM, y=lde`).
+     */
+    private fun normalizePid2dMap(def: TableDefinition?, map: Map3d, hack5120: Boolean): NormalizedPid2d {
+        if (!hack5120) return NormalizedPid2d(map, zScale = 1.0, doubledLdeAxis = false)
+        var out = map
+        var zScale = 1.0
+        val zSlope = def?.let { Hack5120Mode.linearSlope(it.zAxis) }
+        if (zSlope != null && zSlope > 0.035) {
+            out = scaleMapZ(out, 0.5)
+            zScale = 0.5
+        }
+        val xMax = out.xAxis.maxOrNull() ?: 0.0
+        val yMax = out.yAxis.maxOrNull() ?: 0.0
+        val xAxisSlope = def?.xAxis?.let { Hack5120Mode.linearSlope(it) }
+        val yAxisSlope = def?.yAxis?.let { Hack5120Mode.linearSlope(it) }
+        // Native Bosch KFLDRQ0/1/2 lde axis uses 10.0 * X (slope < 15.0); already-physical 5120 display uses 20.0 * X.
+        var doubledLde = false
+        out = when {
+            xMax in 100.0..420.0 && (xAxisSlope == null || xAxisSlope < 15.0) -> {
+                doubledLde = true
+                scaleMapX(out, 2.0)
+            }
+            yMax in 100.0..420.0 && xMax > 1000.0 && (yAxisSlope == null || yAxisSlope < 15.0) -> {
+                doubledLde = true
+                scaleMapY(out, 2.0)
+            }
+            else -> out
+        }
+        return NormalizedPid2d(out, zScale = zScale, doubledLdeAxis = doubledLde)
+    }
+
+    private fun normalizePidMapForOptimizer(
+        pair: Pair<TableDefinition, Map3d>?,
+        hack5120: Boolean
+    ): EcuMapCatalog.NormalizedPidMap {
+        if (pair == null) return EcuMapCatalog.NormalizedPidMap(null, null)
+        val (scaled, zScale, doubledLdeAxis) = normalizePid2dMap(pair.first, pair.second, hack5120 = hack5120)
+        val xMax = scaled.xAxis.maxOrNull() ?: 0.0
+        val yMax = scaled.yAxis.maxOrNull() ?: 0.0
+        val transposed = xMax > 1000.0 && xMax > yMax
+        val forAnalysis = if (transposed) transposeMap(scaled) else scaled
+        val writeDenormalize: (Map3d) -> Map3d = { suggested ->
+            val unscaledZ = if (zScale != 1.0) scaleMapZ(suggested, 1.0 / zScale) else suggested
+            val unscaledAxes = if (doubledLdeAxis && unscaledZ.xAxis.isNotEmpty()) scaleMapX(unscaledZ, 0.5) else unscaledZ
+            if (transposed) transposeMap(unscaledAxes) else unscaledAxes
+        }
+        return EcuMapCatalog.NormalizedPidMap(
+            pair = pair,
+            forAnalysis = forAnalysis,
+            zScale = zScale,
+            writeDenormalize = writeDenormalize,
+        )
+    }
+
+    private fun transposeMap(m: Map3d): Map3d {
+        val rows = m.zAxis.size
+        val cols = m.zAxis.firstOrNull()?.size ?: 0
+        return Map3d(
+            xAxis = m.yAxis.copyOf(),
+            yAxis = m.xAxis.copyOf(),
+            zAxis = Array(cols) { c -> Array(rows) { r -> m.zAxis[r][c] } }
+        )
+    }
+
+    /**
+     * Un-halves native 5120 ME7 `KFLDIMX` boost-deviation X-axis (`0.039063 hPa/count`, slope `< 0.055`,
+     * up to `1600 hPa` ECU = `3200 hPa` physical) into physical mbar for both snapshot simulation and
+     * optimizer binning, paired with a write-back denormalizer (`0.5×`) preserving native BIN counts.
+     */
+    private fun normalizeKfldimx(def: TableDefinition?, map: Map3d, hack5120: Boolean): Pair<Map3d, (Map3d) -> Map3d> {
+        if (!hack5120) return map to { it }
+        val xSlope = def?.xAxis?.let { Hack5120Mode.linearSlope(it) }
+        val xMax = map.xAxis.maxOrNull() ?: 0.0
+        val needsDouble = xMax in 100.0..1600.0 && (xSlope == null || xSlope < 0.055)
+        return if (needsDouble) {
+            scaleMapX(map, 2.0) to { suggested -> scaleMapX(suggested, 0.5) }
+        } else {
+            map to { it }
+        }
+    }
+
+    override fun normalizeOptimizerMaps(
+        mapList: List<Pair<TableDefinition, Map3d>>,
+        kfldimxPair: Pair<TableDefinition, Map3d>?,
+        kfurlPair: Pair<TableDefinition, Map3d>?,
+        kfldrq0Pair: Pair<TableDefinition, Map3d>?,
+        kfldrq1Pair: Pair<TableDefinition, Map3d>?,
+        kfldrq2Pair: Pair<TableDefinition, Map3d>?,
+        hack5120: Boolean,
+        selectedMaps: Map<String, MapAssignment>,
+    ): EcuMapCatalog.OptimizerMapNormalization {
+        // Honor explicit Setup slots across stock and 5120 modes for KFLDIMX, KFURL, and KFLDRQ0/1/2,
+        // and auto-detect 5120 from BIN mapList even when the caller passed hack5120=false.
+        val effective5120 = hack5120 || Hack5120Mode.detectHintFromBin(mapList) != null
+        val resolvedImxPair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDIMX.storageKey], mapList)
+            ?: resolveKfldimx(mapList, hack5120 = effective5120)
+            ?: kfldimxPair
+        val (kfldimxForAnalysis, kfldimxWriteDenormalize) = if (resolvedImxPair != null) {
+            normalizeKfldimx(resolvedImxPair.first, resolvedImxPair.second, hack5120 = effective5120)
+        } else {
+            null to { m: Map3d -> m }
+        }
+
+        val resolvedKfurlPair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFURL.storageKey], mapList)
+            ?: kfurlPair
+        val kfurlForAnalysis = resolvedKfurlPair?.let { (def, map) -> normalizeKfurl(def, map, hack5120 = effective5120) }
+
+        val resolvedQ0Pair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ0.storageKey], mapList)
+            ?: kfldrq0Pair
+        val resolvedQ1Pair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ1.storageKey], mapList)
+            ?: kfldrq1Pair
+        val resolvedQ2Pair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ2.storageKey], mapList)
+            ?: (if (effective5120) Me7ProtectionMaps.resolve(mapList, Me7ProtectionMaps.Me7MapSpec.KFLDRQ2, hack5120 = true) else null)
+            ?: kfldrq2Pair
+
+        return EcuMapCatalog.OptimizerMapNormalization(
+            kfldimxPair = resolvedImxPair,
+            kfldimxForAnalysis = kfldimxForAnalysis,
+            kfldimxWriteDenormalize = kfldimxWriteDenormalize,
+            kfurlForAnalysis = kfurlForAnalysis,
+            kfldrq0 = normalizePidMapForOptimizer(resolvedQ0Pair, hack5120 = effective5120),
+            kfldrq1 = normalizePidMapForOptimizer(resolvedQ1Pair, hack5120 = effective5120),
+            kfldrq2 = normalizePidMapForOptimizer(resolvedQ2Pair, hack5120 = effective5120),
+        )
+    }
+
+    private fun matchesSymbolName(def: TableDefinition, symbol: String): Boolean {
+        if (Me7ProtectionMaps.isAxisOrPointerTable(def)) return false
+        val tn = def.tableName.trim()
+        return tn.equals(symbol, ignoreCase = true) ||
+            tn.startsWith("${symbol}_", ignoreCase = true) ||
+            tn.startsWith("$symbol ", ignoreCase = true) ||
+            tn.startsWith("[$symbol]", ignoreCase = true)
+    }
+
+    /**
+     * Prefer the exact native Bosch KFURL definition (~4.58e-6 %/hPa per count, without "2x"
+     * display alias). Some community dual XDFs round the "2x" 5120 KFURL alias to 0.000003*X
+     * (+31% off true half-slope 0.0000022888*X); selecting the exact native definition keeps
+     * WDKUGDN, Optimizer, and writes exact in both stock and 5120 modes.
+     */
+    private fun resolveNativeKfurl(mapList: List<Pair<TableDefinition, Map3d>>): Pair<TableDefinition, Map3d>? {
+        fun isValidKfurl(d: TableDefinition, m: Map3d): Boolean {
+            if (m.zAxis.isEmpty()) return false
+            val maxZ = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
+            val slope = Hack5120Mode.linearSlope(d.zAxis)
+            val isExact = d.tableName.trim().equals("KFURL", ignoreCase = true)
+            val slopeValid = (slope != null && slope < 1e-4) || (isExact && (slope == null || slope == 1.0))
+            return maxZ in 0.02..0.45 && slopeValid
+        }
+        val prefix = mapList.filter { (d, m) -> matchesSymbolName(d, "KFURL") && isValidKfurl(d, m) }
+        val valid = prefix.ifEmpty {
+            mapList.filter { (d, m) ->
+                !Me7ProtectionMaps.isAxisOrPointerTable(d) &&
+                    (d.tableName.contains("KFURL", ignoreCase = true) || d.tableDescription.contains("KFURL", ignoreCase = true)) &&
+                    isValidKfurl(d, m)
+            }
+        }
+        if (valid.isEmpty()) return null
+        return valid.filterNot { (d, _) -> d.tableDescription.contains("2x", ignoreCase = true) }
+            .ifEmpty { valid }
+            .maxByOrNull { (d, _) -> Hack5120Mode.linearSlope(d.zAxis) ?: 0.0 }
+    }
+
+    /**
+     * Prefer the exact native Bosch KFPRG definition (~0.0390625 hPa per count, without "1/2"
+     * display alias) so KFURL and KFPRG always share identical ECU pressure scale for WDKUGDN
+     * and snapshot normalization.
+     */
+    private fun resolveNativeKfprg(mapList: List<Pair<TableDefinition, Map3d>>): Pair<TableDefinition, Map3d>? {
+        fun isValidKfprg(d: TableDefinition, m: Map3d): Boolean {
+            if (m.zAxis.isEmpty()) return false
+            val slope = Hack5120Mode.linearSlope(d.zAxis)
+            return slope == null || slope >= 0.01
+        }
+        val prefix = mapList.filter { (d, m) -> matchesSymbolName(d, "KFPRG") && isValidKfprg(d, m) }
+        val hpa = prefix.ifEmpty {
+            mapList.filter { (d, m) ->
+                !Me7ProtectionMaps.isAxisOrPointerTable(d) &&
+                    (d.tableName.contains("KFPRG", ignoreCase = true) || d.tableDescription.contains("KFPRG", ignoreCase = true)) &&
+                    isValidKfprg(d, m)
+            }
+        }
+        if (hpa.isEmpty()) return null
+        return hpa.filterNot { (d, _) -> d.tableDescription.contains("1/2", ignoreCase = true) }
+            .ifEmpty { hpa }
+            .minByOrNull { (d, _) -> Hack5120Mode.linearSlope(d.zAxis) ?: Double.POSITIVE_INFINITY }
     }
 
     internal fun resolveNonAfrKflbts(ctx: SnapshotResolutionContext, preferSwitchLabel: String?): Map3d? {
@@ -101,5 +387,77 @@ object Me7MapCatalog : EcuMapCatalog {
             require2d = true,
             preferNameContains = preferSwitchLabel
         )
+    }
+
+    /**
+     * Disambiguates dual-view ME7 `KFLDIMX` definitions (stock `0.039063*X` vs 5120-scaled
+     * `(X*0.039063)*2` / `0.078125*X`): stock mode prefers native-slope non-5120 views so
+     * stock BINs never read or write a 2× inflated pressure axis; 5120 mode prefers 5120 views
+     * when present and falls back cleanly to native views (which [normalizeKfldimx] un-halves).
+     */
+    private fun resolveKfldimx(
+        mapList: List<Pair<TableDefinition, Map3d>>,
+        hack5120: Boolean
+    ): Pair<TableDefinition, Map3d>? {
+        // Exclude PSI / bar / kPa display aliases (xMax < 100 or slope < 0.01) so native hPa (0.039063*X) always wins.
+        fun isValidHpaImx(d: TableDefinition, m: Map3d): Boolean {
+            if (m.zAxis.size < 2 || (m.zAxis.firstOrNull()?.size ?: 0) < 2) return false
+            val slope = Hack5120Mode.linearSlope(d.xAxis)
+            return (m.xAxis.maxOrNull() ?: 0.0) >= 100.0 && (slope == null || slope >= 0.01)
+        }
+        val prefix = mapList.filter { (d, m) -> matchesSymbolName(d, "KFLDIMX") && isValidHpaImx(d, m) }
+        val hpaCands = prefix.ifEmpty {
+            mapList.filter { (d, m) ->
+                !Me7ProtectionMaps.isAxisOrPointerTable(d) &&
+                    (d.tableName.contains("KFLDIMX", ignoreCase = true) || d.tableDescription.contains("KFLDIMX", ignoreCase = true)) &&
+                    isValidHpaImx(d, m)
+            }
+        }
+        if (hpaCands.isEmpty()) return null
+        fun is5120View(d: TableDefinition): Boolean {
+            val slope = Hack5120Mode.linearSlope(d.xAxis)
+            return (slope != null && slope >= 0.055) || d.tableName.contains("5120", ignoreCase = true)
+        }
+        return if (hack5120) {
+            hpaCands.firstOrNull { (d, _) -> is5120View(d) } ?: hpaCands.first()
+        } else {
+            hpaCands.filterNot { (d, _) -> is5120View(d) }
+                .ifEmpty { hpaCands }
+                .minByOrNull { (d, _) -> Hack5120Mode.linearSlope(d.xAxis) ?: Double.POSITIVE_INFINITY }
+        }
+    }
+
+    override fun resolveCanonicalMap(
+        name: String,
+        mapList: List<Pair<TableDefinition, Map3d>>,
+        hack5120: Boolean
+    ): Pair<TableDefinition, Map3d>? {
+        val key = name.trim().uppercase(Locale.ROOT)
+        Me7ProtectionMaps.Me7MapSpec.entries.firstOrNull { it.key == key }?.let { spec ->
+            return Me7ProtectionMaps.resolve(mapList, spec, hack5120 = hack5120)
+        }
+        return when (key) {
+            "MLHFM" -> {
+                val cands = mapList.filter { (d, m) ->
+                    matchesSymbolName(d, "MLHFM") && m.zAxis.isNotEmpty()
+                }
+                if (cands.isEmpty()) null
+                else {
+                    val curves = cands.filter { (_, m) ->
+                        m.zAxis.size > 1 || (m.zAxis.firstOrNull()?.size ?: 0) > 1
+                    }.ifEmpty { cands }
+                    val kgH = curves.filterNot { (d, _) ->
+                        d.tableDescription.contains("g/sec", ignoreCase = true) ||
+                            d.tableName.contains("g/sec", ignoreCase = true) ||
+                            d.zAxis.unit.contains("g/s", ignoreCase = true)
+                    }.ifEmpty { curves }
+                    kgH.maxByOrNull { (_, m) -> m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0 }
+                }
+            }
+            "KFLDIMX" -> resolveKfldimx(mapList, hack5120 = hack5120)
+            "KFURL" -> resolveNativeKfurl(mapList)
+            "KFPRG" -> resolveNativeKfprg(mapList)
+            else -> null
+        }
     }
 }

@@ -122,8 +122,10 @@ object Me7Simulator {
         fun kfprgAt(rpm: Double): Double {
             val map = kfprgMap ?: return kfprg
             if (map.xAxis.isEmpty() || map.yAxis.isEmpty()) return kfprg
-            // KFPRG XDF: x=RPM, y=cam°KW. Use first cam position for non-variable engines.
-            return map.lookup(rpm, map.yAxis.firstOrNull() ?: 0.0)
+            // KFPRG XDF: normally x=RPM, y=cam°KW, but guard against transposed definitions (cam on X, RPM on Y).
+            val xIsRpm = (map.xAxis.maxOrNull() ?: 0.0) >= (map.yAxis.maxOrNull() ?: 0.0)
+            return if (xIsRpm) map.lookup(rpm, map.yAxis.firstOrNull() ?: 0.0)
+            else map.lookup(map.xAxis.firstOrNull() ?: 0.0, rpm)
         }
 
         /**
@@ -137,7 +139,9 @@ object Me7Simulator {
          */
         fun kfpbrkAt(load: Double, rpm: Double): Double {
             val map = kfpbrk ?: return 1.016
-            return map.lookup(load, rpm)
+            if (map.xAxis.isEmpty() || map.yAxis.isEmpty()) return 1.016
+            val xIsRpm = (map.xAxis.maxOrNull() ?: 0.0) > 1000.0 && (map.yAxis.maxOrNull() ?: 0.0) <= 600.0
+            return if (xIsRpm) map.lookup(rpm, load) else map.lookup(load, rpm)
         }
     }
 

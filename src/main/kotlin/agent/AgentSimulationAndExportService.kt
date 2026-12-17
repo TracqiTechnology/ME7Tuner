@@ -13,7 +13,6 @@ import data.writer.XdfPatchWriter
 import domain.model.logplotter.PlotterUnits
 import domain.model.logplotter.VirtualDynoCalculator
 import domain.model.optimizer.OptimizerCalculator
-import domain.model.simulator.Me7Simulator
 import domain.model.simulator.PidSimulator
 import domain.model.simulator.plant.ClosedLoopEngineSimulator
 import domain.model.simulator.plant.EcuCalibrationSnapshot
@@ -126,18 +125,8 @@ internal object AgentSimulationAndExportService {
                     hack5120 = engine.hack5120,
                     selectedMaps = selectedMaps
                 )
-                val kfurlMap = engine.findMap("KFURL")?.second
-                val kfprgMap = engine.findMap("KFPRG")?.second
-                val ldrxnVal = engine.findMap("LDRXN")?.second?.zAxis?.firstOrNull()?.firstOrNull() ?: 191.0
-                val cal = Me7Simulator.CalibrationSet(
-                    kfpbrk = engine.findMap("KFPBRK")?.second,
-                    kfldrl = engine.findMap("KFLDRL")?.second,
-                    kfldimx = engine.findMap("KFLDIMX")?.second,
-                    kfmiop = engine.findMap("KFMIOP")?.second,
-                    kfmirl = engine.findMap("KFMIRL")?.second,
-                    kfurlMap = kfurlMap,
-                    kfprgMap = kfprgMap,
-                    ldrxn = ldrxnVal,
+                val cal = snap.toMe7CalibrationSet().copy(
+                    ldrxn = snap.ldrxnAt(rpm) ?: 191.0
                 )
                 val res = ecuModule.simulator.simulateStaticPoint(
                     ecu.api.EcuSimulatorAdapter.StaticPointRequest(
@@ -192,13 +181,24 @@ internal object AgentSimulationAndExportService {
                         intakeAirTemp = 25.0,
                     )
                 }
+                val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
+                val norm = ecuModule.mapCatalog.normalizeOptimizerMaps(
+                    mapList = engine.mapList,
+                    kfldimxPair = engine.findMap("KFLDIMX"),
+                    kfurlPair = null,
+                    kfldrq0Pair = engine.findMap("KFLDRQ0"),
+                    kfldrq1Pair = engine.findMap("KFLDRQ1"),
+                    kfldrq2Pair = engine.findMap("KFLDRQ2"),
+                    hack5120 = engine.hack5120,
+                    selectedMaps = engine.activeCar()?.setup?.maps.orEmpty(),
+                )
                 val pidRes = PidSimulator.simulate(
                     pullEntries = pullEntries,
-                    kfldrq0 = engine.findMap("KFLDRQ0")?.second,
-                    kfldrq1 = engine.findMap("KFLDRQ1")?.second,
-                    kfldrq2 = engine.findMap("KFLDRQ2")?.second,
+                    kfldrq0 = norm.kfldrq0.forAnalysis,
+                    kfldrq1 = norm.kfldrq1.forAnalysis,
+                    kfldrq2 = norm.kfldrq2.forAnalysis,
                     kfldrl = engine.findMap("KFLDRL")?.second,
-                    kfldimx = engine.findMap("KFLDIMX")?.second,
+                    kfldimx = norm.kfldimxForAnalysis,
                     sampleIntervalMs = sampleIntervalMs,
                     platform = engine.platform,
                 )

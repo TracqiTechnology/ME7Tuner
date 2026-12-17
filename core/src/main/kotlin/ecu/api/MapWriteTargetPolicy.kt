@@ -68,6 +68,30 @@ interface MapWriteTargetPolicy {
     ): List<Pair<TableDefinition, Map3d>>
 
     /**
+     * Resolved flex-fuel switch-label weight(s) for scalar lookup (e.g., KRKATE for reverse PFI
+     * split). When [secondaryLabel] is non-null, callers linearly interpolate between primary and
+     * secondary using [secondaryWeight] in `0..1`.
+     */
+    data class FuelSlotWeights(
+        val primaryLabel: String,
+        val secondaryLabel: String? = null,
+        val secondaryWeight: Double = 0.0,
+    )
+
+    /**
+     * Resolves the flex-fuel switch label(s) and interpolation weight for [targetDef] given
+     * optional caller [mapSwitch] and [ethanolPercent].
+     * Platform policies own all flex-fuel thresholds and label conventions here.
+     */
+    fun resolveFuelSlotWeights(
+        family: CalibrationMapFamily,
+        maps: List<Pair<TableDefinition, Map3d>>,
+        targetDef: TableDefinition?,
+        mapSwitch: Int? = null,
+        ethanolPercent: Double? = null,
+    ): FuelSlotWeights = FuelSlotWeights(primaryLabel = "Gasoline 0")
+
+    /**
      * Returns a user-facing warning if the user is about to write ONLY a native table while
      * map-switched overlay tables exist in [maps] that will overwrite it at runtime, or `null`
      * when safe.

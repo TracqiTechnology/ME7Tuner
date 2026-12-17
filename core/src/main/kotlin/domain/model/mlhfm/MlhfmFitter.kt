@@ -22,9 +22,8 @@ object MlhfmFitter {
             "Polynomial fit produced non-finite values for degree $degree"
         }
 
-        val floorVal = if (mlofsKgH > 0.0) 0.0 else 0.0
         val clamped = DoubleArray(z.size) { i ->
-            if (mlofsKgH > 0.0 && z[i] <= mlofsKgH) z[i] else maxOf(floorVal, fit[i])
+            if (z[i] <= mlofsKgH) z[i] else maxOf(mlofsKgH, fit[i])
         }
         val finalValues = if (enforceMonotone) projectNonDecreasingPava(clamped) else clamped
         val zOut = Array(z.size) { i -> arrayOf(finalValues[i]) }

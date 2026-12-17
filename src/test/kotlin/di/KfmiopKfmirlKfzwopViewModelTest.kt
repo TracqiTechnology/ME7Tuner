@@ -448,4 +448,69 @@ class KfmiopKfmirlKfzwopViewModelTest {
             koinApp.close()
         }
     }
+
+    @Test
+    fun `KFMIOP ViewModel allows 100 pct torque on truncated 16-bit XDF slope without MDNORM refusal`(@TempDir tmp: File) = runTest {
+        val bin = File(tmp, "med17_trunc.bin").apply { writeBytes(ByteArray(64)) }
+        val base = syntheticKfmiop()
+        // Truncated 16-bit torque slope (e.g., MED9 1K090711S.xdf X*0.001525878906): zMax = 99.99847410471,
+        // so 100.0% exceeds zMax by 100/65536 + 1.64e-8% (within single-count rounding slack, < 100/65536 + 1e-6).
+        val truncZMax = 65535.0 * 0.001525878906
+        val mdnormDef = fakeTableDef("MDNORM", "MDNORM", "Nm", 1, 1, 0, 0, 0x6000)
+        val mdnorm = mdnormDef to Map3d(emptyArray(), emptyArray(), arrayOf(arrayOf(600.0)))
+        val cal = FakeCalibrationRepository(
+            CalibrationState(
+                tables = listOf(base, mdnorm),
+                tableDefinitions = listOf(base.first, mdnorm.first),
+                binFile = bin,
+                mapSource = bin
+            )
+        )
+        cal.assignSlot(CalibrationMapSlot.KFMIOP, base)
+        val writer = FakeBinWriteGateway(
+            WriteTarget.ToDraft(Draft(carId = "s7", number = 1, parent = 0, binFile = bin, createdAt = Instant.EPOCH))
+        ).apply {
+            encodableRangeResolver = { axis ->
+                when (axis.unit) {
+                    "%" -> 0.0..truncZMax
+                    "Nm" -> 0.0..2550.0
+                    else -> 0.0..65535.0
+                }
+            }
+        }
+        // maxMapPressure == maxBoostPressure -> Kfmiop peak cell hits exactly 100.0%
+        val settings = FakeCarSettingsRepository(
+            initialKfmiop = KfmiopSettings(maxMapPressure = 3000.0, maxBoostPressure = 3000.0)
+        )
+        val koinApp = MxTKoin.createApplication(
+            listOf(fakeMxTModule(TestDispatcherProvider(StandardTestDispatcher(testScheduler)), cal, writer, settings))
+        )
+        try {
+            val ctx = CarContext.forPlatform(EcuPlatform.MED17)
+            val (scope, _) = MxTKoin.openCarScope(koinApp.koin, ctx, "med17-trunc-slope")
+            val vm = scope.get<KfmiopViewModel> { parametersOf(ctx) }
+            val state = vm.uiState.value
+            assertNull(state.torqueRefusal, "100% torque on truncated 16-bit slope must not be refused: ${state.torqueRefusal}")
+            assertFalse(state.needsHigherMdnorm, "100% torque on truncated 16-bit slope must not demand higher MDNORM")
+            assertTrue(state.canWrite)
+            assertNotNull(state.atMaximumNotice)
+            val displayedPeak = state.finalOutputKfmiop!!.zAxis.flatMap { it.asList() }.max()
+            assertEquals(100.0, displayedPeak, 1e-12, "Displayed KFMIOP must remain unclamped at 100.0%")
+            val cappedPeak = state.writableKfmiop!!.zAxis.flatMap { it.asList() }.max()
+            assertEquals(truncZMax, cappedPeak, 1e-12, "Writable map must cap 100% cell to truncZMax")
+
+            // Genuine overflow just beyond 1 count (~1.33 counts above truncZMax: 3000.015/3000 -> 100.0005%,
+            // strictly between 1 count + 1e-6 and 1.5 counts) must STILL refuse and request higher MDNORM
+            vm.updateDesiredMaxBoostPressure("3000.015")
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.torqueRefusal)
+            assertTrue(vm.uiState.value.needsHigherMdnorm)
+            assertFalse(vm.uiState.value.canWrite)
+
+            vm.close()
+            scope.close()
+        } finally {
+            koinApp.close()
+        }
+    }
 }

@@ -23,6 +23,7 @@ import domain.model.pfi.FuelRailDiagnostics
 import domain.model.pfi.InjectionPressureContext
 import domain.model.pfi.PfiShareCalculator
 import domain.model.pfi.PressureCompensationMode
+import domain.model.simulator.plant.EcuCalibrationSnapshot
 import ecu.api.MapWriteTargetPolicy
 import ecu.api.MapWriteTargetPolicy.CalibrationMapFamily
 import ecu.registry.EcuModules
@@ -30,7 +31,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.util.Locale
@@ -171,30 +174,27 @@ internal object AgentMed17Calibrators {
             }
 
             "reverse_pfi_split" -> {
-                val portKrkte = args.dbl("krkte_pfi") ?: 0.032
-                val directKrkte = args.dbl("krkte_gdi") ?: 0.015
+                val mapSwitchArg = args.int("map_switch")
+                val fuelFilter = args.str("fuel_type")?.uppercase(Locale.ROOT)
+                val ethanolArg = args.dbl("ethanol_pct") ?: when (fuelFilter) {
+                    "ETHANOL" -> 85.0
+                    "GASOLINE" -> 0.0
+                    else -> null
+                }
+                val explicitPortKrkte = args.dbl("krkte_pfi")
+                val explicitDirectKrkte = args.dbl("krkte_gdi")
                 val targetDiMs = args.dbl("target_di_ms") ?: 5.0
                 val targetLambda = args.dbl("target_lambda") ?: 0.80
                 val extendedLoad = args.bool("extended_load_bins", default = true)
                 val pressureCtx = InjectionPressureContext(mode = PressureCompensationMode.ALREADY_COMPENSATED)
-
                 val loadBins = if (extendedLoad) PfiShareCalculator.EXTENDED_2D_LOAD_BINS else PfiShareCalculator.DEFAULT_2D_LOAD_BINS
-                val rev = PfiShareCalculator.reverseCalculate(
-                    targetDiOnTimeMs = targetDiMs,
-                    rpmBins = PfiShareCalculator.DEFAULT_2D_RPM_BINS,
-                    loadBins = loadBins,
-                    portKrkte = portKrkte,
-                    directKrkte = directKrkte,
-                    pressureContext = pressureCtx,
-                    targetLambda = targetLambda,
-                )
 
                 val ecuModule = ecu.registry.EcuModules.forPlatform(engine.platform)
                 val policyTargets = ecuModule.writeTargetPolicy.resolveActiveTargets(
                     family = MapWriteTargetPolicy.CalibrationMapFamily.PFI_SHARE_WARM,
                     maps = engine.mapList,
-                    mapSwitch = args.int("map_switch"),
-                    ethanolPercent = args.dbl("ethanol_pct"),
+                    mapSwitch = mapSwitchArg,
+                    ethanolPercent = ethanolArg,
                 )
                 val targets: List<Pair<TableDefinition, Map3d>> = policyTargets.ifEmpty {
                     listOfNotNull(
@@ -207,16 +207,79 @@ internal object AgentMed17Calibrators {
                     )
                 }
 
+                val snapCache = HashMap<String, EcuCalibrationSnapshot>()
+                fun snapshotFor(switchLabel: String): EcuCalibrationSnapshot? {
+                    if (engine.mapList.isEmpty()) return null
+                    return snapCache.getOrPut(switchLabel) {
+                        EcuCalibrationSnapshot.fromMapList(
+                            mapList = engine.mapList,
+                            platform = engine.platform,
+                            label = engine.activeBinFile?.name ?: "Active BIN",
+                            binFile = engine.activeBinFile,
+                            ds1MapSwitchLabel = switchLabel,
+                            selectedMaps = engine.activeCar()?.setup?.maps.orEmpty(),
+                        )
+                    }
+                }
+                fun krktePairForLabel(switchLabel: String): Pair<Double, Double> {
+                    val snap = snapshotFor(switchLabel)
+                    val port = explicitPortKrkte ?: snap?.krktePfi ?: 0.032
+                    val direct = explicitDirectKrkte ?: snap?.krkteGdi ?: 0.015
+                    return port to direct
+                }
+                fun krktePairForTarget(def: TableDefinition?): Pair<Double, Double> {
+                    val weights = ecuModule.writeTargetPolicy.resolveFuelSlotWeights(
+                        family = MapWriteTargetPolicy.CalibrationMapFamily.PFI_SHARE_WARM,
+                        maps = engine.mapList,
+                        targetDef = def,
+                        mapSwitch = mapSwitchArg,
+                        ethanolPercent = ethanolArg,
+                    )
+                    val (p1, g1) = krktePairForLabel(weights.primaryLabel)
+                    val sec = weights.secondaryLabel
+                    if (sec != null && (explicitPortKrkte == null || explicitDirectKrkte == null)) {
+                        val (p2, g2) = krktePairForLabel(sec)
+                        val w = weights.secondaryWeight
+                        return (p1 + (p2 - p1) * w) to (g1 + (g2 - g1) * w)
+                    }
+                    return p1 to g1
+                }
+
+                // When caller passes an explicit ethanol_pct across dual-fuel DS1 targets, compute preview
+                // KRKATE/matrix for that requested blend while still writing fuel-specific curves per slot.
+                val previewTargetDef = if (targets.size > 1 && ethanolArg != null) null else targets.firstOrNull()?.first
+                val (portKrkte, directKrkte) = krktePairForTarget(previewTargetDef)
+
+                fun computeReverse(pKrkte: Double, dKrkte: Double) = PfiShareCalculator.reverseCalculate(
+                    targetDiOnTimeMs = targetDiMs,
+                    rpmBins = PfiShareCalculator.DEFAULT_2D_RPM_BINS,
+                    loadBins = loadBins,
+                    portKrkte = pKrkte,
+                    directKrkte = dKrkte,
+                    pressureContext = pressureCtx,
+                    targetLambda = targetLambda,
+                )
+
+                val rev = computeReverse(portKrkte, directKrkte)
+
                 var writeRes: JsonObject? = null
                 if ((apply || dryRun) && targets.isNotEmpty()) {
                     val writes = targets.map { (def, currentMap) ->
-                        def to PfiShareCalculator.resampleForPfiSplitMap(rev, currentMap, zOnly = true)
+                        val (tPort, tDirect) = krktePairForTarget(def)
+                        val tRev = if (abs(tPort - portKrkte) < 1e-9 && abs(tDirect - directKrkte) < 1e-9) {
+                            rev
+                        } else {
+                            computeReverse(tPort, tDirect)
+                        }
+                        def to PfiShareCalculator.resampleForPfiSplitMap(tRev, currentMap, zOnly = true)
                     }
-                    engine.pendingProposals["PFI_SPLIT_WARM"] = writes.first()
                     writeRes = if (writes.size == 1) {
                         engine.commitOrPreviewBatch(writes.first(), targets.first().second, dryRun = dryRun)
                     } else {
                         engine.commitMultiTableBatch(writes, dryRun = dryRun)
+                    }
+                    if (writeRes["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+                        engine.pendingProposals["PFI_SPLIT_WARM"] = writes.first()
                     }
                 }
 
