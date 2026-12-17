@@ -79,6 +79,10 @@ data class LogPlotterUiState(
     val effectiveTables: List<LogTable>
         get() = if (plotMode == PlotMode.AGGREGATE_SETS) allCohortTables else loadedTables
 
+    /** `Revision.createdAt` by revision number: the date after a revision's label in the data panel. */
+    val revisionCreatedAt: Map<Int, String>
+        get() = car?.revisions?.associate { it.number to it.createdAt }.orEmpty()
+
     val effectiveXAxisSelection: PlotterXAxisSelection
         get() = if (plotMode == PlotMode.AGGREGATE_SETS) {
             PlotterXAxisSelection.Standard(PlotterXAxis.RPM)

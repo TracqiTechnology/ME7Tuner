@@ -3,11 +3,15 @@ package replay
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -18,8 +22,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.logger.MockLoggerProcess
 import data.model.EcuPlatform
@@ -592,7 +598,7 @@ class LogPlotterReplayTest : ProjectReplayTest() {
     }
 
     @Test
-    fun `Categorized checkbox spinners, string-search autosuggest, X-axis channel picker, and extra panes plot ALL logged ME7 and 205-col MED17 parameters`() {
+    fun `Categorized checkbox spinners, command-bar channel dropdown, X-axis channel picker, and extra panes plot ALL logged ME7 and 205-col MED17 parameters`() {
         val me7Fixture = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
         val med17Fixture = File("example/med17/logs/2023-05-19_21.08.33_log.csv")
         assertTrue(me7Fixture.isFile && med17Fixture.isFile)
@@ -639,23 +645,59 @@ class LogPlotterReplayTest : ProjectReplayTest() {
                 "Checking rkrn_w family (6 cyls) via two-column picker must add 6 traces ($afterPickerTraces vs $initialTraces)"
             )
 
-            // 2. Command-bar search autosuggest + live `Add to` Auto-by-unit matrix!
-            onNodeWithTag("plotter-quick-search").performTextReplacement("ms")
-            waitForTag("plotter-autosuggest-popup", timeoutMs = 10_000)
+            // 2. Command-bar channel dropdown: categorized checkbox list, filter, and live `Add to` Auto-by-unit matrix!
+            click("plotter-channel-dropdown")
+            waitForTag("plotter-channel-dropdown-popup", timeoutMs = 10_000)
             waitForTag("plotter-target-auto", timeoutMs = 5_000)
             waitForTag("plotter-target-p0-R", timeoutMs = 5_000)
 
-            // Capture screenshot of open Command-bar Search autosuggest + Add-to unit matrix!
-            ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_search_1440x900_dark.png"))
+            // Unfiltered, the dropdown lists the whole catalog under category headers, each channel with a checkbox
+            val categoryHeaders = SemanticsMatcher("category header") {
+                it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("plotter-channel-dropdown-cat-") == true
+            }
+            val channelRows = SemanticsMatcher("channel row") {
+                it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("plotter-channel-dropdown-item-") == true
+            }
+            waitUntil(timeoutMillis = 10_000) { onAllNodes(categoryHeaders).fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(onAllNodes(channelRows).fetchSemanticsNodes().size > 1, "Unfiltered dropdown must list the catalog's channels")
+            ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_channel_dropdown_1440x900_dark.png"))
 
-            click("plotter-autosuggest-item-mshfm_w")
-            waitForIdle()
-            click("plotter-autosuggest-hide")
+            // Filter narrows the categorized list down to the matching channel under its category
+            onNodeWithTag("plotter-channel-dropdown-filter").performTextReplacement("mshfm_w")
+            waitForTag("plotter-channel-dropdown-item-mshfm_w", timeoutMs = 10_000)
+            waitForTag("plotter-channel-dropdown-cat-LOAD_AIRFLOW", timeoutMs = 5_000)
+            onNodeWithTag("plotter-channel-dropdown-item-mshfm_w").assertIsOff()
+            ImageIO.write(onAllNodes(isRoot()).onFirst().captureToImage().toAwtImage(), "png", File(shotDir, "log_plotter_channel_dropdown_filtered_1440x900_dark.png"))
 
-            val afterAutosuggestTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
+            click("plotter-channel-dropdown-item-mshfm_w")
+            onNodeWithTag("plotter-channel-dropdown-item-mshfm_w").assertIsOn()
+            click("plotter-channel-dropdown-close")
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodesWithTag("plotter-channel-dropdown-popup").fetchSemanticsNodes().isEmpty()
+            }
+
+            val afterDropdownTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
             assertTrue(
-                afterAutosuggestTraces > afterPickerTraces,
-                "Checking mshfm_w via command-bar autosuggest must auto-route and plot it ($afterAutosuggestTraces vs $afterPickerTraces)"
+                afterDropdownTraces > afterPickerTraces,
+                "Checking mshfm_w via the command-bar channel dropdown must auto-route and plot it ($afterDropdownTraces vs $afterPickerTraces)"
+            )
+
+            // Unchecking it in the dropdown takes it off the plot again
+            click("plotter-channel-dropdown")
+            waitForTag("plotter-channel-dropdown-popup", timeoutMs = 10_000)
+            onNodeWithTag("plotter-channel-dropdown-filter").performTextReplacement("mshfm_w")
+            waitForTag("plotter-channel-dropdown-item-mshfm_w", timeoutMs = 10_000)
+            onNodeWithTag("plotter-channel-dropdown-item-mshfm_w").assertIsOn()
+            click("plotter-channel-dropdown-item-mshfm_w")
+            onNodeWithTag("plotter-channel-dropdown-item-mshfm_w").assertIsOff()
+            onNodeWithTag("plotter-channel-dropdown-filter").performKeyInput { pressKey(Key.Escape) }
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodesWithTag("plotter-channel-dropdown-popup").fetchSemanticsNodes().isEmpty()
+            }
+            val afterUncheckTraces = onNodeWithTag("plotter-chart-container").fetchSemanticsNode().config[MultiPaneTraceCountKey]
+            assertTrue(
+                afterUncheckTraces < afterDropdownTraces,
+                "Unchecking mshfm_w in the channel dropdown must remove its trace ($afterUncheckTraces vs $afterDropdownTraces)"
             )
 
             // Reset view restores clean 3-pane preset
