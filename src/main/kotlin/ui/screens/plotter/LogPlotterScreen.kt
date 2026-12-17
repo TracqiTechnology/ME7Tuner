@@ -199,6 +199,7 @@ fun LogPlotterScreen(
             plotMode = plotMode,
             onSelectMode = vm::selectPlotMode,
             logsByRevision = state.logsByRevision,
+            revisionCreatedAt = state.revisionCreatedAt,
             externalLogs = state.externalLogs,
             selectedLogIds = state.selectedLogIds,
             loadedLogIds = tablesById.keys,

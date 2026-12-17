@@ -25,7 +25,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,6 +37,7 @@ import data.logs.StoredLog
 import data.project.Car
 import domain.model.logplotter.*
 import domain.model.optimizer.PullSegmenter.PullQuality
+import ui.components.LocalLocalizedDates
 import ui.components.parseDecimalOrNull
 import ui.components.tq.Kicker
 import ui.components.tq.Plate
@@ -71,6 +74,7 @@ internal fun PlotterDataPanel(
     onSelectMode: (PlotMode) -> Unit,
     // Pulls & Full log data
     logsByRevision: List<Pair<Int, List<StoredLog>>>,
+    revisionCreatedAt: Map<Int, String>,
     externalLogs: List<ExternalLogSource>,
     selectedLogIds: Set<String>,
     loadedLogIds: Set<String>,
@@ -186,6 +190,7 @@ internal fun PlotterDataPanel(
         when (plotMode) {
             PlotMode.WOT_PULLS -> PullsPanelBody(
                 logsByRevision = logsByRevision,
+                revisionCreatedAt = revisionCreatedAt,
                 externalLogs = externalLogs,
                 selectedLogIds = selectedLogIds,
                 loadedLogIds = loadedLogIds,
@@ -233,6 +238,7 @@ internal fun PlotterDataPanel(
 
             PlotMode.FULL_LOG -> FullLogPanelBody(
                 logsByRevision = logsByRevision,
+                revisionCreatedAt = revisionCreatedAt,
                 externalLogs = externalLogs,
                 selectedLogIds = selectedLogIds,
                 onToggleLog = onToggleLog,
@@ -255,6 +261,7 @@ internal fun PlotterDataPanel(
 @Composable
 private fun PullsPanelBody(
     logsByRevision: List<Pair<Int, List<StoredLog>>>,
+    revisionCreatedAt: Map<Int, String>,
     externalLogs: List<ExternalLogSource>,
     selectedLogIds: Set<String>,
     loadedLogIds: Set<String>,
@@ -326,6 +333,9 @@ private fun PullsPanelBody(
     var openRevisions by remember(logsByRevision) { mutableStateOf(defaultOpenRevs) }
     var externalGroupOpen by remember { mutableStateOf(true) }
 
+    val dates = LocalLocalizedDates.current
+    val recordedAtByLogId = remember(logsByRevision, dates) { recordedAtByLogId(logsByRevision, dates) }
+
     val filteredByRev = remember(filteredPulls) { filteredPulls.groupBy { it.revision } }
     val allByRev = remember(allDetectedPulls) { allDetectedPulls.groupBy { it.revision } }
     val activeOrdered = remember(filteredPulls, selectedPullIds) {
@@ -363,6 +373,7 @@ private fun PullsPanelBody(
 
                 RevisionGroupHeader(
                     title = RevisionLogStore.revisionLabel(rev),
+                    date = revisionHeaderDate(rev, revisionCreatedAt[rev], dates),
                     meta = meta,
                     expanded = isOpen,
                     testTag = "plotter-rev-group-$rev",
@@ -419,6 +430,7 @@ private fun PullsPanelBody(
                                 isImp = isImp,
                                 showCrank = showCrank,
                                 pwrUnit = pwrUnit,
+                                recordedAt = recordedAtByLogId[pull.logId],
                                 onToggle = { onTogglePull(pull.pullId) },
                                 tq = tq,
                             )
@@ -552,7 +564,20 @@ private fun RevisionGroupHeader(
     testTag: String,
     onClick: () -> Unit,
     tq: TqColors,
+    /** Shown after [title] as `R238 · 10/14/2025`, in the quieter style of the meta line. */
+    date: String? = null,
 ) {
+    val heading = remember(title, date, tq) {
+        val text = groupTitleText(title, date)
+        buildAnnotatedString {
+            append(text)
+            addStyle(
+                SpanStyle(fontFamily = TqFonts.Body, fontWeight = FontWeight.Normal, fontSize = 12.sp, color = tq.text3),
+                start = title.length,
+                end = text.length,
+            )
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -567,11 +592,12 @@ private fun RevisionGroupHeader(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = title,
+            text = heading,
             fontFamily = TqFonts.Display,
             fontWeight = FontWeight.Bold,
             fontSize = 15.sp,
             color = tq.text,
+            maxLines = 1,
         )
         Text(
             text = meta,
@@ -600,6 +626,8 @@ private fun PullRowItem(
     pwrUnit: String,
     onToggle: () -> Unit,
     tq: TqColors,
+    /** When the pull's log was recorded, already formatted; `null` shows no line. */
+    recordedAt: String? = null,
 ) {
     val rawPwr = if (showCrank) pull.dyno.peakCrankHp else pull.dyno.peakWhp
     val pwrVal = if (isImp) rawPwr else rawPwr * VehicleDynoProfile.HP_TO_KW
@@ -649,6 +677,16 @@ private fun PullRowItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (recordedAt != null) {
+                Text(
+                    text = recordedAt,
+                    fontSize = 11.5.sp,
+                    color = tq.text3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("plotter-pull-recorded-${pull.pullId}"),
+                )
+            }
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
@@ -674,6 +712,7 @@ private fun PullRowItem(
 @Composable
 private fun FullLogPanelBody(
     logsByRevision: List<Pair<Int, List<StoredLog>>>,
+    revisionCreatedAt: Map<Int, String>,
     externalLogs: List<ExternalLogSource>,
     selectedLogIds: Set<String>,
     onToggleLog: (String) -> Unit,
@@ -696,6 +735,9 @@ private fun FullLogPanelBody(
         AmberLink("Clear", "plotter-logs-clear", onClick = onClearAllLogs, tq = tq)
     }
 
+    val dates = LocalLocalizedDates.current
+    val recordedAtByLogId = remember(logsByRevision, dates) { recordedAtByLogId(logsByRevision, dates) }
+
     Column(
         modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -712,6 +754,7 @@ private fun FullLogPanelBody(
                 val loadedInRev = revLogs.count { it.id in selectedLogIds }
                 RevisionGroupHeader(
                     title = RevisionLogStore.revisionLabel(rev),
+                    date = revisionHeaderDate(rev, revisionCreatedAt[rev], dates),
                     meta = "$loadedInRev of ${revLogs.size} selected",
                     expanded = true,
                     testTag = "plotter-fulllog-rev-$rev",
@@ -736,15 +779,26 @@ private fun FullLogPanelBody(
                             colors = CheckboxDefaults.colors(checkedColor = tq.violet, checkmarkColor = tq.onAccent),
                             modifier = Modifier.size(16.dp),
                         )
-                        Text(
-                            text = log.name,
-                            fontSize = 12.sp,
-                            fontFamily = TqFonts.Mono,
-                            color = if (checked) tq.text else tq.text2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = log.name,
+                                fontSize = 12.sp,
+                                fontFamily = TqFonts.Mono,
+                                color = if (checked) tq.text else tq.text2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            recordedAtByLogId[log.id]?.let { recordedAt ->
+                                Text(
+                                    text = recordedAt,
+                                    fontSize = 11.5.sp,
+                                    color = tq.text3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("plotter-log-recorded-${log.id}"),
+                                )
+                            }
+                        }
                     }
                 }
             }
