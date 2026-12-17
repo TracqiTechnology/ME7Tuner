@@ -86,15 +86,8 @@ object EnginePlantCalibrator {
 
         // Flag obvious Base BIN <-> Log mismatches (e.g. a stock BIN paired with Stage 3 logs)
         if (wotSamples.size >= 15 && maxLoggedLoad > 120.0) {
-            val baseLoadCeiling = when (baseCalibration.platform) {
-                EcuPlatform.MED17 -> {
-                    val tqLim = baseCalibration.med17MaxTorquePctAt(5000.0, 3)
-                    val fromTq = tqLim?.let { baseCalibration.kfmirlAt(5000.0, it) }
-                    val fromTemp = baseCalibration.kfrlxtsrnAt(5000.0, refIat)
-                    listOfNotNull(fromTq, fromTemp).minOrNull()
-                }
-                else -> baseCalibration.ldrxnAt(5000.0)
-            }
+            val baseLoadCeiling = ecu.registry.EcuModules.forPlatform(baseCalibration.platform)
+                .simulator.baseLoadCeilingPct(baseCalibration, rpm = 5000.0, refIatC = refIat, gear = 3)
             if (baseLoadCeiling != null && maxLoggedLoad > baseLoadCeiling * 1.25) {
                 warnings += "Logged peak load (${String.format(Locale.ROOT, "%.0f", maxLoggedLoad)}%) exceeds " +
                     "Base BIN ceiling (~${String.format(Locale.ROOT, "%.0f", baseLoadCeiling)}%) — verify Base BIN matches the logs."

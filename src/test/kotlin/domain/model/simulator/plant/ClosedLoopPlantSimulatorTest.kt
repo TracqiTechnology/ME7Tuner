@@ -535,4 +535,203 @@ class ClosedLoopPlantSimulatorTest {
                 "${cmp.baseResult.metrics.peakBoostMbar} -> ${cmp.candidateResult.metrics.peakBoostMbar}"
         )
     }
+
+    @Test
+    fun `EnginePlantCalibrator delegates baseLoadCeilingPct to EcuSimulatorAdapter for ME7 and MED17 mismatch warnings`() {
+        val rpmAxis = arrayOf(2000.0, 5000.0, 7000.0)
+        val highLoadSamples = (0 until 20).map { i ->
+            EngineLogSample(
+                timeSec = i * 0.05,
+                rpm = 3000.0 + i * 150.0,
+                throttlePct = 100.0,
+                baroMbar = 1000.0,
+                iatC = 30.0,
+                requestedLoadPct = 260.0,
+                actualLoadPct = 260.0,
+                requestedMapMbar = 2500.0,
+                actualMapMbar = 2500.0,
+                wgdcPct = 70.0,
+                gear = 3,
+                sourceFile = "stage3.csv"
+            )
+        }
+
+        // ME7: ceiling comes from LDRXN at the requested RPM (170% at 5000 RPM, 140% at 2000 RPM)
+        val me7Snap = EcuCalibrationSnapshot(
+            label = "ME7 Stock",
+            platform = EcuPlatform.ME7,
+            ldrxn = domain.math.map.Map3d(rpmAxis, arrayOf(0.0), arrayOf(arrayOf(140.0, 170.0, 160.0)))
+        )
+        val me7Sim = ecu.registry.EcuModules.forPlatform(EcuPlatform.ME7).simulator
+        assertEquals(170.0, me7Sim.baseLoadCeilingPct(me7Snap, 5000.0, 30.0, 3)!!, 1e-6)
+        assertEquals(140.0, me7Sim.baseLoadCeilingPct(me7Snap, 2000.0, 30.0, 3)!!, 1e-6)
+        val me7Plant = EnginePlantCalibrator.calibrate(highLoadSamples, me7Snap)
+        assertTrue(
+            me7Plant.summary.warnings.any { it.contains("exceeds Base BIN ceiling (~170%)") },
+            "ME7 base ceiling mismatch warning expected, got: ${me7Plant.summary.warnings}"
+        )
+
+        // MED17: ceiling varies with RPM, IAT, and gear (KLMDMXNMOT, KFMDRLMXNMOT, KFMIRL, KFRLXTSRN)
+        val tqAxis = arrayOf(50.0, 75.0, 85.0, 100.0)
+        val iatAxis = arrayOf(20.0, 40.0, 60.0)
+        val gearAxis = arrayOf(1.0, 3.0)
+        val med17Snap = EcuCalibrationSnapshot(
+            label = "MED17 Stock",
+            platform = EcuPlatform.MED17,
+            klmdmxnmot = domain.math.map.Map3d(rpmAxis, arrayOf(0.0), arrayOf(arrayOf(95.0, 85.0, 75.0))),
+            kfmdrlmxnmot = domain.math.map.Map3d(
+                gearAxis,
+                rpmAxis,
+                arrayOf(
+                    arrayOf(65.0, 95.0), // 2000 rpm: gear1=65%, gear3=95%
+                    arrayOf(60.0, 85.0), // 5000 rpm: gear1=60%, gear3=85%
+                    arrayOf(55.0, 75.0)  // 7000 rpm: gear1=55%, gear3=75%
+                )
+            ),
+            kfmirl = domain.math.map.Map3d(
+                tqAxis,
+                rpmAxis,
+                arrayOf(
+                    arrayOf(100.0, 170.0, 210.0, 260.0), // 2000 rpm
+                    arrayOf(110.0, 180.0, 200.0, 250.0), // 5000 rpm (at 85% tq = 200%)
+                    arrayOf(90.0, 150.0, 175.0, 220.0)   // 7000 rpm (at 75% tq = 150%)
+                )
+            ),
+            kfrlxtsrn = domain.math.map.Map3d(
+                iatAxis,
+                rpmAxis,
+                arrayOf(
+                    arrayOf(240.0, 220.0, 190.0), // 2000 rpm
+                    arrayOf(210.0, 170.0, 140.0), // 5000 rpm (at 30C = 190%, at 60C = 140%)
+                    arrayOf(200.0, 165.0, 130.0)  // 7000 rpm
+                )
+            )
+        )
+        val med17Sim = ecu.registry.EcuModules.forPlatform(EcuPlatform.MED17).simulator
+        // At 5000 rpm, 30C IAT, gear 3: fromTq=200%, fromTemp=190% -> min=190%
+        assertEquals(190.0, med17Sim.baseLoadCeilingPct(med17Snap, 5000.0, 30.0, 3)!!, 1e-6)
+        // Sensitive to IAT (60C -> fromTemp=140% < fromTq=200%)
+        assertEquals(140.0, med17Sim.baseLoadCeilingPct(med17Snap, 5000.0, 60.0, 3)!!, 1e-6)
+        // Sensitive to RPM (7000 rpm, 20C -> fromTq=150% < fromTemp=200%)
+        assertEquals(150.0, med17Sim.baseLoadCeilingPct(med17Snap, 7000.0, 20.0, 3)!!, 1e-6)
+        // Sensitive to gear (gear 1 at 5000 rpm -> kfmdrlmxnmot=60% -> kfmirl(5000,60)=138% < fromTemp=190%)
+        assertEquals(138.0, med17Sim.baseLoadCeilingPct(med17Snap, 5000.0, 30.0, 1)!!, 1e-6)
+        // Partial-null & both-null cases (including tqLim == null while kfmirl != null):
+        assertEquals(200.0, med17Sim.baseLoadCeilingPct(med17Snap.copy(kfrlxtsrn = null), 5000.0, 30.0, 3)!!, 1e-6)
+        assertEquals(190.0, med17Sim.baseLoadCeilingPct(med17Snap.copy(kfmirl = null), 5000.0, 30.0, 3)!!, 1e-6)
+        assertEquals(190.0, med17Sim.baseLoadCeilingPct(med17Snap.copy(klmdmxnmot = null, kfmdrlmxnmot = null), 5000.0, 30.0, 3)!!, 1e-6)
+        assertEquals(null, med17Sim.baseLoadCeilingPct(med17Snap.copy(kfmirl = null, kfrlxtsrn = null), 5000.0, 30.0, 3))
+
+        val med17Plant = EnginePlantCalibrator.calibrate(highLoadSamples, med17Snap)
+        assertTrue(
+            med17Plant.summary.warnings.any { it.contains("exceeds Base BIN ceiling (~190%)") },
+            "MED17 base ceiling mismatch warning expected (~190%), got: ${med17Plant.summary.warnings}"
+        )
+
+        // MED17 when KFMIRL(KLMDMXNMOT) (160%) is stricter than KFRLXTSRN (240%): min = 160%
+        val med17TqStricter = med17Snap.copy(
+            kfmirl = domain.math.map.Map3d(tqAxis, rpmAxis, Array(3) { arrayOf(100.0, 140.0, 160.0, 220.0) }),
+            kfrlxtsrn = domain.math.map.Map3d(iatAxis, rpmAxis, Array(3) { arrayOf(240.0, 240.0, 240.0) })
+        )
+        assertEquals(160.0, med17Sim.baseLoadCeilingPct(med17TqStricter, 5000.0, 30.0, 3)!!, 1e-6)
+        val med17TqPlant = EnginePlantCalibrator.calibrate(highLoadSamples, med17TqStricter)
+        assertTrue(
+            med17TqPlant.summary.warnings.any { it.contains("exceeds Base BIN ceiling (~160%)") },
+            "MED17 torque-limited base ceiling (~160%) expected, got: ${med17TqPlant.summary.warnings}"
+        )
+    }
+
+    @Test
+    fun `unlabeled horizontal and vertical MLHFM curves fall back to uniform 0-5V ADC grid with MLOFS support`() {
+        // 1. Horizontal 1xN signed net curve (mirrors Volvo 2350WRHJ.xdf [MLHFM] with all-zero XDF voltage labels)
+        val zeroLabels = Array(5) { 0.0 }
+        val baseFlows = arrayOf(-100.0, 50.0, 400.0, 1200.0, 2400.0)
+        val candFlows = Array(5) { i -> baseFlows[i] * 1.10 }
+        val baseMlhfm = domain.math.map.Map3d(zeroLabels, emptyArray(), arrayOf(baseFlows))
+        val candMlhfm = domain.math.map.Map3d(zeroLabels, emptyArray(), arrayOf(candFlows))
+
+        val baseSnap = EcuCalibrationSnapshot(label = "Volvo Base", platform = EcuPlatform.ME7, mlhfm = baseMlhfm)
+        val candSnap = EcuCalibrationSnapshot(label = "Volvo +10% MAF", platform = EcuPlatform.ME7, mlhfm = candMlhfm)
+
+        // Probe endpoints (0V, 5V) as well as center (2.5V) so wrong 1..4V or off-by-one grids cannot pass
+        assertEquals(0.0, kotlin.test.assertNotNull(baseSnap.mlhfmVoltageForFlow(-100.0)), 1e-6)
+        assertEquals(2.5, kotlin.test.assertNotNull(baseSnap.mlhfmVoltageForFlow(400.0)), 1e-6)
+        assertEquals(5.0, kotlin.test.assertNotNull(baseSnap.mlhfmVoltageForFlow(2400.0)), 1e-6)
+        assertEquals(-100.0, kotlin.test.assertNotNull(baseSnap.mlhfmAt(0.0)), 1e-6)
+        assertEquals(400.0, kotlin.test.assertNotNull(baseSnap.mlhfmAt(2.5)), 1e-6)
+        assertEquals(2400.0, kotlin.test.assertNotNull(baseSnap.mlhfmAt(5.0)), 1e-6)
+
+        // Labeled non-uniform voltage breakpoints must use MlhfmCurve.toColumn fast path, NOT uniform 0..5V grid
+        val nonUniformVolts = arrayOf(0.0, 1.0, 2.0, 4.5, 5.0)
+        val nonUniformFlows = arrayOf(0.0, 100.0, 300.0, 1000.0, 1500.0)
+        val labeledSnap = EcuCalibrationSnapshot(
+            label = "Non-uniform labeled",
+            platform = EcuPlatform.ME7,
+            mlhfm = domain.math.map.Map3d(emptyArray(), nonUniformVolts, Array(5) { i -> arrayOf(nonUniformFlows[i]) })
+        )
+        assertEquals(300.0, kotlin.test.assertNotNull(labeledSnap.mlhfmAt(2.0)), 1e-6)
+        assertEquals(4.5, kotlin.test.assertNotNull(labeledSnap.mlhfmVoltageForFlow(1000.0)), 1e-6)
+
+        val fueling = FuelingPlantModel(
+            rpmGrid = doubleArrayOf(2000.0, 6000.0),
+            loadGrid = doubleArrayOf(50.0, 200.0),
+            baseTrimFactorGrid = Array(2) { doubleArrayOf(1.0, 1.0) },
+            targetLambdaGrid = Array(2) { doubleArrayOf(1.0, 0.82) },
+            globalMedianTrimFactor = 1.0,
+            fuelSampleCount = 50,
+            hasWidebandClosedLoopWot = false,
+            pfiShareByRpm = null,
+            refBatteryVolts = 14.0,
+            refEthanolPct = 10.0
+        )
+        assertEquals(1.0, fueling.mlhfmAirflowRatio(baseSnap, baseSnap, 400.0), 1e-6)
+        assertEquals(1.10, fueling.mlhfmAirflowRatio(baseSnap, candSnap, 400.0), 1e-3)
+
+        // 2. Unlabeled raw 0.1*X MLHFM with Bosch HFM5 MLOFS=200 kg/h offset:
+        //    detectMlofsKgH must still detect 200 kg/h so +20% physical scaling yields 1.20x across all flows
+        val baseRaw = arrayOf(200.0, 300.0, 600.0, 1200.0, 2200.0)
+        val candRaw = Array(5) { i -> 200.0 + 1.20 * (baseRaw[i] - 200.0) }
+        val baseRawMlhfm = domain.math.map.Map3d(zeroLabels, emptyArray(), arrayOf(baseRaw))
+        val candRawMlhfm = domain.math.map.Map3d(zeroLabels, emptyArray(), arrayOf(candRaw))
+        assertEquals(200.0, domain.model.mlhfm.MlhfmCurve.detectMlofsKgH(baseRawMlhfm), 1e-6)
+        val baseRawSnap = EcuCalibrationSnapshot(label = "Raw Base", platform = EcuPlatform.ME7, mlhfm = baseRawMlhfm)
+        val candRawSnap = EcuCalibrationSnapshot(label = "Raw +20%", platform = EcuPlatform.ME7, mlhfm = candRawMlhfm)
+        for (flow in listOf(100.0, 250.0, 400.0, 800.0)) {
+            assertEquals(1.20, fueling.mlhfmAirflowRatio(baseRawSnap, candRawSnap, flow), 1e-3, "MLOFS=200 ratio at $flow kg/h")
+        }
+
+        // 3. Vertical Nx1 unlabeled MLHFM curve falls back to uniform 0..5V ADC grid cleanly (including endpoints & MLOFS=200)
+        val vertBase = domain.math.map.Map3d(emptyArray(), zeroLabels, Array(5) { i -> arrayOf(baseFlows[i]) })
+        val vertCand = domain.math.map.Map3d(emptyArray(), zeroLabels, Array(5) { i -> arrayOf(candFlows[i]) })
+        val vertBaseSnap = EcuCalibrationSnapshot(label = "Vert Base", platform = EcuPlatform.ME7, mlhfm = vertBase)
+        val vertCandSnap = EcuCalibrationSnapshot(label = "Vert +10%", platform = EcuPlatform.ME7, mlhfm = vertCand)
+        assertEquals(0.0, kotlin.test.assertNotNull(vertBaseSnap.mlhfmVoltageForFlow(-100.0)), 1e-6)
+        assertEquals(2.5, kotlin.test.assertNotNull(vertBaseSnap.mlhfmVoltageForFlow(400.0)), 1e-6)
+        assertEquals(5.0, kotlin.test.assertNotNull(vertBaseSnap.mlhfmVoltageForFlow(2400.0)), 1e-6)
+        assertEquals(-100.0, kotlin.test.assertNotNull(vertBaseSnap.mlhfmAt(0.0)), 1e-6)
+        assertEquals(400.0, kotlin.test.assertNotNull(vertBaseSnap.mlhfmAt(2.5)), 1e-6)
+        assertEquals(2400.0, kotlin.test.assertNotNull(vertBaseSnap.mlhfmAt(5.0)), 1e-6)
+        assertEquals(1.10, fueling.mlhfmAirflowRatio(vertBaseSnap, vertCandSnap, 400.0), 1e-3)
+        val vertRaw = domain.math.map.Map3d(emptyArray(), zeroLabels, Array(5) { i -> arrayOf(baseRaw[i]) })
+        assertEquals(200.0, domain.model.mlhfm.MlhfmCurve.detectMlofsKgH(vertRaw), 1e-6)
+
+        // 4. Invalid shapes (empty, 1x1, 2x2, ragged Nx1 with 200.0 in [0][0]) and non-finite (NaN/+Inf, horiz & vert)
+        //    must return null / 0.0 cleanly (using 200.0 in [0][0] so shape guards are not masked by value range!)
+        val malformedMaps = listOf(
+            domain.math.map.Map3d(emptyArray(), emptyArray(), emptyArray()),
+            domain.math.map.Map3d(arrayOf(0.0), emptyArray(), arrayOf(arrayOf(200.0))),
+            domain.math.map.Map3d(arrayOf(0.0, 0.0), arrayOf(0.0, 0.0), arrayOf(arrayOf(200.0, 250.0), arrayOf(300.0, 400.0))),
+            domain.math.map.Map3d(emptyArray(), arrayOf(0.0, 0.0, 0.0), arrayOf(arrayOf(200.0), arrayOf(300.0, 350.0), arrayOf(500.0))),
+            domain.math.map.Map3d(emptyArray(), arrayOf(0.0, 0.0, 0.0), arrayOf(arrayOf(200.0), emptyArray(), arrayOf(500.0))),
+            domain.math.map.Map3d(zeroLabels, emptyArray(), arrayOf(arrayOf(200.0, 300.0, Double.NaN, 500.0, 1000.0))),
+            domain.math.map.Map3d(zeroLabels, emptyArray(), arrayOf(arrayOf(200.0, 300.0, Double.POSITIVE_INFINITY, 500.0, 1000.0))),
+            domain.math.map.Map3d(emptyArray(), arrayOf(0.0, 0.0, 0.0), arrayOf(arrayOf(200.0), arrayOf(Double.NaN), arrayOf(500.0))),
+        )
+        for (bad in malformedMaps) {
+            val badSnap = EcuCalibrationSnapshot(label = "Bad", platform = EcuPlatform.ME7, mlhfm = bad)
+            assertEquals(null, badSnap.mlhfmAt(2.5))
+            assertEquals(null, badSnap.mlhfmVoltageForFlow(400.0))
+            assertEquals(0.0, domain.model.mlhfm.MlhfmCurve.detectMlofsKgH(bad), 1e-6)
+        }
+    }
 }

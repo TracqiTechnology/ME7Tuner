@@ -201,6 +201,17 @@ interface EcuSimulatorAdapter {
         refEthanolPct: Double?
     ): List<String> = emptyList()
 
+    /**
+     * Nominal base-BIN peak load ceiling (%) at [rpm], [refIatC], and [gear], used during plant
+     * fitting to flag obvious Base BIN <-> Log mismatches (e.g. stock BIN paired with Stage 3 logs).
+     */
+    fun baseLoadCeilingPct(
+        calibration: EcuCalibrationSnapshot,
+        rpm: Double = 5000.0,
+        refIatC: Double = 25.0,
+        gear: Int = 3
+    ): Double? = calibration.ldrxnAt(rpm)
+
     /** Additional platform-specific highlights comparing [base] vs [candidate] (e.g. MED17 MDNORM consistency). */
     fun buildPlatformHighlights(
         base: EcuCalibrationSnapshot,

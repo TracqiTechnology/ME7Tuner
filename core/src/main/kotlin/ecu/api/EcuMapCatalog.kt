@@ -3,6 +3,7 @@ package ecu.api
 import data.parser.xdf.TableDefinition
 import data.project.MapAssignment
 import domain.math.map.Map3d
+import domain.model.optimizer.MapDelta
 import domain.port.CalibrationMapSlot
 
 /**
@@ -69,6 +70,7 @@ interface EcuMapCatalog {
         val kfldhbn: Map3d? = null,
         val kfurl: Map3d? = null,
         val kfprg: Map3d? = null,
+        val kfldrl: Map3d? = null,
         val kfldimx: Map3d? = null,
         val kfldrq0: Map3d? = null,
         val kfldrq1: Map3d? = null,
@@ -99,7 +101,13 @@ interface EcuMapCatalog {
         val slotKrktePfi: Double? = null,
         val slotKrkteGdi: Double? = null,
         /** True when this ECU family always indexes `KFLDIMX` by relative boost (`plsolr_w`), even >= 800 hPa. */
-        val kfldimxIsRelativePressure: Boolean = false
+        val kfldimxIsRelativePressure: Boolean = false,
+        /** True when [kfldrl] (including `null`) is authoritative and must skip generic profile/name fallback. */
+        val kfldrlAuthoritative: Boolean = false,
+        /** True when [krkte] (including `null`) is authoritative and must skip generic profile/scalar fallback. */
+        val krkteAuthoritative: Boolean = false,
+        /** True when [lamfa] (including `null`) is authoritative and must skip generic Bosch-symbol fallback. */
+        val lamfaAuthoritative: Boolean = false
     )
 
     /** Ordered Setup -> Map Definitions slots for this ECU family. */
@@ -117,7 +125,37 @@ interface EcuMapCatalog {
         val forAnalysis: Map3d?,
         val zScale: Double = 1.0,
         val writeDenormalize: (Map3d) -> Map3d = { it },
-    )
+        val transposed: Boolean = false,
+    ) {
+        /** Projects an analysis-space [MapDelta] back into native BIN axis layout and Z scale. */
+        fun denormalizeDelta(delta: MapDelta): MapDelta {
+            val denormCurrent = writeDenormalize(delta.current)
+            val denormSuggested = writeDenormalize(delta.suggested)
+            val denormDiff = writeDenormalize(delta.delta)
+            val pctZ = if (transposed) {
+                val rows = delta.deltaPercent.zAxis.size
+                val cols = delta.deltaPercent.zAxis.firstOrNull()?.size ?: 0
+                Array(cols) { c -> Array(rows) { r -> delta.deltaPercent.zAxis[r][c] } }
+            } else {
+                Array(delta.deltaPercent.zAxis.size) { r -> delta.deltaPercent.zAxis[r].copyOf() }
+            }
+            val denormPct = Map3d(denormCurrent.xAxis.copyOf(), denormCurrent.yAxis.copyOf(), pctZ)
+            val denormCounts = if (transposed) {
+                val rows = delta.sampleCounts.size
+                val cols = delta.sampleCounts.firstOrNull()?.size ?: 0
+                Array(cols) { c -> IntArray(rows) { r -> delta.sampleCounts[r][c] } }
+            } else {
+                Array(delta.sampleCounts.size) { r -> delta.sampleCounts[r].copyOf() }
+            }
+            return delta.copy(
+                current = denormCurrent,
+                suggested = denormSuggested,
+                delta = denormDiff,
+                deltaPercent = denormPct,
+                sampleCounts = denormCounts,
+            )
+        }
+    }
 
     /**
      * Normalized optimizer input maps in physical units (matching `EcuLogAdapter.parseOptimizerLogs`)
@@ -128,6 +166,8 @@ interface EcuMapCatalog {
         val kfldimxForAnalysis: Map3d?,
         val kfldimxWriteDenormalize: (Map3d) -> Map3d = { it },
         val kfurlForAnalysis: Map3d?,
+        val kfurlZScale: Double = 1.0,
+        val normalizeKfurlScalar: (scalar: Double, rawAutoKfurl: Double?) -> Double = { scalar, _ -> scalar },
         val kfldrq0: NormalizedPidMap = NormalizedPidMap(null, null),
         val kfldrq1: NormalizedPidMap = NormalizedPidMap(null, null),
         val kfldrq2: NormalizedPidMap = NormalizedPidMap(null, null),
@@ -137,6 +177,11 @@ interface EcuMapCatalog {
      * Platform hook for normalizing optimizer inputs (e.g. ME7 5120-hack `KFLDIMX`, `KFURL`, and
      * `KFLDRQ0`/`KFLDRQ1`/`KFLDRQ2`) into physical mbar units and canonical `(x=lde, y=RPM)` layout,
      * and denormalizing suggested maps back to native BIN layout and scale.
+     *
+     * When [autoDetect5120FromBin] is `false`, 5120 scaling is driven strictly by [hack5120] (used
+     * by UI screens where log-driven normalization and explicit KFLDIMX axis choice are separate).
+     * When [preferExplicitPairs] is `true`, caller-supplied pairs are normalized in place without
+     * substituting other definitions from [mapList].
      */
     fun normalizeOptimizerMaps(
         mapList: List<Pair<TableDefinition, Map3d>>,
@@ -147,6 +192,8 @@ interface EcuMapCatalog {
         kfldrq2Pair: Pair<TableDefinition, Map3d>? = null,
         hack5120: Boolean,
         selectedMaps: Map<String, MapAssignment> = emptyMap(),
+        autoDetect5120FromBin: Boolean = true,
+        preferExplicitPairs: Boolean = false,
     ): OptimizerMapNormalization = OptimizerMapNormalization(
         kfldimxPair = kfldimxPair,
         kfldimxForAnalysis = kfldimxPair?.second,

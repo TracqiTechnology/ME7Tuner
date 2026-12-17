@@ -310,24 +310,41 @@ data class EcuCalibrationSnapshot(
         return lookupByRpmAndSecondary(map, rpm, loadPct).takeIf { it.isFinite() }
     }
 
+    /**
+     * Resolves [mlhfm] as `(voltages, flows)` for simulator lookup. Uses exact XDF voltage
+     * breakpoints via [MlhfmCurve.toColumn] when valid; falls back to the uniform Bosch 0..5V ADC
+     * index grid when an XDF omits MLHFM voltage labels (e.g. Volvo `2350WRHJ.xdf`) so closed-loop
+     * simulation still compares Base vs Candidate MLHFM curves without crashing.
+     */
+    private fun mlhfmVoltagesAndFlows(): Pair<Array<Double>, Array<Double>>? {
+        val map = mlhfm ?: return null
+        val col = runCatching { MlhfmCurve.toColumn(map) }.getOrNull()
+        if (col != null && col.yAxis.isNotEmpty() && col.zAxis.isNotEmpty()) {
+            return col.yAxis to Array(col.zAxis.size) { col.zAxis[it][0] }
+        }
+        val flows = when {
+            map.zAxis.size == 1 && map.zAxis[0].size > 1 -> map.zAxis[0]
+            map.zAxis.size > 1 && map.zAxis.all { it.size == 1 } -> Array(map.zAxis.size) { map.zAxis[it][0] }
+            else -> return null
+        }
+        if (!flows.all { it.isFinite() }) return null
+        val n = flows.size
+        val uniformVolts = Array(n) { i -> 5.0 * i / (n - 1) }
+        return uniformVolts to flows
+    }
+
     /** Look up MLHFM airflow (same unit as stored in MLHFM, e.g. kg/h or g/s) at [voltage]. */
     fun mlhfmAt(voltage: Double): Double? {
-        val map = mlhfm ?: return null
-        val col = MlhfmCurve.toColumn(map)
-        if (col.yAxis.isEmpty() || col.zAxis.isEmpty()) return null
-        return interpolate1d(col.yAxis, Array(col.zAxis.size) { col.zAxis[it][0] }, voltage)
-            .takeIf { it.isFinite() }
+        val (volts, flows) = mlhfmVoltagesAndFlows() ?: return null
+        return interpolate1d(volts, flows, voltage).takeIf { it.isFinite() }
     }
 
     /**
      * Inverse MLHFM lookup: given a mass airflow value in MLHFM's native units, find the corresponding voltage.
      */
     fun mlhfmVoltageForFlow(flow: Double): Double? {
-        val map = mlhfm ?: return null
-        val col = MlhfmCurve.toColumn(map)
-        if (col.yAxis.isEmpty() || col.zAxis.isEmpty()) return null
-        val flows = Array(col.zAxis.size) { col.zAxis[it][0] }
-        return interpolate1d(flows, col.yAxis, flow).takeIf { it.isFinite() }
+        val (volts, flows) = mlhfmVoltagesAndFlows() ?: return null
+        return interpolate1d(flows, volts, flow).takeIf { it.isFinite() }
     }
 
     /** Look up MED17 RKW multiplicative fuel trim factor at [rpm] and [loadPct]. */
@@ -763,7 +780,7 @@ data class EcuCalibrationSnapshot(
                 ?: mapList.firstOrNull { (d, m) -> d.tableName.equals("KFPRG", ignoreCase = true) && m.zAxis.isNotEmpty() }
             val fallbackKfprg = rawKfprgPair?.second ?: byProfile("KFPRG") ?: byNameAny("KFPRG")
             val kfpbrk = bySlot(CalibrationMapSlot.KFPBRK)?.second ?: byProfile("KFPBRK") ?: byName2d("KFPBRK")
-            val kfldrl = bySlot(CalibrationMapSlot.KFLDRL)?.second ?: byProfile("KFLDRL") ?: byName2d("KFLDRL")
+            val fallbackKfldrl = bySlot(CalibrationMapSlot.KFLDRL)?.second ?: byProfile("KFLDRL") ?: byName2d("KFLDRL")
             val fallbackKfldimx = (bySlot(CalibrationMapSlot.KFLDIMX) ?: byProfilePair("KFLDIMX") ?: byName2dPair("KFLDIMX"))?.second
             val fallbackKfldrq0 = bySlot(CalibrationMapSlot.KFLDRQ0)?.second ?: byProfile("KFLDRQ0") ?: byName2d("KFLDRQ0")
             val fallbackKfldrq1 = bySlot(CalibrationMapSlot.KFLDRQ1)?.second ?: byProfile("KFLDRQ1") ?: byName2d("KFLDRQ1")
@@ -803,11 +820,12 @@ data class EcuCalibrationSnapshot(
             val kfldhbn = extras.kfldhbn ?: fallbackKfldhbn
             val kfurl = extras.kfurl ?: fallbackKfurl
             val kfprg = extras.kfprg ?: fallbackKfprg
+            val kfldrl = if (extras.kfldrlAuthoritative) extras.kfldrl else (extras.kfldrl ?: fallbackKfldrl)
             val kfldimx = extras.kfldimx ?: fallbackKfldimx
             val kfldrq0 = extras.kfldrq0 ?: fallbackKfldrq0
             val kfldrq1 = extras.kfldrq1 ?: fallbackKfldrq1
             val kfldrq2 = extras.kfldrq2 ?: fallbackKfldrq2
-            val lamfa = extras.lamfa ?: fallbackLamfa
+            val lamfa = if (extras.lamfaAuthoritative) extras.lamfa else (extras.lamfa ?: fallbackLamfa)
             val kftarx = extras.kftarx
             val klmdmxnmot = extras.klmdmxnmot
             val kfmdrlmxnmot = extras.kfmdrlmxnmot
@@ -859,9 +877,9 @@ data class EcuCalibrationSnapshot(
                 ldrq1st = ldrq1st,
                 ldrq0s = ldrq0s,
                 mlhfm = mlhfm,
-                krkte = extras.krkte ?: scalar(krkteMap),
-                krktePfi = extras.krktePfi ?: scalar(krktePfiMap),
-                krkteGdi = extras.krkteGdi ?: scalar(krkteGdiMap),
+                krkte = if (extras.krkteAuthoritative) extras.krkte else (extras.krkte ?: scalar(krkteMap)),
+                krktePfi = if (extras.krkteAuthoritative) extras.krktePfi else (extras.krktePfi ?: scalar(krktePfiMap)),
+                krkteGdi = if (extras.krkteAuthoritative) extras.krkteGdi else (extras.krkteGdi ?: scalar(krkteGdiMap)),
                 tvub = tvub,
                 pfiSplitWarm = pfiSplitWarm,
                 rkw = rkw,

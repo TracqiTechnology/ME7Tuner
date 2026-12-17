@@ -126,14 +126,22 @@ object Me7MapCatalog : EcuMapCatalog {
         }
         val kflbts = resolveNonAfrKflbts(ctx, preferSwitchLabel = null)
         val tabgbts = ctx.scalar(ctx.symbol("TABGBTS", requireScalar = true))
+        val kfldrl = ctx.bySlot(CalibrationMapSlot.KFLDRL)?.second
+            ?: ctx.byProfilePair("KFLDRL")?.takeIf { isPhysicallyValidKfldrl(it, ctx.mapList) }?.second
+            ?: resolveKfldrl(ctx.mapList)?.second
         val kfzw = ctx.bySlot(CalibrationMapSlot.KFZW)?.second
-            ?: ctx.byProfile("KFZW")
-            ?: ctx.name2d("KFZW", "IgCtl_agGDIout_GM_0_")
+            ?: ctx.byProfilePair("KFZW")?.takeIf { isPhysicallyValidKfzw(it, ctx.mapList) }?.second
+            ?: resolveKfzw(ctx.mapList)?.second
+        val krkte = ctx.bySlot(CalibrationMapSlot.KRKTE)?.let { ctx.scalar(it.second) }
+            ?: ctx.byProfilePair("KRKTE")?.takeIf(::isValidKrkte)?.let { ctx.scalar(it.second) }
+            ?: ctx.byProfilePair("KRKATE")?.takeIf(::isValidKrkte)?.let { ctx.scalar(it.second) }
+            ?: resolveKrkte(ctx.mapList)?.let { ctx.scalar(it.second) }
 
         return PlatformSnapshotMaps(
             kfldhbn = kfldhbn,
             kfurl = kfurl,
             kfprg = kfprg,
+            kfldrl = kfldrl,
             kfldimx = kfldimx,
             kfldrq0 = kfldrq0,
             kfldrq1 = kfldrq1,
@@ -144,10 +152,13 @@ object Me7MapCatalog : EcuMapCatalog {
             ldrq1dy = ldrq1dy,
             ldrq1st = ldrq1st,
             ldrq0s = ldrq0s,
+            krkte = krkte,
             kflbts = kflbts,
             tabgbts = tabgbts,
             kfzw = kfzw,
-            kfldimxIsRelativePressure = true
+            kfldimxIsRelativePressure = true,
+            kfldrlAuthoritative = true,
+            krkteAuthoritative = true
         )
     }
 
@@ -169,11 +180,18 @@ object Me7MapCatalog : EcuMapCatalog {
         Array(m.zAxis.size) { r -> m.zAxis[r].copyOf() }
     )
 
-    private fun normalizeKfurl(def: TableDefinition?, map: Map3d, hack5120: Boolean): Map3d {
+    private fun normalizeKfurlWithScale(def: TableDefinition?, map: Map3d, hack5120: Boolean): Pair<Map3d, Double> {
         val urlSlope = def?.let { Hack5120Mode.linearSlope(it.zAxis) }
         val maxU = map.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
-        return if (hack5120 && maxU > 0.17 && (urlSlope == null || urlSlope > 3.4e-6)) scaleMapZ(map, 0.5) else map
+        return if (hack5120 && maxU > 0.17 && (urlSlope == null || urlSlope > 3.4e-6)) {
+            scaleMapZ(map, 0.5) to 0.5
+        } else {
+            map to 1.0
+        }
     }
+
+    private fun normalizeKfurl(def: TableDefinition?, map: Map3d, hack5120: Boolean): Map3d =
+        normalizeKfurlWithScale(def, map, hack5120).first
 
     private data class NormalizedPid2d(val map: Map3d, val zScale: Double, val doubledLdeAxis: Boolean)
 
@@ -231,6 +249,7 @@ object Me7MapCatalog : EcuMapCatalog {
             forAnalysis = forAnalysis,
             zScale = zScale,
             writeDenormalize = writeDenormalize,
+            transposed = transposed,
         )
     }
 
@@ -270,36 +289,77 @@ object Me7MapCatalog : EcuMapCatalog {
         kfldrq2Pair: Pair<TableDefinition, Map3d>?,
         hack5120: Boolean,
         selectedMaps: Map<String, MapAssignment>,
+        autoDetect5120FromBin: Boolean,
+        preferExplicitPairs: Boolean,
     ): EcuMapCatalog.OptimizerMapNormalization {
         // Honor explicit Setup slots across stock and 5120 modes for KFLDIMX, KFURL, and KFLDRQ0/1/2,
-        // and auto-detect 5120 from BIN mapList even when the caller passed hack5120=false.
-        val effective5120 = hack5120 || Hack5120Mode.detectHintFromBin(mapList) != null
-        val resolvedImxPair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDIMX.storageKey], mapList)
-            ?: resolveKfldimx(mapList, hack5120 = effective5120)
-            ?: kfldimxPair
+        // and auto-detect 5120 from BIN mapList unless caller explicitly gates 5120 on parsed logs.
+        val effective5120 = hack5120 || (autoDetect5120FromBin && Hack5120Mode.detectHintFromBin(mapList) != null)
+        val resolvedImxPair = if (preferExplicitPairs) {
+            kfldimxPair
+        } else {
+            MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDIMX.storageKey], mapList)
+                ?: resolveKfldimx(mapList, hack5120 = effective5120)
+                ?: kfldimxPair
+        }
         val (kfldimxForAnalysis, kfldimxWriteDenormalize) = if (resolvedImxPair != null) {
             normalizeKfldimx(resolvedImxPair.first, resolvedImxPair.second, hack5120 = effective5120)
         } else {
             null to { m: Map3d -> m }
         }
 
-        val resolvedKfurlPair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFURL.storageKey], mapList)
-            ?: kfurlPair
-        val kfurlForAnalysis = resolvedKfurlPair?.let { (def, map) -> normalizeKfurl(def, map, hack5120 = effective5120) }
+        val resolvedKfurlPair = if (preferExplicitPairs) {
+            kfurlPair
+        } else {
+            MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFURL.storageKey], mapList)
+                ?: kfurlPair
+        }
+        val (kfurlForAnalysis, kfurlZScale) = resolvedKfurlPair?.let { (def, map) ->
+            normalizeKfurlWithScale(def, map, hack5120 = effective5120)
+        } ?: (null to 1.0)
+        val normalizeKfurlScalar: (Double, Double?) -> Double = when {
+            kfurlZScale != 1.0 -> { scalar, rawAuto ->
+                if ((rawAuto != null && kotlin.math.abs(scalar - rawAuto) < 1e-4) || scalar > 0.17) {
+                    scalar * kfurlZScale
+                } else {
+                    scalar
+                }
+            }
+            effective5120 -> { scalar, rawAuto ->
+                val matchesUnscaledMap = resolvedKfurlPair != null && rawAuto != null &&
+                    kotlin.math.abs(scalar - rawAuto) < 1e-4
+                if (scalar > 0.17 && !matchesUnscaledMap) scalar * 0.5 else scalar
+            }
+            else -> { scalar, _ -> scalar }
+        }
 
-        val resolvedQ0Pair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ0.storageKey], mapList)
-            ?: kfldrq0Pair
-        val resolvedQ1Pair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ1.storageKey], mapList)
-            ?: kfldrq1Pair
-        val resolvedQ2Pair = MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ2.storageKey], mapList)
-            ?: (if (effective5120) Me7ProtectionMaps.resolve(mapList, Me7ProtectionMaps.Me7MapSpec.KFLDRQ2, hack5120 = true) else null)
-            ?: kfldrq2Pair
+        val resolvedQ0Pair = if (preferExplicitPairs) {
+            kfldrq0Pair
+        } else {
+            MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ0.storageKey], mapList)
+                ?: kfldrq0Pair
+        }
+        val resolvedQ1Pair = if (preferExplicitPairs) {
+            kfldrq1Pair
+        } else {
+            MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ1.storageKey], mapList)
+                ?: kfldrq1Pair
+        }
+        val resolvedQ2Pair = if (preferExplicitPairs) {
+            kfldrq2Pair
+        } else {
+            MapSlotResolver.resolve(selectedMaps[CalibrationMapSlot.KFLDRQ2.storageKey], mapList)
+                ?: (if (effective5120) Me7ProtectionMaps.resolve(mapList, Me7ProtectionMaps.Me7MapSpec.KFLDRQ2, hack5120 = true) else null)
+                ?: kfldrq2Pair
+        }
 
         return EcuMapCatalog.OptimizerMapNormalization(
             kfldimxPair = resolvedImxPair,
             kfldimxForAnalysis = kfldimxForAnalysis,
             kfldimxWriteDenormalize = kfldimxWriteDenormalize,
             kfurlForAnalysis = kfurlForAnalysis,
+            kfurlZScale = kfurlZScale,
+            normalizeKfurlScalar = normalizeKfurlScalar,
             kfldrq0 = normalizePidMapForOptimizer(resolvedQ0Pair, hack5120 = effective5120),
             kfldrq1 = normalizePidMapForOptimizer(resolvedQ1Pair, hack5120 = effective5120),
             kfldrq2 = normalizePidMapForOptimizer(resolvedQ2Pair, hack5120 = effective5120),
@@ -312,8 +372,13 @@ object Me7MapCatalog : EcuMapCatalog {
         return tn.equals(symbol, ignoreCase = true) ||
             tn.startsWith("${symbol}_", ignoreCase = true) ||
             tn.startsWith("$symbol ", ignoreCase = true) ||
+            tn.startsWith("$symbol(", ignoreCase = true) ||
             tn.startsWith("[$symbol]", ignoreCase = true)
     }
+
+    private fun matchesSymbolOrExactDescription(def: TableDefinition, symbol: String): Boolean =
+        matchesSymbolName(def, symbol) ||
+            (!Me7ProtectionMaps.isAxisOrPointerTable(def) && def.tableDescription.trim().equals(symbol, ignoreCase = true))
 
     /**
      * Prefer the exact native Bosch KFURL definition (~4.58e-6 %/hPa per count, without "2x"
@@ -427,6 +492,256 @@ object Me7MapCatalog : EcuMapCatalog {
         }
     }
 
+    private fun isAlternateMapSwitchVariant(def: TableDefinition): Boolean {
+        val tn = def.tableName.trim()
+        return tn.endsWith("(ADV)", ignoreCase = true) ||
+            tn.endsWith("- ADV", ignoreCase = true) ||
+            tn.contains("Chassis 3", ignoreCase = true) ||
+            tn.contains("Map Move", ignoreCase = true) ||
+            tn.contains("Map Page", ignoreCase = true) ||
+            tn.contains("Sub Call", ignoreCase = true)
+    }
+
+    private fun is2d(m: Map3d): Boolean = m.zAxis.size >= 2 && (m.zAxis.firstOrNull()?.size ?: 0) >= 2
+
+    private fun isScalar(m: Map3d): Boolean = m.zAxis.size == 1 && (m.zAxis.firstOrNull()?.size ?: 0) == 1
+
+    private fun isNonConstant(m: Map3d): Boolean {
+        val vals = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }
+        return vals.isNotEmpty() && (vals.max() - vals.min()) > 1e-3
+    }
+
+    private fun isKfldrlRangeValid(m: Map3d): Boolean {
+        val vals = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }
+        return vals.isNotEmpty() && vals.min() >= -5.0 && vals.max() <= 105.0
+    }
+
+    private fun isKfzwRangeValid(m: Map3d): Boolean {
+        val vals = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }
+        return vals.isNotEmpty() && vals.min() >= -35.0 && vals.max() <= 70.0
+    }
+
+    private fun isKrkteFlowOrInvalid(d: TableDefinition, m: Map3d): Boolean {
+        val u = d.zAxis.unit.lowercase(Locale.ROOT)
+        val v = m.zAxis[0][0]
+        return u.contains("cc") || u.contains("lb") || u.contains("g/min") || v !in 0.001..2.0
+    }
+
+    private val KFLDRL_WORD_REGEX = Regex("""(?<![A-Za-z0-9_])KFLDRL(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
+    private val KFLDRL_DESC_PREFIX_REGEX = Regex("""^\[?KFLDRL(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
+    private val KRKTE_WORD_REGEX = Regex("""(?<![A-Za-z0-9_])KRKA?TE(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
+    private val KRKTE_DESC_PREFIX_REGEX = Regex("""^\[?KRKA?TE(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
+    private val KFZW_PRIMARY_TOKEN_REGEX = Regex(
+        """(?<![A-Za-z0-9_])KFZW(?:(?![A-Za-z0-9])|1(?![A-Za-z0-9])|16(?![0-9]))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val KFZW_SECONDARY_OR_DELTA_NAME_REGEX = Regex(
+        """(?<![A-Za-z0-9_])(?:KFZW(?:[2-9]|_(?:0[0-9]|10(?![0-9])|[1-9](?![0-9]))|_?(?:OP|MN|WL|MS)|_U[MC])|KFDZW)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isSecondaryKfzwText(text: String): Boolean {
+        val sec = KFZW_SECONDARY_OR_DELTA_NAME_REGEX.find(text) ?: return false
+        val pri = KFZW_PRIMARY_TOKEN_REGEX.find(text) ?: return true
+        return sec.range.first <= pri.range.first
+    }
+
+    private fun startsWithPrimaryKfzw(text: String): Boolean {
+        val t = text.trim().trimStart('[')
+        return !isSecondaryKfzwText(t) && KFZW_PRIMARY_TOKEN_REGEX.find(t)?.range?.first == 0
+    }
+
+    private fun isDirectPrimaryKfzw(d: TableDefinition): Boolean {
+        if (Me7ProtectionMaps.isAxisOrPointerTable(d)) return false
+        val tn = d.tableName.trim()
+        if (isSecondaryKfzwText(tn)) return false
+        return KFZW_PRIMARY_TOKEN_REGEX.containsMatchIn(tn) ||
+            d.tableDescription.trim().equals("KFZW", ignoreCase = true)
+    }
+
+    private fun matchesPrimaryKfzw(d: TableDefinition): Boolean {
+        if (Me7ProtectionMaps.isAxisOrPointerTable(d)) return false
+        val tn = d.tableName.trim()
+        if (isSecondaryKfzwText(tn)) return false
+        return isDirectPrimaryKfzw(d) || startsWithPrimaryKfzw(d.tableDescription)
+    }
+
+    /** True when KFLDRL is calibrated (non-constant in -5..105%) or a valid constant duty (0..<99.5%, rejecting signed <0% & unsigned >=99.5% erased NOR flash). */
+    private fun isNonErasedKfldrl(m: Map3d): Boolean {
+        if (!isKfldrlRangeValid(m)) return false
+        if (isNonConstant(m)) return true
+        val vals = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }
+        return vals.isNotEmpty() && vals.min() >= 0.0 && vals.max() < 99.5
+    }
+
+    /** True when KFZW is calibrated (non-constant in -35..70°) or positive locked timing (0<..<=70°, rejecting 0xFF=-0.75° erased & 0x00=0.0° zeroed flash). */
+    private fun isNonErasedKfzw(m: Map3d): Boolean {
+        if (!isKfzwRangeValid(m)) return false
+        if (isNonConstant(m)) return true
+        val vals = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }
+        return vals.isNotEmpty() && vals.min() > 0.0
+    }
+
+    private fun hasNonPrimaryKfldrlName(d: TableDefinition): Boolean =
+        d.tableName.contains("KFLDRL", ignoreCase = true) &&
+            !KFLDRL_WORD_REGEX.containsMatchIn(d.tableName) &&
+            !d.tableName.trim().startsWith("KFLDRL_", ignoreCase = true)
+
+    private fun hasNonPrimaryKrkteName(d: TableDefinition): Boolean =
+        (d.tableName.contains("KRKTE", ignoreCase = true) ||
+            d.tableName.contains("KRKATE", ignoreCase = true)) &&
+            !KRKTE_WORD_REGEX.containsMatchIn(d.tableName)
+
+    private fun isPrimaryKrkteTitleOrExactDesc(d: TableDefinition): Boolean {
+        if (Me7ProtectionMaps.isAxisOrPointerTable(d) || hasNonPrimaryKrkteName(d)) return false
+        val tn = d.tableName.trim()
+        val td = d.tableDescription.trim()
+        return KRKTE_DESC_PREFIX_REGEX.containsMatchIn(tn) ||
+            td.equals("KRKTE", ignoreCase = true) ||
+            td.equals("KRKATE", ignoreCase = true)
+    }
+
+    private fun isPhysicallyValidKfldrl(
+        pair: Pair<TableDefinition, Map3d>,
+        mapList: List<Pair<TableDefinition, Map3d>>
+    ): Boolean {
+        val (d, m) = pair
+        if (!is2d(m) || isAlternateMapSwitchVariant(d) || !isNonErasedKfldrl(m)) return false
+        if (isNonConstant(m)) return true
+        val isZeroed = (m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) <= 1.0
+        // Allow a constant non-erased KFLDRL (0% spring-only or 50% fixed-duty) only when no
+        // higher-tier primary KFLDRL exists in mapList (calibrated beats all constant; fixed-duty
+        // >1% beats zeroed 0..1% shadows, matching resolveKfldrl).
+        return mapList.none { (otherDef, otherMap) ->
+            otherDef !== d && is2d(otherMap) && !isAlternateMapSwitchVariant(otherDef) &&
+                !hasNonPrimaryKfldrlName(otherDef) &&
+                !otherDef.tableName.trim().startsWith("KFLDRL_", ignoreCase = true) &&
+                matchesSymbolOrExactDescription(otherDef, "KFLDRL") &&
+                isNonErasedKfldrl(otherMap) && (
+                    isNonConstant(otherMap) ||
+                        (isZeroed && (otherMap.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) > 1.0)
+                    )
+        }
+    }
+
+    private fun isPhysicallyValidKfzw(
+        pair: Pair<TableDefinition, Map3d>,
+        mapList: List<Pair<TableDefinition, Map3d>>
+    ): Boolean {
+        val (d, m) = pair
+        if (!is2d(m) || isAlternateMapSwitchVariant(d) || !isNonErasedKfzw(m)) return false
+        if (isNonConstant(m)) return true
+        // Allow a positive constant locked-timing KFZW (preserving profile axis width like MBox
+        // 16-bit load) only when no calibrated primary KFZW exists in mapList.
+        return mapList.none { (otherDef, otherMap) ->
+            otherDef !== d && is2d(otherMap) && !isAlternateMapSwitchVariant(otherDef) &&
+                isDirectPrimaryKfzw(otherDef) && isKfzwRangeValid(otherMap) && isNonConstant(otherMap)
+        }
+    }
+
+    private fun isValidKrkte(pair: Pair<TableDefinition, Map3d>): Boolean =
+        isScalar(pair.second) && !isAlternateMapSwitchVariant(pair.first) &&
+            !isKrkteFlowOrInvalid(pair.first, pair.second)
+
+    /**
+     * Resolves primary ME7 `KFLDRL` (2D N75 duty-cycle linearization, `0..100%`), rejecting
+     * `- ADV` alternate map-switching slots and unpatched/erased flash regions (e.g. Volvo
+     * `2350WRHJ.xdf` `%MapSwitching` tables at `0xE8600`/`0xE8740` that decode > 105% on stock BINs).
+     */
+    private fun resolveKfldrl(
+        mapList: List<Pair<TableDefinition, Map3d>>
+    ): Pair<TableDefinition, Map3d>? {
+        val validCanonical = mapList.filter { (d, m) ->
+            is2d(m) && !isAlternateMapSwitchVariant(d) &&
+                !hasNonPrimaryKfldrlName(d) &&
+                matchesSymbolOrExactDescription(d, "KFLDRL") &&
+                isNonErasedKfldrl(m)
+        }
+        if (validCanonical.isNotEmpty()) {
+            val primaryNames = validCanonical.filterNot { (d, _) ->
+                d.tableName.trim().startsWith("KFLDRL_", ignoreCase = true)
+            }.ifEmpty { validCanonical }
+            // Within primaryNames (excluding KFLDRL_* variants and erased <0% / >=99.5% NOR flash):
+            // prefer calibrated non-constant tables, then non-zero locked fixed-duty (> 1.0%, over
+            // blank 0x00 shadows), then intentionally zeroed 0..1% spring-only base tunes.
+            val preferred = primaryNames.filter { (_, m) -> isNonConstant(m) }.ifEmpty {
+                primaryNames.filter { (_, m) ->
+                    (m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) > 1.0
+                }.ifEmpty { primaryNames }
+            }
+            return preferred.firstOrNull { (d, _) -> d.tableName.trim().equals("KFLDRL", ignoreCase = true) }
+                ?: preferred.first()
+        }
+        val validFallback = mapList.filter { (d, m) ->
+            !Me7ProtectionMaps.isAxisOrPointerTable(d) &&
+                !hasNonPrimaryKfldrlName(d) &&
+                (KFLDRL_WORD_REGEX.containsMatchIn(d.tableName) ||
+                    KFLDRL_DESC_PREFIX_REGEX.containsMatchIn(d.tableDescription.trim())) &&
+                isPhysicallyValidKfldrl(d to m, mapList)
+        }
+        val fallbackTier = validFallback.filter { (d, _) ->
+            KFLDRL_WORD_REGEX.containsMatchIn(d.tableName)
+        }.ifEmpty { validFallback }
+        return fallbackTier.firstOrNull { (_, m) -> isNonConstant(m) }
+            ?: fallbackTier.firstOrNull { (_, m) ->
+                (m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0) > 1.0
+            }
+            ?: fallbackTier.firstOrNull()
+    }
+
+    /**
+     * Resolves primary ME7 `KFZW` (2D ignition timing advance, typically `-35..+70°`), excluding
+     * secondary cam/monitoring/delta tables (`KFZW2/3/4`, `KFZWOP*`, `KFZW_UM`, `KFZWMN*`, `KFZWWL*`,
+     * `KFDZW*`) and `- ADV` / `Chassis 3` / unpatched / erased `%MapSwitching` flash shadows.
+     */
+    private fun resolveKfzw(
+        mapList: List<Pair<TableDefinition, Map3d>>
+    ): Pair<TableDefinition, Map3d>? {
+        val valid = mapList.filter { (d, m) ->
+            is2d(m) && !isAlternateMapSwitchVariant(d) && isNonErasedKfzw(m) && matchesPrimaryKfzw(d)
+        }
+        if (valid.isEmpty()) return null
+        val tier = valid.filter { (d, _) -> isDirectPrimaryKfzw(d) }.ifEmpty { valid }
+        val preferred = tier.filter { (_, m) -> isNonConstant(m) }.ifEmpty { tier }
+        return preferred.firstOrNull { (d, _) -> d.tableName.trim().equals("KFZW", ignoreCase = true) }
+            ?: preferred.firstOrNull { (d, _) -> matchesSymbolOrExactDescription(d, "KFZW") }
+            ?: preferred.first()
+    }
+
+    /**
+     * Resolves physical ME7 `KRKTE` (`ms/%` scalar), excluding injector-size display aliases
+     * (e.g. `8D0907551M-20190711.xdf` defines a `cc/min` alias with `307432 * X` at the same
+     * address that sorts ahead of `ms/%` alphabetically) and `- ADV` map-switch slots.
+     */
+    private fun resolveKrkte(
+        mapList: List<Pair<TableDefinition, Map3d>>
+    ): Pair<TableDefinition, Map3d>? {
+        val primary = mapList.filter { (d, m) ->
+            isValidKrkte(d to m) && isPrimaryKrkteTitleOrExactDesc(d)
+        }
+        if (primary.isNotEmpty()) {
+            val exact = primary.filter { (d, _) ->
+                val tn = d.tableName.trim()
+                tn.equals("KRKTE", ignoreCase = true) || tn.equals("KRKATE", ignoreCase = true)
+            }.ifEmpty { primary }
+            return exact.firstOrNull { (d, _) -> d.zAxis.unit.contains("ms", ignoreCase = true) }
+                ?: exact.first()
+        }
+        val fallback = mapList.filter { (d, m) ->
+            !Me7ProtectionMaps.isAxisOrPointerTable(d) &&
+                !hasNonPrimaryKrkteName(d) &&
+                isValidKrkte(d to m) && (
+                    KRKTE_WORD_REGEX.containsMatchIn(d.tableName) ||
+                        KRKTE_DESC_PREFIX_REGEX.containsMatchIn(d.tableDescription.trim())
+                    )
+        }
+        val fallbackTier = fallback.filter { (d, _) ->
+            KRKTE_WORD_REGEX.containsMatchIn(d.tableName)
+        }.ifEmpty { fallback }
+        return fallbackTier.firstOrNull { (d, _) -> d.zAxis.unit.contains("ms", ignoreCase = true) }
+            ?: fallbackTier.firstOrNull()
+    }
+
     override fun resolveCanonicalMap(
         name: String,
         mapList: List<Pair<TableDefinition, Map3d>>,
@@ -454,6 +769,9 @@ object Me7MapCatalog : EcuMapCatalog {
                     kgH.maxByOrNull { (_, m) -> m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0 }
                 }
             }
+            "KRKTE", "KRKATE" -> resolveKrkte(mapList)
+            "KFLDRL" -> resolveKfldrl(mapList)
+            "KFZW" -> resolveKfzw(mapList)
             "KFLDIMX" -> resolveKfldimx(mapList, hack5120 = hack5120)
             "KFURL" -> resolveNativeKfurl(mapList)
             "KFPRG" -> resolveNativeKfprg(mapList)

@@ -37,6 +37,18 @@ object Med17SimulatorAdapter : EcuSimulatorAdapter {
 
     override fun defaultGearRatios(): DoubleArray = Med17PhysicsModel.defaultGearRatios
 
+    override fun baseLoadCeilingPct(
+        calibration: EcuCalibrationSnapshot,
+        rpm: Double,
+        refIatC: Double,
+        gear: Int
+    ): Double? {
+        val tqLim = calibration.med17MaxTorquePctAt(rpm, gear)
+        val fromTq = tqLim?.let { calibration.kfmirlAt(rpm, it) }
+        val fromTemp = calibration.kfrlxtsrnAt(rpm, refIatC)
+        return listOfNotNull(fromTq, fromTemp).minOrNull()
+    }
+
     override fun computeTargetLoadCeiling(
         rpm: Double,
         iatC: Double,

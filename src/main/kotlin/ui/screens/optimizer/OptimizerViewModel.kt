@@ -122,7 +122,8 @@ private data class OptimizerAnalysisKey(
     val params: OptimizerParamValues,
     val invertThroughKfldrl: Boolean,
     val boostControlMode: OptimizerCalculator.BoostControlMode,
-    val platform: EcuPlatform
+    val platform: EcuPlatform,
+    val carHack5120: Boolean,
 )
 
 /**
@@ -170,6 +171,9 @@ class OptimizerViewModel(
         }
         viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             session.workspace.state.collect { recomputeAndMaybeAnalyze() }
+        }
+        viewModelScope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            session.settings.hack5120.collect { recomputeAndMaybeAnalyze() }
         }
     }
 
@@ -413,6 +417,9 @@ class OptimizerViewModel(
     private fun currentPlatform(): EcuPlatform =
         session.workspace.state.value.openCarFamily ?: session.context.family
 
+    private fun currentHack5120(): Boolean =
+        session.settings.hack5120.value || session.workspace.state.value.openCarHack5120
+
     private fun writeSingleMap(name: String, definition: TableDefinition?, map: Map3d): BinWriteStatus {
         val table = definition ?: return BinWriteStatus.Error("$name map not configured")
         val target = session.binWriter.resolveWriteTarget()
@@ -442,15 +449,17 @@ class OptimizerViewModel(
         val kfldrq0Pair: Pair<TableDefinition, Map3d>?,
         val kfldrq1Pair: Pair<TableDefinition, Map3d>?,
         val kfldrq2Pair: Pair<TableDefinition, Map3d>?,
-        val autoKfurlMap: Map3d?,
+        val autoKfurlPair: Pair<TableDefinition, Map3d>?,
         val kfmiopMaxEncodable: Double?,
         val invertThroughKfldrl: Boolean,
-        val boostControlMode: OptimizerCalculator.BoostControlMode
+        val boostControlMode: OptimizerCalculator.BoostControlMode,
+        val carHack5120: Boolean,
     )
 
     private fun recomputeAndMaybeAnalyze() {
         val cal = session.calibration.state.value
         val platform = currentPlatform()
+        val carHack5120 = currentHack5120()
         val ecuModule = EcuModules.forPlatform(platform)
         val tables = cal.tables
 
@@ -465,8 +474,8 @@ class OptimizerViewModel(
         val kfldrq2Pair = session.calibration.findMap(CalibrationMapSlot.KFLDRQ2)
 
         val kfurlSelection = KfurlSolver.selectKfurl(tables, session.calibration.findMap(CalibrationMapSlot.KFURL))
-        val autoKfurlMap = kfurlSelection.table?.second
-        val autoKfurl = autoKfurlMap?.zAxis?.firstOrNull()?.firstOrNull()
+        val autoKfurlPair = kfurlSelection.table
+        val autoKfurl = autoKfurlPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
         val kfldimxConflicts = kfldimxPair?.let { kfldimxAxisConflicts(tables, it) } ?: emptyList()
 
         var settingsToSave: OptimizerSettings? = null
@@ -561,7 +570,8 @@ class OptimizerViewModel(
                     params = params,
                     invertThroughKfldrl = prev.invertThroughKfldrl,
                     boostControlMode = nextBoostMode,
-                    platform = platform
+                    platform = platform,
+                    carHack5120 = carHack5120,
                 )
                 if (!ecuModule.optimizer.supported || logs == null || logs.files.isEmpty() || !mapsKnown || cal.isReading) {
                     if (lastAnalysisKey != analysisKey || analysed != null || nextShowProgress || nextLogProblem != null) {
@@ -599,10 +609,11 @@ class OptimizerViewModel(
                         kfldrq0Pair = kfldrq0Pair,
                         kfldrq1Pair = kfldrq1Pair,
                         kfldrq2Pair = kfldrq2Pair,
-                        autoKfurlMap = autoKfurlMap,
+                        autoKfurlPair = autoKfurlPair,
                         kfmiopMaxEncodable = kfmiopMaxEncodable,
                         invertThroughKfldrl = prev.invertThroughKfldrl,
-                        boostControlMode = nextBoostMode
+                        boostControlMode = nextBoostMode,
+                        carHack5120 = carHack5120,
                     )
                 }
             }
@@ -673,28 +684,18 @@ class OptimizerViewModel(
             }
             var problem = parsedLogs.fatalError ?: parsedLogs.warning
             var fatalProblem = parsedLogs.fatalError != null
-            val isRaw5120Normalized = parsedLogs.normalizedFrom5120
-
-            val normKfurlMap = launch.autoKfurlMap?.let { m ->
-                val maxU = m.zAxis.flatMap { it.asList() }.filter { it.isFinite() }.maxOrNull() ?: 0.0
-                if (isRaw5120Normalized && maxU > 0.17) {
-                    Map3d(
-                        m.xAxis.copyOf(),
-                        m.yAxis.copyOf(),
-                        Array(m.zAxis.size) { r -> Array(m.zAxis[r].size) { c -> m.zAxis[r][c] * 0.5 } }
-                    )
-                } else m
-            }
-            val normKfldrq2Map = launch.kfldrq2Pair?.second?.let { m ->
-                val xMax = m.xAxis.maxOrNull() ?: 0.0
-                if (isRaw5120Normalized && xMax in 100.0..420.0) {
-                    Map3d(
-                        Array(m.xAxis.size) { i -> m.xAxis[i] * 2.0 },
-                        m.yAxis.copyOf(),
-                        Array(m.zAxis.size) { r -> m.zAxis[r].copyOf() }
-                    )
-                } else m
-            }
+            val effectiveHack5120 = launch.carHack5120 || parsedLogs.normalizedFrom5120
+            val norm = ecuModule.mapCatalog.normalizeOptimizerMaps(
+                mapList = launch.usedMaps,
+                kfldimxPair = launch.kfldimxScaled,
+                kfurlPair = launch.autoKfurlPair,
+                kfldrq0Pair = launch.kfldrq0Pair,
+                kfldrq1Pair = launch.kfldrq1Pair,
+                kfldrq2Pair = launch.kfldrq2Pair,
+                hack5120 = effectiveHack5120,
+                autoDetect5120FromBin = false,
+                preferExplicitPairs = true,
+            )
 
             val analysisResult = if (fatalProblem || !ecuModule.optimizer.supported) {
                 null
@@ -705,29 +706,71 @@ class OptimizerViewModel(
                             values = parsedLogs.me7FormatValues,
                             rawMed17Values = parsedLogs.rawMed17Values,
                             kfldrlMap = launch.kfldrlPair?.second,
-                            kfldimxMap = launch.kfldimxScaled?.second,
+                            kfldimxMap = norm.kfldimxForAnalysis,
                             kfpbrkMap = launch.kfpbrkPair?.second,
                             kfmiopMap = launch.kfmiopPair?.second,
                             kfmiopDefinition = launch.kfmiopPair?.first,
                             kfmirlMap = launch.kfmirlPair?.second,
-                            kfldrq0Map = launch.kfldrq0Pair?.second,
-                            kfldrq1Map = launch.kfldrq1Pair?.second,
-                            kfldrq2Map = normKfldrq2Map,
-                            kfurl = launch.params.kfurl,
-                            kfurlMap = normKfurlMap,
+                            kfldrq0Map = norm.kfldrq0.forAnalysis,
+                            kfldrq1Map = norm.kfldrq1.forAnalysis,
+                            kfldrq2Map = norm.kfldrq2.forAnalysis,
+                            kfurl = norm.normalizeKfurlScalar(
+                                launch.params.kfurl,
+                                launch.autoKfurlPair?.second?.zAxis?.firstOrNull()?.firstOrNull()
+                            ),
+                            kfurlMap = norm.kfurlForAnalysis,
                             ldrxnTarget = launch.params.ldrxnTarget,
                             toleranceMbar = launch.params.toleranceMbar,
                             minThrottleAngle = launch.params.minThrottleAngle,
                             kfldimxOverheadPercent = launch.params.kfldimxOverhead,
                             logSummaries = parsedLogs.logSummaries,
                             kfmiopMaxEncodable = launch.kfmiopMaxEncodable,
-                            kfldrq0MaxEncodable = launch.kfldrq0Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
-                            kfldrq1MaxEncodable = launch.kfldrq1Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
-                            kfldrq2MaxEncodable = launch.kfldrq2Pair?.first?.let { session.binWriter.encodableRange(it.zAxis)?.endInclusive },
+                            kfldrq0MaxEncodable = norm.kfldrq0.pair?.first?.let {
+                                session.binWriter.encodableRange(it.zAxis)?.endInclusive?.times(norm.kfldrq0.zScale)
+                            },
+                            kfldrq1MaxEncodable = norm.kfldrq1.pair?.first?.let {
+                                session.binWriter.encodableRange(it.zAxis)?.endInclusive?.times(norm.kfldrq1.zScale)
+                            },
+                            kfldrq2MaxEncodable = norm.kfldrq2.pair?.first?.let {
+                                session.binWriter.encodableRange(it.zAxis)?.endInclusive?.times(norm.kfldrq2.zScale)
+                            },
                             invertThroughKfldrl = launch.invertThroughKfldrl,
                             boostControlMode = launch.boostControlMode
                         )
-                    )
+                    )?.let { raw ->
+                        val denormKfldimx = raw.suggestedKfldimx?.let(norm.kfldimxWriteDenormalize)
+                        val denormKfldimxDelta = raw.suggestedMaps.kfldimx?.let { d ->
+                            val denormCurr = norm.kfldimxWriteDenormalize(d.current)
+                            val denormSug = norm.kfldimxWriteDenormalize(d.suggested)
+                            val denormDiff = norm.kfldimxWriteDenormalize(d.delta)
+                            val denormPct = Map3d(
+                                denormCurr.xAxis.copyOf(),
+                                denormCurr.yAxis.copyOf(),
+                                Array(d.deltaPercent.zAxis.size) { r -> d.deltaPercent.zAxis[r].copyOf() }
+                            )
+                            d.copy(
+                                current = denormCurr,
+                                suggested = denormSug,
+                                delta = denormDiff,
+                                deltaPercent = denormPct
+                            )
+                        }
+                        val denormPid = raw.pidOptimization?.let { pid ->
+                            pid.copy(
+                                suggestedKfldrq0 = pid.suggestedKfldrq0?.let(norm.kfldrq0.writeDenormalize),
+                                suggestedKfldrq1 = pid.suggestedKfldrq1?.let(norm.kfldrq1.writeDenormalize),
+                                suggestedKfldrq2 = pid.suggestedKfldrq2?.let(norm.kfldrq2.writeDenormalize),
+                                kfldrq0Delta = pid.kfldrq0Delta?.let(norm.kfldrq0::denormalizeDelta),
+                                kfldrq1Delta = pid.kfldrq1Delta?.let(norm.kfldrq1::denormalizeDelta),
+                                kfldrq2Delta = pid.kfldrq2Delta?.let(norm.kfldrq2::denormalizeDelta),
+                            )
+                        }
+                        raw.copy(
+                            suggestedKfldimx = denormKfldimx,
+                            suggestedMaps = raw.suggestedMaps.copy(kfldimx = denormKfldimxDelta),
+                            pidOptimization = denormPid
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
