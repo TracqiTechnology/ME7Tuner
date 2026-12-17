@@ -7,7 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -23,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -33,6 +38,11 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -45,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import domain.model.logplotter.*
+import kotlinx.coroutines.launch
 import ui.components.tq.Kicker
 import ui.components.tq.Plate
 import ui.components.tq.PlateVariant
@@ -140,8 +151,8 @@ internal fun BoxScope.PaneChannelPickerOverlay(
                     val onAxis = catalog.filter { it.id in currentSet }
                     if (onAxis.isNotEmpty()) appendSection("sel", "On this axis", onAxis)
                 }
-                for (cat in LogChannelCategory.entries) {
-                    appendSection(cat.name, cat.label, matchingPool.filter { it.category == cat })
+                for ((cat, inCategory) in LogChannelCatalog.groupByCategory(matchingPool)) {
+                    appendSection(cat.name, cat.label, inCategory)
                 }
             }
             else -> {
@@ -332,23 +343,12 @@ internal fun BoxScope.PaneChannelPickerOverlay(
                         ) { row ->
                             when (row) {
                                 is PickerRow.SectionHeader -> {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(30.dp)
-                                            .background(if (tq.isDark) Color(0xFF151024) else tq.plate2)
-                                            .padding(start = 14.dp, end = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    CategoryHeaderRow(
+                                        title = row.title,
+                                        onCount = row.onCount,
+                                        total = row.channelIds.size,
+                                        tq = tq,
                                     ) {
-                                        Kicker(row.title)
-                                        Text(
-                                            text = "${row.onCount} / ${row.channelIds.size}",
-                                            fontSize = 10.5.sp,
-                                            fontFamily = TqFonts.Mono,
-                                            color = tq.text3,
-                                        )
-                                        Spacer(Modifier.weight(1f))
                                         Text(
                                             text = "All",
                                             fontSize = 11.5.sp,
@@ -395,11 +395,10 @@ internal fun BoxScope.PaneChannelPickerOverlay(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Checkbox(
+                                        ChannelCheckbox(
                                             checked = allOn,
                                             onCheckedChange = { onToggleChannels(paneIndex, useRightAxis, memberIds, !allOn) },
-                                            colors = CheckboxDefaults.colors(checkedColor = tq.violet, checkmarkColor = tq.onAccent),
-                                            modifier = Modifier.size(16.dp),
+                                            tq = tq,
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
@@ -449,7 +448,7 @@ internal fun BoxScope.PaneChannelPickerOverlay(
                                     val checked = c.id in currentSet
                                     val loc = LogChannelCatalog.locateChannel(c.id, paneConfigs)
                                     val otherLocText = if (loc != null && !(loc.first == paneIndex && loc.second == useRightAxis)) {
-                                        "P${loc.first + 1} · ${if (loc.second) "right" else "left"}"
+                                        formatPaneAxis(loc.first, loc.second)
                                     } else ""
                                     val spark = remember(c.id) { sparklineProvider(c.id) }
 
@@ -466,26 +465,12 @@ internal fun BoxScope.PaneChannelPickerOverlay(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Checkbox(
+                                        ChannelCheckbox(
                                             checked = checked,
                                             onCheckedChange = { onToggleChannels(paneIndex, useRightAxis, listOf(c.id), null) },
-                                            colors = CheckboxDefaults.colors(checkedColor = tq.violet, checkmarkColor = tq.onAccent),
-                                            modifier = Modifier.size(16.dp),
+                                            tq = tq,
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = c.name,
-                                                fontSize = 12.sp,
-                                                fontFamily = TqFonts.Mono,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (c.isDerived) tq.amber else tq.text,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (c.subtitle.isNotEmpty()) {
-                                                Text(c.subtitle, fontSize = 11.sp, color = tq.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                        }
+                                        ChannelNameBlock(descriptor = c, tq = tq, modifier = Modifier.weight(1f))
                                         if (otherLocText.isNotEmpty()) {
                                             Text(otherLocText, fontSize = 10.sp, fontFamily = TqFonts.Mono, color = tq.text3, maxLines = 1)
                                         }
@@ -572,13 +557,18 @@ private fun MiniSparkline(points: FloatArray?, color: Color) {
 }
 
 /**
- * Command-bar unified search field + split-pane autosuggest popover (`PlotterSearch` design):
- * - Ranked results on the left with checkboxes, violet substring highlighting, unit, and `On P2 · left` / `→ P2 · left` preview
- * - `ADD TO` matrix on the right (`Auto, by unit` + live `P1..P4` L/R unit grid with dashed violet auto-hint + `+ New pane`)
- * - Keyboard navigation (`↑`/`↓`, `Enter` to toggle, `Esc` to close)
+ * Command-bar channel dropdown (replaces the former search field):
+ * - A pill trigger, `Channels  N of M ▾` (N on the plot, M in the catalog), in the footprint of the old search field
+ * - A popup with a text filter on top (symbol, alias, unit, category), focused when it opens, and below
+ *   it every channel grouped under category headers; each row has a checkbox that is checked when the
+ *   channel is on any pane, plus its unit and `On P2 · left` (current) or `→ P2 · left` (destination)
+ * - The `ADD TO` target matrix (`Auto, by unit`, `P1..P4` left/right, `+ New pane`) beside the list;
+ *   a toggle goes through [onToggleFromSearch] with the resolved target
+ * - Keyboard: `↑`/`↓` move through the visible rows, `Enter` (and `Space` while the filter is empty)
+ *   toggles, `Esc` or a click outside closes
  */
 @Composable
-internal fun CommandBarChannelSearch(
+internal fun CommandBarChannelDropdown(
     catalog: List<PlotParameterDescriptor>,
     catalogById: Map<String, PlotParameterDescriptor>,
     paneConfigs: List<PlotPaneConfig>,
@@ -587,17 +577,10 @@ internal fun CommandBarChannelSearch(
     modifier: Modifier = Modifier,
 ) {
     val tq = TqTheme.colors
-    var query by remember { mutableStateOf("") }
-    var searchOpen by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<ChannelTargetAxis>(ChannelTargetAxis.Auto) }
-    var highlightedIndex by remember { mutableStateOf(0) }
-
-    val results = remember(catalog, query) {
-        if (query.trim().isEmpty()) emptyList()
-        else LogChannelCatalog.searchRanked(catalog, query).take(7)
-    }
-    val safeHi = highlightedIndex.coerceIn(0, (results.size - 1).coerceAtLeast(0))
-    val showPopup = searchOpen && query.trim().isNotEmpty()
+    val plotted = remember(paneConfigs) { plottedChannelIds(paneConfigs) }
+    val onPlotCount = remember(catalog, plotted) { catalog.count { it.id in plotted } }
 
     fun resolveFor(desc: PlotParameterDescriptor): ChannelTargetAxis = when (val t = target) {
         ChannelTargetAxis.Auto -> LogChannelCatalog.autoTargetAxis(desc, paneConfigs, catalogById)
@@ -605,259 +588,519 @@ internal fun CommandBarChannelSearch(
         is ChannelTargetAxis.PaneAxis -> ChannelTargetAxis.PaneAxis(t.paneIndex.coerceIn(0, (paneConfigs.size - 1).coerceAtLeast(0)), t.useRightAxis)
     }
 
-    fun formatLoc(paneIdx: Int, right: Boolean): String = "P${paneIdx + 1} · ${if (right) "right" else "left"}"
-
     Box(modifier = modifier) {
-        PillSearchField(
-            value = query,
-            onValueChange = {
-                query = it
-                searchOpen = true
-                highlightedIndex = 0
-                onOpened()
-            },
-            placeholder = "Search ${catalog.size} channels",
-            focusedBorder = showPopup,
-            testTag = "plotter-quick-search",
-            onKeyEvent = { event ->
-                if (event.type != KeyEventType.KeyDown) return@PillSearchField false
-                when (event.key) {
-                    Key.DirectionDown -> {
-                        if (results.isNotEmpty()) highlightedIndex = (safeHi + 1).coerceAtMost(results.lastIndex)
-                        true
-                    }
-                    Key.DirectionUp -> {
-                        if (results.isNotEmpty()) highlightedIndex = (safeHi - 1).coerceAtLeast(0)
-                        true
-                    }
-                    Key.Enter -> {
-                        results.getOrNull(safeHi)?.let { hit ->
-                            onToggleFromSearch(hit.descriptor, resolveFor(hit.descriptor))
-                        }
-                        true
-                    }
-                    Key.Escape -> {
-                        searchOpen = false
-                        true
-                    }
-                    else -> false
-                }
-            },
+        ChannelDropdownTrigger(
+            onPlotCount = onPlotCount,
+            catalogSize = catalog.size,
+            open = open,
             tq = tq,
+            onClick = {
+                open = !open
+                if (open) onOpened()
+            },
         )
 
-        if (showPopup) {
+        if (open) {
             val popupOffsetY = with(LocalDensity.current) { 42.dp.roundToPx() }
             Popup(
                 alignment = Alignment.TopStart,
                 offset = IntOffset(0, popupOffsetY),
-                onDismissRequest = { searchOpen = false },
-                properties = PopupProperties(focusable = false),
+                onDismissRequest = { open = false },
+                properties = PopupProperties(focusable = true),
             ) {
-                val topHit = results.getOrNull(safeHi)?.descriptor
-                val topLoc = topHit?.let { LogChannelCatalog.locateChannel(it.id, paneConfigs) }
-                val autoSuggested = if (target == ChannelTargetAxis.Auto && topHit != null && topLoc == null) {
-                    LogChannelCatalog.autoTargetAxis(topHit, paneConfigs, catalogById)
-                } else null
+                ChannelDropdownPopup(
+                    catalog = catalog,
+                    catalogById = catalogById,
+                    paneConfigs = paneConfigs,
+                    plotted = plotted,
+                    target = target,
+                    onTargetChange = { target = it },
+                    resolveTarget = ::resolveFor,
+                    onToggle = onToggleFromSearch,
+                    onClose = { open = false },
+                    tq = tq,
+                )
+            }
+        }
+    }
+}
 
-                Box(
-                    modifier = Modifier
-                        .width(528.dp)
-                        .shadow(24.dp, RoundedCornerShape(14.dp))
-                        .testTag("plotter-autosuggest-popup"),
-                ) {
-                    Plate(
-                        variant = PlateVariant.Highlighted,
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                            // Left: Ranked search matches with violet substring highlights
-                            Column(
-                                modifier = Modifier.weight(1f).padding(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                if (results.isEmpty()) {
-                                    Text(
-                                        text = "No channel matches \"${query.trim()}\".",
-                                        fontSize = 13.sp,
-                                        color = tq.text2,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
-                                    )
-                                } else {
-                                    results.forEachIndexed { idx, hit ->
-                                        val c = hit.descriptor
-                                        val existing = LogChannelCatalog.locateChannel(c.id, paneConfigs)
-                                        val dest = if (existing == null) resolveFor(c) else null
-                                        val locLabel = when {
-                                            existing != null -> "On ${formatLoc(existing.first, existing.second)}"
-                                            dest == ChannelTargetAxis.NewPane -> "New pane"
-                                            dest is ChannelTargetAxis.PaneAxis -> "→ ${formatLoc(dest.paneIndex, dest.useRightAxis)}"
-                                            else -> ""
-                                        }
-                                        val isHi = idx == safeHi
+private fun plottedChannelIds(paneConfigs: List<PlotPaneConfig>): Set<String> =
+    paneConfigs.flatMapTo(HashSet()) { it.leftChannelIds + it.rightChannelIds }
 
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 42.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (isHi) tq.violetFill else Color.Transparent)
-                                                .clickable {
-                                                    highlightedIndex = idx
-                                                    onToggleFromSearch(c, resolveFor(c))
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                                                .testTag("plotter-autosuggest-item-${c.id}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Checkbox(
-                                                checked = existing != null,
-                                                onCheckedChange = {
-                                                    highlightedIndex = idx
-                                                    onToggleFromSearch(c, resolveFor(c))
-                                                },
-                                                colors = CheckboxDefaults.colors(checkedColor = tq.violet, checkmarkColor = tq.onAccent),
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = buildHighlightedText(c.name, hit.symbolMatchStart, hit.matchLength, tq.text2, tq.text, tq.violet.copy(alpha = 0.28f)),
-                                                    fontSize = 12.5.sp,
-                                                    fontFamily = TqFonts.Mono,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                if (c.subtitle.isNotEmpty()) {
-                                                    val aStart = if (hit.symbolMatchStart < 0) hit.aliasMatchStart else -1
-                                                    Text(
-                                                        text = buildHighlightedText(c.subtitle, aStart, hit.matchLength, tq.text3, tq.text, tq.violet.copy(alpha = 0.28f)),
-                                                        fontSize = 11.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                if (c.unit.isNotBlank()) {
-                                                    Text(c.unit, fontSize = 11.sp, fontFamily = TqFonts.Mono, color = tq.text3, maxLines = 1)
-                                                }
-                                                Text(
-                                                    text = locLabel,
-                                                    fontSize = 10.sp,
-                                                    fontFamily = TqFonts.Mono,
-                                                    color = if (existing != null) tq.text2 else tq.text3,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+/**
+ * Pill trigger of the channel dropdown, same 38dp footprint as the search field it replaces. It draws
+ * `Channels  N of M`; assistive tech reads `Channels, N of M on plot`.
+ */
+@Composable
+private fun ChannelDropdownTrigger(
+    onPlotCount: Int,
+    catalogSize: Int,
+    open: Boolean,
+    tq: TqColors,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(shape)
+            .background(if (open) tq.violetFill else Color.Transparent)
+            .border(1.dp, if (open) tq.violet else tq.outlineBorder, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = "Channels, $onPlotCount of $catalogSize on plot"
+                stateDescription = if (open) "Expanded" else "Collapsed"
+            }
+            .padding(start = 14.dp, end = 10.dp)
+            .testTag("plotter-channel-dropdown"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text = "Channels", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = tq.text, maxLines = 1)
+        Text(
+            text = "$onPlotCount of $catalogSize",
+            fontSize = 11.5.sp,
+            fontFamily = TqFonts.Mono,
+            color = tq.text3,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = tq.text2, modifier = Modifier.size(18.dp))
+    }
+}
+
+private sealed interface DropdownRow {
+    data class Header(val category: LogChannelCategory, val onPlot: Int, val total: Int) : DropdownRow
+    data class Channel(val match: RankedChannelMatch) : DropdownRow
+}
+
+private fun dropdownRowKey(row: DropdownRow): String = when (row) {
+    is DropdownRow.Header -> "cat:${row.category.name}"
+    is DropdownRow.Channel -> "ch:${row.match.descriptor.id}"
+}
+
+/** Category sections of [matches] in category order, each followed by its channels in match order. */
+private fun buildDropdownRows(matches: List<RankedChannelMatch>, plotted: Set<String>): List<DropdownRow> {
+    val matchById = matches.associateBy { it.descriptor.id }
+    return buildList {
+        for ((category, inCategory) in LogChannelCatalog.groupByCategory(matches.map { it.descriptor })) {
+            add(DropdownRow.Header(category, inCategory.count { it.id in plotted }, inCategory.size))
+            inCategory.forEach { add(DropdownRow.Channel(matchById.getValue(it.id))) }
+        }
+    }
+}
+
+@Composable
+private fun ChannelDropdownPopup(
+    catalog: List<PlotParameterDescriptor>,
+    catalogById: Map<String, PlotParameterDescriptor>,
+    paneConfigs: List<PlotPaneConfig>,
+    plotted: Set<String>,
+    target: ChannelTargetAxis,
+    onTargetChange: (ChannelTargetAxis) -> Unit,
+    resolveTarget: (PlotParameterDescriptor) -> ChannelTargetAxis,
+    onToggle: (PlotParameterDescriptor, ChannelTargetAxis) -> Unit,
+    onClose: () -> Unit,
+    tq: TqColors,
+) {
+    var query by remember { mutableStateOf("") }
+    var highlightedIndex by remember { mutableStateOf(0) }
+    val focusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    val matches = remember(catalog, query) { LogChannelCatalog.searchRanked(catalog, query) }
+    val rows = remember(matches, plotted) { buildDropdownRows(matches, plotted) }
+    // Position of each channel row inside `rows`; the highlight moves over channels, not headers.
+    val channelPositions = remember(rows) { rows.indices.filter { rows[it] is DropdownRow.Channel } }
+    val safeHighlight = highlightedIndex.coerceIn(0, (channelPositions.size - 1).coerceAtLeast(0))
+
+    fun channelAt(index: Int): PlotParameterDescriptor? =
+        channelPositions.getOrNull(index)?.let { (rows[it] as DropdownRow.Channel).match.descriptor }
+
+    fun toggle(descriptor: PlotParameterDescriptor) = onToggle(descriptor, resolveTarget(descriptor))
+
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    /** Moves the highlight to [index] and scrolls it into view when the keyboard took it off screen. */
+    fun moveHighlight(index: Int) {
+        highlightedIndex = index
+        val position = channelPositions.getOrNull(index) ?: return
+        scope.launch {
+            val info = listState.layoutInfo
+            val shown = info.visibleItemsInfo.firstOrNull { it.index == position }
+            val fullyVisible = shown != null &&
+                shown.offset >= info.viewportStartOffset &&
+                shown.offset + shown.size <= info.viewportEndOffset
+            if (!fullyVisible) {
+                // Land on the category header when the highlight is a category's first channel.
+                val firstInCategory = position > 0 && rows[position - 1] is DropdownRow.Header
+                listState.scrollToItem(if (firstInCategory) position - 1 else position)
+            }
+        }
+    }
+
+    val highlightedChannel = channelAt(safeHighlight)
+    val highlightedLocation = highlightedChannel?.let { LogChannelCatalog.locateChannel(it.id, paneConfigs) }
+    val autoSuggested = if (target == ChannelTargetAxis.Auto && highlightedChannel != null && highlightedLocation == null) {
+        LogChannelCatalog.autoTargetAxis(highlightedChannel, paneConfigs, catalogById)
+    } else null
+
+    Box(
+        modifier = Modifier
+            .width(560.dp)
+            .shadow(24.dp, RoundedCornerShape(14.dp))
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    onClose()
+                    true
+                } else false
+            }
+            .testTag("plotter-channel-dropdown-popup"),
+    ) {
+        Plate(
+            variant = PlateVariant.Highlighted,
+            contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                PillSearchField(
+                    value = query,
+                    onValueChange = {
+                        // A leading space never narrows the filter, so it is not kept: it also keeps
+                        // the Space that toggles a row from landing in an empty field.
+                        query = it.trimStart()
+                        highlightedIndex = 0
+                        scope.launch { listState.scrollToItem(0) }
+                    },
+                    placeholder = "Filter by symbol, name, unit or category",
+                    focusedBorder = true,
+                    testTag = "plotter-channel-dropdown-filter",
+                    accessibilityLabel = "Filter channels",
+                    focusRequester = focusRequester,
+                    onKeyEvent = { event ->
+                        if (event.type != KeyEventType.KeyDown) return@PillSearchField false
+                        val last = (channelPositions.size - 1).coerceAtLeast(0)
+                        when (event.key) {
+                            Key.DirectionDown -> {
+                                moveHighlight((safeHighlight + 1).coerceAtMost(last))
+                                true
                             }
-
-                            // Vertical hairline
-                            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(tq.line))
-
-                            // Right: `ADD TO` Target Matrix (`Auto, by unit` + live P1..P4 L/R unit grid + `+ New pane`)
-                            Column(
-                                modifier = Modifier.width(178.dp).padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Kicker("Add to")
-                                TargetCellButton(
-                                    label = "Auto, by unit",
-                                    selected = target == ChannelTargetAxis.Auto,
-                                    hinted = false,
-                                    enabled = true,
-                                    testTag = "plotter-target-auto",
-                                    onClick = { target = ChannelTargetAxis.Auto },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    tq = tq,
-                                )
-
-                                paneConfigs.forEachIndexed { pIdx, p ->
-                                    fun axisUnitSummary(ids: List<String>): String {
-                                        val units = ids.map { catalogById[it]?.unit?.ifBlank { "–" } ?: "–" }.distinct()
-                                        return when {
-                                            units.isEmpty() -> "Empty"
-                                            units.size == 1 -> units[0]
-                                            else -> "${units[0]} +${units.size - 1}"
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = "P${pIdx + 1}",
-                                            fontSize = 10.sp,
-                                            fontFamily = TqFonts.Mono,
-                                            fontWeight = FontWeight.Bold,
-                                            color = tq.text3,
-                                            modifier = Modifier.width(20.dp),
-                                        )
-                                        val tL = ChannelTargetAxis.PaneAxis(pIdx, false)
-                                        val tR = ChannelTargetAxis.PaneAxis(pIdx, true)
-                                        TargetCellButton(
-                                            label = axisUnitSummary(p.leftChannelIds),
-                                            selected = target == tL,
-                                            hinted = autoSuggested == tL,
-                                            enabled = true,
-                                            testTag = "plotter-target-p$pIdx-L",
-                                            onClick = { target = tL },
-                                            modifier = Modifier.weight(1f),
-                                            tq = tq,
-                                        )
-                                        TargetCellButton(
-                                            label = axisUnitSummary(p.rightChannelIds),
-                                            selected = target == tR,
-                                            hinted = autoSuggested == tR,
-                                            enabled = true,
-                                            testTag = "plotter-target-p$pIdx-R",
-                                            onClick = { target = tR },
-                                            modifier = Modifier.weight(1f),
-                                            tq = tq,
-                                        )
-                                    }
-                                }
-
-                                TargetCellButton(
-                                    label = "+ New pane",
-                                    selected = target == ChannelTargetAxis.NewPane,
-                                    hinted = autoSuggested == ChannelTargetAxis.NewPane,
-                                    enabled = paneConfigs.size < 4,
-                                    testTag = "plotter-target-new-pane",
-                                    onClick = { target = ChannelTargetAxis.NewPane },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    tq = tq,
-                                )
+                            Key.DirectionUp -> {
+                                moveHighlight((safeHighlight - 1).coerceAtLeast(0))
+                                true
                             }
+                            Key.Enter, Key.NumPadEnter -> {
+                                channelAt(safeHighlight)?.let(::toggle)
+                                true
+                            }
+                            // Space is part of a multi-word filter, so it toggles only while the filter is empty.
+                            Key.Spacebar -> if (query.isEmpty()) {
+                                channelAt(safeHighlight)?.let(::toggle)
+                                true
+                            } else false
+                            else -> false
                         }
+                    },
+                    tq = tq,
+                )
+            }
+            HorizontalDivider(color = tq.line)
 
-                        // Keyboard hints footer
-                        HorizontalDivider(color = tq.line)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            Row(modifier = Modifier.fillMaxWidth().height(380.dp)) {
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    if (rows.isEmpty()) {
+                        Text(
+                            text = if (catalog.isEmpty()) "Load a log to browse channels." else "No channel matches \"${query.trim()}\".",
+                            fontSize = 13.sp,
+                            color = tq.text2,
+                            modifier = Modifier.padding(16.dp).testTag("plotter-channel-dropdown-empty"),
+                        )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().testTag("plotter-channel-dropdown-list"),
                         ) {
-                            Text("↑↓ move", fontSize = 10.5.sp, fontFamily = TqFonts.Mono, color = tq.text3)
-                            Text("Enter adds or removes", fontSize = 10.5.sp, fontFamily = TqFonts.Mono, color = tq.text3)
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                text = "Esc closes",
-                                fontSize = 10.5.sp,
-                                fontFamily = TqFonts.Mono,
-                                color = tq.text2,
-                                modifier = Modifier.clickable { searchOpen = false }.testTag("plotter-autosuggest-hide"),
-                            )
+                            items(items = rows, key = ::dropdownRowKey) { row ->
+                                when (row) {
+                                    is DropdownRow.Header -> CategoryHeaderRow(
+                                        title = row.category.label,
+                                        onCount = row.onPlot,
+                                        total = row.total,
+                                        tq = tq,
+                                        modifier = Modifier.testTag("plotter-channel-dropdown-cat-${row.category.name}"),
+                                    )
+                                    is DropdownRow.Channel -> {
+                                        val descriptor = row.match.descriptor
+                                        val existing = LogChannelCatalog.locateChannel(descriptor.id, paneConfigs)
+                                        val destination = if (existing == null) resolveTarget(descriptor) else null
+                                        DropdownChannelRow(
+                                            match = row.match,
+                                            checked = existing != null,
+                                            location = channelLocationLabel(existing, destination),
+                                            highlighted = channelAt(safeHighlight)?.id == descriptor.id,
+                                            tq = tq,
+                                            onToggle = {
+                                                highlightedIndex = channelPositions.indexOfFirst {
+                                                    (rows[it] as DropdownRow.Channel).match.descriptor.id == descriptor.id
+                                                }.coerceAtLeast(0)
+                                                toggle(descriptor)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+
+                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(tq.line))
+
+                AddToTargetMatrix(
+                    paneConfigs = paneConfigs,
+                    catalogById = catalogById,
+                    target = target,
+                    autoSuggested = autoSuggested,
+                    onTargetChange = onTargetChange,
+                    tq = tq,
+                )
             }
+
+            HorizontalDivider(color = tq.line)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text("↑↓ move", fontSize = 10.5.sp, fontFamily = TqFonts.Mono, color = tq.text3)
+                Text("Enter toggles · Space when the filter is empty", fontSize = 10.5.sp, fontFamily = TqFonts.Mono, color = tq.text3)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "Esc closes",
+                    fontSize = 10.5.sp,
+                    fontFamily = TqFonts.Mono,
+                    color = tq.text2,
+                    modifier = Modifier
+                        .clickable(role = Role.Button, onClick = onClose)
+                        .testTag("plotter-channel-dropdown-close"),
+                )
+            }
+        }
+    }
+}
+
+/** One channel row: checkbox (on any pane), name and description, unit, and `On P2 · left` or `→ P2 · left`. */
+@Composable
+private fun DropdownChannelRow(
+    match: RankedChannelMatch,
+    checked: Boolean,
+    location: String,
+    highlighted: Boolean,
+    tq: TqColors,
+    onToggle: () -> Unit,
+) {
+    val descriptor = match.descriptor
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .background(if (highlighted) tq.violetFill else Color.Transparent)
+            .drawBehind {
+                drawLine(tq.rowLine, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1f)
+            }
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .testTag("plotter-channel-dropdown-item-${descriptor.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ChannelCheckbox(checked = checked, onCheckedChange = null, tq = tq)
+        ChannelNameBlock(descriptor = descriptor, tq = tq, modifier = Modifier.weight(1f), match = match)
+        Column(horizontalAlignment = Alignment.End) {
+            if (descriptor.unit.isNotBlank()) {
+                Text(descriptor.unit, fontSize = 11.sp, fontFamily = TqFonts.Mono, color = tq.text3, maxLines = 1)
+            }
+            Text(
+                text = location,
+                fontSize = 10.sp,
+                fontFamily = TqFonts.Mono,
+                color = if (checked) tq.text2 else tq.text3,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** `On P2 · left` for a plotted channel, `→ P2 · left` / `→ New pane` for where a toggle would put it. */
+private fun channelLocationLabel(existing: Pair<Int, Boolean>?, destination: ChannelTargetAxis?): String = when {
+    existing != null -> "On ${formatPaneAxis(existing.first, existing.second)}"
+    destination == ChannelTargetAxis.NewPane -> "→ New pane"
+    destination is ChannelTargetAxis.PaneAxis -> "→ ${formatPaneAxis(destination.paneIndex, destination.useRightAxis)}"
+    else -> ""
+}
+
+/** `P2 · left`: a pane axis as the pickers name it. */
+private fun formatPaneAxis(paneIndex: Int, useRightAxis: Boolean): String =
+    "P${paneIndex + 1} · ${if (useRightAxis) "right" else "left"}"
+
+/** `ADD TO` matrix: `Auto, by unit`, a live `P1..P4` left/right unit grid with a dashed auto-hint, and `+ New pane`. */
+@Composable
+private fun AddToTargetMatrix(
+    paneConfigs: List<PlotPaneConfig>,
+    catalogById: Map<String, PlotParameterDescriptor>,
+    target: ChannelTargetAxis,
+    autoSuggested: ChannelTargetAxis?,
+    onTargetChange: (ChannelTargetAxis) -> Unit,
+    tq: TqColors,
+) {
+    fun axisUnitSummary(ids: List<String>): String {
+        val units = ids.map { catalogById[it]?.unit?.ifBlank { "–" } ?: "–" }.distinct()
+        return when {
+            units.isEmpty() -> "Empty"
+            units.size == 1 -> units[0]
+            else -> "${units[0]} +${units.size - 1}"
+        }
+    }
+
+    Column(
+        modifier = Modifier.width(178.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Kicker("Add to")
+        TargetCellButton(
+            label = "Auto, by unit",
+            description = "Add to: Auto, by unit",
+            selected = target == ChannelTargetAxis.Auto,
+            hinted = false,
+            enabled = true,
+            testTag = "plotter-target-auto",
+            onClick = { onTargetChange(ChannelTargetAxis.Auto) },
+            modifier = Modifier.fillMaxWidth(),
+            tq = tq,
+        )
+
+        paneConfigs.forEachIndexed { pIdx, p ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "P${pIdx + 1}",
+                    fontSize = 10.sp,
+                    fontFamily = TqFonts.Mono,
+                    fontWeight = FontWeight.Bold,
+                    color = tq.text3,
+                    modifier = Modifier.width(20.dp),
+                )
+                for ((useRight, ids) in listOf(false to p.leftChannelIds, true to p.rightChannelIds)) {
+                    val cell = ChannelTargetAxis.PaneAxis(pIdx, useRight)
+                    val summary = axisUnitSummary(ids)
+                    TargetCellButton(
+                        label = summary,
+                        description = "Add to: pane ${pIdx + 1}, ${if (useRight) "right" else "left"} axis, ${if (ids.isEmpty()) "empty" else summary}",
+                        selected = target == cell,
+                        hinted = autoSuggested == cell,
+                        enabled = true,
+                        testTag = "plotter-target-p$pIdx-${if (useRight) "R" else "L"}",
+                        onClick = { onTargetChange(cell) },
+                        modifier = Modifier.weight(1f),
+                        tq = tq,
+                    )
+                }
+            }
+        }
+
+        TargetCellButton(
+            label = "+ New pane",
+            description = "Add to: new pane",
+            selected = target == ChannelTargetAxis.NewPane,
+            hinted = autoSuggested == ChannelTargetAxis.NewPane,
+            enabled = paneConfigs.size < 4,
+            testTag = "plotter-target-new-pane",
+            onClick = { onTargetChange(ChannelTargetAxis.NewPane) },
+            modifier = Modifier.fillMaxWidth(),
+            tq = tq,
+        )
+    }
+}
+
+/** Category section header shared by the pane picker and the channel dropdown: kicker, `on / total`, then [trailing] actions. */
+@Composable
+private fun CategoryHeaderRow(
+    title: String,
+    onCount: Int,
+    total: Int,
+    tq: TqColors,
+    modifier: Modifier = Modifier,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .background(tq.ink.copy(alpha = 0.05f))
+            .semantics(mergeDescendants = true) { heading() }
+            .padding(start = 14.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Kicker(title)
+        Text(
+            text = "$onCount / $total",
+            fontSize = 10.5.sp,
+            fontFamily = TqFonts.Mono,
+            color = tq.text3,
+        )
+        Spacer(Modifier.weight(1f))
+        trailing()
+    }
+}
+
+/** Violet checkbox used by every channel row; pass a null [onCheckedChange] when the row itself is the toggle. */
+@Composable
+private fun ChannelCheckbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, tq: TqColors) {
+    Checkbox(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = CheckboxDefaults.colors(checkedColor = tq.violet, checkmarkColor = tq.onAccent),
+        modifier = Modifier.size(16.dp),
+    )
+}
+
+/**
+ * Channel symbol (amber when derived) over its description. With a [match] the matched part of the
+ * symbol, or of the description when the symbol did not match, gets a violet highlight.
+ */
+@Composable
+private fun ChannelNameBlock(
+    descriptor: PlotParameterDescriptor,
+    tq: TqColors,
+    modifier: Modifier = Modifier,
+    match: RankedChannelMatch? = null,
+) {
+    val nameColor = if (descriptor.isDerived) tq.amber else tq.text
+    val highlight = tq.violet.copy(alpha = 0.28f)
+    Column(modifier = modifier) {
+        Text(
+            text = buildHighlightedText(descriptor.name, match?.symbolMatchStart ?: -1, match?.matchLength ?: 0, nameColor, nameColor, highlight),
+            fontSize = 12.sp,
+            fontFamily = TqFonts.Mono,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (descriptor.subtitle.isNotEmpty()) {
+            val aliasStart = if (match != null && match.symbolMatchStart < 0) match.aliasMatchStart else -1
+            Text(
+                text = buildHighlightedText(descriptor.subtitle, aliasStart, match?.matchLength ?: 0, tq.text3, tq.text, highlight),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -880,9 +1123,11 @@ private fun buildHighlightedText(
     withStyle(SpanStyle(color = normalColor)) { append(text.substring(end)) }
 }
 
+/** One `ADD TO` cell: a radio-style choice. [label] is what is drawn, [description] what assistive tech reads. */
 @Composable
 private fun TargetCellButton(
     label: String,
+    description: String,
     selected: Boolean,
     hinted: Boolean,
     enabled: Boolean,
@@ -907,7 +1152,8 @@ private fun TargetCellButton(
                     else -> Modifier.border(1.dp, tq.fieldBorder)
                 }
             )
-            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = description }
             .padding(horizontal = 5.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center,
@@ -1096,6 +1342,8 @@ internal fun PillSearchField(
     tq: TqColors,
     onKeyEvent: ((KeyEvent) -> Boolean)? = null,
     modifier: Modifier = Modifier,
+    accessibilityLabel: String? = null,
+    focusRequester: FocusRequester? = null,
 ) {
     Row(
         modifier = modifier
@@ -1121,6 +1369,8 @@ internal fun PillSearchField(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(if (onKeyEvent != null) Modifier.onPreviewKeyEvent(onKeyEvent) else Modifier)
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                    .then(if (accessibilityLabel != null) Modifier.semantics { contentDescription = accessibilityLabel } else Modifier)
                     .testTag(testTag),
             )
         }

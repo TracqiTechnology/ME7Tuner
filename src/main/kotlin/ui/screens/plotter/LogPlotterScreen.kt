@@ -49,8 +49,8 @@ import kotlin.math.abs
  * Interactive multi-log plotter, Virtual Dyno, arbitrary ET calculator, and Aggregate Cohort
  * comparison workspace following the TracQi "Plotter: data on the left, channels on the panes" design:
  * - Collapsible 300dp left data panel (`Pulls | Sets | Full log`)
- * - Single-row 44dp top command bar (underline view tabs, command-bar search autosuggest +
- *   `Auto, by unit` pane/axis matrix, dyno readout setup pill, and `EXPORT` menu)
+ * - Single-row 44dp top command bar (underline view tabs, channel dropdown with a filter, categorized
+ *   checkbox list and `Auto, by unit` pane/axis matrix, dyno readout setup pill, and `EXPORT` menu)
  * - Compact chamfered Summary Plate (6-column single-pull KPI + Times plate, multi-pull overlay
  *   table, or Aggregate Sets cohort comparison table with Welch p-values)
  * - Unified chamfered multi-pane chart plate with live-cursor channel keys directly on the panes,
@@ -315,8 +315,8 @@ fun LogPlotterScreen(
                         )
                     }
 
-                    // Pill Channel Search + Split Autosuggest / `Add to` Unit Matrix
-                    CommandBarChannelSearch(
+                    // Channel dropdown: filter + categorized checkbox list + `Add to` unit matrix
+                    CommandBarChannelDropdown(
                         catalog = parameterCatalog,
                         catalogById = catalogById,
                         paneConfigs = paneConfigs,
