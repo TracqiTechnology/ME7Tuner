@@ -33,7 +33,6 @@ interface EcuWorkflowDescriptor {
 
     /** Platform-agnostic identifiers for Tools tabs. */
     enum class ToolsWorkflowId {
-        LOGGER,
         A2L_GENERATOR,
         XDF_GENERATOR,
         RAM_SNIFFER,

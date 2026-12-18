@@ -17,7 +17,6 @@ import ui.theme.TqTheme
 import ui.screens.a2lecu.A2lToEcuScreen
 import ui.screens.a2ltoxdf.A2lToXdfScreen
 import ui.screens.axisrescaler.AxisRescalerScreen
-import ui.screens.logger.LoggerScreen
 import ui.screens.sniffer.RamSnifferScreen
 
 @Composable
@@ -70,7 +69,6 @@ fun ToolsContent(navState: NavigationState) {
             when (selectedTab) {
                 ToolsTab.A2L_GENERATOR -> A2lToEcuScreen()
                 ToolsTab.XDF_GENERATOR -> A2lToXdfScreen()
-                ToolsTab.LOGGER -> LoggerScreen(ecuPlatform = navState.ecuPlatform)
                 ToolsTab.RAM_SNIFFER -> RamSnifferScreen()
                 ToolsTab.AXIS_RESCALER -> AxisRescalerScreen(preloadedMap = navState.axisRescalerPreloadMap)
             }

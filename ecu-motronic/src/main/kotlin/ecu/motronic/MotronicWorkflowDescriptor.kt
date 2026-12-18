@@ -66,8 +66,7 @@ object MotronicWorkflowDescriptor : EcuWorkflowDescriptor {
     )
 
     override val toolsWorkflows: List<ToolsWorkflowId> = listOf(
-        ToolsWorkflowId.LOGGER,
-        ToolsWorkflowId.RAM_SNIFFER,
-        ToolsWorkflowId.AXIS_RESCALER
+        ToolsWorkflowId.AXIS_RESCALER,
+        ToolsWorkflowId.RAM_SNIFFER
     )
 }
