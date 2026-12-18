@@ -7,7 +7,8 @@ name: Windows Verification
 #   4. Real MSI lifecycle test (install beta.1 -> in-place upgrade beta.2 -> upgrade stable ->
 #      verify single Uninstall registry entry -> uninstall) + portable ZIP launch from a path with
 #      spaces and Nordic Unicode characters
-#   5. Windows-rendered dark and light documentation screenshots uploaded for visual inspection
+#   5. Clean and upgraded candidate MSI, packaged Compose sessions under en-US and sv-SE
+#   6. Windows-rendered dark and light documentation screenshots uploaded for visual inspection
 #
 # Runs on demand (workflow_dispatch on any branch once on master), on PRs carrying the
 # `windows-verify` label (same-repo PRs only), on every push to master, and as a release gate
@@ -24,6 +25,10 @@ on:
         options: [quick, full]
   workflow_call:
     inputs:
+      candidate_artifact:
+        description: Artifact containing the MSI selected for publication
+        required: true
+        type: string
       sweep_scope:
         description: binSweepTest scope on Windows (quick or full)
         required: false
@@ -96,7 +101,7 @@ jobs:
     name: Full UI replay suite (Windows shard ${{ matrix.shard }})
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify'))
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -116,51 +121,23 @@ jobs:
         with:
           ssh-key: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
 
-      - name: Run full real-wiring replay suite on Windows
+      - name: Run real-wiring replay suite on Windows
         shell: bash
         run: |
           if [ "${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}" = "true" ]; then
             export MXT_REPLAY_STRICT=true
           fi
-          ./gradlew replayTest -PreplayShard=${{ matrix.shard }} \
+          touch "$RUNNER_TEMP/mxt-replay-start"
+          ./gradlew replayTest --rerun-tasks --no-build-cache "-PsweepScope=$SWEEP_SCOPE" -PreplayShard=${{ matrix.shard }} \
             "-PmxtInternalFixtures=${MXT_PRIVATE_TEST_DATA_ROOT:-$GITHUB_WORKSPACE/no-private-test-data}" \
             "-PrequirePrivateTestData=${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}"
 
-      # These customer suites are in replayShard 2 (see build.gradle.kts). A
-      # successful Gradle task alone does not prove they ran with private data.
+      # A successful Gradle task alone does not prove the customer suites ran.
       - name: Require customer workflow results
-        if: matrix.shard == 2
         shell: bash
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-
-          results = Path("build/test-results/replayTest")
-          minimum_tests = {
-              "Me7FullWorkflowReplayTest": 2,
-              "Med17FullWorkflowReplayTest": 3,
-              "Med17EmailWorkflowReplayTest": 2,
-              "Med17BalazsFeedbackReplayTest": 9,
-              "FuelTrimW3ReplayTest": 1,
-          }
-          for suite, minimum in minimum_tests.items():
-              report = ET.parse(results / f"TEST-replay.{suite}.xml").getroot()
-              cases = {case.attrib["name"] for case in report.findall("testcase")}
-              if len(cases) < minimum or any(
-                  int(report.attrib[key]) for key in ("skipped", "failures", "errors")
-              ):
-                  raise SystemExit(f"Missing or unsuccessful customer workflows in {suite}: {report.attrib}")
-              if suite == "Med17BalazsFeedbackReplayTest":
-                  required = {
-                      "quickSelectMapSwitchChangesOnlyTheSixtySwitchedTables()",
-                      "quickSelectMatchesExactNativeAndSwitchedTargetsAcrossAllSixDefinitions()",
-                      "nativeOnlyDraftDoesNotOfferMapSwitchTargets()",
-                      "rejectedBulkApplyLeavesAllSixtyThreeTablesUntouched()",
-                  }
-                  if required - cases:
-                      raise SystemExit(f"Missing fuel trim replays: {sorted(required - cases)}")
-          PY
+          python -m unittest discover -s tools/acceptance
+          python tools/acceptance/verify.py reports build/test-results/replayTest --shard ${{ matrix.shard }} --since "$RUNNER_TEMP/mxt-replay-start"
 
       - name: Upload Windows replay report and UI screenshots
         if: always()
@@ -176,7 +153,7 @@ jobs:
     name: Real-file BIN write sweep (Windows ${{ inputs.sweep_scope || 'quick' }})
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify'))
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -446,6 +423,73 @@ jobs:
           name: windows-msi-logs-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mxt-msi-logs/
 
+  windows-installed-workflows:
+    name: Installed customer workflows (${{ matrix.phase }}, ${{ matrix.locale }})
+    needs: windows-installer-and-portable
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        locale: [en-US, sv-SE]
+        phase: [clean, upgrade]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      - uses: ./.github/actions/private-test-data
+        with:
+          ssh-key: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Release callers pass the exact artifact consumed by publication.
+          name: ${{ inputs.candidate_artifact || format('windows-installer-{0}', github.run_attempt) }}
+          path: ${{ runner.temp }}/candidate
+
+      - name: Build test sidecar and disposable upgrade baseline
+        shell: bash
+        run: |
+          ./gradlew packagedReplayAgent -PrequirePrivateTestData=true "-PmxtInternalFixtures=$MXT_PRIVATE_TEST_DATA_ROOT"
+          if [ "${{ matrix.phase }}" = upgrade ]; then
+            ./gradlew packageMsi -Papp.version=1.0.0 -Ppkg.version=1.0.0
+          fi
+
+      - name: Install and drive packaged MxT through Finish and process restart
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "C:\Program Files\MxT\MxT.exe"
+          if (Test-Path $exe) { throw "Expected clean runner" }
+          function Install-Mxt([string]$folder) {
+            $msis = @(Get-ChildItem $folder -Filter "*.msi" -File -Recurse)
+            if ($msis.Count -ne 1) { throw "Expected exactly one installer in $folder" }
+            $file = $msis[0].FullName
+            $proc = Start-Process msiexec.exe -ArgumentList "/i", "`"$file`"", "/qn", "/norestart" -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -or !(Test-Path $exe)) { throw "Install failed: $($proc.ExitCode)" }
+            return $file
+          }
+          if ("${{ matrix.phase }}" -eq "upgrade") {
+            Install-Mxt "build/compose/binaries/main/msi" | Out-Null
+          }
+          $msi = Install-Mxt (Join-Path $env:RUNNER_TEMP "candidate")
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP "mxt-smoke"
+          $out = Join-Path $env:RUNNER_TEMP "candidate-smoke.txt"
+          $smoke = Start-Process $exe -ArgumentList "--smoke-test", "--smoke-out=$out" -Wait -PassThru
+          if ($smoke.ExitCode -ne 0 -or (Get-Content $out -Raw) -notmatch "MXT_SMOKE_TEST_OK") {
+            throw "Normal candidate startup failed"
+          }
+          python tools/acceptance/verify.py package $exe --locale "${{ matrix.locale }}" --phase "${{ matrix.phase }}" --msi $msi
+          if ($LASTEXITCODE -ne 0) { throw "Installed customer workflow failed" }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installed-${{ matrix.phase }}-${{ matrix.locale }}-${{ github.run_attempt }}
+          path: build/acceptance/results/${{ matrix.phase }}-${{ matrix.locale }}.json
+          if-no-files-found: error
+
   windows-screenshots:
     name: Render dark & light UI screenshots (Windows)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'windows-verify'))
@@ -499,6 +543,7 @@ jobs:
       - windows-replay
       - windows-bin-sweep
       - windows-installer-and-portable
+      - windows-installed-workflows
       - windows-screenshots
     runs-on: ubuntu-latest
     steps:
@@ -508,10 +553,12 @@ jobs:
           REPLAY_RESULT: ${{ needs.windows-replay.result }}
           SWEEP_RESULT: ${{ needs.windows-bin-sweep.result }}
           INSTALLER_RESULT: ${{ needs.windows-installer-and-portable.result }}
+          INSTALLED_RESULT: ${{ needs.windows-installed-workflows.result }}
           SCREENSHOTS_RESULT: ${{ needs.windows-screenshots.result }}
         run: |
           test "$UNIT_RESULT" = "success"
           test "$REPLAY_RESULT" = "success"
           test "$SWEEP_RESULT" = "success"
           test "$INSTALLER_RESULT" = "success"
+          test "$INSTALLED_RESULT" = "success"
           test "$SCREENSHOTS_RESULT" = "success"

@@ -5,6 +5,9 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import data.model.EcuPlatform
 import data.project.Car
 import data.project.CarContext
+import data.project.CarSetup
+import domain.model.fueltrim.FuelTrimBulkApply
+import ecu.api.CalibrationStrategy
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -50,6 +53,47 @@ class Med17CalibrationStrategyReplayTest : ProjectReplayTest() {
                 }
             }
         }
+    }
+
+    @Test
+    fun switchingBetweenDazaAndDnwaKeepsTargetsWithTheirCar() {
+        val store = firstStart()
+        val fixture = projectFixture!!
+        fun add(variant: String, name: String): Car {
+            val input = tempDir()
+            fun copy(file: String) = PrivateTestData.file("example/med17/$variant/$file").copyTo(File(input, file))
+            return fixture.openCar(
+                family = EcuPlatform.MED17,
+                carName = name,
+                bin = copy("MED17_1_62_STOCK.bin"),
+                xdf = copy("${variant}_normal.xdf"),
+                setup = CarSetup(calibrationStrategy = CalibrationStrategy.DS1),
+                profileName = Car.NO_PROFILE,
+            ).car
+        }
+        val daza = add("404E", "DAZA")
+        val dnwa = add("404H", "DNWA")
+        val originals = listOf(daza, dnwa).associate { it.id to store.revisionBin(it.id, 0).readBytes() }
+        app(FakeFileChooser()) {
+            for (car in listOf(daza, dnwa, daza)) {
+                click("rail-car-${car.id}")
+                waitForTag("revisions-title")
+                openSection("Setup")
+                val switched = car.id == daza.id
+                val ignition = if (switched) "Ignition GDI" else "Ignition GDI+-PFI"
+                waitForMap("$ignition ex cam control/std valve lift (MAIN) Gasoline 0") { _, _ -> true }
+                assertEquals(car.id, fixture.openCar?.id)
+                assertText("strategy-active", "Active · Dyno Spectrum DS1")
+                val tables = FuelTrimBulkApply.enumerateRkwTables(fixture.tables)
+                assertEquals(if (switched) 63 else 3, tables.size)
+                assertEquals(if (switched) 60 else 0, FuelTrimBulkApply.selectByMapSwitch(tables, true).size)
+                assertEquals(3, FuelTrimBulkApply.selectByMapSwitch(tables, false).size)
+                assertFalse(fixture.tables.any { (def, _) ->
+                    def.tableName == "Ignition GDI${if (switched) "+-PFI" else ""} ex cam control/std valve lift (MAIN) Gasoline 0"
+                })
+            }
+        }
+        for ((id, bytes) in originals) assertContentEquals(bytes, store.revisionBin(id, 0).readBytes())
     }
 
     private fun stockWithDefinitions(): File {

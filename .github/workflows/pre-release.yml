@@ -52,9 +52,11 @@ jobs:
       ME7_INTERNAL_DEPLOY_KEY: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
 
   windows-verification:
+    needs: build-windows
     uses: ./.github/workflows/windows-verification.yml
     with:
-      sweep_scope: quick
+      sweep_scope: full
+      candidate_artifact: windows-packages
     secrets:
       ME7_INTERNAL_DEPLOY_KEY: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
 

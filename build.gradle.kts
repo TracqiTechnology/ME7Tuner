@@ -93,6 +93,7 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit5"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testImplementation("org.junit.platform:junit-platform-launcher:1.10.2")
     testImplementation("io.insert-koin:koin-test:4.1.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
     @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
@@ -324,6 +325,27 @@ val installPrivateTestData = tasks.register("installPrivateTestData") {
 }
 
 tasks.named("processTestResources") { dependsOn(installPrivateTestData) }
+
+// Local, test-only sidecar for the jpackage launcher. Do not package test resources
+// (private logs) or put development copies of production classes on its class path.
+tasks.register<Jar>("packagedReplayAgent") {
+    group = "verification"
+    dependsOn("testClasses")
+    archiveFileName.set("replay-agent.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("acceptance"))
+    val tests = sourceSets["test"].output
+    from(tests.classesDirs)
+    val extras = configurations["testRuntimeClasspath"] - configurations["runtimeClasspath"]
+    inputs.files(extras)
+    outputs.upToDateWhen { false } // manifest contains machine-specific absolute file URLs
+    doFirst {
+        val classPath = extras.files + requireNotNull(tests.resourcesDir)
+        manifest.attributes(
+            "Premain-Class" to "support.PackagedReplay",
+            "Class-Path" to classPath.joinToString(" ") { it.toURI().toASCIIString() },
+        )
+    }
+}
 // PIT runs the same fast suite as `test`, so it needs the same private data (skipped when absent).
 tasks.named("pitest") { dependsOn(installPrivateTestData) }
 
