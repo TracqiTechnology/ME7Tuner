@@ -40,7 +40,7 @@ Convention: screens resolve the draft write target via `BinWriteGateway.resolveW
 
 | ID | Rule | Source | Status |
 |---|---|---|---|
-| D1 | Platform differences live in `:ecu-*` modules implementing `ecu.api.EcuModule` (`physics`, `mapCatalog`, `logs`, `optimizer`, `simulator`, `workflow`, `writeTargetPolicy`), resolved via `EcuModules.forPlatform(platform)`. | [ADR 0007](adr/0007-ecu-modules-and-koin-store-backed-di.md) (supersedes ADR 0002) | Checked (`EcuModuleArchitectureTest`) |
+| D1 | Platform differences live in `:ecu-*` modules implementing `ecu.api.EcuModule` (`physics`, `mapCatalog`, `logs`, `optimizer`, `simulator`, `workflow`, `writeTargetPolicy`, `calibrationStrategies`), resolved via `EcuModules.forPlatform(platform)`. | [ADR 0007](adr/0007-ecu-modules-and-koin-store-backed-di.md) (supersedes ADR 0002) | Checked (`EcuModuleArchitectureTest`) |
 | D2 | Definitions from XDF, CSV, KP and A2L merge with priority XDF > CSV > KP > A2L. A table is taken from the highest source that has its name. | ADR 0003; `BinParser.mergeDefinitions`, `StoreCalibrationRepository` | Enforced by `BinParser` & `StoreCalibrationRepository` |
 | D3 | The published `CalibrationState` belongs to the open car's BIN and definition files; switching cars, BINs, or definition files drops the old maps at once. | ADR 0003, ADR 0007; `StoreCalibrationRepository` | Enforced by `StoreCalibrationRepository` |
 | D4 | `CalibrationRepository.state` (`StoreCalibrationRepository`) is the single source of decoded maps for screens and ViewModels; parsers (`XdfParser`, `BinParser`, `KpHintParser`, `WinOlsCsvParser`, `A2lParser`) are stateless pure functions. | ADR 0007; `TESTING.md` "The end-to-end recipe" | Checked (`KoinArchitectureAndCarScopeTest`) |

@@ -1,6 +1,8 @@
 package ecu.api
 
 import data.model.EcuPlatform
+import data.parser.xdf.TableDefinition
+import kotlinx.serialization.Serializable
 
 /**
  * Top-level plug-in SPI implemented once per ECU family (`Me7Module`, `Med17Module`,
@@ -13,6 +15,8 @@ import data.model.EcuPlatform
  * module contract and registering it in [ecu.registry.EcuModules].
  */
 interface EcuModule {
+    /** Null for families with one calibration workflow. */
+    val calibrationStrategies: CalibrationStrategies? get() = null
     val platform: EcuPlatform
     val physics: EcuPhysicsModel
     val writeTargetPolicy: MapWriteTargetPolicy
@@ -22,4 +26,20 @@ interface EcuModule {
     val mapCatalog: EcuMapCatalog
     val optimizer: EcuOptimizerAdapter
     val simulator: EcuSimulatorAdapter
+}
+
+/** Only confirmed choices persist. Automatic is a request for a recommendation. */
+@Serializable
+enum class CalibrationStrategy { DS1, OEM }
+
+interface CalibrationStrategies {
+    fun moduleFor(strategy: CalibrationStrategy): EcuModule
+    fun excludedDefinitions(strategy: CalibrationStrategy, definitions: List<TableDefinition>): Set<TableDefinition>
+    fun writeRefusal(
+        strategy: CalibrationStrategy,
+        definitions: List<TableDefinition>,
+        targets: List<TableDefinition>,
+    ): String?
+    /** Null when there is no evidence. A definition describes available maps, not installed firmware. */
+    fun recommend(definitions: List<TableDefinition>): CalibrationStrategy?
 }

@@ -1,6 +1,7 @@
 package data.project
 
 import data.model.EcuPlatform
+import data.parser.xdf.TableDefinition
 import ecu.api.EcuModule
 import ecu.registry.EcuModules
 
@@ -19,8 +20,14 @@ data class CarContext(
     val profileName: String? get() = car?.profileName
 
     companion object {
+        private fun moduleFor(platform: EcuPlatform, car: Car?): EcuModule {
+            val base = EcuModules.forPlatform(platform)
+            val strategy = car?.setup?.calibrationStrategy ?: return base
+            return base.calibrationStrategies?.moduleFor(strategy) ?: base
+        }
+
         fun forCar(car: Car): CarContext {
-            val mod = EcuModules.forPlatform(car.family)
+            val mod = moduleFor(car.family, car)
             return CarContext(
                 car = car,
                 family = car.family,
@@ -31,7 +38,7 @@ data class CarContext(
 
         fun forPlatform(platform: EcuPlatform, car: Car? = null): CarContext {
             val matchingCar = car?.takeIf { it.family == platform }
-            val mod = EcuModules.forPlatform(platform)
+            val mod = moduleFor(platform, matchingCar)
             return CarContext(
                 car = matchingCar,
                 family = platform,
@@ -40,4 +47,11 @@ data class CarContext(
             )
         }
     }
+}
+
+/** UI and headless sessions expose the same targets while retaining all definitions for the writer. */
+fun Car.excludedDefinitions(definitions: List<TableDefinition>): Set<TableDefinition> {
+    val strategy = setup.calibrationStrategy ?: return emptySet()
+    val policy = EcuModules.forPlatform(family).calibrationStrategies ?: return emptySet()
+    return policy.excludedDefinitions(strategy, definitions)
 }

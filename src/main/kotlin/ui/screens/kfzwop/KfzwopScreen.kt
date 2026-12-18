@@ -122,7 +122,7 @@ fun KfzwopScreen(
         SettingsAndComparison(
             modifier = Modifier.weight(1f),
             settings = {
-                if (state.hasDualInjectionVariants) {
+                if (state.hasDualInjectionVariants && ui.navigation.currentCarContext().module.workflow.capabilities.hasDs1FlexMapSwitch) {
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         tonalElevation = 1.dp,

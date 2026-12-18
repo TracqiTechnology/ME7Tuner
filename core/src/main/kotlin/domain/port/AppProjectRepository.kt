@@ -11,6 +11,7 @@ import data.project.DefinitionEntry
 import data.project.Detection
 import data.project.Revision
 import data.project.UnreadableCar
+import ecu.api.CalibrationStrategy
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.time.LocalDate
@@ -106,6 +107,7 @@ interface AppProjectRepository {
     fun exportOpenCarProfile(name: String, tables: List<Pair<TableDefinition, domain.math.map.Map3d>> = emptyList()): ConfigurationProfile
 
     fun detectEcuForBin(bin: File): Detection
+    fun setCalibrationStrategy(carId: String, strategy: CalibrationStrategy)
 
     fun revisionBin(carId: String, revisionNumber: Int): File
     fun carDir(carId: String): File

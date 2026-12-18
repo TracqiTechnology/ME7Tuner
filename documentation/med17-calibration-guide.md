@@ -26,7 +26,15 @@ MED17 follows the same torque-based architecture as ME7 — torque request, load
 
 The most significant architectural difference is the adaptive VE model. ME7 uses static maps (KFURL, KFPBRK) to convert between pressure and load — if you change hardware, you have to recalibrate those maps manually. MED17 replaces this with an adaptive volumetric efficiency value (`fupsrls_w`, approximately 0.091 for the 2.5T at standard conditions) that the ECU adjusts continuously. This means you never have to manually scale the MAF or fiddle with VE correction factors. The ECU handles it. When the adaptive model drifts (hardware changes, altitude, aging), the ECU compensates through fuel trims — and the Fuel Trim tool corrects those.
 
-MxT automatically shows only the tabs relevant to your platform. Select your platform (ME7, MED17, Motronic, or MED9) in the Configuration tab.
+## Choosing a calibration strategy
+
+Select MED17 in **New car**. You can review or change the strategy later in **Setup**.
+
+- **Dyno Spectrum DS1** is the supported MED17 workflow. MxT looks for switch maps separately for injector scaling, port injection share, fuel trim and main ignition. A car can have switched ignition and native fuel trim. Check the slot and fuel bank before writing.
+- **Automatic** suggests a strategy from the selected definitions. A definition lists available maps and cannot confirm which firmware is installed. **Create** or **Apply** saves the displayed choice for this car. When the evidence is inconclusive, select a strategy manually. You can defer this step if you start with logging only.
+- **OEM Bosch** is experimental. Assign native maps manually. DS1 profiles and switch maps are hidden. Definitions with DS1 switch maps are read-only in this mode. Load native definitions to edit.
+
+Changing profiles or definitions leaves the confirmed strategy in place. Existing cars retain their previous DS1-aware map discovery until you confirm a choice. Switching strategies preserves stored map assignments. Review them before editing a different definition set.
 
 ---
 

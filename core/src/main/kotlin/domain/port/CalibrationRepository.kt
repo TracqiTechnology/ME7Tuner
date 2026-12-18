@@ -1,11 +1,14 @@
 package domain.port
 
+import data.model.EcuPlatform
 import data.parser.csv.WinOlsCsvMapDefinition
 import data.parser.kp.KpMapDefinition
 import data.parser.kp.KpMapHint
 import data.parser.xdf.TableDefinition
+import data.project.CarDefinitions
 import data.project.MapAssignment
 import domain.math.map.Map3d
+import ecu.api.CalibrationStrategy
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
@@ -85,7 +88,11 @@ data class CalibrationState(
     val xdfSource: File? = null,
     val xdfParseError: String? = null,
     val binParseError: String? = null,
+    /** Keep excluded definitions for strategy detection and the writer's shared-storage checks. */
+    val excludedDefinitions: List<TableDefinition> = emptyList(),
 ) {
+    val allTableDefinitions: List<TableDefinition> get() =
+        if (excludedDefinitions.isEmpty()) tableDefinitions else tableDefinitions + excludedDefinitions
     val binLoaded: Boolean get() = binFile != null && binFile.exists() && binFile.isFile
     val isReading: Boolean get() = binLoaded && mapSource != binFile
     val isRereadPending: Boolean get() = readCommit < writeCommit
@@ -97,6 +104,10 @@ data class CalibrationState(
  */
 interface CalibrationRepository {
     val state: StateFlow<CalibrationState>
+
+    /** Preview the selected definitions without changing the open project's parsed state. */
+    fun supportsCalibrationStrategies(family: EcuPlatform): Boolean
+    suspend fun recommendStrategy(family: EcuPlatform, definitions: CarDefinitions): CalibrationStrategy?
 
     /** Resolve the currently assigned `(TableDefinition, Map3d)` for [slot], or `null` if unassigned/absent. */
     fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>?

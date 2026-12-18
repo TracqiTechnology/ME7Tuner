@@ -91,6 +91,7 @@ import domain.port.SimulationGateway
 import domain.port.SimulationRunRequest
 import domain.port.WdkugdnLogHeaders
 import domain.session.CarSession
+import ecu.api.CalibrationStrategy
 import ecu.api.EcuLogAdapter
 import ecu.api.EcuModule
 import ecu.registry.EcuModules
@@ -144,6 +145,10 @@ class FakeCalibrationRepository(
 
     private val _state = MutableStateFlow(initialState)
     override val state: StateFlow<CalibrationState> = _state.asStateFlow()
+
+    override fun supportsCalibrationStrategies(family: EcuPlatform) =
+        EcuModules.forPlatform(family).calibrationStrategies != null
+    override suspend fun recommendStrategy(family: EcuPlatform, definitions: CarDefinitions): CalibrationStrategy? = null
 
     val slotMaps = mutableMapOf<CalibrationMapSlot, Pair<TableDefinition, Map3d>>()
     val switchMapSlots = mutableListOf<TableDefinition>()
@@ -1128,6 +1133,10 @@ class FakeAppProjectRepository(initialCar: Car? = null) : AppProjectRepository {
     override fun saveProfileToFile(profile: ConfigurationProfile, file: File): Result<Unit> = Result.success(Unit)
     override fun exportOpenCarProfile(name: String, tables: List<Pair<TableDefinition, Map3d>>): ConfigurationProfile =
         ConfigurationProfile(name = name, ecuPlatform = (openEcuFamily.value ?: EcuPlatform.ME7).name)
+    override fun setCalibrationStrategy(carId: String, strategy: CalibrationStrategy) {
+        val car = _openCar.value?.takeIf { it.id == carId } ?: return
+        _openCar.value = car.copy(setup = car.setup.copy(calibrationStrategy = strategy))
+    }
     override fun detectEcuForBin(bin: File): Detection =
         Detection(emptyList(), emptyList(), null, FoundDefinitions(emptyList(), emptyList(), emptyList()), emptyList())
     override fun revisionBin(carId: String, revisionNumber: Int): File = File("")
