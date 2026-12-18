@@ -76,7 +76,8 @@ first (the script's Gradle calls inherit it). Without it the private-data tests
 (MED17/404E) read Skipped both ways and show up as undeclared INCONCLUSIVE.
 
 The script diffs BASE...HEAD, finds the added/edited `@Test` functions, reverses
-the `src/main/` diff in a throwaway worktree, runs only those tests (via
+the `src/main/` changes across the app, `core` and ECU modules in a throwaway
+worktree, runs only those tests (via
 `./gradlew test --tests …`, or `replayTest` for tests tagged `replay`),
 then restores the fix and runs them again. Outcomes per changed test:
 

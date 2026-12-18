@@ -22,6 +22,16 @@ sys.modules["vtcb"] = vtcb  # dataclasses resolve annotations through sys.module
 _loader.exec_module(vtcb)
 
 
+class ProductionPaths(unittest.TestCase):
+    def test_reverts_app_core_and_ecu_sources_only(self):
+        for root in ("", "core/", "ecu-med17/", "ecu-me7/", "ecu-motronic/", "ecu-med9/"):
+            with self.subTest(root=root):
+                self.assertTrue(vtcb.is_production(root + "src/main/kotlin/Target.kt"))
+                self.assertFalse(vtcb.is_production(root + "src/test/kotlin/TargetTest.kt"))
+                self.assertFalse(vtcb.is_production(root + "build.gradle.kts"))
+        self.assertFalse(vtcb.is_production("tools/src/main/example.kt"))
+
+
 def tests_in(path, source):
     lines = source.splitlines()
     return vtcb.collect_tests(path, lines, [], set(range(1, len(lines) + 1)))

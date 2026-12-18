@@ -2,7 +2,7 @@ name: Windows Verification
 
 # Deep Windows-only verification on GitHub-hosted windows-latest runners:
 #   1. Full unit suite on Windows in both default (en-US) and Swedish (sv-SE) comma-decimal locales
-#   2. Full 428-test UI replay suite on Windows NTFS (sharded across 2 runners) + UI screenshots
+#   2. Full UI replay suite on Windows NTFS (sharded across 2 runners) + UI screenshots
 #   3. Real-file BIN write/reopen sweep on Windows NTFS
 #   4. Real MSI lifecycle test (install beta.1 -> in-place upgrade beta.2 -> upgrade stable ->
 #      verify single Uninstall registry entry -> uninstall) + portable ZIP launch from a path with
@@ -11,7 +11,7 @@ name: Windows Verification
 #
 # Runs on demand (workflow_dispatch on any branch once on master), on PRs carrying the
 # `windows-verify` label (same-repo PRs only), on every push to master, and as a release gate
-# via workflow_call from release.yml.
+# via workflow_call from pre-release.yml and release.yml.
 
 on:
   workflow_dispatch:
@@ -125,6 +125,42 @@ jobs:
           ./gradlew replayTest -PreplayShard=${{ matrix.shard }} \
             "-PmxtInternalFixtures=${MXT_PRIVATE_TEST_DATA_ROOT:-$GITHUB_WORKSPACE/no-private-test-data}" \
             "-PrequirePrivateTestData=${MXT_REQUIRE_PRIVATE_TEST_DATA:-false}"
+
+      # These customer suites are in replayShard 2 (see build.gradle.kts). A
+      # successful Gradle task alone does not prove they ran with private data.
+      - name: Require customer workflow results
+        if: matrix.shard == 2
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          results = Path("build/test-results/replayTest")
+          minimum_tests = {
+              "Me7FullWorkflowReplayTest": 2,
+              "Med17FullWorkflowReplayTest": 3,
+              "Med17EmailWorkflowReplayTest": 2,
+              "Med17BalazsFeedbackReplayTest": 9,
+              "FuelTrimW3ReplayTest": 1,
+          }
+          for suite, minimum in minimum_tests.items():
+              report = ET.parse(results / f"TEST-replay.{suite}.xml").getroot()
+              cases = {case.attrib["name"] for case in report.findall("testcase")}
+              if len(cases) < minimum or any(
+                  int(report.attrib[key]) for key in ("skipped", "failures", "errors")
+              ):
+                  raise SystemExit(f"Missing or unsuccessful customer workflows in {suite}: {report.attrib}")
+              if suite == "Med17BalazsFeedbackReplayTest":
+                  required = {
+                      "quickSelectMapSwitchChangesOnlyTheSixtySwitchedTables()",
+                      "quickSelectMatchesExactNativeAndSwitchedTargetsAcrossAllSixDefinitions()",
+                      "nativeOnlyDraftDoesNotOfferMapSwitchTargets()",
+                      "rejectedBulkApplyLeavesAllSixtyThreeTablesUntouched()",
+                  }
+                  if required - cases:
+                      raise SystemExit(f"Missing fuel trim replays: {sorted(required - cases)}")
+          PY
 
       - name: Upload Windows replay report and UI screenshots
         if: always()

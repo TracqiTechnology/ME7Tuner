@@ -101,8 +101,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 TEST_ROOT = "src/test/kotlin/"
-PRODUCTION_ROOT = "src/main/"
-# Only src/main/ is ever reverse-applied. Reverting build.gradle.kts, scripts/ or
+PRODUCTION_ROOTS = tuple(
+    module + "src/main/" for module in ("", "core/", "ecu-me7/", "ecu-med17/", "ecu-med9/", "ecu-motronic/")
+)
+# Only each module's src/main/ is reverse-applied. Reverting build.gradle.kts, scripts/ or
 # .github/ would delete the harness the worktree needs to run (the analog of the
 # iOS original's .xcodeproj exclusion).
 
@@ -186,7 +188,7 @@ def is_test_file(path: str) -> bool:
 
 
 def is_production(path: str) -> bool:
-    return path.startswith(PRODUCTION_ROOT)
+    return path.startswith(PRODUCTION_ROOTS)
 
 
 def added_lines(repo: Path, base: str, head: str, path: str) -> set[int]:
