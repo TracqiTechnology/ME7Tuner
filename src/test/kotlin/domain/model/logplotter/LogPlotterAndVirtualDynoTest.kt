@@ -746,4 +746,61 @@ class LogPlotterAndVirtualDynoTest {
         csv.writeText(sb.toString())
         return csv
     }
+
+    @Test
+    fun `sparse asynchronous DS1 100Hz logs with 10Hz wdkba, wheel speed, and integer-ms Time(s) detect WOT pulls and VSS accel`(@TempDir tempDir: Path) {
+        // 1. Sparse DS1 CSV: 100 Hz nmot_w (every 10ms), 10 Hz Throttle(wdkba) and Whl spd FL(VehV_vWhlFrtL) (blank on 9 of 10 rows).
+        //    Constant 0.55 g wheel-speed acceleration over 4.0s (400 rows).
+        val targetG = 0.55
+        val targetAccelMs2 = targetG * 9.80665
+        val sparseDs1 = File(tempDir.toFile(), "ds1_sparse_100hz.csv")
+        val sbSparse = StringBuilder()
+        sbSparse.appendLine("DS1 firmware:1651-g2247e173b,WUAZZZ8V8J1901696,VAG MED17_1_62 8V0907404H__0005,Modified")
+        sbSparse.appendLine("Time(s),Eng spd(nmot_w)(1/min),Throttle(wdkba)(%DK),Manifold abs press(psrg_w)(hPa),Whl spd FL(VehV_vWhlFrtL)(km/h),Gear(gangi)(-)")
+        var vMs = 15.0
+        for (i in 0 until 400) {
+            val t = 100.0 + i * 0.01
+            val rpm = 2600.0 + i * 11.0
+            val isSync = i % 10 == 0
+            val wdk = if (isSync) "99.6" else ""
+            val map = if (isSync) "2650.0" else ""
+            val whl = if (isSync) String.format(java.util.Locale.ROOT, "%.2f", vMs * 3.6) else ""
+            val gear = if (isSync) "3" else ""
+            sbSparse.appendLine(String.format(java.util.Locale.ROOT, "%.3f,%.1f,%s,%s,%s,%s", t, rpm, wdk, map, whl, gear))
+            vMs += targetAccelMs2 * 0.01
+        }
+        sparseDs1.writeText(sbSparse.toString())
+
+        val sparseTable = UniversalLogLoader.load(sparseDs1, id = "ds1-sparse", label = sparseDs1.name)
+        assertTrue(sparseTable.canonical(CanonicalSignal.SPEED_KMH) != null, "DS1 VehV_vWhlFrtL must resolve as SPEED_KMH")
+        val sparsePulls = VirtualDynoCalculator.segmentAndAnalyzePulls(
+            sparseTable,
+            VehicleDynoProfile.RS3_8V.copy(smoothingLevel = 1),
+        )
+        assertEquals(1, sparsePulls.size, "Sparse 100Hz/10Hz DS1 pull must not shatter into 0 pulls: $sparsePulls")
+        val sparsePull = sparsePulls.single()
+        assertTrue(sparsePull.durationSec in 3.5..4.5, "Expected ~4.0s pull duration, got ${sparsePull.durationSec}")
+        val midG = sparsePull.dyno.accelG.slice(40 until sparsePull.dyno.accelG.size - 40).average()
+        assertEquals(targetG, midG, 0.03, "Sparse 10Hz DS1 wheel speed must yield ~0.55 g acceleration, got $midG g")
+
+        // 2. DS1 CSV whose Time(s) column actually logs integer milliseconds (10ms steps: 3453, 3463, 3473...)
+        val msDs1 = File(tempDir.toFile(), "ds1_integer_ms.csv")
+        val sbMs = StringBuilder()
+        sbMs.appendLine("DS1 firmware:1720,WUAZZZ8V8J1901696,VAG MED17_1_62 8V0907404H__0005,Modified")
+        sbMs.appendLine("Time(s),Eng spd(nmot_w) (1/min),Throttle(wdkba) (%DK),Manifold abs press(psrg_w) (hPa),Whl spd FL(VehV_vWhlFrtL) (km/h)")
+        var vMs2 = 20.0
+        for (i in 0 until 300) {
+            val tMs = 3453 + i * 10
+            val rpm = 3000.0 + i * 14.0
+            sbMs.appendLine(String.format(java.util.Locale.ROOT, "%d,%.1f,99.6,2800.0,%.2f", tMs, rpm, vMs2 * 3.6))
+            vMs2 += targetAccelMs2 * 0.01
+        }
+        msDs1.writeText(sbMs.toString())
+
+        val msTable = UniversalLogLoader.load(msDs1, id = "ds1-ms", label = msDs1.name)
+        assertEquals(2.99, msTable.timeSec.last() - msTable.timeSec.first(), 0.05, "Integer-ms Time(s) must normalize to seconds")
+        val msPulls = VirtualDynoCalculator.segmentAndAnalyzePulls(msTable, VehicleDynoProfile.RS3_8V)
+        assertEquals(1, msPulls.size, "Integer-ms DS1 log must detect 1 WOT pull after ms->s normalization")
+        assertTrue(msPulls.single().durationSec in 2.5..3.5, "Expected ~3.0s pull duration, got ${msPulls.single().durationSec}")
+    }
 }

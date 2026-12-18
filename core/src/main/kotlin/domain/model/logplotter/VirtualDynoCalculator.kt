@@ -59,6 +59,9 @@ object VirtualDynoCalculator {
         var peakRpm = 0.0
         var activeGear = 0
         var prevTime = Double.NaN
+        var lastFiniteThr = Double.NaN
+        var lastFiniteThrTime = Double.NaN
+        val maxThrottleHoldSec = 0.50
 
         fun closeRange(endInclusive: Int) {
             if (start < 0 || endInclusive <= start) {
@@ -94,12 +97,26 @@ object VirtualDynoCalculator {
 
             val dt = if (prevTime.isFinite()) t - prevTime else 0.0
             val timeGap = prevTime.isFinite() && (dt < -0.05 || dt > 1.0)
-            if (timeGap && start >= 0) {
-                closeRange(i - 1)
+            if (timeGap) {
+                if (start >= 0) closeRange(i - 1)
+                lastFiniteThr = Double.NaN
+                lastFiniteThrTime = Double.NaN
             }
 
-            val isWot = rpm.isFinite() && thr.isFinite() &&
-                thr >= filter.minThrottlePct && rpm >= filter.minStartRpm
+            // On sparse asynchronous logs (e.g. DS1 100 Hz nmot_w with 10 Hz wdkba), carry forward
+            // the last finite throttle reading across brief blank rows instead of shattering WOT pulls.
+            val effectiveThr = if (thr.isFinite()) {
+                lastFiniteThr = thr
+                lastFiniteThrTime = t
+                thr
+            } else if (lastFiniteThr.isFinite() && lastFiniteThrTime.isFinite() && (t - lastFiniteThrTime) in 0.0..maxThrottleHoldSec) {
+                lastFiniteThr
+            } else {
+                Double.NaN
+            }
+
+            val isWot = rpm.isFinite() && effectiveThr.isFinite() &&
+                effectiveThr >= filter.minThrottlePct && rpm >= filter.minStartRpm
 
             if (isWot) {
                 val rpmDropped = start >= 0 && rpm < peakRpm - 450.0
@@ -441,19 +458,41 @@ object VirtualDynoCalculator {
         val m = rowIndices.size
         if (m == 0) return null
         val rawMs = DoubleArray(m) { Double.NaN }
+        var finiteCount = 0
         var movingCount = 0
         var minKmh = Double.POSITIVE_INFINITY
         var maxKmh = Double.NEGATIVE_INFINITY
+        var firstMovingTime = Double.NaN
+        var lastMovingTime = Double.NaN
+        var maxMovingGap = 0.0
         for (k in 0 until m) {
             val kmh = speedCh.values[rowIndices[k]]
-            if (kmh.isFinite() && kmh > 5.0) {
-                rawMs[k] = kmh / 3.6
-                movingCount++
-                if (kmh < minKmh) minKmh = kmh
-                if (kmh > maxKmh) maxKmh = kmh
+            if (kmh.isFinite()) {
+                finiteCount++
+                if (kmh > 5.0) {
+                    val tk = tRel[k]
+                    if (lastMovingTime.isFinite()) {
+                        val gap = tk - lastMovingTime
+                        if (gap > maxMovingGap) maxMovingGap = gap
+                    } else {
+                        firstMovingTime = tk
+                    }
+                    lastMovingTime = tk
+                    rawMs[k] = kmh / 3.6
+                    movingCount++
+                    if (kmh < minKmh) minKmh = kmh
+                    if (kmh > maxKmh) maxKmh = kmh
+                }
             }
         }
-        if (movingCount < m * 0.7 || (maxKmh - minKmh) <= 2.0) return null
+        val totalSpan = tRel[m - 1] - tRel[0]
+        val denseCoverage = movingCount >= m * 0.7
+        val sparseCoverage = movingCount >= 8 &&
+            movingCount >= finiteCount * 0.7 &&
+            totalSpan > 0.0 &&
+            (lastMovingTime - firstMovingTime) >= totalSpan * 0.70 &&
+            maxMovingGap <= 0.50
+        if ((!denseCoverage && !sparseCoverage) || (maxKmh - minKmh) <= 2.0) return null
 
         // Fill isolated missing/dropout samples: interior by clamped linear interpolation in time,
         // leading/trailing edges by linear extrapolation from the nearest valid pair (or constant if only 1).
