@@ -21,10 +21,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import data.project.ProjectStore
 import domain.model.fueltrim.FuelTrimBulkApply
-import domain.model.kfmiop.Kfmiop
 import domain.model.krkte.KrkteCalculator
 import domain.model.presets.FuelPresets
-import domain.model.rlsol.Rlsol
 import domain.port.CalibrationMapSlot
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.axisTexts
@@ -310,6 +308,11 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
 
             // Sweep asymmetric boost regimes + high boost inside R1:
             //  (4000 MAP / 3200 Boost), (5000 MAP / 3800 Boost), (5200 MAP / 5200 Boost)
+            // Hand-derived for the DAZA profile (FR load equation, 1030 mbar ambient).
+            // (boost * 1.016² - 70 * 1030/1013) * 0.106 * 273/274.92 * 673.425/731.334.
+            // 404E KFLMIOP X[13] at 0x4FCDE + 26 is a truncated LE word, 0.0234375 % per count.
+            val loadByBoost = mapOf("3200" to (313.265793 to 13366), "3800" to (373.296619 to 15927),
+                "5200" to (513.368544 to 21903))
             val regimes = listOf(
                 Triple("4000", "3200", 8000.0),
                 Triple("5000", "3800", 8500.0),
@@ -324,7 +327,7 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
                 waitForIdle()
 
                 // Rescaled KFLMIOP load axis spans up to maxBoostPressure; maxMapPressure scales torque ceiling.
-                val expectedMaxLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, boostStr.toDouble(), 0.0, 96.0, 0.106, boostStr.toDouble())
+                val (expectedMaxLoad, expectedWord) = loadByBoost.getValue(boostStr)
                 val shownX = axisTexts("kfmiop-shared-x", 14).last().toDouble()
                 assertEquals(expectedMaxLoad, shownX, 0.25, "KFLMIOP max load for $mapStr/$boostStr")
 
@@ -335,6 +338,7 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
                     val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                     iop != null && abs(iop.xAxis.last() - expectedMaxLoad) < 0.25 && abs(iop.yAxis.last() - rpmTop) < 1.0
                 }
+                assertEquals(expectedWord, u16(r1.readBytes(), 0x4FCF8), "R1 load for $mapStr/$boostStr")
                 val analyzed = analyzedPressures()
                 assertEquals(boostStr, analyzed[1], "Analyzed Boost pressure after $mapStr/$boostStr")
 
@@ -372,7 +376,8 @@ class Med17CalibrationMatrixReplayTest : ProjectReplayTest() {
             clickWrite("kfmiop-write-button")
             confirm("Yes")
             assertTrue(textUnder("kfmiop-write-status").contains("Written successfully"), "R2 downscale KFLMIOP")
-            val expectedDownLoad = Rlsol.rlsol(Kfmiop.AMBIENT_PRESSURE_MBAR, 3200.0, 0.0, 96.0, 0.106, 3200.0)
+            val (expectedDownLoad, downWord) = loadByBoost.getValue("3200")
+            assertEquals(downWord, u16(r2.readBytes(), 0x4FCF8), "R2 load after scale-down")
             awaitMapParsed {
                 val iop = projectFixture!!.findMap(CalibrationMapSlot.KFMIOP)?.second
                 iop != null && abs(iop.xAxis.last() - expectedDownLoad) < 0.25 && abs(iop.yAxis.last() - 7500.0) < 1.0

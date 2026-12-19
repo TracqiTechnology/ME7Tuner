@@ -66,7 +66,10 @@ class MxTAgentEngine(
             writeTargetFlow = draftService.writeTarget,
             resolveTarget = { draftService.resolveWriteTarget() },
             lockedReasonForFile = { file -> draftService.lockedReason(file) },
-            knownDefinitionsProvider = { mapList.map { it.first } },
+            knownDefinitionsProvider = {
+                if (excludedDefinitions.isEmpty()) mapList.map { it.first } else tableDefs + excludedDefinitions
+            },
+            activeCar = ::activeCar,
         )
     }
 
@@ -94,6 +97,7 @@ class MxTAgentEngine(
     internal var hack5120: Boolean = false
 
     internal var tableDefs: List<TableDefinition> = emptyList()
+    internal var excludedDefinitions: Set<TableDefinition> = emptySet()
     internal var mapList: List<Pair<TableDefinition, Map3d>> = emptyList()
 
     /** Loaded log file paths in the current session (reused across Plotter, Calibrators, Optimizer & Plant Sim). */
@@ -284,6 +288,7 @@ class MxTAgentEngine(
         definitionFile = null
         definitionFormat = null
         tableDefs = emptyList()
+        excludedDefinitions = emptySet()
         mapList = emptyList()
         loadedLogFiles.clear()
         loadedAfrFiles.clear()

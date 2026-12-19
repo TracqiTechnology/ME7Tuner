@@ -39,8 +39,8 @@ class MigrationReplayTest : ProjectReplayTest() {
         val openWrapper = segments.joinToString("") { """<node name="$it"><map/>""" }
         val closeWrapper = "</node>".repeat(segments.size)
         val raw = javaClass.getResourceAsStream("/migration/prefs-me7-551m.xml")!!
-            .readBytes().toString(Charsets.UTF_8)
-            .replace("@@DIR@@", folder.absolutePath)
+            .use { it.readBytes().toString(Charsets.UTF_8) }
+            .replace("@@DIR@@/", folder.absolutePath + File.separator)
         val wrapped = raw
             .replaceFirst(Regex("""<root type="user">\s*<map/>"""), """<root type="user"><map/>$openWrapper""")
             .replaceFirst("</root>", "$closeWrapper</root>")

@@ -21,10 +21,13 @@ import data.contract.Me7LogFileContract
 import data.model.EcuPlatform
 import data.profile.ConfigurationProfile
 import data.project.Car
+import di.rememberAppProjectRepository
 import di.rememberCalibrationRepository
 import di.rememberConfigurationViewModel
 import di.rememberProjectWorkspace
+import ecu.api.CalibrationStrategy
 import ecu.registry.EcuModules
+import ui.components.CalibrationStrategyPicker
 import ui.components.InfoTooltip
 import ui.components.LocalFileChooser
 import ui.components.MapPickerDialog
@@ -50,7 +53,9 @@ fun ConfigurationScreen(
     trailingContent: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val vm = rememberConfigurationViewModel()
-    val activeFamily = ui.navigation.currentCarContext().family
+    val context = ui.navigation.currentCarContext()
+    val activeFamily = context.family
+    val activeStrategy = context.car?.setup?.calibrationStrategy
     remember(activeFamily) { navState.syncEcuFamily(activeFamily) }
     val platform = navState.ecuPlatform
     if (vm.uiState.value.platform != platform) {
@@ -73,6 +78,30 @@ fun ConfigurationScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("setup-vin")
             )
+        }
+
+        val strategies = context.module.calibrationStrategies
+        val carId = context.carId
+        if (strategies != null && carId != null) {
+            val projects = rememberAppProjectRepository()
+            val cal by rememberCalibrationRepository().state.collectAsState()
+            val recommendation = remember(cal.tableDefinitions, cal.excludedDefinitions, strategies) {
+                strategies.recommend(cal.allTableDefinitions)
+            }
+            var selection by remember(carId, activeStrategy, context.car?.definitions) { mutableStateOf(activeStrategy) }
+            var strategyError by remember(carId, activeStrategy) { mutableStateOf<String?>(null) }
+            CalibrationStrategyPicker(
+                selection, recommendation, onSelect = { selection = it }, active = activeStrategy,
+                onApply = { strategy ->
+                    try {
+                        projects.setCalibrationStrategy(carId, strategy)
+                    } catch (e: Exception) {
+                        strategyError = "Could not save calibration strategy. " + (e.message ?: e.javaClass.simpleName)
+                    }
+                },
+            )
+            strategyError?.let { ParseErrorBanner(it) }
+            Spacer(modifier = Modifier.height(16.dp))
         }
 
         if (state.showHack5120Card) {
@@ -102,13 +131,12 @@ fun ConfigurationScreen(
         } else {
             AutoApplyProfile(navState = navState)
 
-            QuickSetupSection(state = state, vm = vm)
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            ManualConfigDivider()
-
-            Spacer(modifier = Modifier.height(16.dp))
+            if (activeStrategy != CalibrationStrategy.OEM) {
+                QuickSetupSection(state = state, vm = vm)
+                Spacer(modifier = Modifier.height(16.dp))
+                ManualConfigDivider()
+                Spacer(modifier = Modifier.height(16.dp))
+            }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -315,6 +343,7 @@ internal fun AutoApplyProfile(navState: NavigationState, onlyWhenRecorded: Boole
     val activeFamily = ui.navigation.currentCarContext().family
     remember(activeFamily) { navState.syncEcuFamily(activeFamily) }
     val platform = navState.ecuPlatform
+    if (ui.navigation.currentCarContext().car?.setup?.calibrationStrategy == CalibrationStrategy.OEM) return
     val profileName = wsState.openCarProfileName
 
     val profileToApply = remember(wsState.defaultProfiles, wsState.userProfiles, platform, profileName, onlyWhenRecorded) {

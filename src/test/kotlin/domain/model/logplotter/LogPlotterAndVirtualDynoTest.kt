@@ -1,6 +1,7 @@
 package domain.model.logplotter
 
 import org.junit.jupiter.api.io.TempDir
+import support.PrivateTestData
 import ui.components.decimateMinMax
 import ui.components.interpolateTraceAtX
 import java.io.File
@@ -555,11 +556,9 @@ class LogPlotterAndVirtualDynoTest {
     }
 
     @Test
-    fun `LogChannelCatalog exposes ALL logged parameters categorized and ranked without truncation on ME7 and 205-column MED17 logs`() {
+    fun `LogChannelCatalog exposes ALL logged parameters categorized and ranked without truncation on ME7 logs`() {
         val me7File = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
-        val med17File = File("example/med17/logs/2023-05-19_21.08.33_log.csv")
         assertTrue(me7File.isFile, "Missing ME7 log fixture")
-        assertTrue(med17File.isFile, "Missing MED17 DS1 log fixture")
 
         // 1. ME7Logger (70 raw cols): EVERY raw numeric column must appear in catalog with sensible categories
         val me7Table = UniversalLogLoader.load(me7File, "me7", "ME7")
@@ -594,7 +593,19 @@ class LogPlotterAndVirtualDynoTest {
         val catFiltered = LogChannelCatalog.search(me7Catalog, "", LogChannelCategory.TEMPERATURES)
         assertTrue(catFiltered.isNotEmpty() && catFiltered.all { it.category == LogChannelCategory.TEMPERATURES })
 
-        // 2. MED17 DS1 (205 cols): NO 80-channel truncation — every numeric column (including late columns like Oil_p, VehV_vWhlRrR) must be reachable!
+        // 2. Arbitrary channel RPM aggregation works on ANY raw ME7 channel (e.g. mshfm_w, ldtvm)
+        val pulls = VirtualDynoCalculator.segmentAndAnalyzePulls(me7Table, VehicleDynoProfile.B5_S4)
+        assertTrue(pulls.isNotEmpty())
+        val mafBins = AggregateSetAnalyzer.aggregateChannelByRpm(pulls, mapOf(me7Table.id to me7Table), "mshfm_w")
+        assertTrue(mafBins.size > 10, "Expected RPM-binned mshfm_w aggregate curve, got ${mafBins.size} bins")
+        assertTrue(mafBins.last().mean > mafBins.first().mean, "MAF g/s should rise with RPM during WOT pull")
+    }
+
+    @Test
+    fun `LogChannelCatalog exposes all 205-column MED17 log parameters without truncation`() {
+        val med17File = PrivateTestData.file("example/med17/logs/2023-05-19_21.08.33_log.csv")
+        assertTrue(med17File.isFile, "Missing MED17 DS1 log fixture")
+        // MED17 DS1 (205 cols): NO 80-channel truncation — every numeric column (including late columns like Oil_p, VehV_vWhlRrR) must be reachable!
         val med17Table = UniversalLogLoader.load(med17File, "med17", "MED17")
         val med17RawIds = med17Table.channels.filterNot { it.isDerived }.map { it.id }.toSet()
         assertTrue(med17RawIds.size > 150, "Expected >150 numeric columns in MED17 DS1 fixture, got ${med17RawIds.size}")
@@ -609,13 +620,6 @@ class LogPlotterAndVirtualDynoTest {
             LogChannelCatalog.search(med17Catalog, "tvldste_w").any { it.category == LogChannelCategory.BOOST_PRESSURE },
             "MED17 WGDC tvldste_w must classify under BOOST_PRESSURE"
         )
-
-        // 3. Arbitrary channel RPM aggregation works on ANY raw ME7 channel (e.g. mshfm_w, ldtvm)
-        val pulls = VirtualDynoCalculator.segmentAndAnalyzePulls(me7Table, VehicleDynoProfile.B5_S4)
-        assertTrue(pulls.isNotEmpty())
-        val mafBins = AggregateSetAnalyzer.aggregateChannelByRpm(pulls, mapOf(me7Table.id to me7Table), "mshfm_w")
-        assertTrue(mafBins.size > 10, "Expected RPM-binned mshfm_w aggregate curve, got ${mafBins.size} bins")
-        assertTrue(mafBins.last().mean > mafBins.first().mean, "MAF g/s should rise with RPM during WOT pull")
     }
 
     @Test
@@ -649,15 +653,22 @@ class LogPlotterAndVirtualDynoTest {
 
         // 3. autoTargetAxis matches existing unit axis first, then empty right axis, then new pane
         val presets = LogChannelCatalog.presetPaneConfigs(PlotterPreset.DYNO, listOf(me7Table), PlotterUnits.IMPERIAL, showCrank = false)
-        assertEquals(3, presets.size, "Default Dyno view should have 3 synchronized panes")
+        assertEquals(3, presets.size, "Default Imperial Dyno view should have 3 synchronized panes")
+        assertEquals(listOf(DerivedChannelIds.DYNO_ACCEL_G), presets[0].rightChannelIds, "Default Imperial Dyno P1 right should plot Acceleration (g)")
         val wgdcTarget = LogChannelCatalog.autoTargetAxis(byId["wdkba"]!!, presets, byId) // % matches P2 right (ldtvm %)
         assertEquals(ChannelTargetAxis.PaneAxis(1, true), wgdcTarget, "Throttle (%) should auto-route to P2 right (% axis)")
 
         val degTarget = LogChannelCatalog.autoTargetAxis(byId["wkrmdy_w"]!!, presets, byId) // °KW matches P3 left (zwout °KW)
         assertEquals(ChannelTargetAxis.PaneAxis(2, false), degTarget, "wkrmdy_w (°KW) should auto-route to P3 left (°KW axis)")
 
-        val gsTarget = LogChannelCatalog.autoTargetAxis(byId["mshfm_w"]!!, presets, byId) // g/s has no matching unit; P1 right is empty!
-        assertEquals(ChannelTargetAxis.PaneAxis(0, true), gsTarget, "mshfm_w (g/s) should land on first empty right axis (P1 right)")
+        val gsTarget = LogChannelCatalog.autoTargetAxis(byId["mshfm_w"]!!, presets, byId) // g/s has no matching unit & all 3 right axes are occupied -> NewPane
+        assertEquals(ChannelTargetAxis.NewPane, gsTarget, "mshfm_w (g/s) should route to a new pane when all 3 right axes are occupied")
+
+        val metricCatalog = LogChannelCatalog.buildCatalog(listOf(me7Table), PlotterUnits.METRIC, includeDyno = true).associateBy { it.id }
+        val metricPresets = LogChannelCatalog.presetPaneConfigs(PlotterPreset.DYNO, listOf(me7Table), PlotterUnits.METRIC, showCrank = false)
+        assertEquals(4, metricPresets.size, "Default Metric Dyno view should give Acceleration its own 2nd pane")
+        val metricGsTarget = LogChannelCatalog.autoTargetAxis(metricCatalog["mshfm_w"]!!, metricPresets, metricCatalog) // Metric P2 right (beside Accel) is empty!
+        assertEquals(ChannelTargetAxis.PaneAxis(1, true), metricGsTarget, "mshfm_w (g/s) should land on first empty right axis (Metric P2 right)")
 
         // 4. Ranked substring search computes exact match highlight offsets
         val ranked = LogChannelCatalog.searchRanked(catalog, "dwkr")
@@ -738,5 +749,62 @@ class LogPlotterAndVirtualDynoTest {
         }
         csv.writeText(sb.toString())
         return csv
+    }
+
+    @Test
+    fun `sparse asynchronous DS1 100Hz logs with 10Hz wdkba, wheel speed, and integer-ms Time(s) detect WOT pulls and VSS accel`(@TempDir tempDir: Path) {
+        // 1. Sparse DS1 CSV: 100 Hz nmot_w (every 10ms), 10 Hz Throttle(wdkba) and Whl spd FL(VehV_vWhlFrtL) (blank on 9 of 10 rows).
+        //    Constant 0.55 g wheel-speed acceleration over 4.0s (400 rows).
+        val targetG = 0.55
+        val targetAccelMs2 = targetG * 9.80665
+        val sparseDs1 = File(tempDir.toFile(), "ds1_sparse_100hz.csv")
+        val sbSparse = StringBuilder()
+        sbSparse.appendLine("DS1 firmware:1651-g2247e173b,WUAZZZ8V8J1901696,VAG MED17_1_62 8V0907404H__0005,Modified")
+        sbSparse.appendLine("Time(s),Eng spd(nmot_w)(1/min),Throttle(wdkba)(%DK),Manifold abs press(psrg_w)(hPa),Whl spd FL(VehV_vWhlFrtL)(km/h),Gear(gangi)(-)")
+        var vMs = 15.0
+        for (i in 0 until 400) {
+            val t = 100.0 + i * 0.01
+            val rpm = 2600.0 + i * 11.0
+            val isSync = i % 10 == 0
+            val wdk = if (isSync) "99.6" else ""
+            val map = if (isSync) "2650.0" else ""
+            val whl = if (isSync) String.format(java.util.Locale.ROOT, "%.2f", vMs * 3.6) else ""
+            val gear = if (isSync) "3" else ""
+            sbSparse.appendLine(String.format(java.util.Locale.ROOT, "%.3f,%.1f,%s,%s,%s,%s", t, rpm, wdk, map, whl, gear))
+            vMs += targetAccelMs2 * 0.01
+        }
+        sparseDs1.writeText(sbSparse.toString())
+
+        val sparseTable = UniversalLogLoader.load(sparseDs1, id = "ds1-sparse", label = sparseDs1.name)
+        assertTrue(sparseTable.canonical(CanonicalSignal.SPEED_KMH) != null, "DS1 VehV_vWhlFrtL must resolve as SPEED_KMH")
+        val sparsePulls = VirtualDynoCalculator.segmentAndAnalyzePulls(
+            sparseTable,
+            VehicleDynoProfile.RS3_8V.copy(smoothingLevel = 1),
+        )
+        assertEquals(1, sparsePulls.size, "Sparse 100Hz/10Hz DS1 pull must not shatter into 0 pulls: $sparsePulls")
+        val sparsePull = sparsePulls.single()
+        assertTrue(sparsePull.durationSec in 3.5..4.5, "Expected ~4.0s pull duration, got ${sparsePull.durationSec}")
+        val midG = sparsePull.dyno.accelG.slice(40 until sparsePull.dyno.accelG.size - 40).average()
+        assertEquals(targetG, midG, 0.03, "Sparse 10Hz DS1 wheel speed must yield ~0.55 g acceleration, got $midG g")
+
+        // 2. DS1 CSV whose Time(s) column actually logs integer milliseconds (10ms steps: 3453, 3463, 3473...)
+        val msDs1 = File(tempDir.toFile(), "ds1_integer_ms.csv")
+        val sbMs = StringBuilder()
+        sbMs.appendLine("DS1 firmware:1720,WUAZZZ8V8J1901696,VAG MED17_1_62 8V0907404H__0005,Modified")
+        sbMs.appendLine("Time(s),Eng spd(nmot_w) (1/min),Throttle(wdkba) (%DK),Manifold abs press(psrg_w) (hPa),Whl spd FL(VehV_vWhlFrtL) (km/h)")
+        var vMs2 = 20.0
+        for (i in 0 until 300) {
+            val tMs = 3453 + i * 10
+            val rpm = 3000.0 + i * 14.0
+            sbMs.appendLine(String.format(java.util.Locale.ROOT, "%d,%.1f,99.6,2800.0,%.2f", tMs, rpm, vMs2 * 3.6))
+            vMs2 += targetAccelMs2 * 0.01
+        }
+        msDs1.writeText(sbMs.toString())
+
+        val msTable = UniversalLogLoader.load(msDs1, id = "ds1-ms", label = msDs1.name)
+        assertEquals(2.99, msTable.timeSec.last() - msTable.timeSec.first(), 0.05, "Integer-ms Time(s) must normalize to seconds")
+        val msPulls = VirtualDynoCalculator.segmentAndAnalyzePulls(msTable, VehicleDynoProfile.RS3_8V)
+        assertEquals(1, msPulls.size, "Integer-ms DS1 log must detect 1 WOT pull after ms->s normalization")
+        assertTrue(msPulls.single().durationSec in 2.5..3.5, "Expected ~3.0s pull duration, got ${msPulls.single().durationSec}")
     }
 }

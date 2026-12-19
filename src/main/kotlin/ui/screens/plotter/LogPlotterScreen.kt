@@ -49,8 +49,8 @@ import kotlin.math.abs
  * Interactive multi-log plotter, Virtual Dyno, arbitrary ET calculator, and Aggregate Cohort
  * comparison workspace following the TracQi "Plotter: data on the left, channels on the panes" design:
  * - Collapsible 300dp left data panel (`Pulls | Sets | Full log`)
- * - Single-row 44dp top command bar (underline view tabs, command-bar search autosuggest +
- *   `Auto, by unit` pane/axis matrix, dyno readout setup pill, and `EXPORT` menu)
+ * - Single-row 44dp top command bar (underline view tabs, channel dropdown with a filter, categorized
+ *   checkbox list and `Auto, by unit` pane/axis matrix, dyno readout setup pill, and `EXPORT` menu)
  * - Compact chamfered Summary Plate (6-column single-pull KPI + Times plate, multi-pull overlay
  *   table, or Aggregate Sets cohort comparison table with Welch p-values)
  * - Unified chamfered multi-pane chart plate with live-cursor channel keys directly on the panes,
@@ -199,8 +199,12 @@ fun LogPlotterScreen(
             plotMode = plotMode,
             onSelectMode = vm::selectPlotMode,
             logsByRevision = state.logsByRevision,
+            revisionCreatedAt = state.revisionCreatedAt,
             externalLogs = state.externalLogs,
             selectedLogIds = state.selectedLogIds,
+            loadedLogIds = tablesById.keys,
+            isLoadingLogs = state.isLoadingLogs,
+            isLoadingCohorts = state.isLoadingCohorts,
             onToggleLog = vm::toggleLog,
             onLoadRevisionLogs = vm::loadRevisionLogs,
             onSelectAllLogs = vm::selectAllLogs,
@@ -312,8 +316,8 @@ fun LogPlotterScreen(
                         )
                     }
 
-                    // Pill Channel Search + Split Autosuggest / `Add to` Unit Matrix
-                    CommandBarChannelSearch(
+                    // Channel dropdown: filter + categorized checkbox list + `Add to` unit matrix
+                    CommandBarChannelDropdown(
                         catalog = parameterCatalog,
                         catalogById = catalogById,
                         paneConfigs = paneConfigs,
@@ -425,12 +429,21 @@ fun LogPlotterScreen(
                 }
 
                 // 2. Compact Chamfered Summary Plate (Single Pull KPIs / Multi-Pull Table / Aggregate Sets Table)
-                if (state.isLoadingLogs || state.isLoadingCohorts) {
+                val isLoadingActiveMode = if (plotMode == PlotMode.AGGREGATE_SETS) state.isLoadingCohorts else state.isLoadingLogs
+                val hasPlottedContent = panes.any { pane -> pane.traces.any { it.points.isNotEmpty() } }
+                val loadingMessage = if (plotMode == PlotMode.AGGREGATE_SETS) {
+                    state.cohortLoadProgress ?: "Loading set logs and aggregating WOT pulls…"
+                } else {
+                    "Loading logs and detecting WOT pulls…"
+                }
+
+                if (isLoadingActiveMode && hasPlottedContent) {
                     Plate(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = tq.amber)
-                            Text(state.cohortLoadProgress ?: "Parsing log channels and computing dyno curves…", fontSize = 12.sp, color = tq.text2)
-                        }
+                        PlotterLoadingRow(
+                            label = loadingMessage,
+                            testTag = "plotter-summary-loading",
+                            tq = tq,
+                        )
                     }
                 } else if (plotMode == PlotMode.AGGREGATE_SETS) {
                     if (nonEmptyCohortResults.isNotEmpty()) {
@@ -443,7 +456,7 @@ fun LogPlotterScreen(
                             entityPalette = entityPalette,
                             tq = tq,
                         )
-                    } else {
+                    } else if (!isLoadingActiveMode) {
                         Plate(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = "Assign revisions, folders of CSV logs, or cars to your sets on the left to compare mean power, torque, and times.",
@@ -509,6 +522,8 @@ fun LogPlotterScreen(
                             onSelect = vm::selectXAxis,
                         )
                     },
+                    isLoading = isLoadingActiveMode,
+                    loadingMessage = loadingMessage,
                     emptyMessage = emptyText,
                     overlayContent = state.activePicker?.let { (pIdx, right) ->
                         {

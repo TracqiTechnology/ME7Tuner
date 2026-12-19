@@ -3,9 +3,9 @@
 #
 #   tools/bug-zoo/run-zoo.sh <commit> <test class> <result dir>
 #
-# The test, the replay harness and the real-file fixtures come from the current
-# checkout and are overlaid onto a worktree of <commit>; the app code is the
-# commit's own. Prints one word to <result dir>/status:
+# The test and fixtures come from the current checkout. Historical app code
+# runs with the replay harness from before the store-backed migration.
+# Prints one word to <result dir>/status:
 #   red     the test ran and failed      (expected before the fix)
 #   green   the test ran and passed      (expected at the fix)
 #   broken  the overlay did not compile, or the test never ran
@@ -22,9 +22,14 @@ work="${RUNNER_TEMP:-/tmp}/zoo-$sha"
 rm -rf "$work"
 git -C "$repo" worktree add --force --detach "$work" "$sha" >/dev/null
 
-# Overlay: harness + zoo support + the one test. Nothing else from the zoo branch.
+# All commits in bugs.tsv predate TestCarFixture. Use the final harness that
+# drove their preferences-based wiring. The head job uses today's harness.
+harness=src/test/kotlin/replay/ReplayHarness.kt
+legacy=b5574e6ed851a91de19acc177f608dc8f753df58
+mkdir -p "$work/$(dirname "$harness")" || exit 1
+git -C "$repo" show "$legacy:$harness" > "$work/$harness" || exit 1
 test_file="src/test/kotlin/${test_class//.//}.kt"
-for f in src/test/kotlin/replay/ReplayHarness.kt src/test/kotlin/zoo/ZooSupport.kt "$test_file"; do
+for f in src/test/kotlin/zoo/ZooSupport.kt "$test_file"; do
   mkdir -p "$work/$(dirname "$f")"
   cp "$repo/$f" "$work/$f"
 done

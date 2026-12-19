@@ -51,6 +51,15 @@ jobs:
     secrets:
       ME7_INTERNAL_DEPLOY_KEY: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
 
+  windows-verification:
+    needs: build-windows
+    uses: ./.github/workflows/windows-verification.yml
+    with:
+      sweep_scope: full
+      candidate_artifact: windows-packages
+    secrets:
+      ME7_INTERNAL_DEPLOY_KEY: ${{ secrets.ME7_INTERNAL_DEPLOY_KEY }}
+
   check-version:
     runs-on: ubuntu-latest
     outputs:
@@ -147,7 +156,10 @@ jobs:
         shell: bash
         run: |
           VERSION=${{ needs.check-version.outputs.version }}
-          MSI=$(ls build/compose/binaries/main/msi/*.msi | head -1)
+          shopt -s nullglob
+          installers=(build/compose/binaries/main/msi/*.msi)
+          if (( ${#installers[@]} != 1 )); then echo "Expected exactly one beta MSI"; exit 1; fi
+          MSI=${installers[0]}
           TARGET_MSI="build/compose/binaries/main/msi/MxT-${VERSION}.msi"
           if [ "$MSI" != "$TARGET_MSI" ]; then mv "$MSI" "$TARGET_MSI"; fi
           mv build/compose/jars/*.jar "build/compose/jars/MxT-${VERSION}-windows-x64.jar"
@@ -215,7 +227,7 @@ jobs:
             MxT-*-linux-x64.tar.gz
 
   pre-release:
-    needs: [check-version, build-macos, build-windows, build-linux]
+    needs: [check-version, build-macos, build-windows, build-linux, windows-verification]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -252,6 +264,8 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          # The verification workflow also uploads a preview MSI and ZIP.
+          pattern: '{macos-aarch64,windows-packages,linux-packages}'
           merge-multiple: true
           path: artifacts
 

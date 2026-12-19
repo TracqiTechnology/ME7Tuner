@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import androidx.compose.ui.text.AnnotatedString
+import data.model.EcuPlatform
 import data.parser.bin.BinParser
 import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
@@ -35,9 +36,12 @@ import domain.math.map.Map3d
 import domain.model.fueltrim.FuelTrimAnalyzer
 import domain.model.fueltrim.FuelTrimBulkApply
 import domain.model.fueltrim.FuelTrimSettings
+import domain.model.fueltrim.RkwTableWithData
 import domain.model.kfmiop.Kfmiop
 import domain.model.rlsol.Rlsol
 import domain.port.CalibrationMapSlot
+import ecu.api.MapWriteTargetPolicy.CalibrationMapFamily
+import ecu.registry.EcuModules
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.tagText
 import replay.ComposeInteractions.editCell
@@ -150,8 +154,7 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
     // ── 1. Fuel Trim: default 5% outlier tolerance pulls full 15-20% (not capped at 5%) +
     //       63/63 atomic bulk apply with zero round-trip failures + overflow refusal atomicity ──
 
-    @Test
-    fun `Fuel Trim pulls full 18 percent at default 5 percent outlier tolerance, bulk-applies all 63 tables atomically, and stays atomic on overflow`() {
+    private fun highPullLog(): File {
         // Build a realistic warm closed-loop DS1 log with large rich pulls (-18% at 2400 rpm / 60% load,
         // -15% at 3200 rpm / 80% load) AND realistic sample scatter (sigma ~6.7% > 5.0%!).
         // Under the old "Max std deviation = 5%" reject rule, these cells were dropped to 0% until
@@ -166,7 +169,7 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
             // (rpm, load, lean +16% pull at 4000 rpm / 100% load with scatter)
             Triple(4000.0, 100.0, listOf(1.08, 1.11, 1.14, 1.16, 1.16, 1.17, 1.19, 1.22, 1.25)),
         )
-        val highPullLog = File(logDir, "high_pull_noisy.csv").apply {
+        return File(logDir, "high_pull_noisy.csv").apply {
             val sb = StringBuilder()
             sb.appendLine("DS1 firmware:test,MED17")
             sb.appendLine("Time(s),Eng spd(nmot_w) (1/min),Load rel(rl_w) (%),Lambda STFT(frm_w) (-),FT LT(fra_w) (-),Temp coolant(tmot) (C),Lambda ctrl(B_lr) (-),Lambda setpoint(lamsbg_w) (-),Rel fuel mass(rk_w) (%),Add adap(rka_w) (%)")
@@ -185,7 +188,130 @@ class Med17BalazsFeedbackReplayTest : ProjectReplayTest() {
             }
             writeText(sb.toString())
         }
+    }
 
+    private val nativeNames = (1..3).map { "Rel fuel mass fac inj type corr HO$it" }.toSet()
+
+    private fun switchNames(index: Int) = nativeNames.flatMap {
+        listOf("$it Gasoline $index", "$it Ethanol $index")
+    }.toSet()
+
+    @Test
+    fun quickSelectMatchesExactNativeAndSwitchedTargetsAcrossAllSixDefinitions() {
+        val policy = EcuModules.forPlatform(EcuPlatform.MED17).writeTargetPolicy
+        val variants = ALL_MED17_CORPUS.distinctBy { it.first }
+        assertEquals(6, variants.size)
+        for ((xdf, bin, count) in variants) {
+            val definitions = PrivateTestData.file(xdf).inputStream().use { XdfParser.parseToList(it).second }
+            val maps = PrivateTestData.file(bin).inputStream().use { BinParser.parseToList(it, definitions) }
+            val tables = FuelTrimBulkApply.enumerateRkwTables(maps)
+            val expectedSlots = if (count == 63) (0..9).flatMap(::switchNames).toSet() else emptySet()
+            val catalog = policy.discoverTargets(CalibrationMapFamily.RKW_TRIM, maps)
+            assertEquals(count, tables.size, xdf)
+            assertEquals(nativeNames, catalog.nativeTables.map { it.first.tableName }.toSet(), xdf)
+            assertEquals(expectedSlots, (catalog.gasolineSlots + catalog.ethanolSlots).map { it.definition.tableName }.toSet(), xdf)
+            assertEquals(nativeNames, FuelTrimBulkApply.selectByMapSwitch(tables, false), xdf)
+            assertEquals(expectedSlots, FuelTrimBulkApply.selectByMapSwitch(tables, true), xdf)
+            for (index in 0..9) {
+                val expected = if (count == 63) switchNames(index) else emptySet()
+                assertEquals(expected, FuelTrimBulkApply.selectByMapSwitchIndex(tables, index), "$xdf switch $index")
+            }
+        }
+    }
+
+    private fun withBulkDraft(
+        xdf: String = XDF_404E,
+        bin: String = BIN_404E_STAGE2,
+        seedOverflow: Boolean = false,
+        checkDraft: SkikoComposeUiTest.(File, List<RkwTableWithData>) -> Unit
+    ) {
+        val stock = prepareCarFiles(xdf, bin, "mxt-bulk-car")
+        val definitions = PrivateTestData.file(xdf).inputStream().use { XdfParser.parseToList(it).second }
+        val tables = stock.inputStream().use { FuelTrimBulkApply.enumerateRkwTables(BinParser.parseToList(it, definitions)) }
+        if (seedOverflow) {
+            // One non-primary 16x16 table near the u16 limit. The positive correction overflows it.
+            val z = tables.last().tableDefinition.zAxis
+            assertEquals(16, z.sizeBits)
+            val bytes = stock.readBytes()
+            for (offset in z.address until z.address + 512 step 2) {
+                bytes[offset] = 0
+                bytes[offset + 1] = 0xfa.toByte()
+            }
+            stock.writeBytes(bytes)
+        }
+        val original = stock.readBytes()
+        val log = highPullLog()
+        val store = firstStart(tempDir("mxt-bulk-store"))
+        val chooser = FakeFileChooser()
+        app(chooser, window = WINDOW) {
+            addCustomer("Bulk corrections")
+            val car = createCar(chooser, stock, "RS3", chooseProfileOption = if (xdf == XDF_404E) 0 else null)
+            openSection("Calibration")
+            awaitMapParsed { FuelTrimBulkApply.enumerateRkwTables(it).size == tables.size }
+            click("draft-create")
+            waitForTag("draft-banner")
+            val draft = draftBin(store, car.id, 1)
+            waitUntil(timeoutMillis = WAIT_MS) { ReplayHarness.mapSource()?.value?.canonicalFile == draft.canonicalFile }
+            openTab("Fuel Trim")
+            val imported = importOnTool(chooser, listOf(log))
+            assertTrue(imported.any { it.startsWith("Imported ") }, imported.toString())
+            awaitTag("fuel-trim-status", 60_000L) { it.startsWith("✓ Loaded 1 file(s)") }
+            onNodeWithText("Show (", substring = true).performScrollTo().performClick()
+            waitForIdle()
+            assertTrue(original.contentEquals(draft.readBytes()), "Initial draft differs from input")
+            checkDraft(draft, tables)
+            assertTrue(original.contentEquals(store.revisionBin(car.id, 0).readBytes()), "R0 must stay immutable")
+        }
+    }
+
+    @Test
+    fun quickSelectMapSwitchChangesOnlyTheSixtySwitchedTables() = withBulkDraft { draft, tables ->
+        val before = draft.readBytes()
+        onNodeWithText("Select All").performScrollTo().performClick()
+        onNodeWithTag("fuel-trim-bulk-apply").assertTextEquals("Apply to Selected (0) to R1 draft")
+        onNodeWithText("All MAP Switch").performScrollTo().performClick()
+        onNodeWithTag("fuel-trim-bulk-apply").performScrollTo().performClick()
+        awaitTag("fuel-trim-bulk-status", 120_000L) { it.startsWith("✓") || it.startsWith("⚠") }
+        val after = draft.readBytes()
+        val switched = (0..9).flatMap(::switchNames).toSet()
+        val selected = tables.filter { it.tableDefinition.tableName in switched }
+        assertEquals(60, selected.size)
+        // Restore only the expected Z blocks in memory. Every other byte must still match.
+        for (table in selected) {
+            val start = table.tableDefinition.zAxis.address
+            assertTrue((start until start + 512).any { after[it] != before[it] }, table.tableDefinition.tableName)
+            before.copyInto(after, start, start, start + 512)
+        }
+        assertTrue(before.contentEquals(after), "A native table or unrelated byte changed")
+        assertEquals("✓ Applied corrections to 60 table(s)", tagText("fuel-trim-bulk-status"))
+    }
+
+    @Test
+    fun nativeOnlyDraftDoesNotOfferMapSwitchTargets() {
+        val (xdf, bin) = ALL_MED17_CORPUS.first { it.first.contains("/404H/") }
+        withBulkDraft(xdf, bin) { _, _ ->
+            onNodeWithText("All MAP Switch").assertDoesNotExist()
+            onNodeWithTag("fuel-trim-select-mode-active-switch").assertDoesNotExist()
+            onNodeWithText("All Native").performScrollTo().performClick()
+            onNodeWithTag("fuel-trim-bulk-apply").assertTextEquals("Apply to Selected (0) to R1 draft")
+        }
+    }
+
+    @Test
+    fun rejectedBulkApplyLeavesAllSixtyThreeTablesUntouched() = withBulkDraft(seedOverflow = true) { draft, tables ->
+        val before = draft.readBytes()
+        onNodeWithTag("fuel-trim-bulk-apply").performScrollTo()
+            .assertTextEquals("Apply to Selected (63) to R1 draft").performClick()
+        awaitTag("fuel-trim-bulk-status", 120_000L) { it.startsWith("✓") || it.startsWith("⚠") }
+        val status = tagText("fuel-trim-bulk-status")
+        assertTrue(status.startsWith("⚠ 0 succeeded, 1 failed"), status)
+        assertTrue(tables.last().metadata.displayLabel in status, status)
+        assertTrue(before.contentEquals(draft.readBytes()), "Diagnosing one bad target must not write the other 62")
+    }
+
+    @Test
+    fun `Fuel Trim pulls full 18 percent at default 5 percent outlier tolerance, bulk-applies all 63 tables atomically, and stays atomic on overflow`() {
+        val highPullLog = highPullLog()
         val stockBin = prepareCarFiles(XDF_404E, BIN_404E_STAGE2, "mxt-balazs-ft-car")
         val stockBytes = stockBin.readBytes()
         val storeRoot = tempDir("mxt-balazs-ft-store")

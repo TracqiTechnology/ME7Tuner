@@ -26,6 +26,8 @@ import domain.math.map.Map3d
 import domain.port.AppProjectRepository
 import domain.port.DefaultDispatcherProvider
 import domain.port.DispatcherProvider
+import ecu.api.CalibrationStrategy
+import ecu.registry.EcuModules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -513,6 +515,7 @@ class AppProjectController(
         tableDefinitions: List<TableDefinition>,
     ): String? {
         val car = store.cars.value.firstOrNull { it.id == carId } ?: return null
+        if (car.setup.calibrationStrategy == CalibrationStrategy.OEM) return "OEM Bosch uses manual map assignments."
         val profileFamily = EcuPlatform.entries.firstOrNull { it.name == profile.ecuPlatform }
         if (profileFamily != null && profileFamily != car.family) {
             return "This profile is for ${profileFamily.shortName}; this car is ${car.family.shortName}"
@@ -527,7 +530,7 @@ class AppProjectController(
     }
 
     fun autoApplyProfileForCar(carId: String, profile: ConfigurationProfile, tableDefinitions: List<TableDefinition>) {
-        if (store.cars.value.none { it.id == carId }) return
+        if (store.cars.value.none { it.id == carId && it.setup.calibrationStrategy != CalibrationStrategy.OEM }) return
         applyProfileToCar(carId, profile, tableDefinitions, recordProfileName = false)
     }
 
@@ -578,6 +581,12 @@ class AppProjectController(
         val car = store.cars.value.firstOrNull { it.id == carId }
             ?: return ConfigurationProfile(name = name)
         return ProfileCatalog.exportCarProfile(car, name, tables)
+    }
+
+    override fun setCalibrationStrategy(carId: String, strategy: CalibrationStrategy) {
+        val car = openCar.value?.takeIf { it.id == carId } ?: return
+        if (EcuModules.forPlatform(car.family).calibrationStrategies == null) return
+        updateCarSetup(carId) { it.copy(calibrationStrategy = strategy) }
     }
 
     override fun detectEcuForBin(bin: File): Detection =

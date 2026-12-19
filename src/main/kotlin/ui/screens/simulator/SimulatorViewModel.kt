@@ -212,7 +212,7 @@ class SimulatorViewModel(
         var pendingRequest: Pair<Long, SimulationRunRequest>? = null
 
         synchronized(stateLock) {
-            val ecuModule = EcuModules.forPlatform(platform)
+            val ecuModule = if (platform == session.context.family) session.ecuModule else EcuModules.forPlatform(platform)
             val availableGears = (2..ecuModule.simulator.defaultGearRatios().lastIndex).toList()
             val supportsMapSwitching = ecuModule.writeTargetPolicy.supportsMapSwitching
 

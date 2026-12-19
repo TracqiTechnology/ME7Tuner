@@ -18,6 +18,7 @@ import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
 import data.project.Car
 import data.project.draft.DraftCar
+import data.project.excludedDefinitions
 import domain.model.logplotter.VehicleDynoProfile
 import domain.model.me7.Hack5120Mode
 import domain.model.simulator.plant.EcuCalibrationSnapshot
@@ -394,7 +395,9 @@ internal object AgentProjectService {
             "csv" -> WinOlsCsvDefinitionAdapter.toTableDefinitions(WinOlsCsvParser.parseFile(defFile))
             else -> throw IllegalArgumentException("Unsupported definition extension '.$ext' (supported: .xdf, .kp, .a2l, .csv)")
         }
-        val parsed = FileInputStream(binFile).use { BinParser.parseToList(it, defs) }
+        val hidden = engine.activeCar()?.excludedDefinitions(defs).orEmpty()
+        val visible = if (hidden.isEmpty()) defs else defs.filterNot { it in hidden }
+        val parsed = FileInputStream(binFile).use { BinParser.parseToList(it, visible) }
         engine.definitionFile = defFile
         engine.definitionFormat = ext
         engine.baseBinFile = baseBin ?: binFile
@@ -402,7 +405,8 @@ internal object AgentProjectService {
         engine.platform = plat
         engine.hack5120 = is5120 ||
             (ecu.registry.EcuModules.forPlatform(plat).workflow.capabilities.has5120Hack && Hack5120Mode.detectHintFromBin(parsed) != null)
-        engine.tableDefs = defs
+        engine.excludedDefinitions = hidden
+        engine.tableDefs = visible
         engine.mapList = parsed
         engine.cachedPlant = null
         engine.cachedPlantKey = null

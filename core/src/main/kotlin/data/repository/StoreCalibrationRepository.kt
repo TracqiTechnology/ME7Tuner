@@ -1,5 +1,6 @@
 package data.repository
 
+import data.model.EcuPlatform
 import data.parser.a2l.A2lParser
 import data.parser.bin.BinParser
 import data.parser.csv.WinOlsCsvMapDefinition
@@ -11,7 +12,9 @@ import data.parser.xdf.TableDefinition
 import data.parser.xdf.XdfParser
 import data.profile.MapDefinitionRef
 import data.project.Car
+import data.project.CarDefinitions
 import data.project.MapAssignment
+import data.project.excludedDefinitions
 import domain.math.map.Map3d
 import domain.model.calibration.MapSlotResolver
 import domain.port.BinWriteGateway
@@ -19,11 +22,14 @@ import domain.port.CalibrationMapSlot
 import domain.port.CalibrationRepository
 import domain.port.CalibrationState
 import domain.port.DispatcherProvider
+import ecu.api.CalibrationStrategy
+import ecu.registry.EcuModules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -329,6 +335,26 @@ class StoreCalibrationRepository(
         }
     }
 
+    override fun supportsCalibrationStrategies(family: EcuPlatform): Boolean =
+        EcuModules.forPlatform(family).calibrationStrategies != null
+
+    override suspend fun recommendStrategy(family: EcuPlatform, definitions: CarDefinitions): CalibrationStrategy? {
+        val strategies = EcuModules.forPlatform(family).calibrationStrategies ?: return null
+        // Use the same source priority as an open car. Never publish this preview to live editors.
+        val preview = scope.async {
+            val parsed = parseDefinitions(
+                definitions.xdf?.let(::File), definitions.winOlsCsv?.let(::File),
+                definitions.kp?.let(::File), definitions.a2l?.let(::File),
+            )
+            strategies.recommend(parsed.merged)
+        }
+        return try {
+            preview.await()
+        } finally {
+            preview.cancel()
+        }
+    }
+
     private fun parseDefinitions(
         xdfFile: File?,
         csvFile: File?,
@@ -411,8 +437,20 @@ class StoreCalibrationRepository(
             _mapSource.value = snapshot.mapSource
             _xdfSource.value = snapshot.xdfSource
             _parseError.value = snapshot.binParseError
-            _state.value = snapshot
-            _attributedState.value = AttributedCalibrationState(carId, snapshot)
+            val car = currentCar()?.takeIf { it.id == carId }
+            val visible = if (car?.setup?.calibrationStrategy == CalibrationStrategy.OEM) {
+                // BinParser resolves inline addresses from the ECU headers. Match and guard
+                // those exact definitions, including corrected copies of hidden switch maps.
+                val resolved = snapshot.tables.map { it.first }.ifEmpty { snapshot.tableDefinitions }
+                val hidden = car.excludedDefinitions(resolved)
+                snapshot.copy(
+                    tables = snapshot.tables.filterNot { it.first in hidden },
+                    tableDefinitions = resolved.filterNot { it in hidden },
+                    excludedDefinitions = hidden.toList(),
+                )
+            } else snapshot
+            _state.value = visible
+            _attributedState.value = AttributedCalibrationState(carId, visible)
         }
     }
 
@@ -444,11 +482,12 @@ class StoreCalibrationRepository(
         currentCar()?.setup?.maps.orEmpty()
 
     override fun kfzwSwitchMapCount(): Int =
-        currentCar()?.setup?.kfzwSwitchMaps?.size ?: 0
+        currentCar()?.setup?.takeUnless { it.calibrationStrategy == CalibrationStrategy.OEM }?.kfzwSwitchMaps?.size ?: 0
 
     override fun kfzwSwitchMaps(): List<Pair<Int, Pair<TableDefinition, Map3d>?>> {
         val car = currentCar() ?: return emptyList()
         val tables = _state.value.tables
+        if (car.setup.calibrationStrategy == CalibrationStrategy.OEM) return emptyList()
         return car.setup.kfzwSwitchMaps.mapIndexed { idx, ref ->
             idx to MapSlotResolver.resolve(MapAssignment(ref.tableName, ref.tableDescription, ref.unit), tables)
         }
@@ -538,6 +577,10 @@ class PinnedCalibrationRepositoryView(
     private fun stateForPinnedCar(attributed: StoreCalibrationRepository.AttributedCalibrationState): CalibrationState =
         if (attributed.carId == carId) attributed.state else CalibrationState()
 
+    override fun supportsCalibrationStrategies(family: EcuPlatform) = delegate.supportsCalibrationStrategies(family)
+    override suspend fun recommendStrategy(family: EcuPlatform, definitions: CarDefinitions) =
+        delegate.recommendStrategy(family, definitions)
+
     private fun pinnedCar(): Car? = controller.cars.value.firstOrNull { it.id == carId }
 
     override fun findMap(slot: CalibrationMapSlot): Pair<TableDefinition, Map3d>? =
@@ -571,11 +614,12 @@ class PinnedCalibrationRepositoryView(
         pinnedCar()?.setup?.maps.orEmpty()
 
     override fun kfzwSwitchMapCount(): Int =
-        pinnedCar()?.setup?.kfzwSwitchMaps?.size ?: 0
+        pinnedCar()?.setup?.takeUnless { it.calibrationStrategy == CalibrationStrategy.OEM }?.kfzwSwitchMaps?.size ?: 0
 
     override fun kfzwSwitchMaps(): List<Pair<Int, Pair<TableDefinition, Map3d>?>> {
         val car = pinnedCar() ?: return emptyList()
         val tables = _state.value.tables
+        if (car.setup.calibrationStrategy == CalibrationStrategy.OEM) return emptyList()
         return car.setup.kfzwSwitchMaps.mapIndexed { idx, ref ->
             idx to MapSlotResolver.resolve(MapAssignment(ref.tableName, ref.tableDescription, ref.unit), tables)
         }

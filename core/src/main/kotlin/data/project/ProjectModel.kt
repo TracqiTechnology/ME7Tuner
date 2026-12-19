@@ -3,6 +3,7 @@ package data.project
 import data.model.EcuPlatform
 import data.profile.ConfigurationProfile
 import data.profile.MapDefinitionRef
+import ecu.api.CalibrationStrategy
 import kotlinx.serialization.Serializable
 
 /** A person whose cars the user works on ("You" is one). */
@@ -70,6 +71,8 @@ data class CarSetup(
     val kfzwSwitchMaps: List<MapDefinitionRef> = emptyList(),
     /** Numeric settings + log headers (the profile's map definitions are ignored on apply). */
     val settings: ConfigurationProfile? = null,
+    /** Older cars and logger-only setups retain the family default until explicitly confirmed. */
+    val calibrationStrategy: CalibrationStrategy? = null,
 )
 
 @Serializable

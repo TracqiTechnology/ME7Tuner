@@ -3,6 +3,9 @@ package ecu.med17
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
 import domain.model.fueltrim.RkwTableMetadata
+import ecu.api.CalibrationStrategies
+import ecu.api.CalibrationStrategy
+import ecu.api.EcuModule
 import ecu.api.MapWriteTargetPolicy
 import ecu.api.MapWriteTargetPolicy.CalibrationMapFamily
 import ecu.api.MapWriteTargetPolicy.SwitchCatalog
@@ -15,7 +18,7 @@ import ecu.api.MapWriteTargetPolicy.SwitchSlot
  * DS1 map-switched calibration families (`KRKATE_PFI`, `KRKATE_GDI`, `PFI_SHARE_WARM`,
  * `PFI_SHARE_AVG_TEMP`, `KFZW_MAIN`, `RKW_TRIM`) on both DAZA (`404A/E/G/J`) and DNWA (`404H/L`) XDFs.
  */
-object Ds1MapWriteTargetPolicy : MapWriteTargetPolicy {
+object Ds1MapWriteTargetPolicy : MapWriteTargetPolicy, CalibrationStrategies {
 
     private const val ETHANOL_THRESHOLD_PCT = 60.0
     private const val GASOLINE_THRESHOLD_PCT = 20.0
@@ -36,6 +39,50 @@ object Ds1MapWriteTargetPolicy : MapWriteTargetPolicy {
         """^Ignition\s+GDI(?:\+-PFI)?\s+ex\s+cam\s+control/std\s+valve\s+lift\s+\(MAIN\)\s+(Gasoline|Ethanol)\s+(\d+)$""",
         RegexOption.IGNORE_CASE
     )
+
+    override fun moduleFor(strategy: CalibrationStrategy): EcuModule = when (strategy) {
+        CalibrationStrategy.DS1 -> Med17Module
+        CalibrationStrategy.OEM -> OemMed17Module
+    }
+
+    // Include switch-specific axes and other families in the OEM exclusion, even when
+    // the six calibration editors only understand a subset of the available slots.
+    private val indexedFuel = Regex("""\b(?:Gasoline|Ethanol)\s+[0-9]\b""", RegexOption.IGNORE_CASE)
+    private val nativeSymbol = Regex("""^(?:KRKATE(?:PFI)?|KFZW\d*|KFZWOP\d*)(?:\s|$)""", RegexOption.IGNORE_CASE)
+
+    private fun isSwitchDefinition(definition: TableDefinition): Boolean = with(definition) {
+        indexedFuel.containsMatchIn(tableName) || indexedFuel.containsMatchIn(tableDescription) ||
+            RkwTableMetadata.parse(tableName, tableDescription)?.isMapSwitch == true
+    }
+
+    override fun excludedDefinitions(strategy: CalibrationStrategy, definitions: List<TableDefinition>) =
+        if (strategy == CalibrationStrategy.OEM) definitions.filterTo(linkedSetOf(), ::isSwitchDefinition) else emptySet()
+
+    override fun writeRefusal(
+        strategy: CalibrationStrategy,
+        definitions: List<TableDefinition>,
+        targets: List<TableDefinition>,
+    ): String? = when {
+        strategy != CalibrationStrategy.OEM -> null
+        definitions.isEmpty() -> "Load native definitions before writing in OEM Bosch."
+        definitions.any(::isSwitchDefinition) || targets.any(::isSwitchDefinition) ->
+            "DS1 switch maps found. OEM Bosch is read-only with these definitions."
+        targets.any { it !in definitions } -> "Select a native map from the active definitions."
+        else -> null
+    }
+
+    override fun recommend(definitions: List<TableDefinition>): CalibrationStrategy? {
+        var native = false
+        for (definition in definitions) {
+            if (isSwitchDefinition(definition)) return CalibrationStrategy.DS1
+            val title = definition.tableName.trim()
+            if (nativeSymbol.containsMatchIn(title) || nativeSymbol.containsMatchIn(definition.tableDescription.trim()) ||
+                title.equals("PFI share normal op HOM warm", ignoreCase = true) ||
+                title.equals("PFI share normal op HOM avg temp", ignoreCase = true)
+            ) native = true
+        }
+        return if (native) CalibrationStrategy.OEM else null
+    }
 
     override fun discoverTargets(
         family: CalibrationMapFamily,

@@ -87,9 +87,8 @@ object Med17WorkflowDescriptor : EcuWorkflowDescriptor {
     )
 
     override val toolsWorkflows: List<ToolsWorkflowId> = listOf(
-        ToolsWorkflowId.LOGGER,
-        ToolsWorkflowId.A2L_GENERATOR,
-        ToolsWorkflowId.AXIS_RESCALER
+        ToolsWorkflowId.AXIS_RESCALER,
+        ToolsWorkflowId.A2L_GENERATOR
     )
 
     override fun kfmiopPlatformNote(isScalar: Boolean): String = if (isScalar) {
