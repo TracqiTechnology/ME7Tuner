@@ -44,6 +44,7 @@ import domain.port.DraftRepository
 import ui.screens.draft.FinishDraftDialog
 import ui.screens.projects.PickDefinitionDialog
 import ui.screens.projects.definitionsFromFile
+import ui.screens.projects.rememberRevisionExport
 import ui.theme.TqTheme
 import java.io.File
 
@@ -192,6 +193,8 @@ private fun OpenDraftBar(
 ) {
     var showFinish by remember { mutableStateOf(false) }
     var checksumTick by remember { mutableIntStateOf(0) }
+    val export = rememberRevisionExport()
+    val projectRepo = rememberAppProjectRepository()
     val commitCount by binWriter.commitCount.collectAsState()
     val checksumReport = remember(draft.binFile, isMe7, commitCount, checksumTick) {
         if (!isMe7 || !draft.binFile.isFile) null
@@ -294,6 +297,21 @@ private fun OpenDraftBar(
                 ) {
                     Text("View R${draft.parent}")
                 }
+            }
+            export.message?.let {
+                Text(
+                    it, style = MaterialTheme.typography.labelSmall,
+                    color = if (export.failed) TqTheme.colors.bad else TqTheme.colors.text2,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 260.dp).testTag("export-status"),
+                )
+            }
+            TextButton(
+                onClick = { export.export(car.id, projectRepo.cars.value.firstOrNull { it.id == car.id }?.name ?: "car", draft.number) },
+                modifier = Modifier.height(BAR_ACTION_HEIGHT).testTag("draft-export"),
+                contentPadding = BAR_ACTION_PADDING
+            ) {
+                Text("Export R${draft.number}…")
             }
             DraftPrimaryAction("Finish R${draft.number}", "draft-finish") { showFinish = true }
         }

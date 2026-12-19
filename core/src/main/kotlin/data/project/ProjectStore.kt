@@ -135,6 +135,29 @@ class ProjectStore(val root: File) {
     }
 
     /**
+     * The reserved customer that holds cars started without one. Its id is [UNFILED_CUSTOMER_ID] (real
+     * customers have UUIDs), written on first use and never at startup. Idempotent.
+     */
+    fun ensureUnfiledCustomer(): Customer = locked {
+        _customers.value.firstOrNull { it.id == UNFILED_CUSTOMER_ID }?.let { return@locked it }
+        val customer = Customer(id = UNFILED_CUSTOMER_ID, name = UNFILED_CUSTOMER_NAME, createdAt = Instant.now().toString())
+        writeAtomic(File(customersDir, "${customer.id}.json"), json.encodeToString(Customer.serializer(), customer))
+        _customers.value = _customers.value + customer
+        customer
+    }
+
+    /**
+     * Files [carId] under [customerId]: one atomic rewrite of `car.json` that changes `customerId` and
+     * nothing else. Refuses an unknown car, an unknown customer and the Unfiled customer as a target.
+     */
+    fun moveCar(carId: String, customerId: String): Car = locked {
+        val car = requireCar(carId)
+        require(customerId != UNFILED_CUSTOMER_ID) { "A car is filed under a customer, not under Unfiled" }
+        require(_customers.value.any { it.id == customerId }) { "No customer $customerId" }
+        if (car.customerId == customerId) car else persistCar(car.copy(customerId = customerId))
+    }
+
+    /**
      * Makes a car from [stockBin]: copies it in as R0 (verified, read-only), and records the car.
      * [workingBin] is the file Calibration writes to; it defaults to [stockBin] itself, so R0 is a
      * copy and never the write target.
@@ -150,6 +173,9 @@ class ProjectStore(val root: File) {
         workingBin: File = stockBin,
         r0Name: String = "Stock",
         setup: CarSetup = CarSetup(),
+        /** Record the car's own R0 as the working BIN instead of [workingBin] (the caller's file is never kept). */
+        workingBinIsR0: Boolean = false,
+        copyNoticePending: Boolean = false,
     ): Car = locked {
         val id = newCarId(customerId, name)
         val now = Instant.now().toString()
@@ -168,8 +194,9 @@ class ProjectStore(val root: File) {
             } else null
             val car = Car(
                 id = id, customerId = customerId, name = name.trim(), family = family,
-                workingBin = workingBin.absolutePath, definitions = definitions, profileName = profileName,
-                partNumber = partNumber, setup = setup, createdAt = now,
+                workingBin = (if (workingBinIsR0) revisionBin(id, 0) else workingBin).absolutePath,
+                definitions = definitions, profileName = profileName,
+                partNumber = partNumber, setup = setup, createdAt = now, copyNoticePending = copyNoticePending,
                 revisions = listOf(
                     Revision(0, r0Name, null, "R0.bin", stockBin.name, null, false, now, definitionId = initialDef?.id)
                 ),
@@ -400,9 +427,12 @@ class ProjectStore(val root: File) {
         if (number < 0) unassignedLogDir(carId)
         else File(File(File(carDir(carId), "revisions"), "R$number"), "logs")
 
-    /** Removes a car and its folder (migration rollback). */
-    fun deleteCar(carId: String) = locked {
-        discardCarDir(carId)
+    /**
+     * Removes a car and its folder (migration rollback). `draft/` is left alone unless [includeDraft]:
+     * the caller that owns the draft has discarded it, or the car is being removed for good.
+     */
+    fun deleteCar(carId: String, includeDraft: Boolean = false) = locked {
+        discardCarDir(carId, includeDraft)
         published.value = published.value.filter { it.id != carId }
         if (index.lastCarId == carId) { index = index.copy(lastCarId = null); writeIndex() }
     }
@@ -451,16 +481,20 @@ class ProjectStore(val root: File) {
     private fun writeIndex() = writeAtomic(indexFile, json.encodeToString(Index.serializer(), index))
 
     /** Removes everything of a car except `draft/`, which is not this store's to touch. */
-    private fun discardCarDir(carId: String) {
+    private fun discardCarDir(carId: String, includeDraft: Boolean = false) {
         val dir = carDir(carId)
         val draft = File(dir, DRAFT_DIR)
         dir.walkBottomUp()
-            .filter { it != draft && !it.startsWith(draft) }
+            .filter { includeDraft || (it != draft && !it.startsWith(draft)) }
             .forEach { it.setWritable(true); it.delete() }   // a directory holding draft/ stays: delete() fails on it
     }
 
     companion object {
         private const val CAR_FILE = "car.json"
+
+        /** Id of the reserved customer that holds cars without one; real customer ids are UUIDs. */
+        const val UNFILED_CUSTOMER_ID = "unfiled"
+        const val UNFILED_CUSTOMER_NAME = "Unfiled"
         private const val DRAFT_DIR = "draft"
 
         private val json = Json {

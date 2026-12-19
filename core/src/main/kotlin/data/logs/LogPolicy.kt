@@ -17,13 +17,13 @@ object LogPolicy {
     /** "ME7Logger CSV, MxT Logger CSV, Zeitronix" */
     fun reads(family: EcuPlatform): String = accepted(family).joinToString(", ") { it.label }
 
+    /** What a screen shows for a file that is not a log MxT reads at all. */
+    fun unrecognisedText(fileName: String, facts: LogFacts): String =
+        "$fileName isn't a log MxT reads (${facts.reason ?: "unrecognised file"}). " +
+            "Supported: ME7Logger CSV, Dyno Spectrum DS1, Zeitronix."
+
     fun judge(fileName: String, facts: LogFacts, family: EcuPlatform): Verdict {
-        if (!facts.recognised) {
-            return Verdict.Refused(
-                "$fileName isn't a log MxT reads (${facts.reason ?: "unrecognised file"}). " +
-                    "Supported: ME7Logger CSV, Dyno Spectrum DS1, Zeitronix."
-            )
-        }
+        if (!facts.recognised) return Verdict.Refused(unrecognisedText(fileName, facts))
         if (facts.kind in accepted(family)) return Verdict.Accepted
         val kindText = facts.kind.impliedFamily
             ?.let { "a ${facts.kind.label} log (${it.shortName})" }
