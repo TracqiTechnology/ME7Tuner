@@ -63,7 +63,6 @@ fun MxTApp(
         LocalQuickStart provides quickStart,
     ) {
         ui.screens.logger.RecordingGuardDialog()
-        QuickStartHost(quickStart)
         ScreenGround(modifier = Modifier.fillMaxSize().quickStartDropTarget(quickStart)) {
             Row(modifier = Modifier.fillMaxSize()) {
                 if (screen.hasRail) {
@@ -91,6 +90,8 @@ fun MxTApp(
                 }
             }
         }
+        // Over the screens: the drag prompt, the questions and the refusals are not hidden by them.
+        QuickStartHost(quickStart)
     }
 }
 
