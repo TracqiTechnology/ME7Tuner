@@ -165,7 +165,7 @@ object UniversalLogLoader {
         val vals = timeChannel.values
         val unitLower = timeChannel.unit.lowercase(Locale.ROOT)
         val nameLower = timeChannel.name.lowercase(Locale.ROOT)
-        val isMs = unitLower == "ms" || nameLower.contains("(ms)")
+        val isMs = unitLower == "ms" || nameLower.contains("(ms)") || looksLikeIntegerMilliseconds(vals)
         val scale = if (isMs) 0.001 else 1.0
         val out = DoubleArray(rowCount)
         var lastValid = 0.0
@@ -180,6 +180,33 @@ object UniversalLogLoader {
             }
         }
         return out
+    }
+
+    /**
+     * Detects DS1 / logger exports whose time column is labelled `Time(s)` while actually storing
+     * integer milliseconds (e.g. `3453, 3463, 3472` = 100 Hz in ms). Requires at least 10 positive
+     * deltas, >=95% integer finite values, and a median step in 5..200 ms (5..200 Hz).
+     */
+    private fun looksLikeIntegerMilliseconds(vals: DoubleArray): Boolean {
+        val posDeltas = ArrayList<Double>(minOf(vals.size, 512))
+        var finiteCount = 0
+        var integerCount = 0
+        var prev = Double.NaN
+        for (v in vals) {
+            if (!v.isFinite()) continue
+            finiteCount++
+            if (abs(v - kotlin.math.round(v)) < 1e-6) integerCount++
+            if (prev.isFinite()) {
+                val d = v - prev
+                if (d > 0.0) posDeltas.add(d)
+            }
+            prev = v
+        }
+        if (finiteCount < 10 || posDeltas.size < 10) return false
+        if (integerCount < finiteCount * 0.95) return false
+        posDeltas.sort()
+        val medianDt = posDeltas[posDeltas.size / 2]
+        return medianDt in 5.0..200.0
     }
 
     private fun detectCanonicalSignals(channels: List<LogChannel>): Map<CanonicalSignal, String> {
@@ -234,7 +261,10 @@ object UniversalLogLoader {
         put(CanonicalSignal.IAT_C, find("tanslin", "tans", "iat", "intake air temp"))
         put(CanonicalSignal.COOLANT_C, find("tmotlin", "tmot", "ect", "coolant"))
         put(CanonicalSignal.EGT_C, find("tabgm_w", "tabgm", "egt", "egt1"))
-        put(CanonicalSignal.SPEED_KMH, find("vfil_w", "vfzg_w", "vehv_v", "v_fzg", "speed", "vss"))
+        put(
+            CanonicalSignal.SPEED_KMH,
+            find("vfil_w", "vfzg_w", "vehv_v", "v_fzg", "vehv_vwhlfrtl", "vehv_vwhlfrtr", "vehv_vwhlrrl", "vehv_vwhlrrr", "speed", "vss")
+        )
         put(CanonicalSignal.GEAR, find("gangi", "gang", "gear", "tra_numgear"))
         put(CanonicalSignal.INJ_PULSE_MS, find("ti_b1", "ti_b2", "te_w", "inj_ms"))
         put(CanonicalSignal.RAIL_PRESSURE, find("railp_pflt", "pr_w", "rail_p", "fuel pressure"))

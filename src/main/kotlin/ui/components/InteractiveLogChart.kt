@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -30,14 +31,17 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -160,6 +164,8 @@ fun InteractiveMultiPaneChart(
     onOpenAxisPicker: ((paneIndex: Int, useRightAxis: Boolean) -> Unit)? = null,
     onRemoveAxisChannels: ((paneIndex: Int, useRightAxis: Boolean, channelIds: List<String>) -> Unit)? = null,
     xAxisFooterControl: (@Composable () -> Unit)? = null,
+    isLoading: Boolean = false,
+    loadingMessage: String = "Loading logs…",
     emptyMessage: String = "Nothing plotted. Check a pull or log on the left.",
     overlayContent: (@Composable BoxScope.() -> Unit)? = null,
 ) {
@@ -251,7 +257,12 @@ fun InteractiveMultiPaneChart(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(emptyMessage, fontSize = 13.5.sp, color = tq.text2)
+                        ChartPlaceholderContent(
+                            isLoading = isLoading,
+                            loadingMessage = loadingMessage,
+                            emptyMessage = emptyMessage,
+                            tq = tq,
+                        )
                     }
                 } else {
                     visiblePanes.forEachIndexed { idx, pane ->
@@ -467,13 +478,52 @@ fun InteractiveMultiPaneChart(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(emptyMessage, fontSize = 14.sp, color = tq.text2)
+                    ChartPlaceholderContent(
+                        isLoading = isLoading,
+                        loadingMessage = loadingMessage,
+                        emptyMessage = emptyMessage,
+                        tq = tq,
+                    )
                 }
             }
 
             // Optional anchored Channel Picker overlay positioned right inside the chart plate!
             overlayContent?.invoke(this)
         }
+    }
+}
+
+@Composable
+private fun ChartPlaceholderContent(
+    isLoading: Boolean,
+    loadingMessage: String,
+    emptyMessage: String,
+    tq: TqColors,
+) {
+    if (isLoading) {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 20.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                .testTag("plotter-chart-loading"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = if (tq.isDark) tq.amber else tq.warn,
+            )
+            Text(loadingMessage, style = TqTheme.typography.bodyMedium, color = tq.text2)
+        }
+    } else {
+        Text(
+            text = emptyMessage,
+            style = TqTheme.typography.bodyMedium,
+            color = tq.text2,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 20.dp),
+        )
     }
 }
 

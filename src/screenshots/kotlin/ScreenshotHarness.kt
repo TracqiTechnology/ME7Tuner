@@ -525,7 +525,7 @@ fun main() {
     // Data Logger — Connection tab (empty state)
     captureScreen("tools/logger_connection.png") {
         val navState = NavigationState()
-        navState.navigateToTools(ToolsTab.LOGGER)
+        navState.openCarSection(CarSection.Logger)
         MxTApp(navState)
     }
 

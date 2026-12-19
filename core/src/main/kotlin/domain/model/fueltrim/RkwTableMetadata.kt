@@ -5,7 +5,7 @@ package domain.model.fueltrim
  *
  * MED17 DS1 has multiple rk_w tables organized by:
  * - Fuel type (Gasoline/Ethanol)
- * - Map switch index (0-8)
+ * - Map switch index (0-9)
  * - HO variant (HO1/HO2/HO3 = homogeneous injection strategy variants)
  *
  * Table name examples from real XDFs:
@@ -38,7 +38,9 @@ data class RkwTableMetadata(
             val fuelType = parseFuelType(tableName, tableDescription)
             val mapSwitchIndex = parseMapSwitchIndex(tableName, tableDescription)
             val hoVariant = parseHoVariant(tableName, tableDescription)
-            val isMapSwitch = FuelTrimAnalyzer.isMapSwitchTable(tableDescription)
+            // Native HO tables also use the _MAP suffix. Only a fuel-specific variant
+            // belongs to a DS1 switch bank (including the E0/E100 aliases).
+            val isMapSwitch = fuelType != FuelType.UNKNOWN && FuelTrimAnalyzer.isMapSwitchTable(tableDescription)
 
             val displayLabel = buildDisplayLabel(fuelType, mapSwitchIndex, hoVariant, isMapSwitch)
 

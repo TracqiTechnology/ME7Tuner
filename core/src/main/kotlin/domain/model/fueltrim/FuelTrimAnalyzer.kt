@@ -934,11 +934,8 @@ java.util.Locale.ROOT,                     sampleCount,
     }
 
     /**
-     * Returns `true` when [tableDescription] contains markers that identify
-     * a DS1 map-switch variant (e.g. `InjSys_RelMCorHom1_MAP Gasoline 0`).
-     *
-     * On MED17 with DS1, map-switch rk_w tables overwrite native ones at
-     * runtime, so editing a native table has no effect.
+     * Detects the MAP marker only. Native rk_w tables can also have this marker.
+     * Use [RkwTableMetadata.parse] to classify an actual table.
      */
     fun isMapSwitchTable(tableDescription: String): Boolean {
         val d = tableDescription

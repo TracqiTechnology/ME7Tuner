@@ -2,7 +2,7 @@ package ecu.med17
 
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
-import domain.model.fueltrim.FuelTrimAnalyzer
+import domain.model.fueltrim.RkwTableMetadata
 import domain.port.CalibrationMapSlot
 import ecu.api.EcuMapCatalog
 import ecu.api.EcuMapCatalog.MapSlot
@@ -37,8 +37,7 @@ object Med17MapCatalog : EcuMapCatalog {
             title = "rk_w (Fuel Trim)",
             slot = CalibrationMapSlot.RKW,
             recommendedPredicate = { def ->
-                FuelTrimAnalyzer.isRkwTable(def.tableDescription) &&
-                    FuelTrimAnalyzer.isMapSwitchTable(def.tableDescription)
+                RkwTableMetadata.parse(def.tableName, def.tableDescription)?.isMapSwitch == true
             }
         )
     )

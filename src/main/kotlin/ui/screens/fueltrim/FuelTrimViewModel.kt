@@ -126,8 +126,7 @@ object FuelTrimUiMapper {
         rkwPair: Pair<TableDefinition, Map3d>?
     ): String? {
         val mapSwitchRkwTables = mapList.filter { (def, _) ->
-            FuelTrimAnalyzer.isRkwTable(def.tableDescription) &&
-                FuelTrimAnalyzer.isMapSwitchTable(def.tableDescription)
+            RkwTableMetadata.parse(def.tableName, def.tableDescription)?.isMapSwitch == true
         }
         return when {
             mapSwitchRkwTables.isEmpty() -> null
@@ -139,7 +138,7 @@ object FuelTrimUiMapper {
                     "in this BIN. On DS1 tunes, map-switch tables overwrite native ones — select a " +
                     "map-switch variant (e.g. \"${suggested.first.tableName}\") in Configuration."
             }
-            !FuelTrimAnalyzer.isMapSwitchTable(rkwPair.first.tableDescription) -> {
+            mapSwitchRkwTables.none { it.first.tableName == rkwPair.first.tableName } -> {
                 "You've selected the native rk_w table. On DS1 tunes, map-switch tables overwrite " +
                     "native ones, so editing this table may have no effect. Consider selecting " +
                     "a map-switch variant instead (${mapSwitchRkwTables.size} available)."

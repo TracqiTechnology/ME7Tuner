@@ -6,7 +6,7 @@ import kotlin.math.abs
 
 /**
  * Functional tuning category for grouping logged & derived parameters in the Log Plotter
- * two-column channel picker and search autosuggest.
+ * two-column channel picker and the command-bar channel dropdown.
  */
 enum class LogChannelCategory(val label: String, val shortLabel: String) {
     DYNO_AND_CALC("Dyno & calculated", "Dyno/Calc"),
@@ -682,6 +682,20 @@ object LogChannelCatalog {
     ): List<PlotParameterDescriptor> = searchRanked(catalog, query, categoryFilter).map { it.descriptor }
 
     /**
+     * Groups [channels] under their [LogChannelCategory] in the enum's declaration order. A category
+     * with no channel is absent; inside a category the input order (catalog or ranked) is kept. The
+     * pane channel picker and the command-bar channel dropdown both build their sections from this.
+     */
+    fun groupByCategory(channels: List<PlotParameterDescriptor>): Map<LogChannelCategory, List<PlotParameterDescriptor>> {
+        val byCategory = channels.groupBy { it.category }
+        val ordered = LinkedHashMap<LogChannelCategory, List<PlotParameterDescriptor>>()
+        for (category in LogChannelCategory.entries) {
+            byCategory[category]?.let { ordered[category] = it }
+        }
+        return ordered
+    }
+
+    /**
      * Builds the default 3-pane [PlotPaneConfig] list for a one-click [PlotterPreset] matching the
      * Claude Design layout (pulls vs sets variants).
      */
@@ -742,21 +756,30 @@ object LogChannelCatalog {
                 }
                 if (isAggregateSets) {
                     listOf(
-                        PlotPaneConfig(0, leftChannelIds = listOf(pwrId)),
+                        PlotPaneConfig(0, leftChannelIds = listOf(pwrId), rightChannelIds = listOf(DerivedChannelIds.DYNO_ACCEL_G)),
                         PlotPaneConfig(1, leftChannelIds = listOfNotNull(actBoost)),
                         PlotPaneConfig(2, leftChannelIds = listOfNotNull(tim)),
                     )
                 } else {
-                    val p3Right = if (knockCylIds.size >= 3) knockCylIds else listOfNotNull(maxKnock)
-                    listOf(
-                        PlotPaneConfig(
-                            paneId = 0,
-                            leftChannelIds = if (isImp) listOf(pwrId, tqId) else listOf(pwrId),
-                            rightChannelIds = if (isImp) emptyList() else listOf(tqId),
-                        ),
-                        PlotPaneConfig(1, leftChannelIds = listOfNotNull(actBoost, reqBoost), rightChannelIds = listOfNotNull(wgdc)),
-                        PlotPaneConfig(2, leftChannelIds = listOfNotNull(tim), rightChannelIds = p3Right),
-                    )
+                    val knockRight = if (knockCylIds.size >= 3) knockCylIds else listOfNotNull(maxKnock)
+                    if (isImp) {
+                        listOf(
+                            PlotPaneConfig(
+                                paneId = 0,
+                                leftChannelIds = listOf(pwrId, tqId),
+                                rightChannelIds = listOf(DerivedChannelIds.DYNO_ACCEL_G),
+                            ),
+                            PlotPaneConfig(1, leftChannelIds = listOfNotNull(actBoost, reqBoost), rightChannelIds = listOfNotNull(wgdc)),
+                            PlotPaneConfig(2, leftChannelIds = listOfNotNull(tim), rightChannelIds = knockRight),
+                        )
+                    } else {
+                        listOf(
+                            PlotPaneConfig(paneId = 0, leftChannelIds = listOf(pwrId), rightChannelIds = listOf(tqId)),
+                            PlotPaneConfig(paneId = 1, leftChannelIds = listOf(DerivedChannelIds.DYNO_ACCEL_G)),
+                            PlotPaneConfig(2, leftChannelIds = listOfNotNull(actBoost, reqBoost), rightChannelIds = listOfNotNull(wgdc)),
+                            PlotPaneConfig(3, leftChannelIds = listOfNotNull(tim), rightChannelIds = knockRight),
+                        )
+                    }
                 }
             }
 

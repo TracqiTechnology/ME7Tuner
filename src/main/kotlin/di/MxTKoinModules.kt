@@ -174,9 +174,10 @@ fun mxTStoreAppModule(
     single<BinWriteGateway> {
         createStoreBinWriteGateway(
             draftService = get<AppProjectController>().draftService,
+            activeCar = { controller.openCar.value },
             knownDefinitionsProvider = {
                 val st = get<StoreCalibrationRepository>().state.value
-                st.tableDefinitions.ifEmpty { st.tables.map { it.first } }
+                st.allTableDefinitions.ifEmpty { st.tables.map { it.first } }
             },
         )
     }
@@ -243,7 +244,7 @@ fun mxTStoreAppModule(
             val rootWriter = getKoin().get<BinWriteGateway>()
             val carId = carContext.carId
             if (rootWriter is FileBinWriteGateway && carId != null) {
-                PinnedBinWriteGateway(rootWriter, get(), carId)
+                PinnedBinWriteGateway(rootWriter, get(), carId, carContext.car?.setup?.calibrationStrategy)
             } else {
                 rootWriter
             }

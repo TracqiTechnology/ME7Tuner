@@ -22,6 +22,7 @@ import domain.model.fueltrim.FuelTrimBulkApply
 import domain.model.krkte.KrkteCalculator
 import domain.model.pfi.PfiShareCalculator
 import domain.port.CalibrationMapSlot
+import ecu.api.CalibrationStrategy
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.tagText
 import replay.ComposeInteractions.editCell
@@ -30,6 +31,7 @@ import replay.TunerSession404e.allTexts
 import replay.TunerSession404e.clickWrite
 import replay.TunerSession404e.confirm
 import replay.TunerSession404e.textUnder
+import support.PackagedReplay
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.io.File
@@ -81,8 +83,7 @@ class Med17EmailWorkflowReplayTest : ProjectReplayTest() {
     private fun draftBin(store: ProjectStore, carId: String, number: Int): File =
         File(File(store.carDir(carId), "draft"), "R$number.bin")
 
-    private fun prepareCarFiles(xdfRel: String, binRel: String, prefix: String): File {
-        val dir = tempDir(prefix)
+    private fun prepareCarFiles(xdfRel: String, binRel: String, dir: File): File {
         val xdf = PrivateTestData.file(xdfRel)
         val bin = PrivateTestData.file(binRel)
         xdf.copyTo(File(dir, xdf.name))
@@ -124,11 +125,13 @@ class Med17EmailWorkflowReplayTest : ProjectReplayTest() {
 
     @Test
     fun `DNWA 404H OTS Stage 2X full UI workflow runs KRKATE E0-E100, Dual Injection 3 bar plus Reverse PFI, Fuel Trim real logs, KFLMIOP plus MDNORM, KFLMIRL, and KFZW`() {
-        val stockBin = prepareCarFiles(XDF_404H, BIN_404H_ST2X, "mxt-dnwa-404h-car")
+        val packagedStore = PackagedReplay.storeFor("DNWA")
+        val inputs = packagedStore?.resolve("inputs") ?: tempDir("mxt-dnwa-404h-car")
+        val stockBin = prepareCarFiles(XDF_404H, BIN_404H_ST2X, inputs)
         val stockBytes = stockBin.readBytes()
         val defs404h = XdfParser.parseToList(FileInputStream(PrivateTestData.file(XDF_404H))).second
         val mdnormDef = defs404h.first { it.tableDescription.contains("MDNORM", ignoreCase = true) }
-        val storeRoot = tempDir("mxt-dnwa-404h-store")
+        val storeRoot = packagedStore ?: tempDir("mxt-dnwa-404h-store")
         val store = firstStart(storeRoot)
         val chooser = FakeFileChooser()
         val log2025 = PrivateTestData.file(LOG_2025)
@@ -140,6 +143,8 @@ class Med17EmailWorkflowReplayTest : ProjectReplayTest() {
         app(chooser, window = WINDOW) {
             addCustomer("DNWA RS3 Tuner")
             val car = createCar(chooser, stockBin, "2020 RS3 DNWA Stage 2X", chooseProfileOption = null)
+            assertEquals(CalibrationStrategy.DS1, car.setup.calibrationStrategy)
+            assertEquals("Audi RS3 / TTRS 2.5T DNWA (OPF) — MED17.1.62 (DS1)", car.profileName)
             carId = car.id
 
             openSection("Calibration")
@@ -331,11 +336,12 @@ class Med17EmailWorkflowReplayTest : ProjectReplayTest() {
 
         val restarted = restart(storeRoot)
         assertContentEquals(finishedBytes, restarted.revisionBin(carId, 1).readBytes(), "Finished DNWA R1 must persist across restart")
+        PackagedReplay.checkpoint("DNWA", stockBytes, finishedBytes)
     }
 
     @Test
     fun `DAZA 404E Stage 4 UI workflow verifies Dual Injection 3 bar preset, 63 of 63 Fuel Trim bulk apply bytes, and log-derived Native MED17 PLSOL 5200 mbar Boost grid`() {
-        val stockBin = prepareCarFiles(XDF_404E, BIN_404E_ST4, "mxt-daza-st4-car")
+        val stockBin = prepareCarFiles(XDF_404E, BIN_404E_ST4, tempDir("mxt-daza-st4-car"))
         val stockBytes = stockBin.readBytes()
         val storeRoot = tempDir("mxt-daza-st4-store")
         val store = firstStart(storeRoot)

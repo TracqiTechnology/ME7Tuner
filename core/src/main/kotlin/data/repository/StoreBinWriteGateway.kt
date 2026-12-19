@@ -4,12 +4,14 @@ import data.adapter.FileBinWriteGateway
 import data.adapter.WriteCommitObservable
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
+import data.project.Car
 import data.project.draft.DraftService
 import data.project.draft.WriteTarget
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.port.BinWriteGateway
 import domain.port.BinWriteOutcome
+import ecu.api.CalibrationStrategy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -29,12 +31,14 @@ import java.io.File
  */
 fun createStoreBinWriteGateway(
     draftService: DraftService,
+    activeCar: () -> Car? = { null },
     knownDefinitionsProvider: () -> List<TableDefinition> = { emptyList() },
 ): BinWriteGateway =
     FileBinWriteGateway(
         writeTargetFlow = draftService.writeTarget,
         resolveTarget = { draftService.resolveWriteTarget() },
         lockedReasonForFile = { file -> draftService.lockedReason(file) },
+        activeCar = activeCar,
         knownDefinitionsProvider = knownDefinitionsProvider,
     )
 
@@ -48,10 +52,11 @@ class PinnedBinWriteGateway(
     private val delegate: BinWriteGateway,
     private val controller: AppProjectController,
     private val carId: String,
+    private val strategy: CalibrationStrategy? = controller.openCar.value?.setup?.calibrationStrategy,
 ) : BinWriteGateway, WriteCommitObservable, Closeable {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-    private val _writeTargetFlow = MutableStateFlow(filterTarget(controller.openCar.value?.id, delegate.writeTargetFlow.value))
+    private val _writeTargetFlow = MutableStateFlow(filterTarget(controller.openCar.value, delegate.writeTargetFlow.value))
     override val writeTargetFlow: StateFlow<WriteTarget> = _writeTargetFlow.asStateFlow()
 
     override val commitCount: StateFlow<Long> get() = delegate.commitCount
@@ -64,7 +69,7 @@ class PinnedBinWriteGateway(
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             combine(controller.openCar, delegate.writeTargetFlow) { open, target ->
-                filterTarget(open?.id, target)
+                filterTarget(open, target)
             }.collect { _writeTargetFlow.value = it }
         }
     }
@@ -72,14 +77,17 @@ class PinnedBinWriteGateway(
     private fun inactiveReason(): WriteTarget.Refused =
         WriteTarget.Refused("Active car changed — reopen this car before writing")
 
-    private fun filterTarget(openCarId: String?, target: WriteTarget): WriteTarget {
-        if (openCarId != carId) return inactiveReason()
+    private fun isCurrent(car: Car?): Boolean =
+        !isClosed && car?.id == carId && car.setup.calibrationStrategy == strategy
+
+    private fun filterTarget(car: Car?, target: WriteTarget): WriteTarget {
+        if (!isCurrent(car)) return inactiveReason()
         if (target is WriteTarget.ToDraft && target.draft.carId != carId) return inactiveReason()
         return target
     }
 
     override fun resolveWriteTarget(): WriteTarget =
-        filterTarget(controller.openCar.value?.id, delegate.resolveWriteTarget())
+        filterTarget(controller.openCar.value, delegate.resolveWriteTarget())
 
     override fun writeToDraft(definition: TableDefinition, values: Map3d): BinWriteOutcome =
         when (val target = resolveWriteTarget()) {
@@ -104,13 +112,14 @@ class PinnedBinWriteGateway(
         }
 
     override fun writeBatchToFile(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
-        if (controller.openCar.value?.id != carId) {
+        if (!isCurrent(controller.openCar.value)) {
             throw IllegalStateException(inactiveReason().reason)
         }
         delegate.writeBatchToFile(file, writes)
     }
 
     override fun checkBatch(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
+        check(isCurrent(controller.openCar.value)) { inactiveReason().reason }
         delegate.checkBatch(file, writes)
     }
 

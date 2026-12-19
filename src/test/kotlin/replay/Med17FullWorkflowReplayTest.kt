@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SkikoComposeUiTest
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -20,6 +21,7 @@ import data.parser.xdf.TableDefinition
 import data.project.ProjectStore
 import domain.model.fueltrim.FuelTrimBulkApply
 import domain.port.CalibrationMapSlot
+import ecu.api.CalibrationStrategy
 import org.junit.jupiter.api.Tag
 import replay.AxisRescalerKfzwSession.axisTexts
 import replay.AxisRescalerKfzwSession.tagText
@@ -46,6 +48,7 @@ import replay.TunerSession404e.listedSharers
 import replay.TunerSession404e.sha256
 import replay.TunerSession404e.textUnder
 import replay.TunerSession404e.withRegions
+import support.PackagedReplay
 import support.PrivateTestData
 import support.RequiresPrivateTestData
 import java.io.File
@@ -181,13 +184,21 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
         )
     }
 
-    private fun runFull404eChain(pairLabel: String, binRelPath: String, carName: String, finishName: String) {
+    @Test
+    fun dazaDs1FullSession() {
+        runFull404eChain("404E stock", BIN_404E_STOCK, "RS3 DAZA", "DAZA R1", daza = true)
+    }
+
+    private fun runFull404eChain(
+        pairLabel: String, binRelPath: String, carName: String, finishName: String, daza: Boolean = false,
+    ) {
         val pair = BinSweepPairs.all.single { it.platform == "MED17" && it.label == pairLabel }
         val variant = TunerSession404e.variantOf(pair)
         val expected404 = TunerSession404e.expectedOf(pair)
         val literals404 = TunerSession404e.LITERALS.getValue(pairLabel)
 
-        val carDir = tempDir("mxt-med17-e2e-car")
+        val packagedStore = if (daza) PackagedReplay.storeFor("DAZA") else null
+        val carDir = packagedStore?.resolve("inputs") ?: tempDir("mxt-med17-e2e-car")
         val binSrc = PrivateTestData.file(binRelPath)
         val xdfSrc = PrivateTestData.file(XDF_404E)
         val stockBin = binSrc.copyTo(File(carDir, binSrc.name))
@@ -202,7 +213,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
         val warmLog = PrivateTestData.file(DS1_WARM_LOG).copyTo(File(logsDir, File(DS1_WARM_LOG).name))
         val wotLog2 = PrivateTestData.file(DS1_WOT_LOG2).copyTo(File(logsDir, File(DS1_WOT_LOG2).name))
 
-        val storeRoot = tempDir("mxt-med17-e2e-store")
+        val storeRoot = packagedStore ?: tempDir("mxt-med17-e2e-store")
         val store = firstStart(storeRoot)
         val chooser = FakeFileChooser()
 
@@ -216,7 +227,10 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
         OptimizerW9Interactions.withDefaultParameters {
             app(chooser, window = E2E_WINDOW) {
                 addCustomer("RS3 Customer")
-                val car = createCar(chooser, stockBin, carName, chooseProfileOption = 0)
+                val car = createCar(chooser, stockBin, carName, chooseProfileOption = if (daza) 1 else 0)
+                assertEquals(CalibrationStrategy.DS1, car.setup.calibrationStrategy)
+                val engine = if (daza) "2.5T DAZA" else "2.5T"
+                assertEquals("Audi RS3 / TTRS $engine — MED17.1.62 (DS1)", car.profileName)
                 carId = car.id
                 val r0 = store.revisionBin(carId, 0)
                 assertNotWritable(r0)
@@ -341,6 +355,23 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                 )) {
                     assertTrue(expectedLine in calcText, "Step 2c FRLFSDP on-time check missing '$expectedLine' in:\n$calcText")
                 }
+                // Gauge + 1.01325 bar, displayed to two decimals. 5.01 - 3.01 = 2 bar differential.
+                // .039385 * sqrt(3/2) = .04823657676 ms/%, times 150 * 50% = 3.617743 ms.
+                onNodeWithTag("pfi-pressure-mode-abs").performScrollTo().performClick()
+                waitForIdle()
+                InjectionW7.run { field("PFI rail abs (bar)", 0) }.assertTextContains("5.01")
+                InjectionW7.run { field("Manifold abs (bar)", 0) }.assertTextContains("2.51")
+                InjectionW7.run { field("PFI reference ΔP (bar)", 0) }.performScrollTo().performTextReplacement("3.0")
+                InjectionW7.run { field("Manifold abs (bar)", 0) }.performScrollTo().performTextReplacement("3.01")
+                onNodeWithTag("pfi-calculate").performScrollTo().performClick()
+                waitForIdle()
+                val absolute = tagText("pfi-log-status")
+                assertTrue("Effective KRKATE: PFI 0.04824, GDI 0.02144" in absolute, absolute)
+                assertTrue("Port (PFI) on-time:   3.6177 ms" in absolute, absolute)
+                onNodeWithTag("pfi-pressure-mode-gauge").performScrollTo().performClick()
+                waitForIdle()
+                InjectionW7.run { field("PFI rail gauge (bar)", 0) }.assertTextContains("4.00")
+                InjectionW7.run { field("Manifold gauge (bar)", 0) }.assertTextContains("2.00")
                 assertContentEquals(afterStep2b, r1.readBytes(), "Step 2c Split Calculator is read-only")
 
                 // ── STEP 3: Fuel Trim (rk_w, 63 tables bulk apply + keep (5,5) at R0) ──
@@ -492,6 +523,16 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
                     }
                 }
 
+                // 8747 is halfway between raw 8107 and 9387. For every row of both
+                // maps the signed count must be the midpoint (at most half a count at ties).
+                for (base in listOf(0x5DCC0, 0x5DD80)) {
+                    for (row in 0 until 16) {
+                        val end = base + row * 12 + 11
+                        val sum = beforeZwop[end - 1].toInt() + beforeZwop[end].toInt()
+                        assertTrue(abs(2 * afterZwop[end].toInt() - sum) <= 1, "SRLOPUW $base row $row")
+                    }
+                }
+
                 // ── STEP 8: KFZW (475% load + 9000 RPM + shared-axis siblings) ──
                 openTab("KFZW")
                 val beforeZw = r1.readBytes()
@@ -510,6 +551,24 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
 
                 // ── STEP 9: LDRPID (refusal before edit -> fix -> KFLDRL + KFLDIMX) ──
                 openTab("LDRPID")
+                if (daza) {
+                    // derive_ldrpid_w4.py and derive_ldrpid_pid.py, each WOT file separately.
+                    // At 5000 rpm / 95% duty the first log has two positive boost samples,
+                    // the second has four. The diagnostic row includes all WOT duty cells.
+                    for ((file, boost, diagnostic) in listOf(
+                        Triple(wotLog1, "24.92", listOf("11", "7", "268.8 mbar", "18%")),
+                        Triple(wotLog2, "14.71", listOf("12", "4", "315.5 mbar", "25%")),
+                    )) {
+                        keepOnly(file.name)
+                        waitUntil(timeoutMillis = WAIT_MS) {
+                            exists("ldrpid-nonlinear-cell-11-9") && cells("ldrpid-nonlinear", 16, 10)[11][9] == boost
+                        }
+                        openTab("PID analysis")
+                        val columns = listOf("samples", "duty-cells", "avg-error", "within-tolerance")
+                        assertEquals(diagnostic, columns.map { textUnder("ldrpid-diagnostic-5000-$it") }, file.name)
+                        openTab("Boost tables")
+                    }
+                }
                 keepOnly(wotLog1.name, wotLog2.name)
                 waitUntil(timeoutMillis = WAIT_MS) { exists("ldrpid-nonlinear-cell-10-4") && cells("ldrpid-nonlinear", 16, 10)[10][4] == "23.81" }
                 // Before editing non-rising rows, LDRPID must refuse to write and leave BIN byte-identical.
@@ -613,6 +672,7 @@ class Med17FullWorkflowReplayTest : ProjectReplayTest() {
             rkwSnapshotAfterStep3, kflmirlWrittenBytes, kfldrlWrittenBytes, kfldimxAfterOptBytes
         )
 
+        if (daza) PackagedReplay.checkpoint("DAZA", stockBytes, finalR1Bytes)
         app(FakeFileChooser(), window = E2E_WINDOW) {
             awaitMapParsed { list -> list.any { it.first.zAxis.address == InjectionW7.KRKTE_PFI } }
             openSection("Calibration")

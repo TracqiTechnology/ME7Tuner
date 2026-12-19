@@ -1,6 +1,9 @@
 package ui.screens.projects
 
 import androidx.compose.foundation.layout.PaddingValues
+import data.project.CarSetup
+import ecu.api.CalibrationStrategy
+import ui.components.CalibrationStrategyPicker
 import ui.components.tq.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +38,7 @@ import data.project.Car
 import data.project.CarDefinitions
 import data.project.Detection
 import di.rememberAppProjectRepository
+import di.rememberCalibrationRepository
 import di.rememberRecordingCoordinator
 import domain.port.RecordingCoordinator
 import kotlinx.coroutines.Dispatchers
@@ -60,13 +64,15 @@ fun NewCarScreen(navState: NavigationState) {
     val c = projectColors()
     val chooser = LocalFileChooser.current
     val projectRepo = rememberAppProjectRepository()
+    val calibration = rememberCalibrationRepository()
     val recordingCoordinator = rememberRecordingCoordinator()
     val customer by projectRepo.openCustomer.collectAsState()
     val defaults by projectRepo.defaultProfiles.collectAsState()
     val users by projectRepo.userProfiles.collectAsState()
 
     var bin by remember { mutableStateOf<File?>(null) }
-    var detection by remember { mutableStateOf<Detection?>(null) }
+    var detection by remember(bin) { mutableStateOf<Detection?>(null) }
+    var initialStrategy by remember(bin) { mutableStateOf<CalibrationStrategy?>(null) }
     var family by remember { mutableStateOf<EcuPlatform?>(null) }
     var profileName by remember { mutableStateOf<String?>(null) }   // chosen profile
     var noProfile by remember { mutableStateOf(false) }             // "No profile" chosen explicitly
@@ -82,6 +88,7 @@ fun NewCarScreen(navState: NavigationState) {
         val picked = bin ?: return@LaunchedEffect
         detection = null
         val result = withContext(Dispatchers.Default) { projectRepo.detectEcuForBin(picked) }
+        initialStrategy = result.family?.let { calibration.recommendStrategy(it, result.definitions.picked) }
         detection = result
         family = result.family
         profileName = result.preselectedProfile?.name
@@ -93,13 +100,33 @@ fun NewCarScreen(navState: NavigationState) {
     }
 
     val det = detection
+    val platform = family
+    val hasStrategy = platform != null && calibration.supportsCalibrationStrategies(platform)
+    val definitions = CarDefinitions(xdf = xdf?.absolutePath, kp = kp?.absolutePath, a2l = a2l?.absolutePath)
+    val original = det != null && platform == det.family && definitions == det.definitions.picked
+    var strategy by remember(bin, platform) { mutableStateOf<CalibrationStrategy?>(null) }
+    var recommendation by remember(det, platform, definitions) {
+        mutableStateOf(if (original) initialStrategy else null)
+    }
+    var reading by remember(det, platform, definitions) {
+        mutableStateOf(hasStrategy && !original && definitions.hasDefinitionSource)
+    }
+    LaunchedEffect(det, platform, definitions) {
+        if (reading && platform != null) {
+            recommendation = calibration.recommendStrategy(platform, definitions)
+            reading = false
+        }
+    }
+    val confirmed = if (hasStrategy) strategy ?: recommendation else null
+    val nativeOnly = confirmed == CalibrationStrategy.OEM
     val familyProfiles: List<ConfigurationProfile> = family?.let { f -> (defaults + users).filter { it.ecuPlatform == f.name } }.orEmpty()
     // The profiles offered: those that matched the BIN when the family is the detected one, else the family's.
     val profileOptions = if (det != null && family != null && family in det.families && det.profiles.isNotEmpty())
         det.profiles.filter { it.ecuPlatform == family!!.name } else familyProfiles
-    val profileChosen = profileName != null || noProfile
+    val profileChosen = nativeOnly || profileName != null || noProfile
     val canCreate = if (bin != null) {
-        det != null && family != null && carName.isNotBlank() && profileChosen && customer != null
+        det != null && family != null && carName.isNotBlank() && profileChosen && customer != null &&
+            (!hasStrategy || (!reading && confirmed != null))
     } else {
         family != null && carName.isNotBlank() && customer != null
     }
@@ -202,7 +229,7 @@ fun NewCarScreen(navState: NavigationState) {
                             LinkText(if (changing) "Done" else "Change", onClick = { changing = !changing }, modifier = Modifier.testTag("new-car-change"))
                         }
 
-                        val selected = profileName?.let { n -> familyProfiles.firstOrNull { it.name == n } }
+                        val selected = profileName?.takeUnless { nativeOnly }?.let { n -> familyProfiles.firstOrNull { it.name == n } }
                         val xdfName = xdf?.name
                         val defsLine = when {
                             det.definitions.none -> "No definitions found next to the BIN"
@@ -211,6 +238,7 @@ fun NewCarScreen(navState: NavigationState) {
                             else -> "No XDF picked"
                         }
                         val profileLine = when {
+                            nativeOnly -> "Manual map assignments"
                             selected != null && xdfName != null -> "${selected.name} profile, with $xdfName found next to the BIN"
                             selected != null -> "${selected.name} profile"
                             noProfile -> "No profile"
@@ -225,7 +253,7 @@ fun NewCarScreen(navState: NavigationState) {
                         det.reasons.forEach { Text(it, style = ProjectType.small(), color = c.text3, modifier = Modifier.testTag("new-car-reason")) }
 
                         // The profiles to choose from: always when several match, else under Change.
-                        if (family != null && (profileOptions.size > 1 || changing)) {
+                        if (!nativeOnly && family != null && (profileOptions.size > 1 || changing)) {
                             Kicker("Profile")
                             Column {
                                 profileOptions.forEachIndexed { i, p ->
@@ -275,6 +303,13 @@ fun NewCarScreen(navState: NavigationState) {
                 }
             }
 
+            if (hasStrategy && (bin == null || det != null)) {
+                CalibrationStrategyPicker(
+                    selection = strategy, recommendation = recommendation, onSelect = { strategy = it },
+                    reading = reading, loggerOnly = bin == null,
+                )
+            }
+
             error?.let { Text(it, style = ProjectType.body(), color = c.bad, modifier = Modifier.testTag("new-car-error")) }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -290,8 +325,9 @@ fun NewCarScreen(navState: NavigationState) {
                             val car = if (picked != null) {
                                 projectRepo.createCar(
                                     customerId = owner.id, name = carName, family = chosenFamily, stockBin = picked,
-                                    definitions = CarDefinitions(xdf = xdf?.absolutePath, kp = kp?.absolutePath, a2l = a2l?.absolutePath),
-                                    profileName = if (noProfile) Car.NO_PROFILE else profileName,
+                                    definitions = definitions,
+                                    setup = CarSetup(calibrationStrategy = confirmed),
+                                    profileName = if (noProfile || nativeOnly) Car.NO_PROFILE else profileName,
                                     partNumber = det?.matchedPartNumber?.takeIf { chosenFamily in (det.families) },
                                     workingBin = picked,
                                 )
@@ -300,6 +336,7 @@ fun NewCarScreen(navState: NavigationState) {
                                     customerId = owner.id, name = carName, family = chosenFamily,
                                     workingBin = null,
                                     definitions = CarDefinitions(),
+                                    setup = CarSetup(calibrationStrategy = confirmed),
                                     profileName = Car.NO_PROFILE,
                                     partNumber = null,
                                 )

@@ -606,6 +606,7 @@ fun FuelTrimScreen(
                             )
 
                             Spacer(modifier = Modifier.height(4.dp))
+                            val hasSwitchSlots = state.availableRkwTables.any { it.metadata.isMapSwitch && it.metadata.mapSwitchIndex >= 0 }
                             Text("Selection Mode:", style = MaterialTheme.typography.labelMedium)
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -618,14 +619,16 @@ fun FuelTrimScreen(
                                     label = { Text("All rk_w tables", style = MaterialTheme.typography.labelSmall) },
                                     modifier = Modifier.testTag("fuel-trim-select-mode-all")
                                 )
-                                FilterChip(
-                                    selected = state.selectActiveSwitchOnly,
-                                    onClick = { vm.setSelectActiveSwitchOnly(true) },
-                                    label = { Text("Active map switch only", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.testTag("fuel-trim-select-mode-active-switch")
-                                )
+                                if (hasSwitchSlots) {
+                                    FilterChip(
+                                        selected = state.selectActiveSwitchOnly,
+                                        onClick = { vm.setSelectActiveSwitchOnly(true) },
+                                        label = { Text("Active map switch only", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("fuel-trim-select-mode-active-switch")
+                                    )
+                                }
                             }
-                            if (state.selectActiveSwitchOnly) {
+                            if (hasSwitchSlots && state.selectActiveSwitchOnly) {
                                 val detection = state.mapSwitchDetection
                                 if (detection != null) {
                                     Text(

@@ -1,11 +1,14 @@
 package ui.screens.fueltrim
 
 import data.contract.Med17LogFileContract
+import data.model.EcuPlatform
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
 import domain.math.map.Map3d
 import domain.model.fueltrim.*
 import domain.model.fueltrim.RkwTableMetadata.FuelType
+import domain.port.CalibrationMapSlot
+import ecu.registry.EcuModules
 import kotlin.math.abs
 import kotlin.test.*
 
@@ -60,6 +63,29 @@ class FuelTrimBulkApplyTest {
         zValues: Double = 1.0
     ): Pair<TableDefinition, Map3d> {
         return makeTableDef(name, desc) to makeMap3d(zValues = zValues)
+    }
+
+    private val markedNative = makeRkwTablePair(
+        "Rel fuel mass fac inj type corr HO2",
+        "InjSys_RelMCorHom2_MAP rl_w(%) vs nmot_w(1/min) = --"
+    )
+
+    @Test
+    fun nativeMapIsNotRecommendedAsASwitchSlot() {
+        val catalog = EcuModules.forPlatform(EcuPlatform.MED17).mapCatalog
+        val recommended = assertNotNull(catalog.setupSlots.single { it.slot == CalibrationMapSlot.RKW }.recommendedPredicate)
+        assertTrue(recommended(sampleRkwTables.first().first))
+        assertFalse(recommended(markedNative.first))
+    }
+
+    @Test
+    fun nativeMapWarningCountsOnlyActualSwitchSlots() {
+        val slot = sampleRkwTables.first()
+        val mixed = listOf(markedNative, slot)
+        assertNull(FuelTrimUiMapper.mapSwitchWarning(listOf(markedNative), null))
+        assertNull(FuelTrimUiMapper.mapSwitchWarning(mixed, slot))
+        assertContains(assertNotNull(FuelTrimUiMapper.mapSwitchWarning(mixed, markedNative)), "1 available")
+        assertContains(assertNotNull(FuelTrimUiMapper.mapSwitchWarning(mixed, null)), "1 map-switch variant")
     }
 
     private val sampleRkwTables = listOf(

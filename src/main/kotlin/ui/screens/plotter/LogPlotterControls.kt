@@ -25,9 +25,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import data.logs.RevisionLogStore
@@ -150,6 +154,36 @@ internal fun AmberLink(
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .testTag(testTag),
     )
+}
+
+@Composable
+internal fun PlotterLoadingRow(
+    label: String,
+    testTag: String,
+    tq: TqColors,
+    modifier: Modifier = Modifier,
+    spinnerSize: Dp = 14.dp,
+) {
+    Row(
+        modifier = modifier
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(spinnerSize),
+            strokeWidth = 2.dp,
+            color = if (tq.isDark) tq.amber else tq.warn,
+        )
+        Text(
+            text = label,
+            style = TqTheme.typography.bodySmall,
+            color = tq.text2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable

@@ -2,11 +2,13 @@ package data.adapter
 
 import data.parser.xdf.AxisDefinition
 import data.parser.xdf.TableDefinition
+import data.project.Car
 import data.project.draft.WriteTarget
 import data.writer.BinWriter
 import domain.math.map.Map3d
 import domain.port.BinWriteGateway
 import domain.port.BinWriteOutcome
+import ecu.registry.EcuModules
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +36,7 @@ class FileBinWriteGateway(
     private val resolveTarget: () -> WriteTarget = { writeTargetFlow.value },
     private val lockedReasonForFile: (File) -> String? = { null },
     private val knownDefinitionsProvider: () -> List<TableDefinition> = { emptyList() },
+    private val activeCar: () -> Car? = { null },
     private val onCommitted: (File) -> Unit = {},
 ) : BinWriteGateway, WriteCommitObservable {
 
@@ -88,11 +91,22 @@ class FileBinWriteGateway(
             }
         }
 
+    /** Validate at the write boundary as well as in previews, including headless and retained callers. */
+    private fun definitionsForWrite(writes: List<Pair<TableDefinition, Map3d>>): List<TableDefinition> {
+        val definitions = knownDefinitionsProvider()
+        val car = activeCar() ?: return definitions
+        val strategy = car.setup.calibrationStrategy ?: return definitions
+        val policy = EcuModules.forPlatform(car.family).calibrationStrategies ?: return definitions
+        val refusal = policy.writeRefusal(strategy, definitions, writes.map { it.first })
+        check(refusal == null) { "Refusing to write '${writes.firstOrNull()?.first?.tableName}'. $refusal" }
+        return definitions
+    }
+
     override fun writeBatchToFile(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
         lockedReasonForFile(file)?.let { throw IllegalStateException(it) }
         val preLen = if (file.isFile) file.length() else 0L
         val preMod = if (file.isFile) file.lastModified() else 0L
-        val checksumStatus = BinWriter.writeBatch(file, writes, knownDefinitions = knownDefinitionsProvider())
+        val checksumStatus = BinWriter.writeBatch(file, writes, knownDefinitions = definitionsForWrite(writes))
         val postLen = if (file.isFile) file.length() else 0L
         val postMod = if (file.isFile) file.lastModified() else 0L
         val stamp = WriteCommitStamp(file.absoluteFile, preLen, preMod, postLen, postMod)
@@ -103,7 +117,7 @@ class FileBinWriteGateway(
     }
 
     override fun checkBatch(file: File, writes: List<Pair<TableDefinition, Map3d>>) {
-        BinWriter.checkBatch(file, writes, knownDefinitions = knownDefinitionsProvider())
+        BinWriter.checkBatch(file, writes, knownDefinitions = definitionsForWrite(writes))
     }
 
     override fun changedCellCount(file: File, definition: TableDefinition, values: Map3d): Result<Int> =

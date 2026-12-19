@@ -79,6 +79,10 @@ data class LogPlotterUiState(
     val effectiveTables: List<LogTable>
         get() = if (plotMode == PlotMode.AGGREGATE_SETS) allCohortTables else loadedTables
 
+    /** `Revision.createdAt` by revision number: the date after a revision's label in the data panel. */
+    val revisionCreatedAt: Map<Int, String>
+        get() = car?.revisions?.associate { it.number to it.createdAt }.orEmpty()
+
     val effectiveXAxisSelection: PlotterXAxisSelection
         get() = if (plotMode == PlotMode.AGGREGATE_SETS) {
             PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
@@ -130,6 +134,7 @@ class LogPlotterViewModel(
     private var lastLogLoadKey: LogLoadKey? = null
     private var lastCohortLoadKey: CohortLoadKey? = null
     private var logLoadSeq: Long = 0L
+    @Volatile
     private var cohortLoadSeq: Long = 0L
     private var logLoadJob: Job? = null
     private var cohortLoadJob: Job? = null
@@ -147,9 +152,9 @@ class LogPlotterViewModel(
 
     /** Bind or refresh the active [car] and optional [initialLogId] requested by navigation. */
     fun bindCar(car: Car, initialLogId: String? = null) {
-        val needsRefresh = synchronized(stateLock) {
+        val jobs: JobsToStart? = synchronized(stateLock) {
             if (boundCar == car && boundInitialLogId == initialLogId) {
-                false
+                null
             } else {
                 val carChanged = boundCar?.id != car.id
                 val initialChanged = boundInitialLogId != initialLogId
@@ -163,15 +168,17 @@ class LogPlotterViewModel(
                 if (carChanged) {
                     logLoadSeq++
                     cohortLoadSeq++
-                    logLoadJob?.cancel()
-                    cohortLoadJob?.cancel()
                     lastLogLoadKey = null
                     lastCohortLoadKey = null
                     nextPaneId = 3
                     userEditedPullSelection = false
                     val defaultCohorts = buildDefaultCohorts(availRevs)
                     val defaultProfile = VehicleDynoProfile.defaultFor(car.family, car.name)
-                    _uiState.update { prev ->
+                    applyAndRecomputeLocked(
+                        car = car,
+                        forceCancelLogs = true,
+                        forceCancelCohorts = true,
+                    ) { prev ->
                         prev.copy(
                             car = car,
                             otherCars = otherCars,
@@ -206,7 +213,7 @@ class LogPlotterViewModel(
                         )
                     }
                 } else {
-                    _uiState.update { prev ->
+                    applyAndRecomputeLocked(car = car) { prev ->
                         val nextSelected = when {
                             initialChanged && initialLogId != null && allLogs.any { it.id == initialLogId } ->
                                 setOf(initialLogId)
@@ -226,12 +233,9 @@ class LogPlotterViewModel(
                         )
                     }
                 }
-                true
             }
         }
-        if (needsRefresh) {
-            recomputeDerivedAndMaybeLoad()
-        }
+        jobs?.let(::startJobs)
     }
 
     // ── Navigation / Workspace UI Controls ────────────────────────────────
@@ -267,53 +271,47 @@ class LogPlotterViewModel(
     }
 
     internal fun selectPlotMode(mode: PlotMode) {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                val nextXAxis = when {
-                    mode == PlotMode.AGGREGATE_SETS -> PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
-                    mode == PlotMode.FULL_LOG && prev.xAxisSelection == PlotterXAxisSelection.Standard(PlotterXAxis.PULL_TIME) ->
-                        PlotterXAxisSelection.Standard(PlotterXAxis.TIME)
-                    else -> prev.xAxisSelection
-                }
-                prev.copy(
-                    plotMode = mode,
-                    activePicker = null,
-                    xAxisSelection = nextXAxis,
-                    zoomRange = null
-                )
+        mutateAndRecompute { prev ->
+            val nextXAxis = when {
+                mode == PlotMode.AGGREGATE_SETS -> PlotterXAxisSelection.Standard(PlotterXAxis.RPM)
+                mode == PlotMode.FULL_LOG && prev.xAxisSelection == PlotterXAxisSelection.Standard(PlotterXAxis.PULL_TIME) ->
+                    PlotterXAxisSelection.Standard(PlotterXAxis.TIME)
+                else -> prev.xAxisSelection
             }
+            prev.copy(
+                plotMode = mode,
+                activePicker = null,
+                xAxisSelection = nextXAxis,
+                zoomRange = null
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun selectViewPreset(preset: PlotterPreset) {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                val switchToWot = preset == PlotterPreset.DYNO && prev.plotMode == PlotMode.FULL_LOG
-                val nextMode = if (switchToWot) PlotMode.WOT_PULLS else prev.plotMode
-                val nextXAxis = if (switchToWot) PlotterXAxisSelection.Standard(PlotterXAxis.RPM) else prev.xAxisSelection
-                val effective = if (nextMode == PlotMode.AGGREGATE_SETS) prev.allCohortTables else prev.loadedTables
-                val nextPanes = if (effective.isNotEmpty()) {
-                    LogChannelCatalog.presetPaneConfigs(
-                        preset = preset,
-                        tables = effective,
-                        units = prev.units,
-                        showCrank = prev.dynoProfile.showCrankEstimate,
-                        isAggregateSets = nextMode == PlotMode.AGGREGATE_SETS
-                    )
-                } else prev.paneConfigs
-                prev.copy(
-                    activeViewPreset = preset,
-                    userCustomizedPanes = false,
-                    activePicker = null,
-                    plotMode = nextMode,
-                    xAxisSelection = nextXAxis,
-                    paneConfigs = nextPanes,
-                    zoomRange = null
+        mutateAndRecompute { prev ->
+            val switchToWot = preset == PlotterPreset.DYNO && prev.plotMode == PlotMode.FULL_LOG
+            val nextMode = if (switchToWot) PlotMode.WOT_PULLS else prev.plotMode
+            val nextXAxis = if (switchToWot) PlotterXAxisSelection.Standard(PlotterXAxis.RPM) else prev.xAxisSelection
+            val effective = if (nextMode == PlotMode.AGGREGATE_SETS) prev.allCohortTables else prev.loadedTables
+            val nextPanes = if (effective.isNotEmpty()) {
+                LogChannelCatalog.presetPaneConfigs(
+                    preset = preset,
+                    tables = effective,
+                    units = prev.units,
+                    showCrank = prev.dynoProfile.showCrankEstimate,
+                    isAggregateSets = nextMode == PlotMode.AGGREGATE_SETS
                 )
-            }
+            } else prev.paneConfigs
+            prev.copy(
+                activeViewPreset = preset,
+                userCustomizedPanes = false,
+                activePicker = null,
+                plotMode = nextMode,
+                xAxisSelection = nextXAxis,
+                paneConfigs = nextPanes,
+                zoomRange = null
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun resetCustomPanes() {
@@ -345,91 +343,66 @@ class LogPlotterViewModel(
     // ── Log & Pull Selection ──────────────────────────────────────────────
 
     fun toggleLog(logId: String) {
-        synchronized(stateLock) {
-            userEditedPullSelection = false
-            _uiState.update { prev ->
-                val next = if (logId in prev.selectedLogIds) prev.selectedLogIds - logId else prev.selectedLogIds + logId
-                prev.copy(selectedLogIds = next, zoomRange = null)
-            }
+        mutateAndRecompute(onLocked = { userEditedPullSelection = false }) { prev ->
+            val next = if (logId in prev.selectedLogIds) prev.selectedLogIds - logId else prev.selectedLogIds + logId
+            prev.copy(selectedLogIds = next, zoomRange = null)
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun loadRevisionLogs(revision: Int) {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                val ids = prev.logsByRevision.firstOrNull { it.first == revision }?.second.orEmpty().map { it.id }
-                if (ids.isEmpty()) prev else prev.copy(selectedLogIds = prev.selectedLogIds + ids)
-            }
+        mutateAndRecompute { prev ->
+            val ids = prev.logsByRevision.firstOrNull { it.first == revision }?.second.orEmpty().map { it.id }
+            if (ids.isEmpty()) prev else prev.copy(selectedLogIds = prev.selectedLogIds + ids)
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun selectAllLogs() {
-        synchronized(stateLock) {
-            userEditedPullSelection = false
-            _uiState.update { prev ->
-                val allIds = prev.allCarLogs.map { it.id }.toSet() + prev.externalLogs.map { it.id }.toSet()
-                prev.copy(selectedLogIds = allIds, zoomRange = null)
-            }
+        mutateAndRecompute(onLocked = { userEditedPullSelection = false }) { prev ->
+            val allIds = prev.allCarLogs.map { it.id }.toSet() + prev.externalLogs.map { it.id }.toSet()
+            prev.copy(selectedLogIds = allIds, zoomRange = null)
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun clearAllLogs() {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                prev.copy(selectedLogIds = emptySet(), selectedPullIds = emptySet(), activePulls = emptyList(), zoomRange = null)
-            }
+        mutateAndRecompute { prev ->
+            prev.copy(selectedLogIds = emptySet(), selectedPullIds = emptySet(), activePulls = emptyList(), zoomRange = null)
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun addExternalCsvFiles(files: List<File>) {
         if (files.isEmpty()) return
-        synchronized(stateLock) {
-            userEditedPullSelection = false
-            val added = files.map { f -> ExternalLogSource("ext:${f.absolutePath}", f) }
-            _uiState.update { prev ->
-                val existingIds = prev.externalLogs.map { it.id }.toSet()
-                val nextExternal = prev.externalLogs + added.filter { it.id !in existingIds }
-                prev.copy(
-                    externalLogs = nextExternal,
-                    selectedLogIds = prev.selectedLogIds + added.map { it.id },
-                    zoomRange = null
-                )
-            }
+        val added = files.map { f -> ExternalLogSource("ext:${f.absolutePath}", f) }
+        mutateAndRecompute(onLocked = { userEditedPullSelection = false }) { prev ->
+            val existingIds = prev.externalLogs.map { it.id }.toSet()
+            val nextExternal = prev.externalLogs + added.filter { it.id !in existingIds }
+            prev.copy(
+                externalLogs = nextExternal,
+                selectedLogIds = prev.selectedLogIds + added.map { it.id },
+                zoomRange = null
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun removeExternalLog(id: String) {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                prev.copy(
-                    externalLogs = prev.externalLogs.filterNot { it.id == id },
-                    selectedLogIds = prev.selectedLogIds - id
-                )
-            }
+        mutateAndRecompute { prev ->
+            prev.copy(
+                externalLogs = prev.externalLogs.filterNot { it.id == id },
+                selectedLogIds = prev.selectedLogIds - id
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun togglePull(pullId: String) {
-        synchronized(stateLock) {
-            userEditedPullSelection = true
-            _uiState.update { prev ->
-                val nextSelected = if (pullId in prev.selectedPullIds) prev.selectedPullIds - pullId else prev.selectedPullIds + pullId
-                val nextMode = if (prev.plotMode == PlotMode.AGGREGATE_SETS) PlotMode.WOT_PULLS else prev.plotMode
-                prev.copy(
-                    selectedPullIds = nextSelected,
-                    activePulls = prev.filteredPulls.filter { it.pullId in nextSelected },
-                    plotMode = nextMode,
-                    zoomRange = null
-                )
-            }
+        mutateAndRecompute(onLocked = { userEditedPullSelection = true }) { prev ->
+            val nextSelected = if (pullId in prev.selectedPullIds) prev.selectedPullIds - pullId else prev.selectedPullIds + pullId
+            val nextMode = if (prev.plotMode == PlotMode.AGGREGATE_SETS) PlotMode.WOT_PULLS else prev.plotMode
+            prev.copy(
+                selectedPullIds = nextSelected,
+                activePulls = prev.filteredPulls.filter { it.pullId in nextSelected },
+                plotMode = nextMode,
+                zoomRange = null
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun selectBestPullPerLog() {
@@ -461,43 +434,28 @@ class LogPlotterViewModel(
     // ── Dyno Setup, Units, Pull Filters & ET Ranges ───────────────────────
 
     fun updateDynoProfile(profile: VehicleDynoProfile) {
-        synchronized(stateLock) {
-            _uiState.update { it.copy(dynoProfile = profile) }
-        }
-        recomputeDerivedAndMaybeLoad()
+        mutateAndRecompute { it.copy(dynoProfile = profile) }
     }
 
     fun updateUnits(units: PlotterUnits) {
-        synchronized(stateLock) {
-            _uiState.update { it.copy(units = units) }
-        }
-        recomputeDerivedAndMaybeLoad()
+        mutateAndRecompute { it.copy(units = units) }
     }
 
     fun updatePullFilter(filter: PullFilterConfig) {
-        synchronized(stateLock) {
-            _uiState.update { it.copy(pullFilter = filter, zoomRange = null) }
-        }
-        recomputeDerivedAndMaybeLoad()
+        mutateAndRecompute { it.copy(pullFilter = filter, zoomRange = null) }
     }
 
     fun addEtRange(spec: EtRangeSpec) {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                if (prev.etRanges.any { it.id == spec.id }) prev
-                else prev.copy(etRanges = prev.etRanges + spec)
-            }
+        mutateAndRecompute { prev ->
+            if (prev.etRanges.any { it.id == spec.id }) prev
+            else prev.copy(etRanges = prev.etRanges + spec)
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun removeEtRange(id: String) {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                prev.copy(etRanges = prev.etRanges.filterNot { it.id == id })
-            }
+        mutateAndRecompute { prev ->
+            prev.copy(etRanges = prev.etRanges.filterNot { it.id == id })
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     // ── Aggregate Sets (Cohorts) ──────────────────────────────────────────
@@ -511,80 +469,66 @@ class LogPlotterViewModel(
     }
 
     fun addCohort() {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                if (prev.cohorts.size >= 6) prev
-                else {
-                    val nextIdx = prev.cohorts.size
-                    val letter = ('A' + nextIdx).toString()
-                    prev.copy(
-                        cohorts = prev.cohorts + LogCohortDefinition(
-                            id = "set-${System.nanoTime()}",
-                            name = "Set $letter",
-                            colorIndex = nextIdx
-                        )
+        val newCohortId = "set-${System.nanoTime()}"
+        mutateAndRecompute { prev ->
+            if (prev.cohorts.size >= 6) prev
+            else {
+                val nextIdx = prev.cohorts.size
+                val letter = ('A' + nextIdx).toString()
+                prev.copy(
+                    cohorts = prev.cohorts + LogCohortDefinition(
+                        id = newCohortId,
+                        name = "Set $letter",
+                        colorIndex = nextIdx
                     )
-                }
+                )
             }
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun updateCohort(updated: LogCohortDefinition) {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                prev.copy(
-                    cohorts = prev.cohorts.map { if (it.id == updated.id) updated else it },
-                    zoomRange = null
-                )
-            }
+        mutateAndRecompute { prev ->
+            prev.copy(
+                cohorts = prev.cohorts.map { if (it.id == updated.id) updated else it },
+                zoomRange = null
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun removeCohort(id: String) {
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                prev.copy(
-                    cohorts = prev.cohorts.filterNot { it.id == id },
-                    zoomRange = null
-                )
-            }
+        mutateAndRecompute { prev ->
+            prev.copy(
+                cohorts = prev.cohorts.filterNot { it.id == id },
+                zoomRange = null
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun addFolderToCohort(cohortId: String, folder: File) {
         if (!folder.isDirectory) return
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                prev.copy(
-                    cohorts = prev.cohorts.map { c ->
-                        if (c.id == cohortId && c.folders.none { it.absolutePath == folder.absolutePath }) {
-                            c.copy(folders = c.folders + folder)
-                        } else c
-                    }
-                )
-            }
+        mutateAndRecompute { prev ->
+            prev.copy(
+                cohorts = prev.cohorts.map { c ->
+                    if (c.id == cohortId && c.folders.none { it.absolutePath == folder.absolutePath }) {
+                        c.copy(folders = c.folders + folder)
+                    } else c
+                }
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     fun addFilesToCohort(cohortId: String, files: List<File>) {
         if (files.isEmpty()) return
-        synchronized(stateLock) {
-            _uiState.update { prev ->
-                prev.copy(
-                    cohorts = prev.cohorts.map { c ->
-                        if (c.id == cohortId) {
-                            val existing = c.files.map { it.absolutePath }.toSet()
-                            c.copy(files = c.files + files.filter { it.absolutePath !in existing })
-                        } else c
-                    }
-                )
-            }
+        mutateAndRecompute { prev ->
+            prev.copy(
+                cohorts = prev.cohorts.map { c ->
+                    if (c.id == cohortId) {
+                        val existing = c.files.map { it.absolutePath }.toSet()
+                        c.copy(files = c.files + files.filter { it.absolutePath !in existing })
+                    } else c
+                }
+            )
         }
-        recomputeDerivedAndMaybeLoad()
     }
 
     // ── Multi-Pane Channel Config & Pickers ───────────────────────────────
@@ -768,13 +712,23 @@ class LogPlotterViewModel(
 
     // ── Internal Reactive Projection & Async Loaders ──────────────────────
 
+    private data class JobsToStart(
+        val logJob: Job? = null,
+        val cohortJob: Job? = null,
+    )
+
+    private fun startJobs(jobs: JobsToStart) {
+        jobs.logJob?.start()
+        jobs.cohortJob?.start()
+    }
+
     private fun refreshFromRepository() {
-        val hasCar = synchronized(stateLock) {
-            val car = boundCar ?: return@synchronized false
+        val jobs: JobsToStart? = synchronized(stateLock) {
+            val car = boundCar ?: return@synchronized null
             val (logsByRev, allLogs, otherCars) = readRepositorySnapshot(car)
             val availRevs = logsByRev.map { it.first }
             val defaults = computeDefaultLogIds(car, boundInitialLogId, logsByRev, allLogs)
-            _uiState.update { prev ->
+            applyAndRecomputeLocked(car = car) { prev ->
                 val nextSelected = when {
                     boundInitialLogId != null && allLogs.any { it.id == boundInitialLogId } ->
                         prev.selectedLogIds + boundInitialLogId!!
@@ -789,132 +743,227 @@ class LogPlotterViewModel(
                     selectedLogIds = nextSelected
                 )
             }
-            true
         }
-        if (hasCar) {
-            recomputeDerivedAndMaybeLoad()
-        }
+        jobs?.let(::startJobs)
     }
 
-    private fun recomputeDerivedAndMaybeLoad() {
+    private fun mutateAndRecompute(
+        onLocked: () -> Unit = {},
+        mutate: (LogPlotterUiState) -> LogPlotterUiState,
+    ) {
+        val jobs: JobsToStart? = synchronized(stateLock) {
+            onLocked()
+            val car = boundCar
+            if (car == null) {
+                _uiState.update(mutate)
+                null
+            } else {
+                applyAndRecomputeLocked(car = car, mutate = mutate)
+            }
+        }
+        jobs?.let(::startJobs)
+    }
+
+    /**
+     * Atomically applies [mutate], determines whether async log/cohort IO is needed, updates
+     * loading flags, recomputes derived pulls/cohorts/catalog/panes, cancels superseded jobs,
+     * registers replacement lazy jobs while still holding [stateLock] (eliminating out-of-order
+     * cancellation races), and commits ONE single [_uiState] snapshot.
+     *
+     * Must be called while holding [stateLock]. Caller starts returned lazy jobs outside the lock.
+     */
+    private fun applyAndRecomputeLocked(
+        car: Car,
+        forceCancelLogs: Boolean = false,
+        forceCancelCohorts: Boolean = false,
+        mutate: (LogPlotterUiState) -> LogPlotterUiState,
+    ): JobsToStart {
+        val preview = mutate(_uiState.value)
+
+        // 1. Check whether selected logs need async re-loading
+        val selectedStored = preview.allCarLogs.filter { it.id in preview.selectedLogIds }
+        val selectedExternal = preview.externalLogs.filter { it.id in preview.selectedLogIds }
+        val logKey = LogLoadKey(
+            storedKeys = selectedStored.map { "${it.id}:${it.sha256}" },
+            externalPaths = selectedExternal.map { it.file.absolutePath },
+            hack5120 = car.hack5120
+        )
+        val hasSelectedLogs = selectedStored.isNotEmpty() || selectedExternal.isNotEmpty()
+        var cancelLogs = forceCancelLogs
         var logLoadRequest: Pair<Long, Triple<List<StoredLog>, List<ExternalLogSource>, Boolean>>? = null
-        var cohortLoadRequest: Pair<Long, Triple<Car, List<LogCohortDefinition>, List<Car>>>? = null
-
-        synchronized(stateLock) {
-            val car = boundCar ?: return
-            val cur = _uiState.value
-
-            // 1. Check whether selected logs need async re-loading
-            val selectedStored = cur.allCarLogs.filter { it.id in cur.selectedLogIds }
-            val selectedExternal = cur.externalLogs.filter { it.id in cur.selectedLogIds }
-            val logKey = LogLoadKey(
-                storedKeys = selectedStored.map { "${it.id}:${it.sha256}" },
-                externalPaths = selectedExternal.map { it.file.absolutePath },
-                hack5120 = car.hack5120
-            )
-            val launchLogs = logKey != lastLogLoadKey
-            if (launchLogs) {
-                lastLogLoadKey = logKey
-                val seq = ++logLoadSeq
+        var clearLoadedTables = false
+        var nextIsLoadingLogs: Boolean? = null
+        if (logKey != lastLogLoadKey) {
+            lastLogLoadKey = logKey
+            val seq = ++logLoadSeq
+            if (hasSelectedLogs) {
+                nextIsLoadingLogs = true
                 logLoadRequest = seq to Triple(selectedStored, selectedExternal, car.hack5120)
-            }
-
-            // 2. Check whether Aggregate Sets cohorts need async re-loading
-            val repoTick = session.plotter.changes.value
-            val cohortKey = CohortLoadKey(
-                carId = car.id,
-                hack5120 = car.hack5120,
-                members = cur.cohorts.map { c ->
-                    Triple(c.id, c.revisions to c.otherCarIds, c.folders.map { it.absolutePath } to c.files.map { it.absolutePath })
-                },
-                repoChangeTick = repoTick
-            )
-            val launchCohorts = cur.plotMode == PlotMode.AGGREGATE_SETS && cohortKey != lastCohortLoadKey
-            if (launchCohorts) {
-                lastCohortLoadKey = cohortKey
-                val seq = ++cohortLoadSeq
-                cohortLoadRequest = seq to Triple(car, cur.cohorts, session.plotter.allCars())
-            }
-
-            // 3. Recompute derived dyno pulls, cohorts, channel catalog, and paneConfigs synchronously
-            val userEditedPulls = userEditedPullSelection
-            _uiState.update { prev ->
-                val baseFilter = prev.pullFilter.copy(gearFilter = null, goodPullsOnly = false)
-                val allDetected = prev.loadedTables.flatMap { table ->
-                    VirtualDynoCalculator.segmentAndAnalyzePulls(table, prev.dynoProfile, baseFilter, prev.etRanges)
-                }
-                val filtered = allDetected.filter { p ->
-                    (prev.pullFilter.gearFilter == null || p.gear == prev.pullFilter.gearFilter) &&
-                        (!prev.pullFilter.goodPullsOnly || p.quality == PullQuality.GOOD)
-                }
-                val validPullIds = filtered.map { it.pullId }.toSet()
-                val keptPulls = prev.selectedPullIds.filter { it in validPullIds }.toSet()
-                val nextSelectedPulls = if (keptPulls.isEmpty() && filtered.isNotEmpty() && !userEditedPulls) {
-                    val best = filtered.sortedWith(
-                        compareByDescending<PlotterWotPull> { it.quality == PullQuality.GOOD }
-                            .thenByDescending { it.revision ?: Int.MIN_VALUE }
-                            .thenByDescending { it.rpmEnd - it.rpmStart }
-                    ).firstOrNull()
-                    if (best != null) setOf(best.pullId) else emptySet()
-                } else keptPulls
-
-                val activePulls = filtered.filter { it.pullId in nextSelectedPulls }
-
-                val cohortResults = prev.cohorts.map { cohort ->
-                    val tables = prev.cohortTablesById[cohort.id].orEmpty()
-                    AggregateSetAnalyzer.aggregateCohort(
-                        cohortId = cohort.id,
-                        name = cohort.name,
-                        colorIndex = cohort.colorIndex,
-                        tables = tables,
-                        profile = cohort.profileOverride ?: prev.dynoProfile,
-                        filter = prev.pullFilter,
-                        etRanges = prev.etRanges
-                    )
-                }
-                val nonEmptyCohorts = cohortResults.filter { it.pullCount > 0 }
-                val cohortDeltas = if (nonEmptyCohorts.size < 2) emptyList()
-                else {
-                    val base = nonEmptyCohorts.first()
-                    nonEmptyCohorts.drop(1).map { comp ->
-                        AggregateSetAnalyzer.compareCohorts(base, comp, prev.etRanges)
-                    }
-                }
-
-                val effectiveTables = if (prev.plotMode == PlotMode.AGGREGATE_SETS) prev.allCohortTables else prev.loadedTables
-                val catalog = LogChannelCatalog.buildCatalog(
-                    tables = effectiveTables,
-                    units = prev.units,
-                    includeDyno = prev.plotMode != PlotMode.FULL_LOG
-                )
-                val catalogById = catalog.associateBy { it.id }
-
-                val nextPanes = adaptPaneConfigs(prev, effectiveTables)
-                val pk = prev.activePicker
-                val nextPicker = if (pk != null && pk.first !in nextPanes.indices) null else pk
-
-                prev.copy(
-                    isLoadingLogs = if (launchLogs) true else prev.isLoadingLogs,
-                    isLoadingCohorts = if (launchCohorts) true else prev.isLoadingCohorts,
-                    allDetectedPulls = allDetected,
-                    filteredPulls = filtered,
-                    selectedPullIds = nextSelectedPulls,
-                    activePulls = activePulls,
-                    cohortResults = cohortResults,
-                    nonEmptyCohortResults = nonEmptyCohorts,
-                    cohortDeltas = cohortDeltas,
-                    parameterCatalog = catalog,
-                    catalogById = catalogById,
-                    paneConfigs = nextPanes,
-                    activePicker = nextPicker
-                )
+            } else {
+                cancelLogs = true
+                clearLoadedTables = true
+                nextIsLoadingLogs = false
             }
         }
 
-        logLoadRequest?.let { (seq, payload) ->
-            val (stored, external, hack5120) = payload
+        // 2. Check whether Aggregate Sets cohorts need async re-loading
+        val repoTick = session.plotter.changes.value
+        val cohortKey = CohortLoadKey(
+            carId = car.id,
+            hack5120 = car.hack5120,
+            members = preview.cohorts.map { c ->
+                Triple(c.id, c.revisions to c.otherCarIds, c.folders.map { it.absolutePath } to c.files.map { it.absolutePath })
+            },
+            repoChangeTick = repoTick
+        )
+        val hasAnyCohortSources = preview.cohorts.any { it.hasSources() }
+        var cancelCohorts = forceCancelCohorts
+        var cohortLoadRequest: Pair<Long, Triple<Car, List<LogCohortDefinition>, List<Car>>>? = null
+        var clearCohortTables = false
+        var resetCohortProgress = false
+        var nextIsLoadingCohorts: Boolean? = null
+        if (preview.plotMode == PlotMode.AGGREGATE_SETS && cohortKey != lastCohortLoadKey) {
+            lastCohortLoadKey = cohortKey
+            val seq = ++cohortLoadSeq
+            resetCohortProgress = true
+            if (hasAnyCohortSources) {
+                nextIsLoadingCohorts = true
+                cohortLoadRequest = seq to Triple(car, preview.cohorts, session.plotter.allCars())
+            } else {
+                cancelCohorts = true
+                clearCohortTables = true
+                nextIsLoadingCohorts = false
+            }
+        }
+
+        // 3. Recompute derived state & publish ONE atomic snapshot
+        val userEditedPulls = userEditedPullSelection
+        _uiState.update { prev ->
+            var next = mutate(prev)
+            if (clearLoadedTables) {
+                next = next.copy(loadedTables = emptyList(), tablesById = emptyMap())
+            }
+            if (nextIsLoadingLogs != null) {
+                next = next.copy(isLoadingLogs = nextIsLoadingLogs)
+            }
+            if (clearCohortTables) {
+                next = next.copy(
+                    cohortTablesById = emptyMap(),
+                    allCohortTables = emptyList(),
+                    allCohortTablesById = emptyMap(),
+                    cohortLoadProgress = null,
+                )
+            } else if (resetCohortProgress) {
+                next = next.copy(cohortLoadProgress = null)
+            }
+            if (nextIsLoadingCohorts != null) {
+                next = next.copy(isLoadingCohorts = nextIsLoadingCohorts)
+            }
+            computeDerivedState(next, userEditedPulls)
+        }
+
+        // 4. Cancel superseded jobs and register lazy replacements strictly inside stateLock
+        if (cancelLogs) {
             logLoadJob?.cancel()
-            logLoadJob = viewModelScope.launch {
+            logLoadJob = null
+        }
+        val newLogJob = logLoadRequest?.let { (seq, payload) ->
+            logLoadJob?.cancel()
+            createLogLoadJob(seq, payload).also { logLoadJob = it }
+        }
+
+        if (cancelCohorts) {
+            cohortLoadJob?.cancel()
+            cohortLoadJob = null
+        }
+        val newCohortJob = cohortLoadRequest?.let { (seq, payload) ->
+            cohortLoadJob?.cancel()
+            createCohortLoadJob(seq, payload).also { cohortLoadJob = it }
+        }
+
+        return JobsToStart(logJob = newLogJob, cohortJob = newCohortJob)
+    }
+
+    private fun computeDerivedState(
+        base: LogPlotterUiState,
+        userEditedPulls: Boolean,
+    ): LogPlotterUiState {
+        val baseFilter = base.pullFilter.copy(gearFilter = null, goodPullsOnly = false)
+        val allDetected = base.loadedTables.flatMap { table ->
+            VirtualDynoCalculator.segmentAndAnalyzePulls(table, base.dynoProfile, baseFilter, base.etRanges)
+        }
+        val filtered = allDetected.filter { p ->
+            (base.pullFilter.gearFilter == null || p.gear == base.pullFilter.gearFilter) &&
+                (!base.pullFilter.goodPullsOnly || p.quality == PullQuality.GOOD)
+        }
+        val validPullIds = filtered.map { it.pullId }.toSet()
+        val keptPulls = base.selectedPullIds.filter { it in validPullIds }.toSet()
+        val nextSelectedPulls = if (keptPulls.isEmpty() && filtered.isNotEmpty() && !userEditedPulls) {
+            val best = filtered.sortedWith(
+                compareByDescending<PlotterWotPull> { it.quality == PullQuality.GOOD }
+                    .thenByDescending { it.revision ?: Int.MIN_VALUE }
+                    .thenByDescending { it.rpmEnd - it.rpmStart }
+            ).firstOrNull()
+            if (best != null) setOf(best.pullId) else emptySet()
+        } else keptPulls
+
+        val activePulls = filtered.filter { it.pullId in nextSelectedPulls }
+
+        val cohortResults = base.cohorts.map { cohort ->
+            val tables = base.cohortTablesById[cohort.id].orEmpty()
+            AggregateSetAnalyzer.aggregateCohort(
+                cohortId = cohort.id,
+                name = cohort.name,
+                colorIndex = cohort.colorIndex,
+                tables = tables,
+                profile = cohort.profileOverride ?: base.dynoProfile,
+                filter = base.pullFilter,
+                etRanges = base.etRanges
+            )
+        }
+        val nonEmptyCohorts = cohortResults.filter { it.pullCount > 0 }
+        val cohortDeltas = if (nonEmptyCohorts.size < 2) emptyList()
+        else {
+            val baseCohort = nonEmptyCohorts.first()
+            nonEmptyCohorts.drop(1).map { comp ->
+                AggregateSetAnalyzer.compareCohorts(baseCohort, comp, base.etRanges)
+            }
+        }
+
+        val effectiveTables = if (base.plotMode == PlotMode.AGGREGATE_SETS) base.allCohortTables else base.loadedTables
+        val catalog = LogChannelCatalog.buildCatalog(
+            tables = effectiveTables,
+            units = base.units,
+            includeDyno = base.plotMode != PlotMode.FULL_LOG
+        )
+        val catalogById = catalog.associateBy { it.id }
+
+        val nextPanes = adaptPaneConfigs(base, effectiveTables)
+        val pk = base.activePicker
+        val nextPicker = if (pk != null && pk.first !in nextPanes.indices) null else pk
+
+        return base.copy(
+            allDetectedPulls = allDetected,
+            filteredPulls = filtered,
+            selectedPullIds = nextSelectedPulls,
+            activePulls = activePulls,
+            cohortResults = cohortResults,
+            nonEmptyCohortResults = nonEmptyCohorts,
+            cohortDeltas = cohortDeltas,
+            parameterCatalog = catalog,
+            catalogById = catalogById,
+            paneConfigs = nextPanes,
+            activePicker = nextPicker
+        )
+    }
+
+    private fun createLogLoadJob(
+        seq: Long,
+        payload: Triple<List<StoredLog>, List<ExternalLogSource>, Boolean>,
+    ): Job {
+        val (stored, external, hack5120) = payload
+        return viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val outcome = try {
                 val tables = withContext(session.dispatchers.io) {
                     val out = mutableListOf<LogTable>()
                     for (log in stored) {
@@ -927,107 +976,157 @@ class LogPlotterViewModel(
                     }
                     out
                 }
-                val stillCurrent = synchronized(stateLock) {
-                    if (seq != logLoadSeq) false
-                    else {
-                        _uiState.update {
-                            it.copy(
-                                loadedTables = tables,
-                                tablesById = tables.associateBy { t -> t.id },
-                                isLoadingLogs = false
-                            )
-                        }
-                        true
-                    }
-                }
-                if (stillCurrent) recomputeDerivedAndMaybeLoad()
+                Result.success(tables)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
-        }
-
-        cohortLoadRequest?.let { (seq, payload) ->
-            val (car, cohorts, allCustomerCars) = payload
-            cohortLoadJob?.cancel()
-            cohortLoadJob = viewModelScope.launch {
-                val loaded = try {
-                    withContext(session.dispatchers.io) {
-                        val result = LinkedHashMap<String, List<LogTable>>()
-                        val parseCache = HashMap<String, LogTable?>()
-
-                        fun loadCached(file: File, id: String, label: String, rev: Int?, hack: Boolean): LogTable? {
-                            val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath) + "|$hack"
-                            val cached = parseCache.getOrPut(key) {
-                                session.plotter.loadLogTable(file, id, label, rev, hack)
-                            }
-                            return cached?.copy(id = id, label = label, revision = rev)
-                        }
-
-                        for (cohort in cohorts) {
-                            val memberFiles = LinkedHashMap<String, CohortLogFile>()
-                            for (rev in cohort.revisions.sorted()) {
-                                val revNum = rev.takeIf { it >= 0 }
-                                for (log in session.plotter.listRevisionLogs(car.id, rev)) {
-                                    val canon = runCatching { log.file.canonicalPath }.getOrDefault(log.file.absolutePath)
-                                    val label = if (revNum != null) "R$revNum · ${log.name}" else log.name
-                                    memberFiles.putIfAbsent(canon, CohortLogFile(log.id, log.file, label, revNum, car.hack5120))
-                                }
-                            }
-                            for (otherId in cohort.otherCarIds) {
-                                val otherCar = allCustomerCars.firstOrNull { it.id == otherId } ?: continue
-                                session.plotter.listCarLogs(otherCar).forEach { (rev, logs) ->
-                                    val revNum = rev.takeIf { it >= 0 }
-                                    for (log in logs) {
-                                        val canon = runCatching { log.file.canonicalPath }.getOrDefault(log.file.absolutePath)
-                                        val label = if (revNum != null) "${otherCar.name} R$revNum · ${log.name}" else "${otherCar.name} · ${log.name}"
-                                        memberFiles.putIfAbsent(canon, CohortLogFile("${otherCar.id}/${log.id}", log.file, label, revNum, otherCar.hack5120))
-                                    }
-                                }
-                            }
-                            for (folder in cohort.folders) {
-                                for (f in session.plotter.scanLogFilesInFolder(folder)) {
-                                    val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
-                                    memberFiles.putIfAbsent(canon, CohortLogFile("folder:$canon", f, "${folder.name}/${f.name}", null, car.hack5120))
-                                }
-                            }
-                            for (f in cohort.files) {
-                                val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
-                                memberFiles.putIfAbsent(canon, CohortLogFile("file:$canon", f, f.name, null, car.hack5120))
-                            }
-
-                            val list = memberFiles.values.toList()
-                            val tables = mutableListOf<LogTable>()
-                            list.forEachIndexed { i, entry ->
-                                if (list.size > 10 && i % 5 == 0 && seq == cohortLoadSeq) {
-                                    _uiState.update { it.copy(cohortLoadProgress = "Loading ${cohort.name}: ${i + 1}/${list.size} logs…") }
-                                }
-                                loadCached(entry.file, entry.id, entry.label, entry.revision, entry.hack5120)?.let { tables += it }
-                            }
-                            result[cohort.id] = tables
-                        }
-                        result
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                }
-                val stillCurrent = synchronized(stateLock) {
-                    if (seq != cohortLoadSeq) false
-                    else {
-                        val flattened = loaded.values.flatten()
-                        _uiState.update {
-                            it.copy(
-                                cohortTablesById = loaded,
-                                allCohortTables = flattened,
-                                allCohortTablesById = flattened.associateBy { t -> t.id },
-                                cohortLoadProgress = null,
-                                isLoadingCohorts = false
+            synchronized(stateLock) {
+                if (seq != logLoadSeq) return@synchronized
+                val userEditedPulls = userEditedPullSelection
+                outcome.fold(
+                    onSuccess = { tables ->
+                        val tablesById = tables.associateBy { t -> t.id }
+                        _uiState.update { prev ->
+                            computeDerivedState(
+                                prev.copy(
+                                    loadedTables = tables,
+                                    tablesById = tablesById,
+                                    isLoadingLogs = false
+                                ),
+                                userEditedPulls
                             )
                         }
-                        true
+                    },
+                    onFailure = { err ->
+                        lastLogLoadKey = null
+                        _uiState.update { prev ->
+                            prev.copy(
+                                isLoadingLogs = false,
+                                statusNotice = "Failed to load logs: ${err.message ?: err::class.simpleName}"
+                            )
+                        }
                     }
-                }
-                if (stillCurrent) recomputeDerivedAndMaybeLoad()
+                )
             }
         }
     }
+
+    private fun createCohortLoadJob(
+        seq: Long,
+        payload: Triple<Car, List<LogCohortDefinition>, List<Car>>,
+    ): Job {
+        val (car, cohorts, allCustomerCars) = payload
+        return viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val outcome = try {
+                val loaded = withContext(session.dispatchers.io) {
+                    val result = LinkedHashMap<String, List<LogTable>>()
+                    val parseCache = HashMap<String, LogTable?>()
+
+                    fun loadCached(file: File, id: String, label: String, rev: Int?, hack: Boolean): LogTable? {
+                        val key = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath) + "|$hack"
+                        val cached = parseCache.getOrPut(key) {
+                            session.plotter.loadLogTable(file, id, label, rev, hack)
+                        }
+                        return cached?.copy(id = id, label = label, revision = rev)
+                    }
+
+                    for (cohort in cohorts) {
+                        val memberFiles = LinkedHashMap<String, CohortLogFile>()
+                        for (rev in cohort.revisions.sorted()) {
+                            val revNum = rev.takeIf { it >= 0 }
+                            for (log in session.plotter.listRevisionLogs(car.id, rev)) {
+                                val canon = runCatching { log.file.canonicalPath }.getOrDefault(log.file.absolutePath)
+                                val label = if (revNum != null) "R$revNum · ${log.name}" else log.name
+                                memberFiles.putIfAbsent(canon, CohortLogFile(log.id, log.file, label, revNum, car.hack5120))
+                            }
+                        }
+                        for (otherId in cohort.otherCarIds) {
+                            val otherCar = allCustomerCars.firstOrNull { it.id == otherId } ?: continue
+                            session.plotter.listCarLogs(otherCar).forEach { (rev, logs) ->
+                                val revNum = rev.takeIf { it >= 0 }
+                                for (log in logs) {
+                                    val canon = runCatching { log.file.canonicalPath }.getOrDefault(log.file.absolutePath)
+                                    val label = if (revNum != null) "${otherCar.name} R$revNum · ${log.name}" else "${otherCar.name} · ${log.name}"
+                                    memberFiles.putIfAbsent(canon, CohortLogFile("${otherCar.id}/${log.id}", log.file, label, revNum, otherCar.hack5120))
+                                }
+                            }
+                        }
+                        for (folder in cohort.folders) {
+                            for (f in session.plotter.scanLogFilesInFolder(folder)) {
+                                val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                                memberFiles.putIfAbsent(canon, CohortLogFile("folder:$canon", f, "${folder.name}/${f.name}", null, car.hack5120))
+                            }
+                        }
+                        for (f in cohort.files) {
+                            val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                            memberFiles.putIfAbsent(canon, CohortLogFile("file:$canon", f, f.name, null, car.hack5120))
+                        }
+
+                        val list = memberFiles.values.toList()
+                        val tables = mutableListOf<LogTable>()
+                        list.forEachIndexed { i, entry ->
+                            if (list.size > 10 && i % 5 == 0) {
+                                synchronized(stateLock) {
+                                    if (seq == cohortLoadSeq) {
+                                        _uiState.update { prev ->
+                                            if (prev.isLoadingCohorts) {
+                                                prev.copy(cohortLoadProgress = "Loading ${cohort.name}: ${i + 1}/${list.size} logs…")
+                                            } else prev
+                                        }
+                                    }
+                                }
+                            }
+                            loadCached(entry.file, entry.id, entry.label, entry.revision, entry.hack5120)?.let { tables += it }
+                        }
+                        result[cohort.id] = tables
+                    }
+                    result
+                }
+                Result.success(loaded)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(stateLock) {
+                if (seq != cohortLoadSeq) return@synchronized
+                val userEditedPulls = userEditedPullSelection
+                outcome.fold(
+                    onSuccess = { loaded ->
+                        val flattened = loaded.values.flatten()
+                        val allCohortTablesById = flattened.associateBy { t -> t.id }
+                        _uiState.update { prev ->
+                            computeDerivedState(
+                                prev.copy(
+                                    cohortTablesById = loaded,
+                                    allCohortTables = flattened,
+                                    allCohortTablesById = allCohortTablesById,
+                                    cohortLoadProgress = null,
+                                    isLoadingCohorts = false
+                                ),
+                                userEditedPulls
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        lastCohortLoadKey = null
+                        _uiState.update { prev ->
+                            prev.copy(
+                                cohortLoadProgress = null,
+                                isLoadingCohorts = false,
+                                statusNotice = "Failed to load set logs: ${err.message ?: err::class.simpleName}"
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private fun LogCohortDefinition.hasSources(): Boolean =
+        revisions.isNotEmpty() || otherCarIds.isNotEmpty() || folders.isNotEmpty() || files.isNotEmpty()
 
     private fun adaptPaneConfigs(
         prev: LogPlotterUiState,

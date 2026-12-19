@@ -142,6 +142,17 @@ class RkwTableMetadataTest {
     }
 
     @Test
+    fun nativeMapMarkerDoesNotImplyASwitchSlot() {
+        val meta = assertNotNull(RkwTableMetadata.parse(
+            "Rel fuel mass fac inj type corr HO2",
+            "InjSys_RelMCorHom2_MAP rl_w(%) vs nmot_w(1/min) = --"
+        ))
+        assertFalse(meta.isMapSwitch)
+        assertEquals(-1, meta.mapSwitchIndex)
+        assertFalse("MAP switch" in meta.displayLabel)
+    }
+
+    @Test
     fun `parse detects non-MAP-switch native table`() {
         val meta = RkwTableMetadata.parse(
             tableName = "Rel fuel mass fac inj type corr HO1",

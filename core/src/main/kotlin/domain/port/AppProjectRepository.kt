@@ -12,6 +12,7 @@ import data.project.Detection
 import data.project.Revision
 import data.project.UnreadableCar
 import data.logs.LogFacts
+import ecu.api.CalibrationStrategy
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 import java.time.LocalDate
@@ -107,6 +108,7 @@ interface AppProjectRepository {
     fun exportOpenCarProfile(name: String, tables: List<Pair<TableDefinition, domain.math.map.Map3d>> = emptyList()): ConfigurationProfile
 
     fun detectEcuForBin(bin: File): Detection
+    fun setCalibrationStrategy(carId: String, strategy: CalibrationStrategy)
 
     // ── Start without a customer ────────────────────────────────────────────────────────────────
     // Defaults refuse, so a minimal fake of this port keeps compiling; the real controller overrides all.

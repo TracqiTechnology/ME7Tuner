@@ -78,4 +78,19 @@ class NavigationContractTest {
         assertEquals(CarRailItem.TOOLS, CarSection.Tools.railItem)
         assertEquals(CarRailItem.SETUP, CarSection.Setup.railItem)
     }
+
+    @Test
+    fun toolsDoesNotDuplicateLoggerAndDefaultsToAxisRescaler() {
+        assertFalse(
+            ToolsTab.entries.any { it.label.contains("Logger", ignoreCase = true) },
+            "Data Logger lives on its own top-level Logger rail item and must not be duplicated in Tools"
+        )
+        assertEquals(ToolsTab.AXIS_RESCALER, NavigationState().toolsTab)
+        for (platform in data.model.EcuPlatform.entries) {
+            assertTrue(
+                platform in ToolsTab.AXIS_RESCALER.platforms,
+                "Default ToolsTab.AXIS_RESCALER must be available for $platform"
+            )
+        }
+    }
 }

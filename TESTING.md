@@ -60,6 +60,50 @@ helpers (`editCell`, `pasteBlock`, `clickWriteAndConfirm`). Base-class notes:
 - `pasteBlock` uses the real system clipboard (fine locally and under xvfb) and
   is the least deterministic helper; prefer `editCell` for assertions.
 
+## Installed customer workflows
+
+Beta and stable releases pass their own `windows-packages` artifact to
+`windows-verification.yml`. The installer smoke and the packaged workflow are
+separate checks. The latter runs the named cases in `tools/acceptance/cases.tsv`
+under en-US and sv-SE, each on a clean install and an upgrade from an MSI with
+a lower version built from the same source. Standalone runs use the preview MSI.
+The release callers also request full scope for the Gradle replays and BIN sweep.
+
+The test-only Java agent runs inside the launcher before the desktop entry point.
+It checks the bundled JVM, production class locations, format locale and strict
+private fixtures. JUnit drives Compose with scripted file choices, an isolated
+preferences factory and temporary project stores. A second process reopens the
+DAZA and DNWA projects, verifies the saved revisions and creates R2 from R1.
+Only the JSON result with case names, source SHA and digests is uploaded by the
+installed-workflow job. Never distribute the agent or project directories.
+The agent needs the checkout, test resources and Gradle cache where it was built.
+
+To rehearse on macOS with the private checkout alongside MxT, run from the repo root.
+
+```sh
+./gradlew --no-daemon -PtestForks=1 -PrequirePrivateTestData=true createDistributable packagedReplayAgent
+for locale in en-US sv-SE; do
+  python3 tools/acceptance/verify.py package build/compose/binaries/main/app/MxT.app/Contents/MacOS/MxT --locale "$locale" || exit 1
+done
+python3 -m unittest discover -s tools/acceptance
+```
+
+On a dedicated Windows 11 machine, install the candidate MSI and run the same
+Gradle command with `gradlew.bat`. Use `python tools/acceptance/verify.py package "C:\Program Files\MxT\MxT.exe" --locale sv-SE`
+and repeat for en-US. Local runs are labeled rehearsals. Windows includes the
+two Windows-only file lock tests. After a full Gradle replay run, check named
+methods with `python3 tools/acceptance/verify.py reports build/test-results/replayTest`.
+If a required test is renamed, update its row alongside the test.
+
+Hosted Windows coverage does not certify Windows 11 on a customer machine.
+To close an individual incident, reproduce it on the failing version and compare
+the candidate under the same OS, locale, profile, injector settings and original
+input hashes. Work on copies. Record the exact selected tables, before/after
+ranges, reloaded values and refusal messages privately. For the partial trim
+report, check all 63 selections, including the 20 formerly rejected ones.
+A rejected write must preserve every byte. Confirm the native file picker,
+clipboard and keyboard navigation on the installed desktop separately.
+
 ## Red before green: bug-fix tests must catch the bug
 
 A bug-fix test is only worth having if it **fails on the pre-fix code for the
@@ -76,7 +120,8 @@ first (the script's Gradle calls inherit it). Without it the private-data tests
 (MED17/404E) read Skipped both ways and show up as undeclared INCONCLUSIVE.
 
 The script diffs BASE...HEAD, finds the added/edited `@Test` functions, reverses
-the `src/main/` diff in a throwaway worktree, runs only those tests (via
+the `src/main/` changes across the app, `core` and ECU modules in a throwaway
+worktree, runs only those tests (via
 `./gradlew test --tests …`, or `replayTest` for tests tagged `replay`),
 then restores the fix and runs them again. Outcomes per changed test:
 

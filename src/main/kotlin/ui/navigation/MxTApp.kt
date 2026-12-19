@@ -76,11 +76,11 @@ fun MxTApp(
                         AppScreen.CustomerHome -> CustomerHomeScreen(navState)
                         AppScreen.NewCar -> NewCarScreen(navState)
                         is AppScreen.Car -> car?.let { activeCar ->
-                            key(activeCar.id) {
+                            key(activeCar.id, activeCar.setup.calibrationStrategy) {
                                 val scopedCarContext = remember(activeCar) { CarContext.forCar(activeCar) }
                                 ProvideCarScope(
                                     carContext = scopedCarContext,
-                                    scopeKey = "car-${activeCar.id}-${activeCar.hack5120}"
+                                    scopeKey = "car-${activeCar.id}-${activeCar.hack5120}-${activeCar.setup.calibrationStrategy}"
                                 ) {
                                     CarSectionContent(screen.section, activeCar, navState)
                                 }
