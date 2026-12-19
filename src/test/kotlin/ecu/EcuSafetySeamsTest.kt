@@ -51,7 +51,6 @@ import org.koin.core.parameter.parametersOf
 import support.TestCarFixture
 import ui.screens.kfmiop.KfmiopViewModel
 import java.io.File
-import java.io.FileInputStream
 import java.time.Instant
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -383,48 +382,49 @@ class EcuSafetySeamsTest {
             null
         )
 
-        val engine = MxTAgentEngine(storeRoot = storeDir)
-        val server = MxTMcpServer(engine)
-        fun call(id: Int, name: String, args: JsonObject): JsonObject {
-            val req = buildJsonObject {
-                put("jsonrpc", "2.0")
-                put("id", id)
-                put("method", "tools/call")
-                putJsonObject("params") {
-                    put("name", name)
-                    put("arguments", args)
+        val draftBin = MxTAgentEngine(storeRoot = storeDir).use { engine ->
+            val server = MxTMcpServer(engine)
+            fun call(id: Int, name: String, args: JsonObject): JsonObject {
+                val req = buildJsonObject {
+                    put("jsonrpc", "2.0")
+                    put("id", id)
+                    put("method", "tools/call")
+                    putJsonObject("params") {
+                        put("name", name)
+                        put("arguments", args)
+                    }
                 }
+                val reply = json.parseToJsonElement(server.handleMessage(json.encodeToString(JsonObject.serializer(), req))!!).jsonObject
+                return json.parseToJsonElement(
+                    reply["result"]!!.jsonObject["content"]!!.jsonArray.first().jsonObject["text"]!!.jsonPrimitive.content
+                ).jsonObject
             }
-            val reply = json.parseToJsonElement(server.handleMessage(json.encodeToString(JsonObject.serializer(), req))!!).jsonObject
-            return json.parseToJsonElement(
-                reply["result"]!!.jsonObject["content"]!!.jsonArray.first().jsonObject["text"]!!.jsonPrimitive.content
-            ).jsonObject
+
+            assertTrue(call(1, "mxt_project", buildJsonObject { put("action", "open_car"); put("car_name", "MK5 GTI MED9") })["ok"]!!.jsonPrimitive.boolean)
+            val draftRes = call(2, "mxt_project", buildJsonObject { put("action", "create_draft") })
+            assertTrue(draftRes["ok"]!!.jsonPrimitive.boolean)
+            val draftBinPath = draftRes["bin_path"]?.jsonPrimitive?.content ?: File(store.carDir(car.id), "draft/R1.bin").absolutePath
+            val logLoadRes = call(3, "mxt_logs", buildJsonObject {
+                put("action", "load")
+                put("paths", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(logCsv.absolutePath)) })
+            })
+            assertTrue(logLoadRes["ok"]!!.jsonPrimitive.boolean, "mxt_logs load failed: $logLoadRes")
+
+            val optRes = call(4, "mxt_optimize", buildJsonObject {
+                put("ldrxn_target", 191.0)
+                put("apply_to_draft", true)
+                put("targets", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("KFMIOP")) })
+            })
+            assertTrue(optRes["ok"]!!.jsonPrimitive.boolean, "mxt_optimize failed: $optRes")
+            val writeRes = optRes["write_result"]?.jsonObject
+            assertNotNull(writeRes, "Expected KFMIOP write_result from MED9 mxt_optimize: $optRes")
+            assertTrue(writeRes["ok"]!!.jsonPrimitive.boolean, "Expected KFMIOP write to succeed: $writeRes")
+            File(draftBinPath)
         }
 
-        assertTrue(call(1, "mxt_project", buildJsonObject { put("action", "open_car"); put("car_name", "MK5 GTI MED9") })["ok"]!!.jsonPrimitive.boolean)
-        val draftRes = call(2, "mxt_project", buildJsonObject { put("action", "create_draft") })
-        assertTrue(draftRes["ok"]!!.jsonPrimitive.boolean)
-        val draftBinPath = draftRes["bin_path"]?.jsonPrimitive?.content ?: File(store.carDir(car.id), "draft/R1.bin").absolutePath
-        val logLoadRes = call(3, "mxt_logs", buildJsonObject {
-            put("action", "load")
-            put("paths", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(logCsv.absolutePath)) })
-        })
-        assertTrue(logLoadRes["ok"]!!.jsonPrimitive.boolean, "mxt_logs load failed: $logLoadRes")
-
-        val optRes = call(4, "mxt_optimize", buildJsonObject {
-            put("ldrxn_target", 191.0)
-            put("apply_to_draft", true)
-            put("targets", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("KFMIOP")) })
-        })
-        assertTrue(optRes["ok"]!!.jsonPrimitive.boolean, "mxt_optimize failed: $optRes")
-        val writeRes = optRes["write_result"]?.jsonObject
-        assertNotNull(writeRes, "Expected KFMIOP write_result from MED9 mxt_optimize: $optRes")
-        assertTrue(writeRes["ok"]!!.jsonPrimitive.boolean, "Expected KFMIOP write to succeed: $writeRes")
-
         // Re-parse the written draft BIN through XdfParser + BinParser to prove orientation is intact!
-        val draftBin = File(draftBinPath)
-        val (_, defs) = XdfParser.parseToList(FileInputStream(xdf))
-        val reparsed = BinParser.parseToList(FileInputStream(draftBin), defs)
+        val (_, defs) = xdf.inputStream().use { XdfParser.parseToList(it) }
+        val reparsed = draftBin.inputStream().use { BinParser.parseToList(it, defs) }
             .first { it.first.tableName.contains("KFMIOP") }.second
         assertEquals(3, reparsed.zAxis.size, "Written MED9 KFMIOP must keep 3 load rows")
         assertEquals(4, reparsed.zAxis[0].size, "Written MED9 KFMIOP must keep 4 RPM columns")

@@ -323,6 +323,8 @@ class Wave5ViewModelTest {
     @Test
     fun `LoggerViewModel filters modes per platform, auto-detects PCAN channel, probes ECU, and parses ECU and CFG`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
+        val ecu = File("fake", "me7.ecu").absoluteFile
+        val cfg = File("fake", "me7.cfg").absoluteFile
         val gateway = FakeLoggerGateway(pcanAvailable = true).apply {
             ports = listOf("/dev/ttyUSB0 - FTDI", "/dev/ttyACM0 - SLCAN")
             pcanEnv = PcanEnvironmentStatus(
@@ -334,7 +336,7 @@ class Wave5ViewModelTest {
                 ),
                 hintMessage = "PEAK PCAN driver ready (1 adapter available)"
             )
-            ecuFiles["/fake/me7.ecu"] = EcuFile(
+            ecuFiles[ecu.path] = EcuFile(
                 version = "1.20",
                 connectMethod = "SLOW-0x01",
                 communicateMode = "HM0",
@@ -351,7 +353,7 @@ class Wave5ViewModelTest {
                     "ldtvm" to EcuEntry("ldtvm", "WGDC", 0x380006, 1, 0, "%", 0, 0, 0.390625, 0.0, "Duty")
                 )
             )
-            cfgVariables["/fake/me7.cfg"] = setOf("nmot", "pvdks_w")
+            cfgVariables[cfg.path] = setOf("nmot", "pvdks_w")
             nextProbeResult = UdsProbeResult(
                 success = true,
                 summary = "MED17.1.1 responding on 0x7E0/0x7E8",
@@ -392,18 +394,18 @@ class Wave5ViewModelTest {
                 advanceUntilIdle()
                 assertEquals(LoggerMode.ME7LOGGER_EXE, vm.uiState.value.loggerMode)
 
-                vm.setEcuFile("/fake/me7.ecu")
+                vm.setEcuFile(ecu.path)
                 advanceUntilIdle()
                 assertEquals(4, vm.uiState.value.parsedEcuFile?.entries?.size)
 
-                vm.setCfgFile("/fake/me7.cfg")
+                vm.setCfgFile(cfg.path)
                 advanceUntilIdle()
                 assertEquals(setOf("nmot", "pvdks_w"), vm.uiState.value.selectedVariableNames)
 
                 vm.applyLdrpidPreset()
                 assertEquals(setOf("nmot", "pvdks_w", "ldtvm"), vm.uiState.value.selectedVariableNames)
 
-                val cfgOut = File("/fake/out_custom.cfg")
+                val cfgOut = File("fake", "out_custom.cfg").absoluteFile
                 vm.saveAsCfg(cfgOut, listOf("nmot", "ldtvm"))
                 advanceUntilIdle()
                 assertEquals(1, gateway.writtenCfgs.size)
@@ -436,8 +438,9 @@ class Wave5ViewModelTest {
                 LogSample(0.5, doubleArrayOf(3200.0))
             )
         )
+        val offline = File("fake", "offline.csv").absoluteFile
         val gateway = FakeLoggerGateway(initialCar = carNoOnCar).apply {
-            parsedLogs["/fake/offline.csv"] = offlineSession
+            parsedLogs[offline.path] = offlineSession
         }
         val injected = FakeLoggerManager()
         val liveVars = listOf(
@@ -462,7 +465,7 @@ class Wave5ViewModelTest {
                 assertTrue(vm.uiState.value.canStartLogging, "Setting on-the-car revision enables Start Logging")
 
                 // Offline log file opens into Live Data tab
-                vm.loadLogFile(File("/fake/offline.csv"))
+                vm.loadLogFile(offline)
                 advanceUntilIdle()
                 assertEquals(2, vm.uiState.value.selectedTab, "Opening a log switches to Live Data tab")
                 assertEquals(offlineVars, vm.uiState.value.variables)

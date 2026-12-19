@@ -28,10 +28,12 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runSkikoComposeUiTest
 import data.logger.MockLoggerProcess
+import data.logs.RevisionLogStore
 import data.model.EcuPlatform
 import data.project.CarDefinitions
 import domain.model.logplotter.VehicleDynoProfile
 import org.junit.jupiter.api.Tag
+import support.PrivateTestData
 import ui.components.LocalFileChooser
 import ui.components.MultiPaneTraceCountKey
 import ui.navigation.CarSection
@@ -598,10 +600,40 @@ class LogPlotterReplayTest : ProjectReplayTest() {
     }
 
     @Test
-    fun `Categorized checkbox spinners, command-bar channel dropdown, X-axis channel picker, and extra panes plot ALL logged ME7 and 205-col MED17 parameters`() {
+    fun `MED17 dropdown toggles a late wheel speed channel in a 205-column DS1 log`() {
+        val log = PrivateTestData.file("example/med17/logs/2023-05-19_21.08.33_log.csv")
+        assertTrue(log.isFile, "Missing MED17 DS1 log fixture")
+        val store = firstStart()
+        val car = store.createCarWithoutBin(
+            customerId = store.addCustomer("DS1 plotter").id, name = "RS3",
+            family = EcuPlatform.MED17, workingBin = null, definitions = CarDefinitions(),
+            profileName = null, partNumber = null,
+        )
+        val fixture = projectFixture!!
+        fixture.logLibrary.import(car, RevisionLogStore.UNASSIGNED_REVISION, listOf(log))
+        fixture.controller.openCar(car.id)
+        app(FakeFileChooser()) {
+            click("rail-sub-Plotter")
+            click("plotter-mode-FULL_LOG")
+            click("plotter-channel-dropdown")
+            val filter = "plotter-channel-dropdown-filter"
+            waitForTag(filter)
+            onNodeWithTag(filter).performTextReplacement("VehV_vWhlRrR")
+            // DS1 includes the measurement description in the channel ID.
+            val wheel = SemanticsMatcher("right rear wheel speed in the dropdown") {
+                val tag = it.config.getOrNull(SemanticsProperties.TestTag).orEmpty()
+                tag.startsWith("plotter-channel-dropdown-item-") && tag.contains("VehV_vWhlRrR")
+            }
+            waitUntil(timeoutMillis = WAIT_MS) { onAllNodes(wheel).fetchSemanticsNodes().isNotEmpty() }
+            onNode(wheel).assertIsOff().performClick()
+            onNode(wheel).assertIsOn()
+        }
+    }
+
+    @Test
+    fun `Categorized checkbox spinners, command-bar channel dropdown, X-axis channel picker, and extra panes plot ALL logged ME7 parameters`() {
         val me7Fixture = File("example/me7/logs/me7/log_typical_20190105_094614.csv")
-        val med17Fixture = File("example/med17/logs/2023-05-19_21.08.33_log.csv")
-        assertTrue(me7Fixture.isFile && med17Fixture.isFile)
+        assertTrue(me7Fixture.isFile, "Missing ME7 log fixture")
 
         val root = tempDir("mxt-plotter-all-params")
         val car = openBlankS4Car(root, "All-Params Tester")
