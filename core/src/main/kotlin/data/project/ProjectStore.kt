@@ -14,6 +14,7 @@ import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
@@ -98,7 +99,7 @@ class ProjectStore(val root: File) {
         writeIndex()
     }
 
-    init { reload() }
+    init { reload(); purgeTrash() }
 
     /** Re-reads everything from disk. */
     fun reload() = locked {
@@ -198,7 +199,7 @@ class ProjectStore(val root: File) {
                 definitions = definitions, profileName = profileName,
                 partNumber = partNumber, setup = setup, createdAt = now, copyNoticePending = copyNoticePending,
                 revisions = listOf(
-                    Revision(0, r0Name, null, "R0.bin", stockBin.name, null, false, now, definitionId = initialDef?.id)
+                    Revision(0, r0Name, null, "R0.bin", stockBin.name, null, false, now, definitionId = initialDef?.id, sourcePath = stockBin.absolutePath)
                 ),
                 definitionLibrary = listOfNotNull(initialDef),
             )
@@ -288,6 +289,7 @@ class ProjectStore(val root: File) {
                 parent = resolvedParent,
                 binFileName = "R$number.bin",
                 sourceFileName = bin.name,
+                sourcePath = bin.absolutePath,
                 flashedOn = flashedOn?.toString(),
                 onTheCar = onTheCar,
                 createdAt = Instant.now().toString(),
@@ -428,11 +430,15 @@ class ProjectStore(val root: File) {
         else File(File(File(carDir(carId), "revisions"), "R$number"), "logs")
 
     /**
-     * Removes a car and its folder (migration rollback). `draft/` is left alone unless [includeDraft]:
-     * the caller that owns the draft has discarded it, or the car is being removed for good.
+     * Removes a car and its folder. `draft/` is left alone unless [includeDraft] (migration rollback: the
+     * caller that owns the draft has discarded it).
+     *
+     * With [includeDraft] the removal is for good and is checked: the folder is moved out of `cars/` in one
+     * step, and when that cannot be done (read-only parent, a Windows lock) this throws and the car is neither
+     * touched nor unpublished. A car is therefore never half deleted and still listed as removed.
      */
     fun deleteCar(carId: String, includeDraft: Boolean = false) = locked {
-        discardCarDir(carId, includeDraft)
+        if (includeDraft) removeCarFolder(carId) else discardCarDir(carId, includeDraft)
         published.value = published.value.filter { it.id != carId }
         if (index.lastCarId == carId) { index = index.copy(lastCarId = null); writeIndex() }
     }
@@ -480,6 +486,27 @@ class ProjectStore(val root: File) {
 
     private fun writeIndex() = writeAtomic(indexFile, json.encodeToString(Index.serializer(), index))
 
+    /** Moves the car's folder (draft included) into `trash/` in one rename, then clears it out; throws if the rename fails. */
+    private fun removeCarFolder(carId: String) {
+        val dir = carDir(carId)
+        if (!dir.exists()) return
+        val trash = File(root, TRASH_DIR)
+        val parked = File(trash, "$carId-${UUID.randomUUID()}")
+        try {
+            Files.createDirectories(trash.toPath())
+            Files.move(dir.toPath(), parked.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: Exception) {
+            throw IOException("Could not remove the car's folder (${e.message ?: e.javaClass.simpleName}); nothing was deleted", e)
+        }
+        purgeTrash()
+    }
+
+    /** Best effort: whatever is left of removed cars is not a car and is never read; a later start clears it. */
+    private fun purgeTrash() {
+        val trash = File(root, TRASH_DIR)
+        if (trash.isDirectory) trash.walkBottomUp().filter { it != trash }.forEach { it.setWritable(true); it.delete() }
+    }
+
     /** Removes everything of a car except `draft/`, which is not this store's to touch. */
     private fun discardCarDir(carId: String, includeDraft: Boolean = false) {
         val dir = carDir(carId)
@@ -496,6 +523,7 @@ class ProjectStore(val root: File) {
         const val UNFILED_CUSTOMER_ID = "unfiled"
         const val UNFILED_CUSTOMER_NAME = "Unfiled"
         private const val DRAFT_DIR = "draft"
+        private const val TRASH_DIR = "trash"
 
         private val json = Json {
             prettyPrint = true
@@ -586,21 +614,31 @@ class ProjectStore(val root: File) {
             }
         }
 
-        /** Copies [source] to [target] through a `.tmp` file whose SHA-256 must equal the source's. */
+        /**
+         * Copies [source] to [target] through a staging file whose SHA-256 must equal the source's.
+         * The staging file is created exclusively with a name of its own beside [target], so no other
+         * file (a `<target>.tmp` the user keeps, a link to a BIN) is ever opened or replaced by it.
+         */
         fun copyVerified(source: File, target: File) {
             val dir = target.absoluteFile.parentFile
             Files.createDirectories(dir.toPath())
-            val tmp = File(dir, target.name + ".tmp")
+            val tmp = File(dir, ".${target.name}.${UUID.randomUUID()}.tmp")
+            var staged = false
             try {
                 val expected = sha256(source)
-                source.inputStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output) } }
+                source.inputStream().use { input ->
+                    Files.newOutputStream(tmp.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
+                        staged = true
+                        input.copyTo(output)
+                    }
+                }
                 val actual = sha256(tmp)
                 if (actual != expected) {
                     throw IOException("The copy of ${source.name} does not match the original (checksum differs)")
                 }
                 moveOver(tmp, target)
             } catch (e: Exception) {
-                tmp.delete()
+                if (staged) tmp.delete()
                 throw if (e is IOException) e else IOException("Could not copy ${source.name}: ${e.message}", e)
             }
         }

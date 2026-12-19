@@ -93,6 +93,11 @@ data class Revision(
     val createdAt: String,
     /** ID of the [DefinitionEntry] in [Car.definitionLibrary] used by this binary; null = car default. */
     val definitionId: String? = null,
+    /**
+     * Where the user's file was when it came in (absolute). Only used to refuse an export onto it: the user's
+     * own BIN is never overwritten. null for revisions made before this was recorded.
+     */
+    val sourcePath: String? = null,
 ) {
     val locked: Boolean get() = number == 0
 }

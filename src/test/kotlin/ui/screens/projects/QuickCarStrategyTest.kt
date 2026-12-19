@@ -91,12 +91,7 @@ class QuickCarStrategyTest {
     }
 
     @Test
-    fun `Automatic keeps the car without a confirmed strategy and Cancel makes no car`() {
-        val auto = Harness(EcuPlatform.MED17, recommended = null, profiles = false)
-        auto.quick.openFile(auto.file)
-        auto.quick.chooseStrategy(null)
-        assertNull(auto.started.single().setup.calibrationStrategy)
-
+    fun `Cancel at the strategy question makes no car`() {
         val cancelled = Harness(EcuPlatform.MED17, recommended = null, profiles = false)
         cancelled.quick.openFile(cancelled.file)
         assertTrue(cancelled.quick.dialog is QuickDialog.Strategy)

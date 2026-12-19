@@ -30,6 +30,7 @@ class QuickCarLogReplayTest : QuickCarBase() {
         app(chooser) {
             openLog(chooser, me7Log)
             waitForTag("plotter-data-panel")
+            assertPlotterHasLog("logs/me7logger.csv", signalsIn(me7Log))
 
             val car = carsOf(store).single()
             assertEquals("me7logger", car.name)
@@ -70,6 +71,30 @@ class QuickCarLogReplayTest : QuickCarBase() {
             waitForTag("quick-error-dialog")
             assertTrue(text("quick-error-reason").contains("empty.csv is empty"), text("quick-error-reason"))
             click("quick-error-ok")
+        }
+        assertTrue(carsOf(store).isEmpty())
+        assertFalse(unfiledRecord(root).exists())
+        assertEquals(0, File(root, "cars").listFiles().orEmpty().size)
+    }
+
+    @Test
+    fun `a log with only its banner, or a header and no samples, is refused and no car is made`() {
+        val dir = tempDir("mxt-user-folder")
+        val banner = File(dir, "truncated.csv").apply { writeText("; MxT Logger Export\n") }
+        val noRows = File(dir, "header-only.csv").apply { writeText("; MxT Logger Export\nTime,RPM\n") }
+        val root = tempDir("mxt-store")
+        val store = firstStart(root)
+        val chooser = FakeFileChooser()
+
+        app(chooser) {
+            for (file in listOf(banner, noRows)) {
+                openLog(chooser, file)
+                waitForTag("quick-error-dialog")
+                assertFalse(exists("quick-family-dialog"), "no family is asked for a log with nothing in it")
+                assertTrue(text("quick-error-reason").contains("nothing to plot"), text("quick-error-reason"))
+                assertTrue(text("quick-error-title").contains(file.name))
+                click("quick-error-ok")
+            }
         }
         assertTrue(carsOf(store).isEmpty())
         assertFalse(unfiledRecord(root).exists())

@@ -22,6 +22,17 @@ object LogPolicy {
         "$fileName isn't a log MxT reads (${facts.reason ?: "unrecognised file"}). " +
             "Supported: ME7Logger CSV, Dyno Spectrum DS1, Zeitronix."
 
+    /**
+     * Why a file cannot start a car as a log, null when it can: it is not a log MxT reads, or it is one with
+     * nothing to plot (a banner or a header with no signals or no samples).
+     */
+    fun unusableText(fileName: String, facts: LogFacts): String? = when {
+        !facts.recognised -> unrecognisedText(fileName, facts)
+        facts.signals.isEmpty() -> "$fileName is a ${facts.kind.label} log with no signal names, so there is nothing to plot."
+        facts.rows == 0 -> "$fileName is a ${facts.kind.label} log with no samples, so there is nothing to plot."
+        else -> null
+    }
+
     fun judge(fileName: String, facts: LogFacts, family: EcuPlatform): Verdict {
         if (!facts.recognised) return Verdict.Refused(unrecognisedText(fileName, facts))
         if (facts.kind in accepted(family)) return Verdict.Accepted

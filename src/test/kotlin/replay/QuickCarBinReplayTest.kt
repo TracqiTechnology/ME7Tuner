@@ -62,6 +62,10 @@ class QuickCarBinReplayTest : QuickCarBase() {
             assertTrue(text("tool-logs-label").startsWith("No logs in R0 yet"), text("tool-logs-label"))
             assertEquals("Import logs into R0…", text("tool-logs-import"))
             assertEquals("Open Logger", text("tool-logs-open-logger"))
+
+            // The one filled action of the landing is Import logs; nothing is written to R1 yet, so Finish waits.
+            assertTrue(chroma(fillOf("tool-logs-import")) > 60, "Import logs is the filled action")
+            assertFalse(isFilledOn("draft-finish", "draft-banner"), "Finish R1 is not filled while R1 has nothing in it")
         }
     }
 
@@ -159,6 +163,46 @@ class QuickCarBinReplayTest : QuickCarBase() {
             assertEquals(med9BinSha, ProjectStore.sha256(store.revisionBin(car.id, 0)))
             assertEquals("MxT copied MED9_STOCK.bin into this car as R0. Your file is unchanged.", text("copy-notice-text"))
             assertTrue(hasText("Setup Required"), "no definitions beside the BIN: the existing setup text")
+        }
+    }
+
+    @Test
+    fun `an unidentified BIN taken as MED17 asks the strategy, and Create waits for a concrete answer`() {
+        val dir = tempDir("mxt-user-folder")
+        val blank = File(dir, "mystery.bin").apply { writeBytes(ByteArray(4096) { 0 }) }
+        val root = tempDir("mxt-store")
+        val store = firstStart(root)
+        val chooser = FakeFileChooser()
+
+        app(chooser) {
+            openBin(chooser, blank)
+            waitForTag("quick-family-dialog")
+            click("quick-family-MED17")
+            click("quick-family-create")
+            waitForTag("quick-strategy-dialog")
+            assertEnabled("quick-strategy-create", false)
+            click("strategy-AUTO")
+            assertEnabled("quick-strategy-create", false)
+
+            // Cancel leaves nothing behind.
+            click("quick-strategy-cancel")
+            assertFalse(exists("quick-strategy-dialog"))
+            assertTrue(carsOf(store).isEmpty())
+            assertFalse(unfiledRecord(root).exists())
+
+            // The same file again: a concrete choice enables Create and is what the car keeps.
+            openBin(chooser, blank)
+            waitForTag("quick-family-dialog")
+            click("quick-family-MED17")
+            click("quick-family-create")
+            waitForTag("quick-strategy-dialog")
+            click("strategy-DS1")
+            assertEnabled("quick-strategy-create", true)
+            click("quick-strategy-create")
+            waitForTag("copy-notice")
+            val car = carsOf(store).single()
+            assertEquals(EcuPlatform.MED17, car.family)
+            assertEquals(ecu.api.CalibrationStrategy.DS1, car.setup.calibrationStrategy)
         }
     }
 }

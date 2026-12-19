@@ -71,6 +71,44 @@ class QuickCarExportReplayTest : QuickCarBase() {
     }
 
     @Test
+    fun `exporting the edited draft over the user's own BIN is refused and the user's file is unchanged`() {
+        val folder = userFolder()
+        val userBin = File(folder, me7Bin.name)
+        val userBytes = userBin.readBytes()
+        val userModified = userBin.lastModified()
+        val store = firstStart()
+        val chooser = FakeFileChooser()
+
+        app(chooser) {
+            openBin(chooser, userBin)
+            waitForTag("copy-notice")
+            val car = carsOf(store).single()
+            openSection("Setup")
+            waitUntil(timeoutMillis = WAIT_MS) { projectFixture!!.findMap(CalibrationMapSlot.KFMIOP) != null }
+            openSection("Calibration")
+            openTab("KFMIOP")
+            waitForTag(cell)
+            waitUntil(timeoutMillis = WAIT_MS) { runCatching { text(cell) == "5000.00" }.getOrDefault(false) }
+            editCell(cell, "5200")
+            onNodeWithText("Write KFMIOP to R1").performClick()
+            waitForIdle()
+            onNodeWithText("Write anyway").performClick()
+            val draftBin = File(store.carDir(car.id), "draft/R1.bin")
+            waitUntil(timeoutMillis = WAIT_MS) { readBinBytes(draftBin, editedOffset, 2).contentEquals(editedBytes) }
+            assertTrue(isFilledOn("draft-finish", "draft-banner"), "with R1 written to, Finish R1 is the filled action")
+
+            chooser.queueSave(userBin)
+            click("draft-export")
+            waitUntil(timeoutMillis = WAIT_MS) { exists("export-status") }
+
+            assertTrue(text("export-status").contains("never writes to your own files"), text("export-status"))
+            assertContentEquals(userBytes, userBin.readBytes(), "the user's BIN still has its own bytes")
+            assertEquals(userModified, userBin.lastModified())
+            assertEquals("", projectFixture!!.uiPrefs.lastDirectory("export_bin"), "no folder is remembered for a refused export")
+        }
+    }
+
+    @Test
     fun `export R0 from its row - the fixture's hash, R0 still read-only`() {
         val folder = userFolder()
         val store = firstStart()

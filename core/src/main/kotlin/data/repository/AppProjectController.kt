@@ -637,12 +637,13 @@ class AppProjectController(
 
     override fun inspectLog(log: File): LogGuess {
         val facts = LogDetector.inspect(log)
+        if (LogPolicy.unusableText(log.name, facts) != null) return LogGuess(facts, emptyList())
         return LogGuess(facts, LogFamilyDetector.candidates(facts, profileCatalog.allProfiles))
     }
 
     override fun startCarFromLog(log: File, name: String, family: EcuPlatform): QuickLogCar {
         val facts = LogDetector.inspect(log)
-        if (!facts.recognised) throw QuickStartRefused(LogPolicy.unrecognisedText(log.name, facts))
+        LogPolicy.unusableText(log.name, facts)?.let { throw QuickStartRefused(it) }
         val unfiled = store.ensureUnfiledCustomer()
         val car = try {
             store.createCarWithoutBin(
@@ -696,6 +697,14 @@ class AppProjectController(
         if (canonicalTarget == runCatching { source.canonicalFile }.getOrDefault(source)) {
             throw QuickStartRefused("That is the file being exported.")
         }
+        // The user's own BIN, from which a revision was made, is never replaced: not by a path that names it,
+        // and not by a link or a second name for it.
+        val original = car.revisions.firstNotNullOfOrNull { rev ->
+            rev.sourcePath?.let(::File)?.takeIf { sameFile(it, target) }
+        }
+        if (original != null) {
+            throw QuickStartRefused("That is ${original.name}, the file R$revision came from. MxT never writes to your own files: pick another name or folder.")
+        }
         try {
             ProjectStore.copyVerified(source, target)
         } catch (e: Exception) {
@@ -704,7 +713,20 @@ class AppProjectController(
         return target
     }
 
-    /** Removes the car's folder with its draft: the draft first, so the draft service forgets it too. */
+    /** True when [a] and [b] are the same file: one path, a link to it or a second name for it. */
+    private fun sameFile(a: File, b: File): Boolean {
+        if (a.absoluteFile.normalize() == b.absoluteFile.normalize()) return true
+        val ca = runCatching { a.canonicalFile }.getOrNull()
+        val cb = runCatching { b.canonicalFile }.getOrNull()
+        if (ca != null && ca == cb) return true
+        return runCatching { b.exists() && a.exists() && java.nio.file.Files.isSameFile(a.toPath(), b.toPath()) }.getOrDefault(false)
+    }
+
+    /**
+     * Removes the car's folder with its draft. The draft service is told first (best effort: it also points
+     * the working BIN back at a revision); the store's removal is checked and throws when the folder cannot be
+     * removed, so a car that is still on disk is never reported as deleted.
+     */
     private fun removeCarCompletely(carId: String) {
         val dir = store.carDir(carId)
         runCatching { draftService.discard(DraftCar(carId, dir)) }

@@ -63,11 +63,30 @@ class QuickCarDropReplayTest : QuickCarBase() {
     }
 
     @Test
+    fun `dropping an ME7 BIN while a MED9 car is open still lands on the log bar of R0`() {
+        val med9Folder = userFolder(med9Bin, withXdf = false)
+        val me7Folder = userFolder()
+        val store = firstStart()
+        dropApp { qs ->
+            runOnIdle { qs.onFilesDropped(listOf(File(med9Folder, med9Bin.name))) }
+            waitForTag("copy-notice")
+            assertEquals(EcuPlatform.MED9, store.cars.value.single().family)
+
+            runOnIdle { qs.onFilesDropped(listOf(File(me7Folder, me7Bin.name))) }
+            waitUntil(timeoutMillis = WAIT_MS) { store.cars.value.size == 2 && projectFixture!!.openCar?.family == EcuPlatform.ME7 }
+            waitForTag("tool-logs-label")
+            assertTrue(text("tool-logs-label").startsWith("No logs in R0 yet"), text("tool-logs-label"))
+            assertEquals("Import logs into R0…", text("tool-logs-import"))
+        }
+    }
+
+    @Test
     fun `dropping a log starts the same car as Open a log`() {
         val store = firstStart()
         dropApp { qs ->
             runOnIdle { qs.onFilesDropped(listOf(me7Log)) }
             waitForTag("plotter-data-panel")
+            assertPlotterHasLog("logs/me7logger.csv", signalsIn(me7Log))
             val car = store.cars.value.single()
             assertEquals("me7logger", car.name)
             assertTrue(car.revisions.isEmpty())

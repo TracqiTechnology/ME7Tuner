@@ -200,6 +200,11 @@ private fun OpenDraftBar(
         if (!isMe7 || !draft.binFile.isFile) null
         else draftRepo.verifyMe7Checksum(draft.binFile)
     }
+    val untouched = remember(draft.binFile, draft.parent, commitCount, checksumTick) {
+        runCatching {
+            java.nio.file.Files.mismatch(draft.binFile.toPath(), projectRepo.revisionBin(car.id, draft.parent).toPath()) == -1L
+        }.getOrDefault(false)
+    }
     val parentLogs = remember(car, draft.parent) { draftRepo.parentLogsOf(car, draft.parent) }
     val summary = buildString {
         append("R${draft.number} DRAFT · From R${draft.parent}")
@@ -313,7 +318,9 @@ private fun OpenDraftBar(
             ) {
                 Text("Export R${draft.number}…")
             }
-            DraftPrimaryAction("Finish R${draft.number}", "draft-finish") { showFinish = true }
+            // Nothing written yet: there is nothing to finish, so the bar does not ask for it first.
+            if (untouched) DraftSecondaryAction("Finish R${draft.number}", "draft-finish") { showFinish = true }
+            else DraftPrimaryAction("Finish R${draft.number}", "draft-finish") { showFinish = true }
         }
     }
     if (showFinish) FinishDraftDialog(

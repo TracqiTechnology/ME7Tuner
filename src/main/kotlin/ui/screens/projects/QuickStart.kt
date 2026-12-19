@@ -91,7 +91,7 @@ class QuickStart(
     var dragging by mutableStateOf(false)
 
     private var onFamilyChosen: ((EcuPlatform) -> Unit)? = null
-    private var onStrategyChosen: ((CalibrationStrategy?) -> Unit)? = null
+    private var onStrategyChosen: ((CalibrationStrategy) -> Unit)? = null
 
     private val idle: Boolean get() = busyWith == null && dialog == null
 
@@ -141,8 +141,8 @@ class QuickStart(
         next(family)
     }
 
-    /** Create at the strategy dialog; null is Automatic (the car keeps no confirmed strategy). */
-    fun chooseStrategy(strategy: CalibrationStrategy?) {
+    /** Create at the strategy dialog, with the strategy the user chose. */
+    fun chooseStrategy(strategy: CalibrationStrategy) {
         val next = onStrategyChosen ?: return
         onStrategyChosen = null
         dialog = null
@@ -213,7 +213,7 @@ class QuickStart(
             // OEM Bosch uses manual map assignments, so no DS1 profile is attached (as on the New car screen).
             val profile = if (strategy == CalibrationStrategy.OEM) Car.NO_PROFILE
             else detection.preselectedProfile?.takeIf { it.ecuPlatform == family.name }?.name
-            val car = withContext(io) {
+            landing(file, { car: Car -> calibrationLanding(family, car) }) {
                 projectRepo.startCarFromBin(
                     bin = file, name = carName(file), family = family,
                     definitions = detection.definitions.picked, profileName = profile,
@@ -221,7 +221,6 @@ class QuickStart(
                     setup = CarSetup(calibrationStrategy = strategy),
                 )
             }
-            land(car, calibrationLanding(family))
         } catch (e: QuickStartRefused) {
             fail(file, e.reason)
         } catch (e: Exception) {
@@ -231,8 +230,8 @@ class QuickStart(
 
     private suspend fun startFromLog(file: File) {
         val guess = withContext(io) { projectRepo.inspectLog(file) }
-        if (!guess.facts.recognised) {
-            fail(file, data.logs.LogPolicy.unrecognisedText(file.name, guess.facts))
+        data.logs.LogPolicy.unusableText(file.name, guess.facts)?.let {
+            fail(file, it)
             return
         }
         when (guess.candidates.size) {
@@ -242,15 +241,9 @@ class QuickStart(
         }
     }
 
-    private suspend fun makeLogCar(file: File, family: EcuPlatform) {
-        busyWith = file.name
-        try {
-            val made = withContext(io) { projectRepo.startCarFromLog(file, carName(file), family) }
-            land(made.car) { navState.navigateToPlotter(made.logId) }
-        } catch (e: QuickStartRefused) {
-            fail(file, e.reason)
-        } catch (e: Exception) {
-            fail(file, e.message ?: e.javaClass.simpleName)
+    private fun makeLogCar(file: File, family: EcuPlatform) {
+        landing(file, { made -> navState.navigateToPlotter(made.logId) }, carOf = { it.car }) {
+            projectRepo.startCarFromLog(file, carName(file), family)
         }
     }
 
@@ -260,16 +253,37 @@ class QuickStart(
         dialog = QuickDialog.Family(file.name, families)
     }
 
-    /** Opens the new car (after any recording on the car being left is saved) and shows [destination]. */
-    private fun land(car: Car, destination: () -> Unit) {
+    /**
+     * Makes the car with [create], opens it and shows [destination], once the switch is accepted: when a
+     * recording runs, nothing is made until the user stops and saves it, and "Keep recording" (or closing
+     * the dialog) leaves nothing behind. While the guard asks, the start is not in progress, so another file
+     * can be picked; its request replaces the one waiting.
+     */
+    private fun <T> landing(file: File, destination: (T) -> Unit, carOf: (T) -> Car = { it as Car }, create: () -> T) {
+        busyWith = null
         recordingCoordinator.request(RecordingCoordinator.Reason.SWITCH) {
-            projectRepo.openCar(car.id)
-            destination()
-            busyWith = null
+            if (!idle) return@request   // another start took over while the guard was open
+            busyWith = file.name
+            scope.launch {
+                try {
+                    val made = withContext(io) { create() }
+                    val car = carOf(made)
+                    projectRepo.openCar(car.id)
+                    // The car's family is followed here, not on the next composition: that would reset the
+                    // landing tab when the family differs from the car left.
+                    navState.syncEcuFamily(car.family)
+                    destination(made)
+                    busyWith = null
+                } catch (e: QuickStartRefused) {
+                    fail(file, e.reason)
+                } catch (e: Exception) {
+                    fail(file, e.message ?: e.javaClass.simpleName)
+                }
+            }
         }
     }
 
-    private fun calibrationLanding(family: EcuPlatform): () -> Unit = {
+    private fun calibrationLanding(family: EcuPlatform, @Suppress("UNUSED_PARAMETER") car: Car) {
         // Closed Loop is where the log bar and the first correction live; a family without it opens on its first tab.
         val tab = CalibrationTab.CLOSED_LOOP.takeIf { family in it.platforms }
             ?: CalibrationTab.entries.firstOrNull { family in it.platforms }
@@ -385,7 +399,7 @@ private fun FamilyDialog(d: QuickDialog.Family, onChoose: (EcuPlatform) -> Unit,
 }
 
 @Composable
-private fun StrategyDialog(d: QuickDialog.Strategy, onCreate: (CalibrationStrategy?) -> Unit, onCancel: () -> Unit) {
+private fun StrategyDialog(d: QuickDialog.Strategy, onCreate: (CalibrationStrategy) -> Unit, onCancel: () -> Unit) {
     var selection by remember(d) { mutableStateOf<CalibrationStrategy?>(null) }
     AlertDialog(
         onDismissRequest = onCancel,
@@ -400,7 +414,11 @@ private fun StrategyDialog(d: QuickDialog.Strategy, onCreate: (CalibrationStrate
             }
         },
         confirmButton = {
-            TqPrimaryButton("Create", onClick = { onCreate(selection) }, modifier = Modifier.testTag("quick-strategy-create"))
+            // As on the New car screen: with nothing recommended, Create waits for a concrete choice.
+            TqPrimaryButton(
+                "Create", onClick = { selection?.let(onCreate) }, enabled = selection != null,
+                modifier = Modifier.testTag("quick-strategy-create"),
+            )
         },
         dismissButton = { TqOutlineButton("Cancel", onClick = onCancel, modifier = Modifier.testTag("quick-strategy-cancel")) },
         modifier = Modifier.testTag("quick-strategy-dialog"),
