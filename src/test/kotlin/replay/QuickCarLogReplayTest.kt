@@ -93,4 +93,24 @@ class QuickCarLogReplayTest : QuickCarBase() {
         assertTrue(carsOf(store).isEmpty())
         assertFalse(unfiledRecord(root).exists())
     }
+
+    @Test
+    fun `a car with no revisions and no logs does not tell the Plotter user to import into a revision`() {
+        firstStart(tempDir("mxt-store"))
+        app(FakeFileChooser()) {
+            addCustomer("Kaleb")
+            click("customer-home-new-car")
+            waitForTag("new-car-without-bin")
+            click("new-car-family-ME7")
+            typeInto("new-car-name", "Logs first")
+            click("new-car-create")
+            waitForTag("logger-logs-go-to")
+            assertTrue(projectFixture!!.openCar!!.revisions.isEmpty())
+
+            openSection("Plotter")
+            waitForTag("plotter-data-panel")
+            assertTrue(hasText("No logs stored on this car yet. Click + Add CSV"), "the empty state names the CSV button")
+            assertFalse(hasText("Import logs into a revision"), "there is no revision to import into")
+        }
+    }
 }
