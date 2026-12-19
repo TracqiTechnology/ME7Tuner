@@ -699,11 +699,13 @@ class AppProjectController(
         }
         // The user's own BIN, from which a revision was made, is never replaced: not by a path that names it,
         // and not by a link or a second name for it.
-        val original = car.revisions.firstNotNullOfOrNull { rev ->
+        // That holds for every car in the store, not only this one: a second quick car's original is as much
+        // the user's file as this car's.
+        val original = store.cars.value.asSequence().flatMap { it.revisions.asSequence() }.firstNotNullOfOrNull { rev ->
             rev.sourcePath?.let(::File)?.takeIf { sameFile(it, target) }
         }
         if (original != null) {
-            throw QuickStartRefused("That is ${original.name}, the file R$revision came from. MxT never writes to your own files: pick another name or folder.")
+            throw QuickStartRefused("That is ${original.name}, a file a car here was made from. MxT never writes to your own files: pick another name or folder.")
         }
         try {
             ProjectStore.copyVerified(source, target)
@@ -723,13 +725,12 @@ class AppProjectController(
     }
 
     /**
-     * Removes the car's folder with its draft. The draft service is told first (best effort: it also points
-     * the working BIN back at a revision); the store's removal is checked and throws when the folder cannot be
-     * removed, so a car that is still on disk is never reported as deleted.
+     * Removes the car's folder with its draft in one checked move. Nothing is touched beforehand: when the
+     * folder cannot be moved this throws with the car, its draft and its edits exactly as they were, and a car
+     * that is still on disk is never reported as deleted. The folder holds the draft, so no separate draft
+     * discard is needed (and one run first would delete the user's edits before the move could fail).
      */
     private fun removeCarCompletely(carId: String) {
-        val dir = store.carDir(carId)
-        runCatching { draftService.discard(DraftCar(carId, dir)) }
         store.deleteCar(carId, includeDraft = true)
     }
 

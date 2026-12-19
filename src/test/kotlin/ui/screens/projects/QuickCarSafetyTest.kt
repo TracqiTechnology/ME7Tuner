@@ -111,6 +111,9 @@ class QuickCarSafetyTest {
             val carDir = s.store.carDir(s.carId)
             val r0 = s.store.revisionBin(s.carId, 0)
             val before = r0.readBytes()
+            val draftBin = File(carDir, "draft/R1.bin")
+            val editedDraft = draftBin.readBytes()
+            assertEquals(0x40.toByte(), editedDraft[0x12B1C], "the draft carries an edit to lose")
             carsDir.setWritable(false)
             assumeTrue(!carsDir.canWrite(), "this file system lets a read-only folder be changed (running as root?)")
             try {
@@ -118,6 +121,8 @@ class QuickCarSafetyTest {
                 assertEquals(listOf(s.carId), s.store.cars.value.map { it.id }, "still listed: it is still there")
                 assertTrue(File(carDir, "car.json").isFile)
                 assertContentEquals(before, r0.readBytes())
+                assertTrue(draftBin.isFile, "the draft is still there")
+                assertContentEquals(editedDraft, draftBin.readBytes(), "and so are the user's edits to it")
                 assertEquals(listOf(s.carId), ProjectStore(s.store.root).cars.value.map { it.id }, "and a reload agrees")
             } finally {
                 carsDir.setWritable(true)
@@ -129,6 +134,41 @@ class QuickCarSafetyTest {
         } finally {
             s.controller.close()
         }
+    }
+
+    @Test
+    fun `an export never replaces the original BIN of another car in the store`() {
+        val s = startedCar()
+        try {
+            val second = File(tempDir(), "other tune.bin").also { me7Bin.copyTo(it) }
+            s.controller.startCarFromBin(second, "other tune", EcuPlatform.ME7, CarDefinitions(), null, null)
+            val original = second.readBytes()
+            val modified = second.lastModified()
+
+            val refused = assertFailsWith<QuickStartRefused> { s.controller.exportRevisionBin(s.carId, 1, second) }
+            assertTrue(refused.reason.contains("other tune.bin"), refused.reason)
+            assertContentEquals(original, second.readBytes(), "the other car's original is not replaced by this car's edited draft")
+            assertEquals(modified, second.lastModified())
+        } finally {
+            s.controller.close()
+        }
+    }
+
+    @Test
+    fun `clearing the trash never follows a link out of it`() {
+        val root = tempDir()
+        val outside = tempDir()
+        val note = File(outside, "note").apply { writeText("the user's file") }
+        val trash = File(root, "trash").apply { mkdirs() }
+        val linked = runCatching { Files.createSymbolicLink(File(trash, "stray").toPath(), outside.toPath()) }.isSuccess
+        assumeTrue(linked, "this file system has no symbolic links")
+        File(trash, "leftover/inner").apply { parentFile.mkdirs(); writeText("old car") }
+
+        ProjectStore(root)
+
+        assertEquals("the user's file", note.readText(), "a file behind a link in the trash is not ours to delete")
+        assertTrue(outside.isDirectory)
+        assertTrue(trash.listFiles().orEmpty().isEmpty(), "the link and the leftovers are gone")
     }
 
     @Test

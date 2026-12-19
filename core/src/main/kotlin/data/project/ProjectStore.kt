@@ -11,6 +11,10 @@ import java.io.IOException
 import java.nio.file.AccessDeniedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileSystemException
+import java.nio.file.FileVisitResult
+import java.nio.file.LinkOption
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -501,10 +505,34 @@ class ProjectStore(val root: File) {
         purgeTrash()
     }
 
-    /** Best effort: whatever is left of removed cars is not a car and is never read; a later start clears it. */
+    /**
+     * Best effort: whatever is left of removed cars is not a car and is never read; a later start clears it.
+     * Links are removed as links and never followed, so nothing outside `trash/` is touched.
+     */
     private fun purgeTrash() {
-        val trash = File(root, TRASH_DIR)
-        if (trash.isDirectory) trash.walkBottomUp().filter { it != trash }.forEach { it.setWritable(true); it.delete() }
+        val trash = File(root, TRASH_DIR).toPath()
+        if (!Files.isDirectory(trash, LinkOption.NOFOLLOW_LINKS)) return
+        runCatching {
+            Files.walkFileTree(trash, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    dir.toFile().setWritable(true)
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (!attrs.isSymbolicLink && !attrs.isOther) file.toFile().setWritable(true)
+                    runCatching { Files.deleteIfExists(file) }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    if (dir != trash) runCatching { Files.deleteIfExists(dir) }
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
     }
 
     /** Removes everything of a car except `draft/`, which is not this store's to touch. */
